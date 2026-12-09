@@ -110,22 +110,24 @@ fn query_stop_snapshot(root: &Path) -> Option<StopSnapshot> {
     )
     .ok()?;
 
+    Some(parse_stop_snapshot(
+        status_resp.data.as_ref(),
+        metrics_resp.data.as_ref(),
+    ))
+}
+
+fn parse_stop_snapshot(status_data: Option<&Value>, metrics_data: Option<&Value>) -> StopSnapshot {
     let mut snapshot = StopSnapshot::default();
-    if let Some(buffers) = status_resp
-        .data
-        .as_ref()
-        .and_then(|val| val.get("buffers"))
-        .and_then(Value::as_array)
+    if let Some(dirty_files) = status_data
+        .and_then(|val| val.get("dirty_files"))
+        .and_then(Value::as_object)
     {
-        for buf in buffers {
-            if buf.get("dirty").and_then(Value::as_bool) == Some(true)
-                && let Some(path) = buf.get("path").and_then(Value::as_str)
-            {
-                snapshot.dirty_files.push(path.to_string());
-            }
+        for path in dirty_files.keys() {
+            snapshot.dirty_files.push(path.clone());
         }
+        snapshot.dirty_files.sort();
     }
-    if let Some(totals) = metrics_resp.data.as_ref().and_then(|val| val.get("totals")) {
+    if let Some(totals) = metrics_data.and_then(|val| val.get("totals")) {
         snapshot.lines_added = totals
             .get("lines_added")
             .and_then(Value::as_u64)
@@ -142,7 +144,7 @@ fn query_stop_snapshot(root: &Path) -> Option<StopSnapshot> {
             }
         }
     }
-    Some(snapshot)
+    snapshot
 }
 
 fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision {
@@ -388,6 +390,49 @@ mod tests {
             evaluate_stop_event(&payload, &StopSnapshot::default()),
             HookDecision::Allow
         );
+    }
+
+    #[test]
+    fn parse_stop_snapshot_reads_workspace_status_dirty_files_and_stats() {
+        let status_data = json!({
+            "root": "/repo",
+            "open_buffers": 2,
+            "dirty_files": {
+                "src/z.rs": 3,
+                "src/a.rs": 2
+            },
+            "staged_tx_count": 2,
+            "total_tx_count": 2
+        });
+        let metrics_data = json!({
+            "totals": {
+                "lines_added": 12,
+                "lines_removed": 4,
+                "files_modified": ["src/a.rs", "src/z.rs"]
+            }
+        });
+
+        let snapshot = parse_stop_snapshot(Some(&status_data), Some(&metrics_data));
+        assert_eq!(snapshot.dirty_files, vec!["src/a.rs", "src/z.rs"]);
+        assert_eq!(snapshot.files_modified, vec!["src/a.rs", "src/z.rs"]);
+        assert_eq!(snapshot.lines_added, 12);
+        assert_eq!(snapshot.lines_removed, 4);
+    }
+
+    #[test]
+    fn parse_stop_snapshot_handles_missing_or_empty_data() {
+        let empty_status = json!({
+            "root": "/repo",
+            "open_buffers": 0,
+            "dirty_files": {},
+            "staged_tx_count": 0,
+            "total_tx_count": 0
+        });
+        assert_eq!(
+            parse_stop_snapshot(Some(&empty_status), None),
+            StopSnapshot::default()
+        );
+        assert_eq!(parse_stop_snapshot(None, None), StopSnapshot::default());
     }
 
     #[test]

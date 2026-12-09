@@ -108,10 +108,25 @@ time:
 
 - **Follow mode (`f`)**: Track the latest transaction automatically, or filter
   to one agent with `tx watch --follow <name>`.
+- **View modes (`v`, `e`)**: Press `v` to switch between the transaction
+  stream and modified files with net diffs. Press `e` in files view to toggle
+  between the net diff and the full staged file.
 - **Navigation**: Move with `j`/`k` or arrow keys, switch panes with
   `h`/`l` or `Tab`, and search with `/` (`n`/`N` for matches).
+- **Editor handoff (`o`)**: Press `o` to diff the selected staged file in
+  Neovim (`nvim -d`), Zed (`zed --diff`), or `$TX_EDITOR`/`$VISUAL`/`$EDITOR`.
+  `tx` writes the staged preview to your system temp directory so the
+  workspace disk stays untouched. You can also run
+  `tx open <path> [--editor <cmd>] [--line <N>] [--no-diff]` from a shell.
+- **Quickfix output (`--qf`)**: Run `tx diff --qf` or `tx status --qf` to emit
+  Vim/Neovim quickfix lines (`path:line:col: message`). Load them directly in
+  Neovim with `:cexpr system('tx diff --qf')`.
 - **One-key actions**: Press `u` to undo a staged transaction, `c` to commit
   staged buffers to disk, or `q` to quit.
+- **Reconnect and sessions (`--session`)**: `tx watch` saves your view mode,
+  selection, scroll position, and search query in the daemon. Close the
+  terminal or restart the daemon, then run `tx watch` to restore your view.
+  Pass `--session <name>` to keep independent views across multiple panes.
 
 ## Using `tx` with coding agents
 

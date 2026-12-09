@@ -13,3 +13,4 @@ are never reused, so a dropped record leaves a gap.
 | [0006](0006-crates-depend-inward-around-a-synchronous-domain.md) | Hexagonal crate layers around a synchronous domain |
 | [0007](0007-code-reads-plainly-and-clippy-holds-it-there.md) | Plain Rust style, zero `unsafe`, clippy enforcement |
 | [0008](0008-prose-follows-asd-ste100-simplified-technical-english.md) | Prose in ASD-STE100 Simplified Technical English |
+| [0009](0009-client-reconnect-recovers-state-from-sequenced-snapshots.md) | Client reconnect, sequenced snapshots, and session state |

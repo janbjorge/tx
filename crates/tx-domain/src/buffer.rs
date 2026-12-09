@@ -153,14 +153,32 @@ impl Buffer {
         Ok((cur_start, cur_end, total_shift))
     }
 
+    fn checked_isize_span(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Result<(isize, isize), ConflictError> {
+        let (Ok(cur_start), Ok(cur_end)) = (isize::try_from(start), isize::try_from(end)) else {
+            return Err(self.conflict(
+                format!(
+                    "line range {start}..{end} out of bounds (file has {} lines)",
+                    self.lines.len()
+                ),
+                None,
+                start.min(self.lines.len().max(1)),
+                end.min(self.lines.len().max(1)),
+            ));
+        };
+        Ok((cur_start, cur_end))
+    }
+
     fn walk_deltas(
         &self,
         base_version: u64,
         start: usize,
         end: usize,
     ) -> Result<(usize, usize, isize), ConflictError> {
-        let mut cur_start = isize::try_from(start).unwrap_or(isize::MAX);
-        let mut cur_end = isize::try_from(end).unwrap_or(isize::MAX);
+        let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
         let mut total_shift: isize = 0;
 
         for delta in &self.history {
@@ -170,14 +188,14 @@ impl Buffer {
             let d_start = isize::try_from(delta.start).unwrap_or(isize::MAX);
             let old_len = isize::try_from(delta.old_len).unwrap_or(isize::MAX);
             let new_len = isize::try_from(delta.new_len).unwrap_or(isize::MAX);
-            let shift = new_len - old_len;
+            let shift = new_len.saturating_sub(old_len);
             let owner = Some((delta.tx_id, delta.actor.clone()));
 
             if delta.old_len == 0 {
                 if d_start <= cur_start {
-                    cur_start += shift;
-                    cur_end += shift;
-                    total_shift += shift;
+                    cur_start = cur_start.saturating_add(shift);
+                    cur_end = cur_end.saturating_add(shift);
+                    total_shift = total_shift.saturating_add(shift);
                 } else if d_start <= cur_end {
                     let view_start = usize::try_from(cur_start.max(1)).unwrap_or(1);
                     let view_end = usize::try_from(cur_end.max(1)).unwrap_or(1);
@@ -191,11 +209,11 @@ impl Buffer {
                     ));
                 }
             } else {
-                let d_old_end = d_start + old_len - 1;
+                let d_old_end = d_start.saturating_add(old_len).saturating_sub(1);
                 if d_old_end < cur_start {
-                    cur_start += shift;
-                    cur_end += shift;
-                    total_shift += shift;
+                    cur_start = cur_start.saturating_add(shift);
+                    cur_end = cur_end.saturating_add(shift);
+                    total_shift = total_shift.saturating_add(shift);
                 } else if d_start <= cur_end {
                     let view_start = usize::try_from(cur_start.max(1)).unwrap_or(1);
                     let view_end = usize::try_from(cur_end.max(1)).unwrap_or(1);
@@ -224,8 +242,7 @@ impl Buffer {
         start: usize,
         end: usize,
     ) -> Result<(), ConflictError> {
-        let mut cur_start = isize::try_from(start).unwrap_or(isize::MAX);
-        let mut cur_end = isize::try_from(end).unwrap_or(isize::MAX);
+        let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
         for delta in self.history.iter().rev() {
             if delta.version <= base_version {
@@ -238,8 +255,8 @@ impl Buffer {
 
             if delta.new_len == 0 {
                 if delta_start <= cur_start {
-                    cur_start += old_len;
-                    cur_end += old_len;
+                    cur_start = cur_start.saturating_add(old_len);
+                    cur_end = cur_end.saturating_add(old_len);
                 } else if delta_start <= cur_end {
                     return Err(self.conflict(
                         format!(
@@ -251,11 +268,11 @@ impl Buffer {
                     ));
                 }
             } else {
-                let delta_new_end = delta_start + new_len - 1;
+                let delta_new_end = delta_start.saturating_add(new_len).saturating_sub(1);
                 if delta_new_end < cur_start {
-                    let back_shift = old_len - new_len;
-                    cur_start += back_shift;
-                    cur_end += back_shift;
+                    let back_shift = old_len.saturating_sub(new_len);
+                    cur_start = cur_start.saturating_add(back_shift);
+                    cur_end = cur_end.saturating_add(back_shift);
                 } else if delta_start <= cur_end {
                     return Err(self.conflict(
                         format!(
@@ -470,28 +487,21 @@ impl Buffer {
         out
     }
 
-    /// Apply a splice replacing `old_len` lines from `start_1based` with `new_lines`.
-    pub fn apply_splice(
+    /// Apply a splice replacing `old_len` lines from `start_1based` with `new_lines`,
+    /// returning the removed lines without computing a diff.
+    pub fn splice_lines(
         &mut self,
         start_1based: usize,
         old_len: usize,
         new_lines: Vec<String>,
         actor: &str,
         tx_id: u64,
-    ) -> (Vec<String>, String) {
+    ) -> Vec<String> {
         let idx = start_1based.saturating_sub(1).min(self.lines.len());
         let end_idx = idx.saturating_add(old_len).min(self.lines.len());
         let actual_old_len = end_idx - idx;
         let old_slice = self.lines[idx..end_idx].to_vec();
         let new_len = new_lines.len();
-
-        let ctx_start = idx.saturating_sub(2);
-        let ctx_end_old = end_idx.saturating_add(2).min(self.lines.len());
-        let before_ctx = if self.lines.is_empty() {
-            String::new()
-        } else {
-            self.lines[ctx_start..ctx_end_old].join("\n") + "\n"
-        };
 
         self.lines.splice(idx..end_idx, new_lines);
         self.version += 1;
@@ -503,6 +513,32 @@ impl Buffer {
             actor: actor.to_string(),
             tx_id,
         });
+
+        old_slice
+    }
+
+    /// Apply a splice replacing `old_len` lines from `start_1based` with `new_lines`.
+    pub fn apply_splice(
+        &mut self,
+        start_1based: usize,
+        old_len: usize,
+        new_lines: Vec<String>,
+        actor: &str,
+        tx_id: u64,
+    ) -> (Vec<String>, String) {
+        let idx = start_1based.saturating_sub(1).min(self.lines.len());
+        let end_idx = idx.saturating_add(old_len).min(self.lines.len());
+        let new_len = new_lines.len();
+
+        let ctx_start = idx.saturating_sub(2);
+        let ctx_end_old = end_idx.saturating_add(2).min(self.lines.len());
+        let before_ctx = if self.lines.is_empty() {
+            String::new()
+        } else {
+            self.lines[ctx_start..ctx_end_old].join("\n") + "\n"
+        };
+
+        let old_slice = self.splice_lines(start_1based, old_len, new_lines, actor, tx_id);
 
         let ctx_end_new = idx
             .saturating_add(new_len)
@@ -548,6 +584,25 @@ impl Buffer {
             .context_radius(3)
             .header(&format!("a/{rel}"), &format!("b/{rel}"))
             .to_string()
+    }
+
+    /// Return sorted 1-based line numbers in `self.lines` that were added or
+    /// modified relative to `self.base_lines`.
+    pub fn changed_line_numbers(&self) -> Vec<usize> {
+        let old = join_lines(&self.base_lines, self.trailing_newline, false);
+        let new = join_lines(&self.lines, self.trailing_newline, false);
+        if old == new {
+            return Vec::new();
+        }
+        let mut changed = Vec::new();
+        for change in TextDiff::from_lines(&old, &new).iter_all_changes() {
+            if change.tag() == similar::ChangeTag::Insert
+                && let Some(new_idx) = change.new_index()
+            {
+                changed.push(new_idx + 1);
+            }
+        }
+        changed
     }
 }
 
@@ -805,6 +860,45 @@ mod tests {
     }
 
     #[test]
+    fn splice_lines_matches_apply_splice() {
+        let cases: &[(&[u8], usize, usize, &[&str])] = &[
+            (b"one\ntwo\nthree\n", 2, 1, &["TWO", "TWO_B"]),
+            (b"one\ntwo\n", 0, 1, &["zero"]),
+            (b"one\ntwo\n", 99, 50, &["tail"]),
+            (b"one\ntwo\ntail\n", 2, 100, &["end"]),
+            (b"", 1, 0, &["first"]),
+            (b"one\ntwo\n", 1, 0, &[]),
+            (b"one\ntwo\n", 1, 2, &[]),
+        ];
+
+        for (case_idx, (bytes, start, old_len, replacement)) in cases.iter().enumerate() {
+            let mut spliced = Buffer::from_bytes(PathBuf::from("a.txt"), bytes).unwrap();
+            let mut applied = Buffer::from_bytes(PathBuf::from("a.txt"), bytes).unwrap();
+            let new_lines: Vec<String> =
+                replacement.iter().map(|line| (*line).to_string()).collect();
+            let tx_id = u64::try_from(case_idx + 1).unwrap();
+
+            let removed_spliced =
+                spliced.splice_lines(*start, *old_len, new_lines.clone(), "agent", tx_id);
+            let (removed_applied, _) =
+                applied.apply_splice(*start, *old_len, new_lines, "agent", tx_id);
+
+            assert_eq!(removed_spliced, removed_applied);
+            assert_eq!(spliced.lines, applied.lines);
+            assert_eq!(spliced.version, applied.version);
+            assert_eq!(spliced.history.len(), applied.history.len());
+            for (left, right) in spliced.history.iter().zip(&applied.history) {
+                assert_eq!(left.version, right.version);
+                assert_eq!(left.start, right.start);
+                assert_eq!(left.old_len, right.old_len);
+                assert_eq!(left.new_len, right.new_len);
+                assert_eq!(left.actor, right.actor);
+                assert_eq!(left.tx_id, right.tx_id);
+            }
+        }
+    }
+
+    #[test]
     fn viewport_clamps_out_of_bounds_and_inverted_ranges() {
         let content = "line 1\nline 2\nline 3\nline 4\nline 5\n";
         let buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
@@ -945,5 +1039,45 @@ mod tests {
 
         let err = buf.check_overlap_since(1, 12, 18).unwrap_err();
         assert_eq!(err.touched_by, Some((20, "agent-inner".into())));
+    }
+
+    #[test]
+    fn rebase_span_extreme_coordinates_do_not_overflow() {
+        let mut buf = distinct_buffer(10);
+        buf.apply_splice(1, 0, vec!["inserted".into()], "agent-a", 1);
+
+        let err = buf.rebase_span(1, usize::MAX, usize::MAX).unwrap_err();
+        assert_eq!(err.current_version, 2);
+
+        let max_isize = usize::try_from(isize::MAX).unwrap();
+        let err_max = buf.rebase_span(1, max_isize, max_isize).unwrap_err();
+        assert_eq!(err_max.current_version, 2);
+    }
+
+    #[test]
+    fn check_overlap_since_extreme_coordinates_do_not_overflow() {
+        let mut buf = distinct_buffer(10);
+        buf.apply_splice(1, 1, Vec::new(), "agent-a", 1);
+
+        let err = buf
+            .check_overlap_since(1, usize::MAX, usize::MAX)
+            .unwrap_err();
+        assert_eq!(err.current_version, 2);
+
+        let max_isize = usize::try_from(isize::MAX).unwrap();
+        assert!(buf.check_overlap_since(1, max_isize, max_isize).is_ok());
+    }
+
+    #[test]
+    fn changed_line_numbers_reports_inserted_and_modified_lines() {
+        let content = "one\ntwo\nthree\nfour\n";
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+        assert_eq!(buf.changed_line_numbers(), Vec::<usize>::new());
+
+        buf.apply_splice(2, 1, vec!["TWO".into(), "two_b".into()], "alice", 1);
+        assert_eq!(buf.changed_line_numbers(), vec![2, 3]);
+
+        buf.apply_splice(5, 1, Vec::new(), "alice", 2);
+        assert_eq!(buf.changed_line_numbers(), vec![2, 3]);
     }
 }

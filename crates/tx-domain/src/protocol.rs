@@ -152,6 +152,25 @@ pub enum Request {
         by: Option<String>,
         reset: bool,
     },
+    NetDiff {
+        #[serde(default)]
+        by: Option<String>,
+    },
+    GetStagedFile {
+        path: String,
+    },
+    Snapshot {
+        #[serde(default)]
+        session: Option<String>,
+        #[serde(default)]
+        limit: usize,
+        #[serde(default)]
+        by: Option<String>,
+    },
+    PutClientState {
+        session: String,
+        state: serde_json::Value,
+    },
     Subscribe,
     Shutdown,
 }
@@ -202,6 +221,26 @@ pub struct TxSummary {
     pub diff: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSummary {
+    pub path: String,
+    pub version: u64,
+    pub added: u64,
+    pub removed: u64,
+    pub tx_count: usize,
+    pub actors: Vec<String>,
+    pub churn: usize,
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedFile {
+    pub path: String,
+    pub version: u64,
+    pub lines: Vec<String>,
+    pub changed_lines: Vec<usize>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
@@ -233,4 +272,202 @@ pub enum Event {
     StatsUpdated {
         stats: StatsSummary,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusInfo {
+    pub actor: String,
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictInfo {
+    pub actor: String,
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceView {
+    pub state_seq: u64,
+    pub txs: Vec<TxSummary>,
+    pub files: Vec<FileSummary>,
+    pub stats: StatsSummary,
+    #[serde(default)]
+    pub last_focus: Option<FocusInfo>,
+    #[serde(default)]
+    pub recent_conflicts: Vec<ConflictInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_state: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "frame", rename_all = "snake_case")]
+pub enum StreamFrame {
+    SubscriptionStarted { seq: u64 },
+    Event { seq: u64, event: Event },
+    EventsLost { missed: u64 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn net_diff_and_get_staged_file_requests_roundtrip() {
+        let net_diff = Request::NetDiff {
+            by: Some("alice".into()),
+        };
+        let encoded = serde_json::to_string(&net_diff).expect("encode net_diff");
+        assert!(encoded.contains("\"type\":\"net_diff\""));
+        let decoded: Request = serde_json::from_str(&encoded).expect("decode net_diff");
+        assert!(matches!(decoded, Request::NetDiff { by: Some(ref actor) } if actor == "alice"));
+
+        let default_net: Request =
+            serde_json::from_str(r#"{"type":"net_diff"}"#).expect("decode default net_diff");
+        assert!(matches!(default_net, Request::NetDiff { by: None }));
+
+        let staged = Request::GetStagedFile {
+            path: "src/lib.rs".into(),
+        };
+        let encoded_staged = serde_json::to_string(&staged).expect("encode staged");
+        assert!(encoded_staged.contains("\"type\":\"get_staged_file\""));
+        let decoded_staged: Request = serde_json::from_str(&encoded_staged).expect("decode staged");
+        assert!(
+            matches!(decoded_staged, Request::GetStagedFile { ref path } if path == "src/lib.rs")
+        );
+    }
+
+    #[test]
+    fn file_summary_and_staged_file_roundtrip() {
+        let summary = FileSummary {
+            path: "src/main.rs".into(),
+            version: 3,
+            added: 4,
+            removed: 2,
+            tx_count: 2,
+            actors: vec!["alice".into(), "bob".into()],
+            churn: 3,
+            diff: "--- a/src/main.rs\n+++ b/src/main.rs\n".into(),
+        };
+        let summary_json = serde_json::to_string(&summary).expect("encode summary");
+        let summary_back: FileSummary =
+            serde_json::from_str(&summary_json).expect("decode summary");
+        assert_eq!(summary_back, summary);
+
+        let staged = StagedFile {
+            path: "src/main.rs".into(),
+            version: 3,
+            lines: vec!["fn main() {".into(), "}".into()],
+            changed_lines: vec![1],
+        };
+        let staged_json = serde_json::to_string(&staged).expect("encode staged");
+        let staged_back: StagedFile = serde_json::from_str(&staged_json).expect("decode staged");
+        assert_eq!(staged_back, staged);
+    }
+
+    #[test]
+    fn snapshot_and_put_client_state_requests_roundtrip() {
+        let snap = Request::Snapshot {
+            session: Some("main".into()),
+            limit: 50,
+            by: Some("alice".into()),
+        };
+        let encoded = serde_json::to_string(&snap).expect("encode snapshot");
+        assert!(encoded.contains("\"type\":\"snapshot\""));
+        let decoded: Request = serde_json::from_str(&encoded).expect("decode snapshot");
+        assert!(matches!(
+            decoded,
+            Request::Snapshot {
+                session: Some(ref name),
+                limit: 50,
+                by: Some(ref actor),
+            } if name == "main" && actor == "alice"
+        ));
+
+        let default_snap: Request =
+            serde_json::from_str(r#"{"type":"snapshot"}"#).expect("decode default snapshot");
+        assert!(matches!(
+            default_snap,
+            Request::Snapshot {
+                session: None,
+                limit: 0,
+                by: None,
+            }
+        ));
+
+        let put = Request::PutClientState {
+            session: "main".into(),
+            state: serde_json::json!({"view": "files", "scroll": 12}),
+        };
+        let encoded_put = serde_json::to_string(&put).expect("encode put_client_state");
+        assert!(encoded_put.contains("\"type\":\"put_client_state\""));
+        let decoded_put: Request =
+            serde_json::from_str(&encoded_put).expect("decode put_client_state");
+        assert!(matches!(
+            decoded_put,
+            Request::PutClientState { ref session, ref state }
+                if session == "main" && state["scroll"] == 12
+        ));
+    }
+
+    #[test]
+    fn workspace_view_and_stream_frames_roundtrip() {
+        let view = WorkspaceView {
+            state_seq: 42,
+            txs: vec![],
+            files: vec![],
+            stats: StatsSummary::default(),
+            last_focus: Some(FocusInfo {
+                actor: "alice".into(),
+                path: "src/lib.rs".into(),
+                start: 10,
+                end: 20,
+                action: "peek".into(),
+            }),
+            recent_conflicts: vec![ConflictInfo {
+                actor: "bob".into(),
+                path: "src/lib.rs".into(),
+                reason: "overlap".into(),
+            }],
+            client_state: Some(serde_json::json!({"follow": false})),
+        };
+        let view_json = serde_json::to_string(&view).expect("encode view");
+        let view_back: WorkspaceView = serde_json::from_str(&view_json).expect("decode view");
+        assert_eq!(view_back.state_seq, 42);
+        assert_eq!(view_back.last_focus, view.last_focus);
+        assert_eq!(view_back.recent_conflicts, view.recent_conflicts);
+        assert_eq!(view_back.client_state, view.client_state);
+
+        let frames = [
+            StreamFrame::SubscriptionStarted { seq: 42 },
+            StreamFrame::Event {
+                seq: 43,
+                event: Event::TxReverted {
+                    tx_id: 7,
+                    actor: "human".into(),
+                },
+            },
+            StreamFrame::EventsLost { missed: 9 },
+        ];
+        for frame in frames {
+            let encoded = serde_json::to_string(&frame).expect("encode frame");
+            let decoded: StreamFrame = serde_json::from_str(&encoded).expect("decode frame");
+            match (&frame, &decoded) {
+                (
+                    StreamFrame::SubscriptionStarted { seq: left },
+                    StreamFrame::SubscriptionStarted { seq: right },
+                )
+                | (StreamFrame::Event { seq: left, .. }, StreamFrame::Event { seq: right, .. })
+                | (
+                    StreamFrame::EventsLost { missed: left },
+                    StreamFrame::EventsLost { missed: right },
+                ) => assert_eq!(left, right),
+                _ => panic!("stream frame variant changed across roundtrip"),
+            }
+        }
+    }
 }

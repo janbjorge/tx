@@ -924,3 +924,566 @@ fn sqlite_persistence_survives_daemon_stop_and_restart() {
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     assert_eq!(repo.read("a.txt"), "one\nSECOND\nthree\n");
 }
+
+fn stop_hook_payload(event_name: &str, root: &std::path::Path) -> String {
+    serde_json::json!({
+        "hook_event_name": event_name,
+        "cwd": root.display().to_string(),
+    })
+    .to_string()
+}
+
+fn run_git(dir: &std::path::Path, args: &[&str]) -> Output {
+    Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run git command")
+}
+
+fn init_git_repo(repo: &TestRepo) {
+    assert!(run_git(&repo.dir, &["init"]).status.success());
+    assert!(
+        run_git(&repo.dir, &["config", "user.name", "Test User"])
+            .status
+            .success()
+    );
+    assert!(
+        run_git(&repo.dir, &["config", "user.email", "test@example.com"])
+            .status
+            .success()
+    );
+    assert!(run_git(&repo.dir, &["add", "."]).status.success());
+    assert!(
+        run_git(&repo.dir, &["commit", "-m", "initial"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
+    let repo = TestRepo::new("hook-stop");
+    repo.write("notes.txt", "one\ntwo\nthree\n");
+    let claude_payload = stop_hook_payload("Stop", &repo.dir);
+    let cursor_payload = stop_hook_payload("stop", &repo.dir);
+
+    // No daemon running yet -> Allow (exit 0, empty stdout).
+    for payload in [&claude_payload, &cursor_payload] {
+        let out = repo.run(&["hook"], Some(payload));
+        assert_eq!(out.status.code(), Some(0));
+        assert!(stdout_str(&out).is_empty(), "{}", stdout_str(&out));
+    }
+
+    // Daemon running after read-only peek with no edits -> Allow.
+    assert_eq!(
+        repo.run(&["peek", "notes.txt", "1..3"], None).status.code(),
+        Some(0)
+    );
+    for payload in [&claude_payload, &cursor_payload] {
+        let out = repo.run(&["hook"], Some(payload));
+        assert_eq!(out.status.code(), Some(0));
+        assert!(stdout_str(&out).is_empty(), "{}", stdout_str(&out));
+    }
+
+    // Stage an edit in RAM -> both hooks block and name the dirty file.
+    let edit = repo.run(
+        &["replace", "notes.txt@v1", "2", "--start", "two"],
+        Some("TWO\n"),
+    );
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+
+    let claude_dirty = repo.run(&["hook"], Some(&claude_payload));
+    assert_eq!(claude_dirty.status.code(), Some(0));
+    let claude_dirty_json: serde_json::Value =
+        serde_json::from_str(&stdout_str(&claude_dirty)).expect("valid claude block json");
+    assert_eq!(claude_dirty_json["decision"].as_str(), Some("block"));
+    let claude_reason = claude_dirty_json["reason"].as_str().unwrap_or("");
+    assert!(claude_reason.contains("notes.txt"), "{claude_reason}");
+
+    let cursor_dirty = repo.run(&["hook"], Some(&cursor_payload));
+    assert_eq!(cursor_dirty.status.code(), Some(0));
+    let cursor_dirty_json: serde_json::Value =
+        serde_json::from_str(&stdout_str(&cursor_dirty)).expect("valid cursor block json");
+    let cursor_followup = cursor_dirty_json["followup_message"].as_str().unwrap_or("");
+    assert!(cursor_followup.contains("notes.txt"), "{cursor_followup}");
+
+    // Commit edits -> both hooks emit session summary with counts.
+    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
+
+    let claude_clean = repo.run(&["hook"], Some(&claude_payload));
+    assert_eq!(claude_clean.status.code(), Some(0));
+    let claude_clean_json: serde_json::Value =
+        serde_json::from_str(&stdout_str(&claude_clean)).expect("valid claude summary json");
+    assert!(claude_clean_json.get("decision").is_none());
+    let sys_msg = claude_clean_json["systemMessage"].as_str().unwrap_or("");
+    assert!(sys_msg.contains("1 files modified"), "{sys_msg}");
+    assert!(sys_msg.contains("+1/-1"), "{sys_msg}");
+    assert!(sys_msg.contains("notes.txt"), "{sys_msg}");
+
+    let cursor_clean = repo.run(&["hook"], Some(&cursor_payload));
+    assert_eq!(cursor_clean.status.code(), Some(0));
+    let cursor_clean_json: serde_json::Value =
+        serde_json::from_str(&stdout_str(&cursor_clean)).expect("valid cursor summary json");
+    assert!(cursor_clean_json.get("followup_message").is_none());
+    let user_msg = cursor_clean_json["user_message"].as_str().unwrap_or("");
+    assert!(user_msg.contains("1 files modified"), "{user_msg}");
+    assert!(user_msg.contains("+1/-1"), "{user_msg}");
+    assert!(user_msg.contains("notes.txt"), "{user_msg}");
+}
+
+#[test]
+fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_restart() {
+    let repo = TestRepo::new("reload-deleted");
+    repo.write("notes.txt", "alpha\nbeta\n");
+
+    let edit = repo.run(
+        &["replace", "notes.txt@v1", "2", "--start", "beta"],
+        Some("BETA\n"),
+    );
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+
+    fs::remove_file(repo.dir.join("notes.txt")).expect("delete staged file on disk");
+
+    let stale = repo.run(&["commit"], None);
+    assert_eq!(stale.status.code(), Some(4), "{}", stdout_str(&stale));
+    assert!(
+        stdout_str(&stale).contains("STALE"),
+        "{}",
+        stdout_str(&stale)
+    );
+
+    let missing = repo.run(&["reload", "never_buffered.txt"], None);
+    assert_eq!(missing.status.code(), Some(3), "{}", stdout_str(&missing));
+
+    let reloaded = repo.run(&["reload", "notes.txt"], None);
+    assert_eq!(reloaded.status.code(), Some(0), "{}", stdout_str(&reloaded));
+
+    let status_json: serde_json::Value =
+        serde_json::from_str(&stdout_str(&repo.run(&["status", "--json"], None)))
+            .expect("valid status json");
+    let dirty_map = status_json["dirty_files"]
+        .as_object()
+        .expect("dirty_files object");
+    assert!(
+        dirty_map.is_empty(),
+        "expected 0 dirty files: {dirty_map:?}"
+    );
+
+    let commit_ok = repo.run(&["commit"], None);
+    assert_eq!(
+        commit_ok.status.code(),
+        Some(0),
+        "{}",
+        stdout_str(&commit_ok)
+    );
+
+    // Verify clean state survives daemon shutdown and restart.
+    assert_eq!(repo.run(&["shutdown"], None).status.code(), Some(0));
+    let restarted_status: serde_json::Value =
+        serde_json::from_str(&stdout_str(&repo.run(&["status", "--json"], None)))
+            .expect("valid restarted status json");
+    let restarted_dirty = restarted_status["dirty_files"]
+        .as_object()
+        .expect("restarted dirty_files object");
+    assert!(
+        restarted_dirty.is_empty(),
+        "expected 0 dirty files after restart: {restarted_dirty:?}"
+    );
+    let commit_after_restart = repo.run(&["commit"], None);
+    assert_eq!(
+        commit_after_restart.status.code(),
+        Some(0),
+        "{}",
+        stdout_str(&commit_after_restart)
+    );
+}
+
+fn stage_export_transactions(repo: &TestRepo) {
+    let ops: &[(&[&str], Option<&str>)] = &[
+        (
+            &[
+                "replace",
+                "alpha.txt@v1",
+                "2",
+                "--start",
+                "two",
+                "--intent",
+                "replace line",
+            ],
+            Some("TWO\n"),
+        ),
+        (
+            &[
+                "insert",
+                "alpha.txt@v2",
+                "after:4",
+                "--intent",
+                "insert line",
+            ],
+            Some("five\n"),
+        ),
+        (
+            &[
+                "delete",
+                "alpha.txt@v3",
+                "1",
+                "--start",
+                "one",
+                "--intent",
+                "delete line",
+            ],
+            None,
+        ),
+        (
+            &[
+                "sub",
+                "foo",
+                "baz",
+                "beta.txt",
+                "--expect",
+                "2",
+                "--intent",
+                "substitute foo",
+            ],
+            None,
+        ),
+        (
+            &[
+                "insert",
+                "empty.txt@v1",
+                "before:1",
+                "--intent",
+                "populate empty",
+            ],
+            Some("hello\n"),
+        ),
+    ];
+    for (args, stdin_data) in ops {
+        let out = repo.run(args, *stdin_data);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout_str(&out));
+    }
+}
+
+fn extract_sorted_patches(repo_dir: &std::path::Path, archive_name: &str) -> Vec<PathBuf> {
+    let extract_dir = repo_dir.join("extracted");
+    fs::create_dir_all(&extract_dir).expect("create extract dir");
+    let untar = Command::new("tar")
+        .args(["-xzf", archive_name, "-C", "extracted"])
+        .current_dir(repo_dir)
+        .output()
+        .expect("extract patch archive");
+    assert!(
+        untar.status.success(),
+        "tar failed: {}",
+        String::from_utf8_lossy(&untar.stderr)
+    );
+
+    let mut patch_paths = Vec::new();
+    for entry in fs::read_dir(&extract_dir).expect("read extract dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("patch") {
+            patch_paths.push(path);
+        }
+    }
+    patch_paths.sort();
+    patch_paths
+}
+
+#[test]
+fn export_tar_patches_pass_git_apply_check_and_apply_cleanly_in_sequence() {
+    let repo = TestRepo::new("export-git-apply");
+    repo.write("alpha.txt", "one\ntwo\nthree\nfour\n");
+    repo.write("beta.txt", "foo = 1\nfoo = 2\nbar = 3\n");
+    repo.write("empty.txt", "");
+    init_git_repo(&repo);
+    stage_export_transactions(&repo);
+
+    let no_actor = repo.run(&["export", "--tar", "none.tar.gz", "--by", "nobody"], None);
+    assert_eq!(no_actor.status.code(), Some(3), "{}", stdout_str(&no_actor));
+
+    let tar_out = repo.run(&["export", "--tar", "patches.tar.gz"], None);
+    assert_eq!(tar_out.status.code(), Some(0), "{}", stdout_str(&tar_out));
+
+    let patch_paths = extract_sorted_patches(&repo.dir, "patches.tar.gz");
+    assert_eq!(patch_paths.len(), 5, "expected 5 patches: {patch_paths:?}");
+
+    for patch_path in &patch_paths {
+        let patch_str = patch_path.to_str().expect("utf8 patch path");
+        let check = run_git(&repo.dir, &["apply", "--check", patch_str]);
+        assert!(
+            check.status.success(),
+            "git apply --check failed for {patch_str}: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+        let apply = run_git(&repo.dir, &["apply", patch_str]);
+        assert!(
+            apply.status.success(),
+            "git apply failed for {patch_str}: {}",
+            String::from_utf8_lossy(&apply.stderr)
+        );
+    }
+
+    assert_eq!(repo.read("alpha.txt"), "TWO\nthree\nfour\nfive\n");
+    assert_eq!(repo.read("beta.txt"), "baz = 1\nbaz = 2\nbar = 3\n");
+    assert_eq!(repo.read("empty.txt"), "hello\n");
+}
+
+#[cfg(unix)]
+fn write_fake_editor(dir: &std::path::Path, name: &str, args_log: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script_path = dir.join(name);
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n",
+        args_log.display()
+    );
+    fs::write(&script_path, script).expect("write fake editor");
+    let mut perms = fs::metadata(&script_path)
+        .expect("editor metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script_path, perms).expect("chmod fake editor");
+    script_path
+}
+
+#[cfg(unix)]
+#[test]
+fn open_launches_neovim_diff_cleans_preview_and_keeps_disk_untouched() {
+    let repo = TestRepo::new("open-nvim");
+    repo.write("src/lib.rs", "fn old() {}\n");
+
+    let rep = repo.run(
+        &[
+            "replace",
+            "src/lib.rs@v1",
+            "1..1",
+            "--start",
+            "fn old",
+            "--intent",
+            "rename fn",
+        ],
+        Some("fn staged() {}\n"),
+    );
+    assert_eq!(rep.status.code(), Some(0));
+
+    let bin_dir = std::env::temp_dir().join(format!("tx-fake-nvim-{}", std::process::id()));
+    fs::create_dir_all(&bin_dir).expect("create fake bin dir");
+    let args_log = bin_dir.join("nvim-args.txt");
+    let fake_nvim = write_fake_editor(&bin_dir, "nvim", &args_log);
+
+    let out = repo.run(
+        &[
+            "open",
+            "src/lib.rs",
+            "--editor",
+            fake_nvim.to_str().expect("utf8 path"),
+        ],
+        None,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout_str(&out), "OK opened src/lib.rs@v2 (nvim)\n");
+
+    let logged = fs::read_to_string(&args_log).expect("read args log");
+    let lines: Vec<&str> = logged.lines().collect();
+    assert_eq!(lines.len(), 3, "expected -d, disk, preview: {lines:?}");
+    assert_eq!(lines[0], "-d");
+    assert!(lines[1].ends_with("src/lib.rs"));
+    let preview = PathBuf::from(lines[2]);
+    assert!(preview.starts_with(std::env::temp_dir()));
+    assert_eq!(preview.extension().and_then(|ext| ext.to_str()), Some("rs"));
+    assert!(
+        !preview.exists(),
+        "blocking editor preview should be cleaned up"
+    );
+    assert_eq!(repo.read("src/lib.rs"), "fn old() {}\n");
+
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_launches_zed_with_line_no_diff_and_rejects_bad_inputs() {
+    let repo = TestRepo::new("open-zed");
+    repo.write("src/app.ts", "const a = 1;\nconst b = 2;\n");
+
+    let rep = repo.run(
+        &["replace", "src/app.ts@v1", "2..2", "--start", "const b"],
+        Some("const b = 42;\n"),
+    );
+    assert_eq!(rep.status.code(), Some(0));
+
+    let bin_dir = std::env::temp_dir().join(format!("tx-fake-zed-{}", std::process::id()));
+    fs::create_dir_all(&bin_dir).expect("create fake bin dir");
+    let args_log = bin_dir.join("zed-args.txt");
+    let fake_zed = write_fake_editor(&bin_dir, "zed", &args_log);
+
+    let out = repo.run(
+        &[
+            "open",
+            "src/app.ts",
+            "--editor",
+            fake_zed.to_str().expect("utf8 path"),
+            "--no-diff",
+            "--line",
+            "2",
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stdout_str(&out), "OK opened src/app.ts@v2 (zed)\n");
+
+    let logged = fs::read_to_string(&args_log).expect("read args log");
+    let target = logged.trim();
+    let preview_str = target.strip_suffix(":2").expect("zed :line suffix");
+    let preview = PathBuf::from(preview_str);
+    assert!(preview.starts_with(std::env::temp_dir()));
+    assert!(preview.exists(), "non-blocking zed preview remains on disk");
+    assert_eq!(
+        fs::read_to_string(&preview).expect("read preview"),
+        "const a = 1;\nconst b = 42;\n"
+    );
+    let _ = fs::remove_file(&preview);
+
+    let missing = repo.run(
+        &[
+            "open",
+            "missing.rs",
+            "--editor",
+            fake_zed.to_str().expect("utf8"),
+        ],
+        None,
+    );
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(stdout_str(&missing).contains("not staged in workspace"));
+
+    let empty_editor = repo.run(&["open", "src/app.ts", "--editor", ""], None);
+    assert_eq!(empty_editor.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&empty_editor.stderr).contains("editor command cannot be empty")
+    );
+
+    let zero_line = repo.run(
+        &[
+            "open",
+            "src/app.ts",
+            "--editor",
+            fake_zed.to_str().expect("utf8"),
+            "--line",
+            "0",
+        ],
+        None,
+    );
+    assert_eq!(zero_line.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&zero_line.stderr).contains("--line must be >= 1"));
+
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
+#[test]
+fn quickfix_empty_and_conflicting_flags() {
+    let repo = TestRepo::new("quickfix-empty");
+    repo.write("src/lib.rs", "fn main() {}\n");
+
+    let empty_status = repo.run(&["status", "--qf"], None);
+    assert_eq!(empty_status.status.code(), Some(0));
+    assert_eq!(stdout_str(&empty_status), "");
+
+    let empty_diff = repo.run(&["diff", "--qf"], None);
+    assert_eq!(empty_diff.status.code(), Some(0));
+    assert_eq!(stdout_str(&empty_diff), "");
+
+    let status_conflict = repo.run(&["status", "--qf", "--json"], None);
+    assert_ne!(status_conflict.status.code(), Some(0));
+
+    let diff_conflict = repo.run(&["diff", "--qf", "--tx", "1"], None);
+    assert_ne!(diff_conflict.status.code(), Some(0));
+}
+
+#[test]
+fn quickfix_status_and_diff_emit_sorted_hunks_and_respect_filters() {
+    let repo = TestRepo::new("quickfix-hunks");
+    repo.write(
+        "src/b.rs",
+        "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n",
+    );
+    repo.write("src/a.rs", "alpha\nbeta\n");
+
+    let edit_b1 = repo.run(
+        &[
+            "--agent",
+            "alice",
+            "replace",
+            "src/b.rs@v1",
+            "1..1",
+            "--start",
+            "line1",
+        ],
+        Some("line1_edited\n"),
+    );
+    assert_eq!(edit_b1.status.code(), Some(0));
+
+    let edit_b2 = repo.run(
+        &[
+            "--agent",
+            "alice",
+            "replace",
+            "src/b.rs@v2",
+            "10..10",
+            "--start",
+            "line10",
+        ],
+        Some("line10_edited\n"),
+    );
+    assert_eq!(edit_b2.status.code(), Some(0));
+
+    let edit_a = repo.run(
+        &[
+            "--agent",
+            "bob",
+            "replace",
+            "src/a.rs@v1",
+            "2..2",
+            "--start",
+            "beta",
+        ],
+        Some("beta_edited\n"),
+    );
+    assert_eq!(edit_a.status.code(), Some(0));
+
+    let status_out = repo.run(&["status", "--qf"], None);
+    assert_eq!(status_out.status.code(), Some(0));
+    let status_text = stdout_str(&status_out);
+    assert!(!status_text.contains('\x1b'));
+    let status_lines: Vec<&str> = status_text.lines().collect();
+    assert_eq!(status_lines.len(), 2);
+    assert!(status_lines[0].starts_with("src/a.rs:1:1: +1 -1 (1 tx, bob)"));
+    assert!(status_lines[1].starts_with("src/b.rs:1:1: +2 -2 (2 tx, alice)"));
+
+    let diff_out = repo.run(&["diff", "--qf"], None);
+    assert_eq!(diff_out.status.code(), Some(0));
+    let diff_text = stdout_str(&diff_out);
+    assert!(!diff_text.contains('\x1b'));
+    let diff_lines: Vec<&str> = diff_text.lines().collect();
+    assert_eq!(diff_lines.len(), 3);
+    assert!(diff_lines[0].starts_with("src/a.rs:1:1: [+1 -1] (bob) "));
+    assert!(diff_lines[1].starts_with("src/b.rs:1:1: [+2 -2] (alice) "));
+    assert!(diff_lines[2].starts_with("src/b.rs:7:1: [+2 -2] (alice) "));
+
+    let by_bob = repo.run(&["diff", "--qf", "--by", "bob"], None);
+    assert_eq!(by_bob.status.code(), Some(0));
+    let by_bob_text = stdout_str(&by_bob);
+    assert_eq!(by_bob_text.lines().count(), 1);
+    assert!(by_bob_text.starts_with("src/a.rs:1:1:"));
+
+    let only_b = repo.run(&["diff", "--qf", "src/b.rs"], None);
+    assert_eq!(only_b.status.code(), Some(0));
+    assert_eq!(stdout_str(&only_b).lines().count(), 2);
+}

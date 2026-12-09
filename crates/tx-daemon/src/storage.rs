@@ -2,13 +2,83 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use tx_app::{InverseSplice, TxRecord, TxStatus, WorkspaceSnapshot};
 use tx_domain::buffer::{Buffer, LineDelta};
 use tx_domain::metrics::{MetricsTotals, MetricsTracker};
+use tx_domain::protocol::{ConflictInfo, FocusInfo};
 
-const MIGRATIONS: &[(u32, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(u32, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_sessions.sql")),
+];
+
+/// Incremental persistence update applied to SQLite without rewriting untouched rows.
+#[derive(Debug, Default)]
+pub struct PersistDelta {
+    pub next_tx_id: Option<u64>,
+    pub state_seq: Option<u64>,
+    pub last_focus: Option<FocusInfo>,
+    pub replace_conflicts: Option<Vec<ConflictInfo>>,
+    pub upsert_buffers: BTreeMap<PathBuf, Buffer>,
+    pub delete_buffers: BTreeSet<PathBuf>,
+    pub upsert_tx_log: BTreeMap<u64, TxRecord>,
+    pub reset_metrics: bool,
+    pub upsert_metrics: BTreeMap<String, (MetricsTotals, BTreeSet<String>)>,
+    pub upsert_client_sessions: BTreeMap<String, serde_json::Value>,
+}
+
+impl PersistDelta {
+    pub fn is_empty(&self) -> bool {
+        self.next_tx_id.is_none()
+            && self.state_seq.is_none()
+            && self.last_focus.is_none()
+            && self.replace_conflicts.is_none()
+            && self.upsert_buffers.is_empty()
+            && self.delete_buffers.is_empty()
+            && self.upsert_tx_log.is_empty()
+            && !self.reset_metrics
+            && self.upsert_metrics.is_empty()
+            && self.upsert_client_sessions.is_empty()
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        if let Some(next_id) = other.next_tx_id {
+            self.next_tx_id = Some(self.next_tx_id.map_or(next_id, |prev| prev.max(next_id)));
+        }
+        if let Some(seq) = other.state_seq {
+            self.state_seq = Some(self.state_seq.map_or(seq, |prev| prev.max(seq)));
+        }
+        if let Some(focus) = other.last_focus {
+            self.last_focus = Some(focus);
+        }
+        if let Some(conflicts) = other.replace_conflicts {
+            self.replace_conflicts = Some(conflicts);
+        }
+        for (path, buf) in other.upsert_buffers {
+            self.delete_buffers.remove(&path);
+            self.upsert_buffers.insert(path, buf);
+        }
+        for path in other.delete_buffers {
+            self.upsert_buffers.remove(&path);
+            self.delete_buffers.insert(path);
+        }
+        for (tx_id, record) in other.upsert_tx_log {
+            self.upsert_tx_log.insert(tx_id, record);
+        }
+        if other.reset_metrics {
+            self.upsert_metrics.clear();
+            self.reset_metrics = true;
+        }
+        for (actor, entry) in other.upsert_metrics {
+            self.upsert_metrics.insert(actor, entry);
+        }
+        for (session_id, state) in other.upsert_client_sessions {
+            self.upsert_client_sessions.insert(session_id, state);
+        }
+    }
+}
 
 pub struct SqliteStore {
     conn: Connection,
@@ -24,29 +94,117 @@ impl SqliteStore {
     }
 
     pub fn load_snapshot(&self) -> Result<Option<WorkspaceSnapshot>> {
-        let next_tx_id = load_next_tx_id(&self.conn)?;
-        let Some(next_tx_id) = next_tx_id else {
-            return Ok(None);
-        };
+        let meta_next_tx_id = load_meta_u64(&self.conn, "next_tx_id")?;
+        let meta_state_seq = load_meta_u64(&self.conn, "state_seq")?;
+        let last_focus = load_last_focus(&self.conn)?;
+        let recent_conflicts = load_recent_conflicts(&self.conn)?;
         let buffers = load_buffers(&self.conn)?;
         let tx_log = load_tx_log(&self.conn)?;
         let metrics = load_metrics(&self.conn)?;
+        let has_data = meta_next_tx_id.is_some()
+            || meta_state_seq.is_some()
+            || last_focus.is_some()
+            || !recent_conflicts.is_empty()
+            || !buffers.is_empty()
+            || !tx_log.is_empty()
+            || !metrics.by_actor().is_empty();
+        if !has_data {
+            return Ok(None);
+        }
         Ok(Some(WorkspaceSnapshot {
-            next_tx_id,
+            next_tx_id: meta_next_tx_id.unwrap_or(1),
+            state_seq: meta_state_seq.unwrap_or(0),
             buffers,
             tx_log,
             metrics,
+            last_focus,
+            recent_conflicts,
         }))
     }
 
+    pub fn load_client_sessions(&self) -> Result<BTreeMap<String, serde_json::Value>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT session_id, state_json FROM client_sessions")?;
+        let mut rows = stmt.query([])?;
+        let mut sessions = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let session_id: String = row.get(0)?;
+            let state_json: String = row.get(1)?;
+            if let Ok(state) = serde_json::from_str::<serde_json::Value>(&state_json) {
+                sessions.insert(session_id, state);
+            }
+        }
+        Ok(sessions)
+    }
+
+    #[cfg(test)]
     pub fn save_snapshot(&mut self, snapshot: &WorkspaceSnapshot) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        write_meta(&tx, snapshot.next_tx_id)?;
-        write_buffers(&tx, &snapshot.buffers)?;
-        write_tx_log(&tx, &snapshot.tx_log)?;
-        write_metrics(&tx, &snapshot.metrics)?;
+        write_meta_value(&tx, "next_tx_id", &snapshot.next_tx_id.to_string())?;
+        write_meta_value(&tx, "state_seq", &snapshot.state_seq.to_string())?;
+        if let Some(focus) = &snapshot.last_focus {
+            write_last_focus(&tx, focus)?;
+        }
+        replace_recent_conflicts(&tx, &snapshot.recent_conflicts)?;
+        tx.execute("DELETE FROM buffers", [])?;
+        upsert_buffers(&tx, snapshot.buffers.iter())?;
+        upsert_tx_log(&tx, snapshot.tx_log.iter())?;
+        tx.execute("DELETE FROM metrics", [])?;
+        let mut metrics_entries = BTreeMap::new();
+        let empty_paths: BTreeSet<String> = BTreeSet::new();
+        for (actor, totals) in snapshot.metrics.by_actor() {
+            let paths = snapshot
+                .metrics
+                .peeked_paths()
+                .get(actor)
+                .unwrap_or(&empty_paths);
+            metrics_entries.insert(actor.clone(), (totals.clone(), paths.clone()));
+        }
+        upsert_metrics(&tx, &metrics_entries)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn apply_delta(&mut self, delta: &PersistDelta) -> Result<()> {
+        if delta.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(next_tx_id) = delta.next_tx_id {
+            write_meta_value(&tx, "next_tx_id", &next_tx_id.to_string())?;
+        }
+        if let Some(state_seq) = delta.state_seq {
+            write_meta_value(&tx, "state_seq", &state_seq.to_string())?;
+        }
+        if let Some(focus) = &delta.last_focus {
+            write_last_focus(&tx, focus)?;
+        }
+        if let Some(conflicts) = &delta.replace_conflicts {
+            replace_recent_conflicts(&tx, conflicts)?;
+        }
+        if !delta.delete_buffers.is_empty() {
+            delete_buffers(&tx, &delta.delete_buffers)?;
+        }
+        if !delta.upsert_buffers.is_empty() {
+            upsert_buffers(&tx, delta.upsert_buffers.values())?;
+        }
+        if !delta.upsert_tx_log.is_empty() {
+            upsert_tx_log(&tx, delta.upsert_tx_log.values())?;
+        }
+        if delta.reset_metrics {
+            tx.execute("DELETE FROM metrics", [])?;
+        }
+        if !delta.upsert_metrics.is_empty() {
+            upsert_metrics(&tx, &delta.upsert_metrics)?;
+        }
+        if !delta.upsert_client_sessions.is_empty() {
+            upsert_client_sessions(&tx, &delta.upsert_client_sessions)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -85,15 +243,43 @@ fn run_migrations(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn load_next_tx_id(conn: &Connection) -> Result<Option<u64>> {
-    let mut stmt = conn.prepare_cached("SELECT value FROM meta WHERE key = 'next_tx_id'")?;
+fn load_meta_u64(conn: &Connection, key: &str) -> Result<Option<u64>> {
+    let mut stmt = conn.prepare_cached("SELECT value FROM meta WHERE key = ?1")?;
+    let mut rows = stmt.query(params![key])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let raw: String = row.get(0)?;
+    let parsed: u64 = raw
+        .parse()
+        .with_context(|| format!("invalid {key} in sqlite meta"))?;
+    Ok(Some(parsed))
+}
+
+fn load_last_focus(conn: &Connection) -> Result<Option<FocusInfo>> {
+    let mut stmt = conn.prepare_cached("SELECT value FROM meta WHERE key = 'last_focus_json'")?;
     let mut rows = stmt.query([])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
     let raw: String = row.get(0)?;
-    let parsed: u64 = raw.parse().context("invalid next_tx_id in sqlite meta")?;
+    let parsed: FocusInfo = serde_json::from_str(&raw)?;
     Ok(Some(parsed))
+}
+
+fn load_recent_conflicts(conn: &Connection) -> Result<Vec<ConflictInfo>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT actor, path, reason FROM recent_conflicts ORDER BY seq ASC")?;
+    let mut rows = stmt.query([])?;
+    let mut conflicts = Vec::new();
+    while let Some(row) = rows.next()? {
+        conflicts.push(ConflictInfo {
+            actor: row.get(0)?,
+            path: row.get(1)?,
+            reason: row.get(2)?,
+        });
+    }
+    Ok(conflicts)
 }
 
 fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
@@ -190,22 +376,71 @@ fn load_metrics(conn: &Connection) -> Result<MetricsTracker> {
     Ok(MetricsTracker::from_parts(by_actor, peeked_paths))
 }
 
-fn write_meta(conn: &Connection, next_tx_id: u64) -> Result<()> {
+fn write_meta_value(conn: &Connection, key: &str, value: &str) -> Result<()> {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )?;
-    stmt.execute(params!["next_tx_id", next_tx_id.to_string()])?;
+    stmt.execute(params![key, value])?;
     Ok(())
 }
 
-fn write_buffers(conn: &Connection, buffers: &[Buffer]) -> Result<()> {
-    conn.execute("DELETE FROM buffers", [])?;
+fn write_last_focus(conn: &Connection, focus: &FocusInfo) -> Result<()> {
+    let raw = serde_json::to_string(focus)?;
+    write_meta_value(conn, "last_focus_json", &raw)
+}
+
+fn replace_recent_conflicts(conn: &Connection, conflicts: &[ConflictInfo]) -> Result<()> {
+    conn.execute("DELETE FROM recent_conflicts", [])?;
+    let mut stmt = conn
+        .prepare_cached("INSERT INTO recent_conflicts (actor, path, reason) VALUES (?1, ?2, ?3)")?;
+    for conflict in conflicts {
+        stmt.execute(params![conflict.actor, conflict.path, conflict.reason])?;
+    }
+    Ok(())
+}
+
+fn upsert_client_sessions(
+    conn: &Connection,
+    sessions: &BTreeMap<String, serde_json::Value>,
+) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO client_sessions (session_id, state_json) VALUES (?1, ?2)
+         ON CONFLICT(session_id) DO UPDATE SET state_json = excluded.state_json",
+    )?;
+    for (session_id, state) in sessions {
+        let state_json = serde_json::to_string(state)?;
+        stmt.execute(params![session_id, state_json])?;
+    }
+    Ok(())
+}
+
+fn delete_buffers(conn: &Connection, paths: &BTreeSet<PathBuf>) -> Result<()> {
+    let mut stmt = conn.prepare_cached("DELETE FROM buffers WHERE rel_path = ?1")?;
+    for path in paths {
+        let rel_path = path.to_string_lossy();
+        stmt.execute(params![rel_path])?;
+    }
+    Ok(())
+}
+
+fn upsert_buffers<'a, Iter>(conn: &Connection, buffers: Iter) -> Result<()>
+where
+    Iter: IntoIterator<Item = &'a Buffer>,
+{
     let mut stmt = conn.prepare_cached(
         "INSERT INTO buffers (
             rel_path, disk_hash, version, trailing_newline, crlf,
             base_lines_json, lines_json, history_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(rel_path) DO UPDATE SET
+            disk_hash = excluded.disk_hash,
+            version = excluded.version,
+            trailing_newline = excluded.trailing_newline,
+            crlf = excluded.crlf,
+            base_lines_json = excluded.base_lines_json,
+            lines_json = excluded.lines_json,
+            history_json = excluded.history_json",
     )?;
     for buf in buffers {
         let rel_path = buf.rel_path.to_string_lossy();
@@ -229,7 +464,10 @@ fn write_buffers(conn: &Connection, buffers: &[Buffer]) -> Result<()> {
     Ok(())
 }
 
-fn write_tx_log(conn: &Connection, tx_log: &[TxRecord]) -> Result<()> {
+fn upsert_tx_log<'a, Iter>(conn: &Connection, records: Iter) -> Result<()>
+where
+    Iter: IntoIterator<Item = &'a TxRecord>,
+{
     let mut stmt = conn.prepare_cached(
         "INSERT INTO tx_log (
             id, actor, intent, status, files_json, added, removed, diff, inverse_ops_json
@@ -239,7 +477,7 @@ fn write_tx_log(conn: &Connection, tx_log: &[TxRecord]) -> Result<()> {
             diff = excluded.diff,
             inverse_ops_json = excluded.inverse_ops_json",
     )?;
-    for record in tx_log {
+    for record in records {
         let id = i64::try_from(record.id).unwrap_or(i64::MAX);
         let status = match record.status {
             TxStatus::Staged => "staged",
@@ -265,15 +503,18 @@ fn write_tx_log(conn: &Connection, tx_log: &[TxRecord]) -> Result<()> {
     Ok(())
 }
 
-fn write_metrics(conn: &Connection, metrics: &MetricsTracker) -> Result<()> {
-    conn.execute("DELETE FROM metrics", [])?;
+fn upsert_metrics(
+    conn: &Connection,
+    entries: &BTreeMap<String, (MetricsTotals, BTreeSet<String>)>,
+) -> Result<()> {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO metrics (actor, totals_json, peeked_paths_json)
-         VALUES (?1, ?2, ?3)",
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(actor) DO UPDATE SET
+            totals_json = excluded.totals_json,
+            peeked_paths_json = excluded.peeked_paths_json",
     )?;
-    let empty_paths: BTreeSet<String> = BTreeSet::new();
-    for (actor, totals) in metrics.by_actor() {
-        let paths = metrics.peeked_paths().get(actor).unwrap_or(&empty_paths);
+    for (actor, (totals, paths)) in entries {
         let totals_json = serde_json::to_string(totals)?;
         let peeked_json = serde_json::to_string(paths)?;
         stmt.execute(params![actor, totals_json, peeked_json])?;
@@ -281,67 +522,132 @@ fn write_metrics(conn: &Connection, metrics: &MetricsTracker) -> Result<()> {
     Ok(())
 }
 
-enum WriterMsg {
-    Save(WorkspaceSnapshot),
-    Flush(mpsc::SyncSender<()>),
+#[derive(Default)]
+struct PendingQueue {
+    pending: PersistDelta,
+    closed: bool,
+    worker_exited: bool,
+    enqueued_gen: u64,
+    flushed_gen: u64,
+    last_error: Option<String>,
 }
 
-/// Asynchronous coalescing writer that batches queued snapshots into single
-/// SQLite transactions off the request hot path.
+struct SharedQueue {
+    state: Mutex<PendingQueue>,
+    work_available: Condvar,
+    flush_complete: Condvar,
+}
+
+/// Asynchronous coalescing writer that merges pending deltas in place into a
+/// single bounded `PersistDelta` and commits them off the request hot path.
 pub struct StorageWriter {
-    sender: Option<Sender<WriterMsg>>,
+    shared: Arc<SharedQueue>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl StorageWriter {
     pub fn spawn(mut store: SqliteStore) -> Self {
-        let (sender, receiver): (Sender<WriterMsg>, Receiver<WriterMsg>) = mpsc::channel();
+        let shared = Arc::new(SharedQueue {
+            state: Mutex::new(PendingQueue::default()),
+            work_available: Condvar::new(),
+            flush_complete: Condvar::new(),
+        });
+        let worker_shared = Arc::clone(&shared);
         let handle = thread::spawn(move || {
-            while let Ok(msg) = receiver.recv() {
-                let mut latest: Option<WorkspaceSnapshot> = None;
-                let mut waiters: Vec<mpsc::SyncSender<()>> = Vec::new();
-                match msg {
-                    WriterMsg::Save(snapshot) => latest = Some(snapshot),
-                    WriterMsg::Flush(ack) => waiters.push(ack),
-                }
-                while let Ok(next_msg) = receiver.try_recv() {
-                    match next_msg {
-                        WriterMsg::Save(snapshot) => latest = Some(snapshot),
-                        WriterMsg::Flush(ack) => waiters.push(ack),
+            loop {
+                let (delta, batch_gen) = {
+                    let mut queue = worker_shared
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    while queue.pending.is_empty() && !queue.closed {
+                        queue = worker_shared
+                            .work_available
+                            .wait(queue)
+                            .unwrap_or_else(PoisonError::into_inner);
                     }
+                    if queue.pending.is_empty() && queue.closed {
+                        queue.worker_exited = true;
+                        worker_shared.flush_complete.notify_all();
+                        break;
+                    }
+                    let taken = std::mem::take(&mut queue.pending);
+                    let batch_gen = queue.enqueued_gen;
+                    (taken, batch_gen)
+                };
+
+                let apply_result = store.apply_delta(&delta);
+
+                let mut queue = worker_shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                match apply_result {
+                    Ok(()) => queue.last_error = None,
+                    Err(err) => queue.last_error = Some(format!("{err:#}")),
                 }
-                if let Some(snapshot) = latest {
-                    let _ = store.save_snapshot(&snapshot);
-                }
-                for ack in waiters {
-                    let _ = ack.send(());
-                }
+                queue.flushed_gen = batch_gen;
+                worker_shared.flush_complete.notify_all();
             }
         });
         Self {
-            sender: Some(sender),
+            shared,
             handle: Some(handle),
         }
     }
 
-    pub fn enqueue(&self, snapshot: WorkspaceSnapshot) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.send(WriterMsg::Save(snapshot));
+    pub fn enqueue_delta(&self, delta: PersistDelta) {
+        if delta.is_empty() {
+            return;
         }
+        let mut queue = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if queue.closed {
+            return;
+        }
+        queue.pending.merge(delta);
+        queue.enqueued_gen = queue.enqueued_gen.saturating_add(1);
+        self.shared.work_available.notify_one();
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        let queue = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        queue.last_error.clone()
     }
 
     pub fn flush(&self) {
-        let Some(sender) = &self.sender else {
-            return;
-        };
-        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        if sender.send(WriterMsg::Flush(ack_tx)).is_ok() {
-            let _ = ack_rx.recv();
+        let mut queue = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let target_gen = queue.enqueued_gen;
+        while queue.flushed_gen < target_gen && !queue.worker_exited {
+            queue = self
+                .shared
+                .flush_complete
+                .wait(queue)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
     pub fn finish(&mut self) {
-        self.sender.take();
+        {
+            let mut queue = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            queue.closed = true;
+            self.shared.work_available.notify_one();
+        }
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -367,6 +673,40 @@ mod tests {
         std::env::temp_dir().join(format!("tx_storage_{label}_{nanos}.db"))
     }
 
+    fn seeded_snapshot(count: u64) -> WorkspaceSnapshot {
+        let mut buffers = Vec::new();
+        let mut tx_log = Vec::new();
+        for index in 1..=count {
+            let rel_path = PathBuf::from(format!("src/file_{index}.rs"));
+            let mut buf = Buffer::from_bytes(rel_path.clone(), b"alpha\nbeta\n").expect("buf");
+            buf.lines[0] = format!("ALPHA_{index}");
+            buf.version = 2;
+            buffers.push(buf);
+            tx_log.push(TxRecord {
+                id: index,
+                actor: "agent-1".into(),
+                intent: format!("edit {index}"),
+                status: TxStatus::Staged,
+                files: vec![rel_path],
+                added: 1,
+                removed: 1,
+                diff: String::new(),
+                inverse_ops: Vec::new(),
+            });
+        }
+        let mut metrics = MetricsTracker::default();
+        metrics.record_peek("agent-1", "src/file_1.rs", 100, 20);
+        WorkspaceSnapshot {
+            next_tx_id: count + 1,
+            state_seq: count * 2,
+            buffers,
+            tx_log,
+            metrics,
+            last_focus: None,
+            recent_conflicts: Vec::new(),
+        }
+    }
+
     #[test]
     fn migrations_are_idempotent_and_set_user_version() {
         let path = temp_db_path("migrate");
@@ -375,7 +715,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
         drop(store);
 
         let reopened = SqliteStore::open(&path).expect("open second");
@@ -383,7 +723,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version_after, 1);
+        assert_eq!(version_after, 2);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -404,6 +744,7 @@ mod tests {
 
         let snapshot = WorkspaceSnapshot {
             next_tx_id: 2,
+            state_seq: 5,
             buffers: vec![buf],
             tx_log: vec![TxRecord {
                 id: 1,
@@ -422,6 +763,18 @@ mod tests {
                 }],
             }],
             metrics,
+            last_focus: Some(FocusInfo {
+                actor: "agent-1".into(),
+                path: "src/lib.rs".into(),
+                start: 1,
+                end: 2,
+                action: "peek".into(),
+            }),
+            recent_conflicts: vec![ConflictInfo {
+                actor: "bot-b".into(),
+                path: "src/lib.rs".into(),
+                reason: "CONFLICT".into(),
+            }],
         };
 
         store.save_snapshot(&snapshot).expect("save");
@@ -442,17 +795,15 @@ mod tests {
     }
 
     #[test]
-    fn writer_coalesces_queued_snapshots_and_flushes_on_finish() {
+    fn writer_coalesces_queued_deltas_and_flushes_on_finish() {
         let path = temp_db_path("writer");
         let store = SqliteStore::open(&path).expect("open");
         let mut writer = StorageWriter::spawn(store);
 
         for next_id in 2..=20 {
-            writer.enqueue(WorkspaceSnapshot {
-                next_tx_id: next_id,
-                buffers: Vec::new(),
-                tx_log: Vec::new(),
-                metrics: MetricsTracker::default(),
+            writer.enqueue_delta(PersistDelta {
+                next_tx_id: Some(next_id),
+                ..PersistDelta::default()
             });
         }
         writer.finish();
@@ -463,6 +814,324 @@ mod tests {
             .expect("load")
             .expect("snapshot exists");
         assert_eq!(loaded.next_tx_id, 20);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn metrics_only_save_does_not_rewrite_buffers_or_tx_log() {
+        let path = temp_db_path("metrics_only_proof");
+        let mut store = SqliteStore::open(&path).expect("open");
+
+        let mut snapshot = seeded_snapshot(20);
+        store.save_snapshot(&snapshot).expect("initial save");
+
+        snapshot
+            .metrics
+            .record_peek("agent-1", "src/file_2.rs", 100, 20);
+        let totals = snapshot
+            .metrics
+            .by_actor()
+            .get("agent-1")
+            .expect("actor totals")
+            .clone();
+        let peeked = snapshot
+            .metrics
+            .peeked_paths()
+            .get("agent-1")
+            .cloned()
+            .unwrap_or_default();
+        let mut delta = PersistDelta::default();
+        delta
+            .upsert_metrics
+            .insert("agent-1".into(), (totals, peeked));
+
+        let before = store.conn.total_changes();
+        store.apply_delta(&delta).expect("metrics-only delta");
+        let after = store.conn.total_changes();
+        let row_changes = after - before;
+
+        assert!(
+            row_changes <= 2,
+            "metrics-only save caused {row_changes} SQLite row changes (expected <= 2)"
+        );
+
+        let loaded = store
+            .load_snapshot()
+            .expect("load")
+            .expect("snapshot exists");
+        assert_eq!(loaded.buffers.len(), 20);
+        assert_eq!(loaded.tx_log.len(), 20);
+        assert_eq!(loaded.metrics.summary(None).totals.peeks, 2);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn incremental_buffer_and_tx_log_delta_only_touches_changed_rows() {
+        let path = temp_db_path("incremental_delta");
+        let mut store = SqliteStore::open(&path).expect("open");
+
+        let snapshot = seeded_snapshot(20);
+        store.save_snapshot(&snapshot).expect("initial save");
+
+        let changed_path = PathBuf::from("src/file_5.rs");
+        let mut updated_buf =
+            Buffer::from_bytes(changed_path.clone(), b"alpha\nbeta\n").expect("buf");
+        updated_buf.lines[0] = "UPDATED_5".into();
+        updated_buf.version = 3;
+
+        let new_record = TxRecord {
+            id: 21,
+            actor: "agent-2".into(),
+            intent: "update file 5".into(),
+            status: TxStatus::Staged,
+            files: vec![changed_path.clone()],
+            added: 1,
+            removed: 1,
+            diff: String::new(),
+            inverse_ops: Vec::new(),
+        };
+
+        let mut delta = PersistDelta {
+            next_tx_id: Some(22),
+            ..PersistDelta::default()
+        };
+        delta.upsert_buffers.insert(changed_path, updated_buf);
+        delta.upsert_tx_log.insert(21, new_record);
+
+        let before = store.conn.total_changes();
+        store.apply_delta(&delta).expect("incremental delta");
+        let after = store.conn.total_changes();
+        let row_changes = after - before;
+        assert_eq!(
+            row_changes, 3,
+            "expected 3 row changes (meta + 1 buffer + 1 tx), got {row_changes}"
+        );
+
+        let mut delete_delta = PersistDelta::default();
+        delete_delta
+            .delete_buffers
+            .insert(PathBuf::from("src/file_10.rs"));
+        let before_del = store.conn.total_changes();
+        store.apply_delta(&delete_delta).expect("delete delta");
+        let after_del = store.conn.total_changes();
+        assert_eq!(after_del - before_del, 1);
+
+        let loaded = store
+            .load_snapshot()
+            .expect("load")
+            .expect("snapshot exists");
+        assert_eq!(loaded.next_tx_id, 22);
+        assert_eq!(loaded.buffers.len(), 19);
+        assert_eq!(loaded.tx_log.len(), 21);
+        let updated = loaded
+            .buffers
+            .iter()
+            .find(|buf| buf.rel_path == Path::new("src/file_5.rs"))
+            .expect("updated buffer present");
+        assert_eq!(updated.version, 3);
+        assert_eq!(updated.lines[0], "UPDATED_5");
+        assert!(
+            loaded
+                .buffers
+                .iter()
+                .all(|buf| buf.rel_path != Path::new("src/file_10.rs"))
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn delta_merge_coalesces_conflicts_resets_and_deletes_in_place() {
+        let mut combined = PersistDelta::default();
+        let path_a = PathBuf::from("a.txt");
+        let path_b = PathBuf::from("b.txt");
+        let buf_a1 = Buffer::from_bytes(path_a.clone(), b"one\n").expect("buf a1");
+        let mut buf_a2 = Buffer::from_bytes(path_a.clone(), b"two\n").expect("buf a2");
+        buf_a2.version = 3;
+        let buf_b = Buffer::from_bytes(path_b.clone(), b"bee\n").expect("buf b");
+
+        let mut first = PersistDelta {
+            next_tx_id: Some(5),
+            ..PersistDelta::default()
+        };
+        first.upsert_buffers.insert(path_a.clone(), buf_a1);
+        first.upsert_buffers.insert(path_b.clone(), buf_b);
+        first.upsert_metrics.insert(
+            "bot-old".into(),
+            (MetricsTotals::default(), BTreeSet::new()),
+        );
+        combined.merge(first);
+
+        let mut reset_and_delete = PersistDelta {
+            next_tx_id: Some(3),
+            reset_metrics: true,
+            ..PersistDelta::default()
+        };
+        reset_and_delete.delete_buffers.insert(path_a.clone());
+        reset_and_delete.delete_buffers.insert(path_b.clone());
+        combined.merge(reset_and_delete);
+
+        let mut re_upsert = PersistDelta::default();
+        re_upsert.upsert_buffers.insert(path_a.clone(), buf_a2);
+        re_upsert.upsert_metrics.insert(
+            "bot-new".into(),
+            (MetricsTotals::default(), BTreeSet::new()),
+        );
+        combined.merge(re_upsert);
+
+        assert_eq!(combined.next_tx_id, Some(5));
+        assert!(combined.upsert_buffers.contains_key(&path_a));
+        assert_eq!(combined.upsert_buffers[&path_a].version, 3);
+        assert!(!combined.delete_buffers.contains(&path_a));
+        assert!(!combined.upsert_buffers.contains_key(&path_b));
+        assert!(combined.delete_buffers.contains(&path_b));
+        assert!(combined.reset_metrics);
+        assert!(!combined.upsert_metrics.contains_key("bot-old"));
+        assert!(combined.upsert_metrics.contains_key("bot-new"));
+    }
+
+    #[test]
+    fn load_snapshot_restores_metrics_only_database_without_meta_row() {
+        let path = temp_db_path("metrics_only_load");
+        let mut store = SqliteStore::open(&path).expect("open");
+
+        let mut tracker = MetricsTracker::default();
+        tracker.record_find("scout", 64);
+        tracker.record_peek("scout", "demo.txt", 400, 80);
+
+        let mut delta = PersistDelta::default();
+        delta.upsert_metrics.insert(
+            "scout".into(),
+            (
+                tracker.by_actor()["scout"].clone(),
+                tracker.peeked_paths()["scout"].clone(),
+            ),
+        );
+        store.apply_delta(&delta).expect("apply metrics delta");
+
+        let loaded = store
+            .load_snapshot()
+            .expect("load")
+            .expect("metrics-only snapshot exists");
+        assert_eq!(loaded.next_tx_id, 1);
+        assert!(loaded.buffers.is_empty());
+        assert!(loaded.tx_log.is_empty());
+        assert_eq!(loaded.metrics.summary(None).totals.finds, 1);
+        assert_eq!(loaded.metrics.summary(None).totals.peeks, 1);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn writer_records_last_error_on_failure_and_clears_on_success() {
+        let path = temp_db_path("writer_error_recovery");
+        let store = SqliteStore::open(&path).expect("open");
+        let sabotage = Connection::open(&path).expect("open sabotage conn");
+        sabotage
+            .execute_batch("DROP TABLE meta;")
+            .expect("drop meta table");
+
+        let mut writer = StorageWriter::spawn(store);
+        assert!(writer.last_error().is_none());
+
+        writer.enqueue_delta(PersistDelta {
+            next_tx_id: Some(2),
+            ..PersistDelta::default()
+        });
+        writer.flush();
+
+        let err = writer
+            .last_error()
+            .expect("failed sqlite write must record last_error");
+        assert!(
+            err.contains("meta"),
+            "expected error mentioning missing meta table, got: {err}"
+        );
+
+        sabotage
+            .execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+            .expect("recreate meta table");
+        writer.enqueue_delta(PersistDelta {
+            next_tx_id: Some(3),
+            ..PersistDelta::default()
+        });
+        writer.flush();
+        assert!(
+            writer.last_error().is_none(),
+            "subsequent successful write must clear last_error"
+        );
+
+        writer.finish();
+        let reopened = SqliteStore::open(&path).expect("reopen");
+        let loaded = reopened
+            .load_snapshot()
+            .expect("load")
+            .expect("snapshot exists");
+        assert_eq!(loaded.next_tx_id, 3);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn delta_persists_state_seq_observation_and_client_sessions() {
+        let path = temp_db_path("sessions");
+        let mut store = SqliteStore::open(&path).expect("open");
+
+        let mut first = PersistDelta {
+            state_seq: Some(4),
+            last_focus: Some(FocusInfo {
+                actor: "alice".into(),
+                path: "src/lib.rs".into(),
+                start: 10,
+                end: 20,
+                action: "peek".into(),
+            }),
+            replace_conflicts: Some(vec![ConflictInfo {
+                actor: "bob".into(),
+                path: "src/lib.rs".into(),
+                reason: "overlap".into(),
+            }]),
+            ..PersistDelta::default()
+        };
+        first.upsert_client_sessions.insert(
+            "default".into(),
+            serde_json::json!({"view_mode": "files", "scroll": 7}),
+        );
+
+        let mut second = PersistDelta {
+            state_seq: Some(9),
+            ..PersistDelta::default()
+        };
+        second.upsert_client_sessions.insert(
+            "default".into(),
+            serde_json::json!({"view_mode": "stream", "scroll": 12}),
+        );
+        second.upsert_client_sessions.insert(
+            "side".into(),
+            serde_json::json!({"view_mode": "files", "scroll": 0}),
+        );
+
+        first.merge(second);
+        store.apply_delta(&first).expect("apply merged delta");
+
+        let reopened = SqliteStore::open(&path).expect("reopen");
+        let loaded = reopened
+            .load_snapshot()
+            .expect("load snapshot")
+            .expect("snapshot exists");
+        assert_eq!(loaded.state_seq, 9);
+        assert_eq!(
+            loaded.last_focus.as_ref().map(|focus| focus.actor.as_str()),
+            Some("alice")
+        );
+        assert_eq!(loaded.recent_conflicts.len(), 1);
+        assert_eq!(loaded.recent_conflicts[0].reason, "overlap");
+
+        let sessions = reopened.load_client_sessions().expect("load sessions");
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions["default"]["scroll"], 12);
+        assert_eq!(sessions["side"]["view_mode"], "files");
+
         let _ = std::fs::remove_file(&path);
     }
 }

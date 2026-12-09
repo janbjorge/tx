@@ -55,5 +55,5 @@ description: >-
 ## On demand
 
 - `tx <subcommand> --help`: flags, examples, `tx batch` JSON format.
-- `tx diff`, `tx status`: staged changes.
+- `tx diff [--qf]`, `tx status [--qf]`, `tx open <path>`: inspect or open staged changes.
 - `.agents/skills/tx/references/hooks.md`: opt-in enforcement hooks.

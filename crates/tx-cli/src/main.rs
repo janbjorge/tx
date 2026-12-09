@@ -5,7 +5,8 @@ use clap::{Parser, Subcommand};
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process;
-use tx_domain::protocol::{EditOp, Request};
+use tx_domain::protocol::{EditOp, FileSummary, Request, StagedFile};
+use tx_domain::quickfix::{format_diff_quickfix, format_status_quickfix};
 
 const TOP_AFTER_HELP: &str = "\
 Workflow:
@@ -239,6 +240,9 @@ enum Cmd {
     Status {
         #[arg(long)]
         json: bool,
+        /// Emit Vim/Neovim quickfix lines (path:line:col: message)
+        #[arg(long, conflicts_with = "json")]
+        qf: bool,
     },
     /// Show transaction log (optionally filtered by actor)
     Log {
@@ -273,6 +277,9 @@ enum Cmd {
         tx: Option<u64>,
         #[arg(long)]
         by: Option<String>,
+        /// Emit Vim/Neovim quickfix lines (path:line:col: message)
+        #[arg(long, conflicts_with = "tx")]
+        qf: bool,
     },
     /// Undo latest (or specified) staged transaction in RAM
     Undo { tx_id: Option<u64> },
@@ -298,6 +305,23 @@ enum Cmd {
     Watch {
         #[arg(long)]
         follow: Option<String>,
+        /// Session name used to save and restore TUI view state
+        #[arg(long, default_value = "default")]
+        session: String,
+    },
+    /// Open a staged file preview in Neovim, Zed, or `$TX_EDITOR`
+    Open {
+        /// File path relative to workspace root
+        path: String,
+        /// Editor command (nvim, zed, or custom command; overrides `$TX_EDITOR`/`$VISUAL`/`$EDITOR`)
+        #[arg(long)]
+        editor: Option<String>,
+        /// Jump to 1-based line number
+        #[arg(long, value_name = "N")]
+        line: Option<usize>,
+        /// Open only the staged preview instead of a diff against disk
+        #[arg(long)]
+        no_diff: bool,
     },
     /// Stop the background daemon for this workspace
     Shutdown,
@@ -402,8 +426,29 @@ fn run() -> Result<()> {
         None => std::env::current_dir()?,
     };
 
-    if let Cmd::Watch { follow } = cli.cmd {
-        return run_async(tx_tui::run_watch(root, follow));
+    if let Cmd::Watch { follow, session } = cli.cmd {
+        return run_async(tx_tui::run_watch(root, follow, session));
+    }
+
+    if let Cmd::Open {
+        path,
+        editor,
+        line,
+        no_diff,
+    } = cli.cmd
+    {
+        return run_open(&root, path, editor.as_deref(), line, no_diff);
+    }
+
+    if let Cmd::Status { qf: true, .. } = cli.cmd {
+        return run_quickfix(&root, QuickfixMode::Status, None, None);
+    }
+
+    if let Cmd::Diff {
+        path, by, qf: true, ..
+    } = cli.cmd
+    {
+        return run_quickfix(&root, QuickfixMode::Diff, path.as_deref(), by);
     }
 
     let req = build_request(cli.cmd, cli.agent)?;
@@ -412,6 +457,91 @@ fn run() -> Result<()> {
     if resp.exit_code != 0 {
         process::exit(resp.exit_code);
     }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum QuickfixMode {
+    Status,
+    Diff,
+}
+
+fn run_quickfix(
+    root: &std::path::Path,
+    mode: QuickfixMode,
+    path_filter: Option<&str>,
+    by: Option<String>,
+) -> Result<()> {
+    let resp = tx_daemon::send_request_blocking(root, &Request::NetDiff { by })?;
+    if resp.exit_code != 0 {
+        print!("{}", resp.output);
+        process::exit(resp.exit_code);
+    }
+    let mut files: Vec<FileSummary> = resp
+        .data
+        .ok_or_else(|| anyhow!("daemon returned no net_diff payload"))
+        .and_then(|val| Ok(serde_json::from_value(val)?))?;
+    if let Some(target_path) = path_filter {
+        files.retain(|item| item.path == target_path);
+    }
+    let rendered = match mode {
+        QuickfixMode::Status => format_status_quickfix(&files),
+        QuickfixMode::Diff => format_diff_quickfix(&files),
+    };
+    print!("{rendered}");
+    Ok(())
+}
+
+fn run_open(
+    root: &std::path::Path,
+    path: String,
+    explicit_editor: Option<&str>,
+    line: Option<usize>,
+    no_diff: bool,
+) -> Result<()> {
+    if line == Some(0) {
+        return Err(anyhow!("--line must be >= 1"));
+    }
+    let resp = tx_daemon::send_request_blocking(root, &Request::GetStagedFile { path })?;
+    if resp.exit_code != 0 {
+        print!("{}", resp.output);
+        process::exit(resp.exit_code);
+    }
+    let staged: StagedFile = resp
+        .data
+        .ok_or_else(|| anyhow!("daemon returned no staged file payload"))
+        .and_then(|val| Ok(serde_json::from_value(val)?))?;
+    let spec = tx_tui::editor::EditorSpec::resolve(explicit_editor)?;
+    let preview_path = tx_tui::editor::write_preview_file(&staged)?;
+    let workspace_file = root.join(&staged.path);
+    let opts = tx_tui::editor::OpenOptions {
+        diff: !no_diff,
+        line,
+    };
+    let invocation = match tx_tui::editor::build_invocation(
+        &spec,
+        &workspace_file,
+        &preview_path,
+        workspace_file.exists(),
+        opts,
+    ) {
+        Ok(inv) => inv,
+        Err(err) => {
+            tx_tui::editor::cleanup_preview_file(&preview_path);
+            return Err(err);
+        }
+    };
+    let run_res = tx_tui::editor::run_blocking(&invocation);
+    if spec.should_cleanup_temp() {
+        tx_tui::editor::cleanup_preview_file(&preview_path);
+    }
+    run_res?;
+    println!(
+        "OK opened {}@v{} ({})",
+        staged.path,
+        staged.version,
+        spec.display_name()
+    );
     Ok(())
 }
 
@@ -465,11 +595,11 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
                 expect_subs: expect,
             })
         }
-        Cmd::Status { json } => Ok(Request::Status { json }),
+        Cmd::Status { json, .. } => Ok(Request::Status { json }),
         Cmd::Log { limit, json, by } => Ok(Request::Log { limit, json, by }),
         Cmd::Agents { json } => Ok(Request::Agents { json }),
         Cmd::Stats { json, by, reset } => Ok(Request::Stats { json, by, reset }),
-        Cmd::Diff { path, tx, by } => Ok(Request::Diff {
+        Cmd::Diff { path, tx, by, .. } => Ok(Request::Diff {
             path,
             tx_id: tx,
             by,

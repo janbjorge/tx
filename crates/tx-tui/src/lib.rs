@@ -1,3 +1,7 @@
+pub mod editor;
+mod files_view;
+mod session;
+
 use anyhow::Result;
 use crossterm::event::{self, Event as CEvent, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{
@@ -5,6 +9,10 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode,
 };
 use crossterm::{execute, queue};
+use files_view::{
+    FileRightMode, ViewMode, refresh_files, refresh_staged_file, render_file_list,
+    render_file_right_pane, toggle_file_right_mode, toggle_view_mode,
+};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -12,18 +20,20 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+use session::{SessionSaver, SyncMessage, connect_and_sync, spawn_sync_worker};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
-use tx_daemon::{connect_or_spawn, send_request};
+use tx_daemon::send_request;
 use tx_domain::metrics::StatsSummary;
-use tx_domain::protocol::{Event, Request, TxSummary};
+use tx_domain::protocol::{Event, FileSummary, Request, StagedFile, TxSummary};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum FocusPane {
     Transactions,
     Diff,
@@ -124,11 +134,30 @@ struct WatchState {
     search_matcher: Option<SearchMatcher>,
     search_match_idx: usize,
     stats: StatsSummary,
+    view_mode: ViewMode,
+    file_right_mode: FileRightMode,
+    files: Vec<FileSummary>,
+    selected_file: usize,
+    file_list_state: ListState,
+    file_scroll: usize,
+    staged_file: Option<StagedFile>,
+    files_stale: bool,
 }
 
 impl WatchState {
     fn sync_search_matcher(&mut self) {
         self.search_matcher = compile_search(&self.search_query);
+    }
+
+    fn selected_open_target(&self) -> Option<String> {
+        match self.view_mode {
+            ViewMode::Files => self.selected_file_path().map(str::to_string),
+            ViewMode::Stream => self
+                .txs
+                .get(self.selected)
+                .and_then(|tx| tx.files.first())
+                .cloned(),
+        }
     }
 
     fn clear_search(&mut self) {
@@ -143,11 +172,9 @@ impl WatchState {
 
     fn prepend_tx(&mut self, tx: TxSummary) {
         let was_empty = self.txs.is_empty();
-        let old_len = self.diff_buffer.line_count();
         self.txs.insert(0, tx);
         self.txs.truncate(MAX_WATCH_TXS);
         self.diff_buffer = DiffBuffer::from_txs(&self.txs);
-        let new_len = self.diff_buffer.line_count();
         if self.follow || was_empty {
             self.selected = 0;
             self.scroll = 0;
@@ -157,7 +184,7 @@ impl WatchState {
                 .saturating_add(1)
                 .min(self.txs.len().saturating_sub(1));
             // Keep the current diff lines pinned in view when new edits prepend above.
-            let inserted_lines = new_len.saturating_sub(old_len);
+            let inserted_lines = self.diff_buffer.section_start(1).unwrap_or(0);
             self.scroll = self
                 .scroll
                 .saturating_add(inserted_lines)
@@ -256,6 +283,10 @@ impl WatchState {
         if self.search_query.is_empty() {
             return;
         }
+        if self.view_mode == ViewMode::Files {
+            self.jump_to_file_match(step);
+            return;
+        }
         match self.focus {
             FocusPane::Diff => {
                 let matches = self.diff_match_lines();
@@ -315,6 +346,10 @@ impl WatchState {
     }
 
     fn jump_top(&mut self) {
+        if self.view_mode == ViewMode::Files {
+            self.jump_files_top();
+            return;
+        }
         match self.focus {
             FocusPane::Transactions => {
                 self.follow = false;
@@ -328,6 +363,10 @@ impl WatchState {
     }
 
     fn jump_bottom(&mut self) {
+        if self.view_mode == ViewMode::Files {
+            self.jump_files_bottom();
+            return;
+        }
         match self.focus {
             FocusPane::Transactions => {
                 self.follow = false;
@@ -346,6 +385,9 @@ impl WatchState {
     }
 
     fn handle_nav_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
+        if self.view_mode == ViewMode::Files {
+            return self.handle_files_nav_key(code, modifiers);
+        }
         if modifiers.contains(KeyModifiers::CONTROL) {
             match code {
                 KeyCode::Char('d') => {
@@ -407,58 +449,60 @@ impl WatchState {
     }
 }
 
-pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
-    let init_log = send_request(
-        &root,
-        &Request::Log {
-            limit: 100,
-            json: true,
-            by: filter.clone(),
-        },
-    )
-    .await?;
-    let initial_txs: Vec<TxSummary> = init_log
-        .data
-        .and_then(|val| serde_json::from_value(val).ok())
-        .unwrap_or_default();
+impl WatchState {
+    fn new(
+        initial_txs: Vec<TxSummary>,
+        filter: Option<String>,
+        initial_stats: StatsSummary,
+    ) -> Self {
+        let mut state = Self {
+            diff_buffer: DiffBuffer::from_txs(&initial_txs),
+            txs: initial_txs,
+            selected: 0,
+            tx_list_state: ListState::default(),
+            focus: FocusPane::Transactions,
+            follow: true,
+            filter,
+            focus_banner: "waiting for agent activity...".into(),
+            status_msg: String::new(),
+            scroll: 0,
+            diff_height: 20,
+            search_mode: false,
+            search_query: String::new(),
+            search_matcher: None,
+            search_match_idx: 0,
+            stats: initial_stats,
+            view_mode: ViewMode::Stream,
+            file_right_mode: FileRightMode::NetDiff,
+            files: Vec::new(),
+            selected_file: 0,
+            file_list_state: ListState::default(),
+            file_scroll: 0,
+            staged_file: None,
+            files_stale: true,
+        };
+        if !state.txs.is_empty() {
+            state.select_tx(0);
+        }
+        state
+    }
+}
 
-    let initial_stats: StatsSummary = send_request(
-        &root,
-        &Request::Stats {
-            json: true,
-            by: None,
-            reset: false,
-        },
-    )
-    .await
-    .ok()
-    .and_then(|resp| resp.data)
-    .and_then(|val| serde_json::from_value(val).ok())
-    .unwrap_or_default();
-
-    let mut state = WatchState {
-        diff_buffer: DiffBuffer::from_txs(&initial_txs),
-        txs: initial_txs,
-        selected: 0,
-        tx_list_state: ListState::default(),
-        focus: FocusPane::Transactions,
-        follow: true,
-        filter,
-        focus_banner: "waiting for agent activity...".into(),
-        status_msg: String::new(),
-        scroll: 0,
-        diff_height: 20,
-        search_mode: false,
-        search_query: String::new(),
-        search_matcher: None,
-        search_match_idx: 0,
-        stats: initial_stats,
-    };
-    if !state.txs.is_empty() {
-        state.select_tx(0);
+pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -> Result<()> {
+    let synced = connect_and_sync(&root, &session, filter.as_deref()).await?;
+    let mut state = WatchState::new(Vec::new(), filter.clone(), StatsSummary::default());
+    state.apply_snapshot(synced.snapshot, synced.buffered_events, true);
+    if state.needs_staged_file_fetch().is_some() {
+        refresh_staged_file(&root, &mut state).await;
     }
 
-    let mut ev_rx = spawn_event_subscriber(root.clone());
+    let mut saver = SessionSaver::new(session.clone(), state.to_session_state());
+    let mut sync_rx = spawn_sync_worker(
+        root.clone(),
+        session,
+        filter,
+        Some((synced.reader, synced.next_expected_seq)),
+    );
 
     enable_raw_mode()?;
     let mut stdout = BufWriter::with_capacity(64 * 1024, io::stdout());
@@ -466,18 +510,59 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let stop_input = Arc::new(AtomicBool::new(false));
-    let (mut input_rx, input_thread) = spawn_input_reader(Arc::clone(&stop_input));
-    let res = watch_loop(&mut terminal, &root, &mut state, &mut ev_rx, &mut input_rx).await;
-
-    stop_input.store(true, Ordering::Relaxed);
-    drop(input_rx);
-    let _ = input_thread.join();
+    let mut input = InputReader::start();
+    let res = watch_loop(
+        &mut terminal,
+        &root,
+        &mut state,
+        &mut sync_rx,
+        &mut input,
+        &mut saver,
+    )
+    .await;
+    input.stop();
+    saver.flush_now(&root, &state.to_session_state()).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     res
+}
+
+struct InputReader {
+    stop: Arc<AtomicBool>,
+    rx: mpsc::UnboundedReceiver<CEvent>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl InputReader {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (rx, handle) = spawn_input_reader(Arc::clone(&stop));
+        Self {
+            stop,
+            rx,
+            handle: Some(handle),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+
+    fn restart(&mut self) {
+        self.stop();
+        *self = Self::start();
+    }
+}
+
+impl Drop for InputReader {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 fn spawn_input_reader(
@@ -503,71 +588,88 @@ fn spawn_input_reader(
     (input_rx, handle)
 }
 
-fn spawn_event_subscriber(root: PathBuf) -> mpsc::Receiver<Event> {
-    let (ev_tx, ev_rx) = mpsc::channel::<Event>(256);
-    tokio::spawn(async move {
-        let Ok(mut subscribe_bytes) = serde_json::to_vec(&Request::Subscribe) else {
-            return;
-        };
-        subscribe_bytes.push(b'\n');
-
-        while !ev_tx.is_closed() {
-            let Ok(stream) = connect_or_spawn(&root).await else {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                continue;
-            };
-            let (read_half, mut write_half) = stream.into_split();
-            if write_half.write_all(&subscribe_bytes).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                continue;
-            }
-            let mut reader = BufReader::new(read_half);
-            let mut line = String::new();
-            while let Ok(read_len) = reader.read_line(&mut line).await {
-                if read_len == 0 {
-                    break;
-                }
-                if let Ok(ev) = serde_json::from_str::<Event>(&line)
-                    && ev_tx.send(ev).await.is_err()
-                {
-                    return;
-                }
-                line.clear();
-            }
-            if !ev_tx.is_closed() {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-        }
-    });
-    ev_rx
-}
-
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InputOutcome {
     Ignored,
     Redraw,
+    OpenEditor,
     Quit,
 }
 
 async fn handle_input_event(ev: CEvent, root: &Path, state: &mut WatchState) -> InputOutcome {
     match ev {
         CEvent::Key(key) if key.kind != KeyEventKind::Release => {
-            if handle_key(key.code, key.modifiers, root, state).await {
-                InputOutcome::Quit
-            } else {
-                InputOutcome::Redraw
-            }
+            handle_key(key.code, key.modifiers, root, state).await
         }
         CEvent::Resize(_, _) => InputOutcome::Redraw,
         _ => InputOutcome::Ignored,
     }
 }
 
+fn apply_sync_message(state: &mut WatchState, msg: SyncMessage) {
+    match msg {
+        SyncMessage::Resynced {
+            snapshot,
+            buffered_events,
+        } => {
+            state.apply_snapshot(*snapshot, buffered_events, false);
+        }
+        SyncMessage::LiveEvent(ev) => apply_event(state, ev),
+        SyncMessage::Disconnected { reason } => {
+            state.status_msg = reason;
+        }
+    }
+}
+
+async fn wait_for_save_deadline(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(target) => tokio::time::sleep_until(target).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+async fn drain_pending_events(
+    terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
+    root: &Path,
+    state: &mut WatchState,
+    sync_rx: &mut mpsc::Receiver<SyncMessage>,
+    input: &mut InputReader,
+    dirty: &mut bool,
+) -> Result<bool> {
+    // Drain coalesced events so rapid scroll ticks never build input backlog.
+    while let Ok(ev) = input.rx.try_recv() {
+        match handle_input_event(ev, root, state).await {
+            InputOutcome::Quit => return Ok(true),
+            InputOutcome::OpenEditor => {
+                open_selected_in_editor(terminal, input, root, state).await?;
+                *dirty = true;
+                break;
+            }
+            InputOutcome::Redraw => *dirty = true,
+            InputOutcome::Ignored => {}
+        }
+    }
+    while let Ok(msg) = sync_rx.try_recv() {
+        apply_sync_message(state, msg);
+        *dirty = true;
+    }
+    if state.view_mode == ViewMode::Files && state.files_stale {
+        refresh_files(root, state).await;
+        *dirty = true;
+    } else if state.needs_staged_file_fetch().is_some() {
+        refresh_staged_file(root, state).await;
+        *dirty = true;
+    }
+    Ok(false)
+}
+
 async fn watch_loop(
     terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
     root: &Path,
     state: &mut WatchState,
-    ev_rx: &mut mpsc::Receiver<Event>,
-    input_rx: &mut mpsc::UnboundedReceiver<CEvent>,
+    sync_rx: &mut mpsc::Receiver<SyncMessage>,
+    input: &mut InputReader,
+    saver: &mut SessionSaver,
 ) -> Result<()> {
     let mut dirty = true;
     loop {
@@ -581,37 +683,162 @@ async fn watch_loop(
             dirty = false;
         }
 
+        let mut open_editor = false;
+        let save_deadline = saver.next_deadline();
         tokio::select! {
             biased;
-            maybe_input = input_rx.recv() => {
+            maybe_input = input.rx.recv() => {
                 let Some(first) = maybe_input else {
                     return Ok(());
                 };
                 match handle_input_event(first, root, state).await {
                     InputOutcome::Quit => return Ok(()),
+                    InputOutcome::OpenEditor => open_editor = true,
                     InputOutcome::Redraw => dirty = true,
                     InputOutcome::Ignored => {}
                 }
             }
-            Some(ev) = ev_rx.recv() => {
-                apply_event(state, ev);
+            Some(msg) = sync_rx.recv() => {
+                apply_sync_message(state, msg);
                 dirty = true;
+            }
+            () = wait_for_save_deadline(save_deadline) => {
+                saver.flush_now(root, &state.to_session_state()).await;
             }
         }
 
-        // Drain coalesced events so rapid scroll ticks never build input backlog.
-        while let Ok(ev) = input_rx.try_recv() {
-            match handle_input_event(ev, root, state).await {
-                InputOutcome::Quit => return Ok(()),
-                InputOutcome::Redraw => dirty = true,
-                InputOutcome::Ignored => {}
+        if open_editor {
+            open_selected_in_editor(terminal, input, root, state).await?;
+            dirty = true;
+            continue;
+        }
+
+        if drain_pending_events(terminal, root, state, sync_rx, input, &mut dirty).await? {
+            return Ok(());
+        }
+        saver.mark_if_changed(&state.to_session_state());
+    }
+}
+
+async fn fetch_staged_file(root: &Path, path: String) -> std::result::Result<StagedFile, String> {
+    let resp = send_request(root, &Request::GetStagedFile { path })
+        .await
+        .map_err(|err| format!("open failed: {err}"))?;
+    if resp.exit_code != 0 {
+        return Err(resp.output.trim().to_string());
+    }
+    resp.data
+        .and_then(|val| serde_json::from_value::<StagedFile>(val).ok())
+        .ok_or_else(|| "open failed: invalid staged file response".into())
+}
+
+async fn open_selected_in_editor(
+    terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
+    input: &mut InputReader,
+    root: &Path,
+    state: &mut WatchState,
+) -> Result<()> {
+    let Some(path) = state.selected_open_target() else {
+        state.status_msg = "no file selected".into();
+        return Ok(());
+    };
+    let staged = match fetch_staged_file(root, path).await {
+        Ok(staged) => staged,
+        Err(msg) => {
+            state.status_msg = msg;
+            return Ok(());
+        }
+    };
+    let spec = match editor::EditorSpec::resolve(None) {
+        Ok(spec) => spec,
+        Err(err) => {
+            state.status_msg = err.to_string();
+            return Ok(());
+        }
+    };
+    let preview_path = match editor::write_preview_file(&staged) {
+        Ok(path) => path,
+        Err(err) => {
+            state.status_msg = format!("open failed: {err}");
+            return Ok(());
+        }
+    };
+    let workspace_file = root.join(&staged.path);
+    let opts = editor::OpenOptions {
+        diff: true,
+        line: None,
+    };
+    let invocation = match editor::build_invocation(
+        &spec,
+        &workspace_file,
+        &preview_path,
+        workspace_file.exists(),
+        opts,
+    ) {
+        Ok(inv) => inv,
+        Err(err) => {
+            editor::cleanup_preview_file(&preview_path);
+            state.status_msg = err.to_string();
+            return Ok(());
+        }
+    };
+    if spec.needs_terminal() {
+        run_terminal_editor(
+            terminal,
+            input,
+            &spec,
+            &invocation,
+            &preview_path,
+            &staged,
+            state,
+        )?;
+    } else {
+        match editor::spawn_detached(&invocation) {
+            Ok(()) => {
+                state.status_msg = format!("opened {} in {}", staged.path, spec.display_name());
+            }
+            Err(err) => {
+                editor::cleanup_preview_file(&preview_path);
+                state.status_msg = err.to_string();
             }
         }
-        while let Ok(ev) = ev_rx.try_recv() {
-            apply_event(state, ev);
-            dirty = true;
+    }
+    Ok(())
+}
+
+fn run_terminal_editor(
+    terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
+    input: &mut InputReader,
+    spec: &editor::EditorSpec,
+    invocation: &editor::EditorInvocation,
+    preview_path: &Path,
+    staged: &StagedFile,
+    state: &mut WatchState,
+) -> Result<()> {
+    input.stop();
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+
+    let run_res = editor::run_blocking(invocation);
+    if spec.should_cleanup_temp() {
+        editor::cleanup_preview_file(preview_path);
+    }
+
+    enable_raw_mode()?;
+    execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+    terminal.clear()?;
+    input.restart();
+
+    match run_res {
+        Ok(()) => {
+            state.status_msg = format!("opened {} in {}", staged.path, spec.display_name());
+        }
+        Err(err) => {
+            state.status_msg = err.to_string();
         }
     }
+    Ok(())
 }
 
 fn advance_index(current: usize, len: usize, step: isize) -> usize {
@@ -635,22 +862,30 @@ async fn handle_key(
     modifiers: KeyModifiers,
     root: &Path,
     state: &mut WatchState,
-) -> bool {
+) -> InputOutcome {
     if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
-        return true;
+        return InputOutcome::Quit;
     }
     if state.search_mode {
         state.handle_search_key(code);
-        return false;
+        return InputOutcome::Redraw;
     }
     if state.handle_nav_key(code, modifiers) {
-        return false;
+        if state.needs_staged_file_fetch().is_some() {
+            refresh_staged_file(root, state).await;
+        }
+        return InputOutcome::Redraw;
     }
     if modifiers.contains(KeyModifiers::CONTROL) {
-        return false;
+        return InputOutcome::Redraw;
     }
     match code {
-        KeyCode::Char('q') => return true,
+        KeyCode::Char('q') => return InputOutcome::Quit,
+        KeyCode::Char('o') => return InputOutcome::OpenEditor,
+        KeyCode::Char('v') => toggle_view_mode(root, state).await,
+        KeyCode::Char('e') if state.view_mode == ViewMode::Files => {
+            toggle_file_right_mode(root, state).await;
+        }
         KeyCode::Char('f') => {
             state.follow = !state.follow;
             state.status_msg = format!("follow {}", if state.follow { "ON" } else { "OFF" });
@@ -666,6 +901,9 @@ async fn handle_key(
             .await
             {
                 state.status_msg = resp.output.trim().to_string();
+                if state.view_mode == ViewMode::Files {
+                    refresh_files(root, state).await;
+                }
             }
         }
         KeyCode::Char('c') => {
@@ -680,11 +918,18 @@ async fn handle_key(
             .await
             {
                 state.status_msg = resp.output.trim().to_string();
+                if state.view_mode == ViewMode::Files {
+                    refresh_files(root, state).await;
+                }
             }
         }
         _ => {}
     }
-    false
+    InputOutcome::Redraw
+}
+
+fn matches_filter(filter: Option<&str>, actor: &str) -> bool {
+    filter.is_none_or(|expected| actor == expected)
 }
 
 fn apply_event(state: &mut WatchState, ev: Event) {
@@ -696,19 +941,13 @@ fn apply_event(state: &mut WatchState, ev: Event) {
             end,
             action,
         } => {
-            if let Some(ref flt) = state.filter
-                && !actor.contains(flt)
-                && !path.contains(flt)
-            {
+            if !matches_filter(state.filter.as_deref(), &actor) {
                 return;
             }
             state.focus_banner = format!("[{actor}] {action} {path}:{start}..{end}");
         }
         Event::TxApplied { tx } => {
-            if let Some(ref flt) = state.filter
-                && !tx.actor.contains(flt)
-                && !tx.files.iter().any(|file| file.contains(flt))
-            {
+            if !matches_filter(state.filter.as_deref(), &tx.actor) {
                 return;
             }
             state.focus_banner = format!(
@@ -720,6 +959,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 tx.files.join(",")
             );
             state.prepend_tx(tx);
+            state.files_stale = true;
         }
         Event::TxReverted { tx_id, actor } => {
             for item in &mut state.txs {
@@ -728,6 +968,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 }
             }
             state.rebuild_diff_buffer();
+            state.files_stale = true;
             state.status_msg = format!("tx#{tx_id} reverted by {actor}");
         }
         Event::Committed {
@@ -741,6 +982,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 }
             }
             state.rebuild_diff_buffer();
+            state.files_stale = true;
             state.status_msg = format!("committed {} files ({actor})", files.len());
         }
         Event::Conflict {
@@ -797,12 +1039,24 @@ fn format_stats_badge(stats: &StatsSummary, filter: Option<&str>) -> String {
 
 fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
     let stats_badge = format_stats_badge(&state.stats, state.filter.as_deref());
+    let (mode_label, mode_bg) = match state.view_mode {
+        ViewMode::Stream => (" STREAM ", Color::Blue),
+        ViewMode::Files => (" FILES ", Color::Magenta),
+    };
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
             " tx watch ",
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            mode_label,
+            Style::default()
+                .fg(Color::White)
+                .bg(mode_bg)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
@@ -837,9 +1091,18 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
         .split(outer[1]);
 
     state.diff_height = usize::from(body[1].height.saturating_sub(2).max(1));
-    state.scroll = state.scroll.min(state.max_diff_scroll());
-    render_tx_list(frame, body[0], state);
-    render_diff_pane(frame, body[1], state);
+    match state.view_mode {
+        ViewMode::Stream => {
+            state.scroll = state.scroll.min(state.max_diff_scroll());
+            render_tx_list(frame, body[0], state);
+            render_diff_pane(frame, body[1], state);
+        }
+        ViewMode::Files => {
+            state.file_scroll = state.file_scroll.min(state.max_file_scroll());
+            render_file_list(frame, body[0], state);
+            render_file_right_pane(frame, body[1], state);
+        }
+    }
 
     let follow_badge = if state.follow {
         "FOLLOW:ON"
@@ -871,9 +1134,14 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
                     Color::Yellow
                 }),
             ),
-            Span::raw(
-                "  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [u] undo  [c] commit  [q] quit   ",
-            ),
+            Span::raw(match state.view_mode {
+                ViewMode::Stream => {
+                    "  [v] files  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [o] open  [u] undo  [c] commit  [q] quit   "
+                }
+                ViewMode::Files => {
+                    "  [v] stream  [e] diff/file  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [o] open  [u] undo  [c] commit  [q] quit   "
+                }
+            }),
             Span::styled(&state.status_msg, Style::default().fg(Color::Magenta)),
         ]))
     };
@@ -1135,7 +1403,19 @@ mod tests {
             search_matcher: None,
             search_match_idx: 0,
             stats: StatsSummary::default(),
+            view_mode: ViewMode::Stream,
+            file_right_mode: FileRightMode::NetDiff,
+            files: Vec::new(),
+            selected_file: 0,
+            file_list_state: ListState::default(),
+            file_scroll: 0,
+            staged_file: None,
+            files_stale: false,
         }
+    }
+
+    pub(super) fn sample_state_for_tests() -> WatchState {
+        sample_state(None, true)
     }
 
     #[test]
@@ -1343,10 +1623,48 @@ mod tests {
         let mut state = sample_state(None, true);
         let root = Path::new(".");
 
-        assert!(!handle_key(KeyCode::Char('f'), KeyModifiers::CONTROL, root, &mut state).await);
+        assert_eq!(
+            handle_key(KeyCode::Char('f'), KeyModifiers::CONTROL, root, &mut state).await,
+            InputOutcome::Redraw
+        );
         assert!(state.follow);
 
-        assert!(handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, root, &mut state).await);
+        assert_eq!(
+            handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, root, &mut state).await,
+            InputOutcome::Quit
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_key_requests_editor_and_resolves_target_in_stream_and_files_views() {
+        let mut state = sample_state(None, true);
+        let root = Path::new(".");
+        assert_eq!(state.selected_open_target(), None);
+
+        state.txs = vec![sample_tx(1, "alice", "src/stream.rs")];
+        state.rebuild_diff_buffer();
+        assert_eq!(state.selected_open_target(), Some("src/stream.rs".into()));
+        assert_eq!(
+            handle_key(KeyCode::Char('o'), KeyModifiers::NONE, root, &mut state).await,
+            InputOutcome::OpenEditor
+        );
+
+        state.view_mode = ViewMode::Files;
+        state.set_files(vec![FileSummary {
+            path: "src/files.rs".into(),
+            version: 2,
+            added: 1,
+            removed: 0,
+            tx_count: 1,
+            actors: vec!["alice".into()],
+            churn: 0,
+            diff: "+line\n".into(),
+        }]);
+        assert_eq!(state.selected_open_target(), Some("src/files.rs".into()));
+        assert_eq!(
+            handle_key(KeyCode::Char('o'), KeyModifiers::NONE, root, &mut state).await,
+            InputOutcome::OpenEditor
+        );
     }
 
     #[test]
@@ -1526,8 +1844,15 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
 
-        let mut ev_rx = spawn_event_subscriber(root.clone());
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        let synced = connect_and_sync(&root, "default", None)
+            .await
+            .expect("initial sync");
+        let mut sync_rx = spawn_sync_worker(
+            root.clone(),
+            "default".into(),
+            None,
+            Some((synced.reader, synced.next_expected_seq)),
+        );
 
         let resp = send_request(
             &root,
@@ -1543,11 +1868,14 @@ mod tests {
         .expect("send peek");
         assert_eq!(resp.exit_code, 0);
 
-        let received = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv())
+        let received = tokio::time::timeout(Duration::from_secs(2), sync_rx.recv())
             .await
             .expect("timed out waiting for live event")
             .expect("event channel closed");
-        assert!(matches!(received, Event::Focus { .. }));
+        assert!(matches!(
+            received,
+            SyncMessage::LiveEvent(Event::Focus { .. })
+        ));
 
         let _ = send_request(&root, &Request::Shutdown).await;
         let _ = daemon_task.await;
@@ -1621,6 +1949,140 @@ mod tests {
         assert_eq!(
             format_stats_badge(&state.stats, state.filter.as_deref()),
             "~1.2k tok saved (in:980 out:240)"
+        );
+    }
+
+    #[test]
+    fn apply_event_follow_filter_requires_exact_actor_match() {
+        let mut state = sample_state(Some("alice".into()), true);
+
+        apply_event(
+            &mut state,
+            Event::Focus {
+                actor: "alice-2".into(),
+                path: "src/lib.rs".into(),
+                start: 1,
+                end: 5,
+                action: "peek".into(),
+            },
+        );
+        assert!(
+            state.focus_banner.is_empty(),
+            "substring actor match leaked into focus_banner: {}",
+            state.focus_banner
+        );
+
+        apply_event(
+            &mut state,
+            Event::Focus {
+                actor: "bob".into(),
+                path: "src/alice.rs".into(),
+                start: 1,
+                end: 5,
+                action: "peek".into(),
+            },
+        );
+        assert!(
+            state.focus_banner.is_empty(),
+            "path substring match leaked into focus_banner: {}",
+            state.focus_banner
+        );
+
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(1, "alice-2", "src/lib.rs"),
+            },
+        );
+        assert!(
+            state.txs.is_empty(),
+            "substring actor match leaked into txs"
+        );
+
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(2, "bob", "src/alice.rs"),
+            },
+        );
+        assert!(state.txs.is_empty(), "path substring match leaked into txs");
+
+        apply_event(
+            &mut state,
+            Event::Focus {
+                actor: "alice".into(),
+                path: "src/lib.rs".into(),
+                start: 1,
+                end: 5,
+                action: "peek".into(),
+            },
+        );
+        assert_eq!(state.focus_banner, "[alice] peek src/lib.rs:1..5");
+
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(3, "alice", "src/lib.rs"),
+            },
+        );
+        assert_eq!(state.txs.len(), 1);
+        assert_eq!(state.txs[0].id, 3);
+    }
+
+    fn tx_with_diff_lines(tx_id: u64, line_count: usize) -> TxSummary {
+        let mut tx = sample_tx(tx_id, "alice", "a.rs");
+        let mut diff = String::new();
+        for line_idx in 0..line_count {
+            use std::fmt::Write;
+            let _ = writeln!(diff, "+tx{tx_id}_line{line_idx}");
+        }
+        tx.diff = diff;
+        tx
+    }
+
+    #[test]
+    fn prepend_tx_keeps_scroll_pinned_when_truncated_tx_is_longer() {
+        let mut state = sample_state(None, false);
+        for idx in 0..MAX_WATCH_TXS {
+            let tx_id = u64::try_from(MAX_WATCH_TXS - idx).expect("tx_id fits u64");
+            let diff_lines = if idx + 1 == MAX_WATCH_TXS { 30 } else { 3 };
+            state.txs.push(tx_with_diff_lines(tx_id, diff_lines));
+        }
+        state.rebuild_diff_buffer();
+        state.scroll = 20;
+        let pinned_text = state.diff_buffer.lines[state.scroll]
+            .as_search_text()
+            .to_string();
+
+        let next_id = u64::try_from(MAX_WATCH_TXS + 1).expect("next_id fits u64");
+        state.prepend_tx(tx_with_diff_lines(next_id, 3));
+
+        assert_eq!(
+            state.diff_buffer.lines[state.scroll].as_search_text(),
+            pinned_text
+        );
+    }
+
+    #[test]
+    fn prepend_tx_keeps_scroll_pinned_when_truncated_tx_is_shorter() {
+        let mut state = sample_state(None, false);
+        for idx in 0..MAX_WATCH_TXS {
+            let tx_id = u64::try_from(MAX_WATCH_TXS - idx).expect("tx_id fits u64");
+            let diff_lines = if idx + 1 == MAX_WATCH_TXS { 2 } else { 3 };
+            state.txs.push(tx_with_diff_lines(tx_id, diff_lines));
+        }
+        state.rebuild_diff_buffer();
+        state.scroll = 20;
+        let pinned_text = state.diff_buffer.lines[state.scroll]
+            .as_search_text()
+            .to_string();
+
+        let next_id = u64::try_from(MAX_WATCH_TXS + 1).expect("next_id fits u64");
+        state.prepend_tx(tx_with_diff_lines(next_id, 15));
+
+        assert_eq!(
+            state.diff_buffer.lines[state.scroll].as_search_text(),
+            pinned_text
         );
     }
 }

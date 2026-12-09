@@ -1,5 +1,6 @@
 use ignore::WalkBuilder;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -9,7 +10,24 @@ static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 pub trait FileStore: Send {
     fn root_display(&self) -> String;
     fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String>;
+    fn exists(&self, rel: &Path) -> bool;
     fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String>;
+    fn read_bytes_capped(
+        &self,
+        rel: &Path,
+        max_bytes: usize,
+        nul_sniff_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let bytes = self.read_bytes(rel)?;
+        if bytes.len() > max_bytes {
+            return Ok(None);
+        }
+        let sniff_len = bytes.len().min(nul_sniff_bytes);
+        if bytes[..sniff_len].contains(&0) {
+            return Ok(None);
+        }
+        Ok(Some(bytes))
+    }
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String>;
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf>;
 }
@@ -68,9 +86,55 @@ impl FileStore for OsFileStore {
             .map_err(|_| format!("path '{raw}' is outside workspace root"))
     }
 
+    fn exists(&self, rel: &Path) -> bool {
+        self.root.join(rel).exists()
+    }
+
     fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
         let abs = self.root.join(rel);
         fs::read(&abs).map_err(|err| format!("cannot read {}: {err}", rel.display()))
+    }
+
+    fn read_bytes_capped(
+        &self,
+        rel: &Path,
+        max_bytes: usize,
+        nul_sniff_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let abs = self.root.join(rel);
+        let mut file =
+            fs::File::open(&abs).map_err(|err| format!("cannot read {}: {err}", rel.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|err| format!("cannot read {}: {err}", rel.display()))?;
+        let Ok(file_len) = usize::try_from(meta.len()) else {
+            return Ok(None);
+        };
+        if file_len > max_bytes {
+            return Ok(None);
+        }
+
+        let sniff_cap = nul_sniff_bytes.min(max_bytes);
+        let mut bytes = Vec::with_capacity(file_len.min(sniff_cap));
+        let sniff_limit = u64::try_from(sniff_cap).unwrap_or(u64::MAX);
+        (&mut file)
+            .take(sniff_limit)
+            .read_to_end(&mut bytes)
+            .map_err(|err| format!("cannot read {}: {err}", rel.display()))?;
+        if bytes.contains(&0) {
+            return Ok(None);
+        }
+
+        let remaining_cap = max_bytes.saturating_sub(bytes.len());
+        let extra_limit = u64::try_from(remaining_cap.saturating_add(1)).unwrap_or(u64::MAX);
+        (&mut file)
+            .take(extra_limit)
+            .read_to_end(&mut bytes)
+            .map_err(|err| format!("cannot read {}: {err}", rel.display()))?;
+        if bytes.len() > max_bytes {
+            return Ok(None);
+        }
+        Ok(Some(bytes))
     }
 
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -258,6 +322,57 @@ mod tests {
         assert_eq!(
             fs::read(&script_abs).expect("read updated script"),
             b"#!/bin/sh\necho new\n"
+        );
+    }
+
+    #[test]
+    fn exists_reflects_file_presence_on_disk() {
+        let dir = TempDir::new("exists");
+        let file_rel = Path::new("present.txt");
+        let file_abs = dir.path().join(file_rel);
+        fs::write(&file_abs, b"data").expect("write file");
+
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        assert!(store.exists(file_rel));
+        assert!(!store.exists(Path::new("absent.txt")));
+
+        fs::remove_file(&file_abs).expect("remove file");
+        assert!(!store.exists(file_rel));
+    }
+
+    #[test]
+    fn read_bytes_capped_rejects_oversized_and_binary_prefix_files() {
+        let dir = TempDir::new("capped-read");
+        fs::write(dir.path().join("ok.txt"), b"hello world\n").expect("write ok file");
+        fs::write(dir.path().join("at_cap.txt"), b"1234567890123456").expect("write cap file");
+        fs::write(dir.path().join("too_big.txt"), b"12345678901234567").expect("write big file");
+        fs::write(dir.path().join("bin.dat"), b"abc\0defghijklmno").expect("write bin file");
+
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        assert_eq!(
+            store
+                .read_bytes_capped(Path::new("ok.txt"), 16, 8)
+                .expect("read ok"),
+            Some(b"hello world\n".to_vec())
+        );
+        assert_eq!(
+            store
+                .read_bytes_capped(Path::new("at_cap.txt"), 16, 8)
+                .expect("read at cap"),
+            Some(b"1234567890123456".to_vec())
+        );
+        assert_eq!(
+            store
+                .read_bytes_capped(Path::new("too_big.txt"), 16, 8)
+                .expect("read oversized"),
+            None
+        );
+        assert_eq!(
+            store
+                .read_bytes_capped(Path::new("bin.dat"), 16, 8)
+                .expect("read binary"),
+            None
         );
     }
 }

@@ -122,6 +122,57 @@ fn skip_char_literal(chars: &[char], start: usize) -> Option<usize> {
     None
 }
 
+fn is_rust_lifetime_or_label(chars: &[char], start: usize) -> bool {
+    let mut back = start;
+    while back > 0 && chars[back - 1].is_whitespace() {
+        back -= 1;
+    }
+    if back > 0 && matches!(chars[back - 1], '<' | '&') {
+        return true;
+    }
+
+    let Some(&first) = chars.get(start + 1) else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    let mut scan = start + 2;
+    while scan < chars.len() && (chars[scan].is_ascii_alphanumeric() || chars[scan] == '_') {
+        scan += 1;
+    }
+    matches!(chars.get(scan), Some(':' | '>'))
+}
+
+fn skip_single_quoted(chars: &[char], start: usize) -> Option<usize> {
+    if let Some(next_pos) = skip_char_literal(chars, start) {
+        return Some(next_pos);
+    }
+    if is_rust_lifetime_or_label(chars, start) {
+        return None;
+    }
+    let mut scan = start + 1;
+    while scan < chars.len() {
+        if chars[scan] == '\\' {
+            scan += 2;
+            continue;
+        }
+        if chars[scan] == '\'' {
+            return Some(scan + 1);
+        }
+        scan += 1;
+    }
+    None
+}
+
+fn is_hash_comment(chars: &[char], pos: usize) -> bool {
+    let preceded_by_boundary = pos == 0 || chars[pos - 1].is_whitespace();
+    if !preceded_by_boundary {
+        return false;
+    }
+    !matches!(chars.get(pos + 1), Some('[' | '!'))
+}
+
 fn select_delim_block(
     lines: &[String],
     start_idx: usize,
@@ -151,13 +202,16 @@ fn select_delim_block(
             if ch == '/' && chars.get(pos + 1) == Some(&'/') {
                 break;
             }
+            if ch == '#' && is_hash_comment(&chars, pos) {
+                break;
+            }
             if ch == '"' {
                 in_double = true;
                 pos += 1;
                 continue;
             }
             if ch == '\'' {
-                pos = skip_char_literal(&chars, pos).unwrap_or(pos + 1);
+                pos = skip_single_quoted(&chars, pos).unwrap_or(pos + 1);
                 continue;
             }
             if ch == open {
@@ -337,5 +391,86 @@ mod tests {
         .map(String::from)
         .collect();
         assert_eq!(select_block(&lines, 1, BlockKind::Paren).unwrap(), (1, 4));
+    }
+
+    #[test]
+    fn brace_block_ignores_single_quoted_strings() {
+        let lines: Vec<String> = vec![
+            "function demo() {",
+            "    const text = 'hello } world';",
+            "    const escaped = 'don\\'t } break';",
+            "    return text;",
+            "}",
+            "function after() {}",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(select_block(&lines, 1, BlockKind::Brace).unwrap(), (1, 5));
+    }
+
+    #[test]
+    fn delim_block_ignores_hash_line_comments() {
+        let bracket_lines: Vec<String> = vec![
+            "items = [",
+            "    1, # ]",
+            "    # ] at indent",
+            "]",
+            "after = []",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            select_block(&bracket_lines, 1, BlockKind::Bracket).unwrap(),
+            (1, 4)
+        );
+
+        let brace_lines: Vec<String> =
+            vec!["config = {", "    'key': 'val', # }", "# } at col 0", "}"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+        assert_eq!(
+            select_block(&brace_lines, 1, BlockKind::Brace).unwrap(),
+            (1, 4)
+        );
+    }
+
+    #[test]
+    fn brace_block_preserves_rust_lifetimes_labels_attributes_and_raw_strings() {
+        let lifetime_lines: Vec<String> = vec![
+            "fn pick<'a, 'b>(left: &'a str, right: &'b str) -> &'b str {",
+            "    'outer: loop {",
+            "        if left.is_empty() {",
+            "            break 'outer right;",
+            "        }",
+            "        break 'outer right;",
+            "    }",
+            "}",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            select_block(&lifetime_lines, 1, BlockKind::Brace).unwrap(),
+            (1, 8)
+        );
+
+        let attr_and_raw_lines: Vec<String> = vec![
+            "#[cfg(test)]",
+            "mod inner {",
+            "    #![allow(unused)]",
+            "    const JSON: &str = r#\"{\"ops\":[]}\"#;",
+            "    const VAL: usize = 1;",
+            "}",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            select_block(&attr_and_raw_lines, 2, BlockKind::Brace).unwrap(),
+            (2, 6)
+        );
     }
 }
