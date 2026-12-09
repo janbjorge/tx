@@ -1015,22 +1015,29 @@ impl<S: FileStore> Workspace<S> {
         Ok(())
     }
 
-    pub fn commit(&mut self, paths: &[String], actor: &str, json: bool) -> (Response, Vec<Event>) {
-        let targets: Vec<PathBuf> = if paths.is_empty() {
-            self.buffers
+    fn resolve_commit_targets(&self, paths: &[String]) -> Result<Vec<PathBuf>, Response> {
+        if paths.is_empty() {
+            return Ok(self
+                .buffers
                 .iter()
                 .filter(|(_, buf)| buf.is_dirty())
                 .map(|(path, _)| path.clone())
-                .collect()
-        } else {
-            let mut out = Vec::new();
-            for path in paths {
-                match self.store.resolve_rel_path(path) {
-                    Ok(rel) => out.push(rel),
-                    Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
-                }
+                .collect());
+        }
+        let mut out = Vec::new();
+        for path in paths {
+            match self.store.resolve_rel_path(path) {
+                Ok(rel) => out.push(rel),
+                Err(err) => return Err(Response::err(3, format!("{err}\n"))),
             }
-            out
+        }
+        Ok(out)
+    }
+
+    pub fn commit(&mut self, paths: &[String], actor: &str, json: bool) -> (Response, Vec<Event>) {
+        let targets = match self.resolve_commit_targets(paths) {
+            Ok(targets) => targets,
+            Err(resp) => return (resp, vec![]),
         };
 
         if targets.is_empty() {

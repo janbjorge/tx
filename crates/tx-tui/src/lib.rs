@@ -674,6 +674,7 @@ async fn handle_key(
                 &Request::Commit {
                     paths: vec![],
                     actor: "human".into(),
+                    json: false,
                 },
             )
             .await

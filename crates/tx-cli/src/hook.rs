@@ -100,7 +100,7 @@ fn query_stop_snapshot(root: &Path) -> Option<StopSnapshot> {
         &tx_domain::protocol::Request::Status { json: true },
     )
     .ok()?;
-    let stats_resp = tx_daemon::send_request_blocking(
+    let metrics_resp = tx_daemon::send_request_blocking(
         root,
         &tx_domain::protocol::Request::Stats {
             json: true,
@@ -125,7 +125,7 @@ fn query_stop_snapshot(root: &Path) -> Option<StopSnapshot> {
             }
         }
     }
-    if let Some(totals) = stats_resp.data.as_ref().and_then(|val| val.get("totals")) {
+    if let Some(totals) = metrics_resp.data.as_ref().and_then(|val| val.get("totals")) {
         snapshot.lines_added = totals
             .get("lines_added")
             .and_then(Value::as_u64)

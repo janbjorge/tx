@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -317,7 +318,9 @@ fn near_miss_anchor_snaps_and_far_anchor_conflicts() {
     );
 
     let inserted = repo.run(
-        &["insert", "a.txt@v2", "after:3", "--match", "six", "--raw"],
+        &[
+            "--agent", "bot", "insert", "a.txt@v2", "after:3", "--match", "six", "--raw",
+        ],
         Some("X\n"),
     );
     assert_eq!(inserted.status.code(), Some(0));
@@ -334,7 +337,7 @@ fn near_miss_anchor_snaps_and_far_anchor_conflicts() {
     assert_eq!(far.status.code(), Some(2));
     assert_eq!(
         stdout_str(&far),
-        "CONFLICT a.txt@v3 (tx#2 default): checksum mismatch at line 5: expected \"one\"\n\
+        "CONFLICT a.txt@v3 (tx#2 bot): checksum mismatch at line 5: expected \"one\"\n\
          a.txt@v3  1..6 (6/6 lines)\n1|one\n2|NEW\n3|five\n4|six\n5|X\n6|seven\n"
     );
 }
@@ -344,7 +347,7 @@ fn large_span_conflict_prints_capped_viewport() {
     let repo = TestRepo::new("cap");
     let mut content = String::new();
     for line_num in 1..=300 {
-        content.push_str(&format!("row-{line_num:03};\n"));
+        let _ = writeln!(content, "row-{line_num:03};");
     }
     repo.write("big.txt", &content);
 
@@ -723,9 +726,9 @@ fn sub_span_capture_groups_diff_flag_and_undo() {
     for _ in 0..3 {
         assert_eq!(repo.run(&["undo"], None).status.code(), Some(0));
     }
-    let redo = repo.run(&["sub", "get_", "fetch_", "api.txt", "--expect", "4"], None);
-    assert_eq!(redo.status.code(), Some(0));
-    assert!(!stdout_str(&redo).contains("fetch_"));
+    let retry = repo.run(&["sub", "get_", "fetch_", "api.txt", "--expect", "4"], None);
+    assert_eq!(retry.status.code(), Some(0));
+    assert!(!stdout_str(&retry).contains("fetch_"));
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     assert_eq!(repo.read("api.txt"), original.replace("get_", "fetch_"));
 }
