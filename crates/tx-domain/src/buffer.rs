@@ -35,6 +35,14 @@ pub struct Buffer {
     pub history: Vec<LineDelta>,
 }
 
+/// Largest distance, in lines, that a mismatched anchor can snap.
+pub const ANCHOR_SNAP_RADIUS: usize = 2;
+
+/// A conflict span longer than this prints only its head and tail.
+const CONFLICT_SPAN_CAP: usize = 12;
+const CONFLICT_CONTEXT: usize = 4;
+const CONFLICT_INNER_CONTEXT: usize = 2;
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -275,8 +283,39 @@ impl Buffer {
             reason,
             touched_by,
             current_version: self.version,
-            viewport: self.viewport(start, end, 4),
+            viewport: self.conflict_viewport(start, end),
         }
+    }
+
+    /// Format the viewport of a conflict on the 1-based inclusive span
+    /// `(start, end)`. A span longer than `CONFLICT_SPAN_CAP` lines shows
+    /// only its two boundaries with one elision line between them.
+    fn conflict_viewport(&self, start: usize, end: usize) -> String {
+        let line_count = self.lines.len();
+        let span_start = start.clamp(1, line_count.max(1));
+        let span_end = end.clamp(span_start, line_count.max(1));
+        if line_count == 0 || span_end - span_start < CONFLICT_SPAN_CAP {
+            return self.viewport(start, end, CONFLICT_CONTEXT);
+        }
+        let view_start = span_start.saturating_sub(CONFLICT_CONTEXT).max(1);
+        let view_end = span_end.saturating_add(CONFLICT_CONTEXT).min(line_count);
+        let head_end = span_start + CONFLICT_INNER_CONTEXT;
+        let tail_start = span_end - CONFLICT_INNER_CONTEXT;
+        let elided = tail_start - head_end - 1;
+        let mut out = format!(
+            "{}@v{}  {view_start}..{view_end} ({}/{line_count} lines)\n",
+            self.rel_path.display(),
+            self.version,
+            view_end - view_start + 1 - elided,
+        );
+        for line_number in view_start..=head_end {
+            out.push_str(&self.numbered_line(line_number).unwrap_or_default());
+        }
+        let _ = writeln!(out, "  ... ({elided} lines)");
+        for line_number in tail_start..=view_end {
+            out.push_str(&self.numbered_line(line_number).unwrap_or_default());
+        }
+        out
     }
 
     /// Forgiving checksum check: compares trimmed expected text against the trimmed line.
@@ -303,9 +342,7 @@ impl Buffer {
             Ok(())
         } else {
             Err(self.conflict(
-                format!(
-                    "checksum mismatch at line {line_1based}: expected {needle:?}, found {actual:?}"
-                ),
+                format!("checksum mismatch at line {line_1based}: expected {needle:?}"),
                 self.history
                     .last()
                     .map(|delta| (delta.tx_id, delta.actor.clone())),
@@ -313,6 +350,61 @@ impl Buffer {
                 line_1based,
             ))
         }
+    }
+
+    /// Resolve the line an anchor refers to. Return `line_1based` when it
+    /// passes `verify_line_match`. Otherwise return the only line within
+    /// `ANCHOR_SNAP_RADIUS` lines that contains the trimmed anchor. Zero or
+    /// several nearby candidates give the conflict of `line_1based`.
+    pub fn resolve_anchor(
+        &self,
+        line_1based: usize,
+        expected: &str,
+    ) -> Result<usize, ConflictError> {
+        let mismatch = match self.verify_line_match(line_1based, expected) {
+            Ok(()) => return Ok(line_1based),
+            Err(conflict) => conflict,
+        };
+        if line_1based == 0 || line_1based > self.lines.len() {
+            return Err(mismatch);
+        }
+        let needle = expected.trim();
+        let first = line_1based.saturating_sub(ANCHOR_SNAP_RADIUS).max(1);
+        let last = line_1based
+            .saturating_add(ANCHOR_SNAP_RADIUS)
+            .min(self.lines.len());
+        let mut snapped = None;
+        for candidate in first..=last {
+            if !self.lines[candidate - 1].trim().contains(needle) {
+                continue;
+            }
+            if snapped.is_some() {
+                return Err(mismatch);
+            }
+            snapped = Some(candidate);
+        }
+        snapped.ok_or(mismatch)
+    }
+
+    /// Validate a 1-based inclusive `(start, end)` range, in `self.version`
+    /// coordinates, that has a snapped anchor. `rebase_span` did not check
+    /// the snapped lines, thus this function rejects an inverted range and
+    /// a range that an edit since `base_version` touched.
+    pub fn verify_snapped_span(
+        &self,
+        base_version: u64,
+        start: usize,
+        end: usize,
+    ) -> Result<(), ConflictError> {
+        if start > end {
+            return Err(self.conflict(
+                format!("snapped anchors give inverted range {start}..{end}"),
+                None,
+                end,
+                start,
+            ));
+        }
+        self.check_overlap_since(base_version, start, end)
     }
 
     /// Format a compact 1-based line viewport with `pad` lines of context.
@@ -334,7 +426,46 @@ impl Buffer {
             self.lines.len()
         );
         for ln in view_start..=view_end {
-            let _ = writeln!(out, "{ln:>5}| {}", self.lines[ln - 1]);
+            if let Some(numbered) = self.numbered_line(ln) {
+                out.push_str(&numbered);
+            }
+        }
+        out
+    }
+
+    /// Format one 1-based line with the viewport gutter, or `None` when the
+    /// line does not exist.
+    #[must_use]
+    pub fn numbered_line(&self, line_1based: usize) -> Option<String> {
+        let line = self.lines.get(line_1based.checked_sub(1)?)?;
+        Some(format!("{line_1based}|{line}\n"))
+    }
+
+    /// Format the seam of a region of `new_len` lines that starts at
+    /// `start_1based`: one context line on each side plus the first and last
+    /// region lines. A longer region collapses to one elision line.
+    #[must_use]
+    pub fn boundary_view(&self, start_1based: usize, new_len: usize) -> String {
+        let mut shown = Vec::new();
+        if start_1based > 1 {
+            shown.push(start_1based - 1);
+        }
+        if new_len > 0 {
+            shown.push(start_1based);
+        }
+        if new_len > 1 {
+            shown.push(start_1based + new_len - 1);
+        }
+        shown.push(start_1based + new_len);
+
+        let mut out = String::new();
+        for line_number in shown {
+            if new_len > 2 && line_number == start_1based + new_len - 1 {
+                let _ = writeln!(out, "  ... ({} lines)", new_len - 2);
+            }
+            if let Some(numbered) = self.numbered_line(line_number) {
+                out.push_str(&numbered);
+            }
         }
         out
     }
@@ -385,6 +516,24 @@ impl Buffer {
 
         let diff = render_compact_diff(&before_ctx, &after_ctx, ctx_start + 1);
         (old_slice, diff)
+    }
+
+    pub fn diff_line_counts(&self) -> (u64, u64) {
+        let old = join_lines(&self.base_lines, self.trailing_newline, false);
+        let new = join_lines(&self.lines, self.trailing_newline, false);
+        if old == new {
+            return (0, 0);
+        }
+        let mut added = 0u64;
+        let mut removed = 0u64;
+        for change in TextDiff::from_lines(&old, &new).iter_all_changes() {
+            match change.tag() {
+                similar::ChangeTag::Insert => added = added.saturating_add(1),
+                similar::ChangeTag::Delete => removed = removed.saturating_add(1),
+                similar::ChangeTag::Equal => {}
+            }
+        }
+        (added, removed)
     }
 
     pub fn full_unified_diff(&self) -> String {
@@ -475,6 +624,163 @@ mod tests {
     }
 
     #[test]
+    fn checksum_mismatch_reason_omits_found_text() {
+        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"def foo():\n    pass\n").unwrap();
+        let err = buf.verify_line_match(1, "def bar").unwrap_err();
+        assert_eq!(
+            err.reason,
+            "checksum mismatch at line 1: expected \"def bar\""
+        );
+        assert!(!err.reason.contains("found"));
+    }
+
+    /// Lines `item-001;` to `item-{count};`. No line contains another line.
+    fn distinct_buffer(count: usize) -> Buffer {
+        let mut content = String::new();
+        for line_num in 1..=count {
+            let _ = writeln!(content, "  item-{line_num:03};");
+        }
+        Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn resolve_anchor_keeps_exact_match_and_snaps_within_radius() {
+        let buf = distinct_buffer(20);
+        assert_eq!(buf.resolve_anchor(10, "item-010;").unwrap(), 10);
+        assert_eq!(buf.resolve_anchor(11, "item-010;").unwrap(), 10);
+        assert_eq!(buf.resolve_anchor(9, "item-010;").unwrap(), 10);
+        assert_eq!(buf.resolve_anchor(12, "item-010;").unwrap(), 10);
+        assert_eq!(buf.resolve_anchor(8, " item-010; ").unwrap(), 10);
+    }
+
+    #[test]
+    fn resolve_anchor_rejects_anchor_three_lines_away() {
+        let buf = distinct_buffer(20);
+        for aimed in [7, 13] {
+            let err = buf.resolve_anchor(aimed, "item-010;").unwrap_err();
+            assert_eq!(
+                err.reason,
+                format!("checksum mismatch at line {aimed}: expected \"item-010;\"")
+            );
+        }
+        assert!(buf.resolve_anchor(10, "absent").is_err());
+    }
+
+    #[test]
+    fn resolve_anchor_rejects_ambiguous_candidates() {
+        let buf =
+            Buffer::from_bytes(PathBuf::from("a.txt"), b"}\nfn a() {\n}\nfn b() {\n}\n").unwrap();
+        let err = buf.resolve_anchor(4, "}").unwrap_err();
+        assert_eq!(err.reason, "checksum mismatch at line 4: expected \"}\"");
+        assert_eq!(buf.resolve_anchor(2, "fn b").unwrap(), 4);
+    }
+
+    #[test]
+    fn resolve_anchor_empty_anchor_never_snaps() {
+        let buf = distinct_buffer(20);
+        assert_eq!(buf.resolve_anchor(10, "").unwrap(), 10);
+        assert_eq!(buf.resolve_anchor(10, "  \t ").unwrap(), 10);
+    }
+
+    #[test]
+    fn resolve_anchor_stays_inside_file_bounds() {
+        let buf = distinct_buffer(5);
+        assert_eq!(buf.resolve_anchor(1, "item-002;").unwrap(), 2);
+        assert_eq!(buf.resolve_anchor(2, "item-001;").unwrap(), 1);
+        assert_eq!(buf.resolve_anchor(5, "item-004;").unwrap(), 4);
+        assert_eq!(buf.resolve_anchor(4, "item-005;").unwrap(), 5);
+        assert!(buf.resolve_anchor(1, "absent").is_err());
+        assert!(buf.resolve_anchor(5, "absent").is_err());
+        assert!(buf.resolve_anchor(0, "item-001;").is_err());
+        assert!(buf.resolve_anchor(6, "item-005;").is_err());
+
+        let one_line = Buffer::from_bytes(PathBuf::from("a.txt"), b"only\n").unwrap();
+        assert_eq!(one_line.resolve_anchor(1, "only").unwrap(), 1);
+        assert!(one_line.resolve_anchor(1, "absent").is_err());
+        let empty = Buffer::from_bytes(PathBuf::from("e.txt"), b"").unwrap();
+        assert!(empty.resolve_anchor(1, "x").is_err());
+    }
+
+    #[test]
+    fn resolve_anchor_snaps_exactly_within_radius_for_every_line_and_offset() {
+        let line_count = 12usize;
+        let buf = distinct_buffer(line_count);
+        for line in 1..=line_count {
+            let anchor = buf.lines[line - 1].clone();
+            for offset in -3isize..=3 {
+                let Some(aimed) = line.checked_add_signed(offset) else {
+                    continue;
+                };
+                if aimed == 0 || aimed > line_count {
+                    continue;
+                }
+                let resolved = buf.resolve_anchor(aimed, &anchor);
+                if offset.unsigned_abs() <= ANCHOR_SNAP_RADIUS {
+                    assert_eq!(resolved.unwrap(), line, "line {line} offset {offset}");
+                } else {
+                    assert!(resolved.is_err(), "line {line} offset {offset}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn verify_snapped_span_rejects_inverted_range_and_concurrent_edit() {
+        let mut buf = distinct_buffer(20);
+        assert!(buf.verify_snapped_span(1, 4, 6).is_ok());
+        let inverted = buf.verify_snapped_span(1, 6, 5).unwrap_err();
+        assert_eq!(inverted.reason, "snapped anchors give inverted range 6..5");
+
+        buf.apply_splice(5, 1, vec!["edited".into()], "agent-a", 7);
+        let err = buf.verify_snapped_span(1, 5, 8).unwrap_err();
+        assert_eq!(err.touched_by, Some((7, "agent-a".into())));
+        assert!(buf.verify_snapped_span(1, 6, 8).is_ok());
+        assert!(buf.verify_snapped_span(2, 5, 8).is_ok());
+    }
+
+    #[test]
+    fn conflict_viewport_caps_large_span_to_head_and_tail() {
+        let buf = distinct_buffer(300);
+        let err = buf.rebase_span(9, 51, 250).unwrap_err();
+        let mut expected = String::from("a.txt@v1  47..254 (14/300 lines)\n");
+        for line_num in 47..=53 {
+            let _ = writeln!(expected, "{line_num}|  item-{line_num:03};");
+        }
+        expected.push_str("  ... (194 lines)\n");
+        for line_num in 248..=254 {
+            let _ = writeln!(expected, "{line_num}|  item-{line_num:03};");
+        }
+        assert_eq!(err.viewport, expected);
+        assert_eq!(err.viewport.lines().count(), 16);
+    }
+
+    #[test]
+    fn conflict_viewport_cap_respects_file_edges() {
+        let buf = distinct_buffer(30);
+        let err = buf.rebase_span(9, 1, 30).unwrap_err();
+        assert_eq!(
+            err.viewport,
+            "a.txt@v1  1..30 (6/30 lines)\n1|  item-001;\n2|  item-002;\n3|  item-003;\n  \
+             ... (24 lines)\n28|  item-028;\n29|  item-029;\n30|  item-030;\n"
+        );
+        let past_end = buf.rebase_span(9, 10, 500).unwrap_err();
+        assert!(past_end.viewport.contains("  ... (15 lines)\n"));
+        assert!(past_end.viewport.ends_with("30|  item-030;\n"));
+    }
+
+    #[test]
+    fn conflict_viewport_keeps_small_span_whole() {
+        let buf = distinct_buffer(300);
+        for end in [60, 62] {
+            let err = buf.rebase_span(9, 51, end).unwrap_err();
+            assert_eq!(err.viewport, buf.viewport(51, end, 4));
+            assert!(!err.viewport.contains("..."));
+        }
+        let capped = buf.rebase_span(9, 51, 63).unwrap_err();
+        assert!(capped.viewport.contains("  ... (7 lines)\n"));
+    }
+
+    #[test]
     fn crlf_line_endings_preserved_after_edit() {
         let mut buf =
             Buffer::from_bytes(PathBuf::from("win.txt"), b"one\r\ntwo\r\nthree\r\n").unwrap();
@@ -513,6 +819,68 @@ mod tests {
 
         let saturating = buf.viewport(10, usize::MAX, 4);
         assert!(saturating.starts_with("a.txt@v1  5..5 (1/5 lines)\n"));
+    }
+
+    #[test]
+    fn viewport_gutter_has_no_padding_and_keeps_indentation() {
+        let mut content = String::new();
+        for line_num in 1..=120 {
+            let _ = writeln!(content, "    item {line_num}");
+        }
+        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+
+        assert_eq!(
+            buf.viewport(9, 10, 0),
+            "a.txt@v1  9..10 (2/120 lines)\n9|    item 9\n10|    item 10\n"
+        );
+        assert_eq!(
+            buf.viewport(99, 100, 0),
+            "a.txt@v1  99..100 (2/120 lines)\n99|    item 99\n100|    item 100\n"
+        );
+    }
+
+    #[test]
+    fn viewport_gutter_drops_old_padded_format() {
+        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"one\n\ttwo\n").unwrap();
+        let view = buf.viewport(1, 2, 0);
+        assert!(!view.contains("| "));
+        assert!(!view.contains(" 1|"));
+        assert_eq!(view, "a.txt@v1  1..2 (2/2 lines)\n1|one\n2|\ttwo\n");
+    }
+    #[test]
+    fn numbered_line_rejects_lines_outside_the_buffer() {
+        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"one\ntwo\n").unwrap();
+        assert_eq!(buf.numbered_line(2).as_deref(), Some("2|two\n"));
+        assert_eq!(buf.numbered_line(0), None);
+        assert_eq!(buf.numbered_line(3), None);
+    }
+
+    #[test]
+    fn boundary_view_shows_seam_and_elides_long_regions() {
+        let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\n";
+        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+
+        assert_eq!(
+            buf.boundary_view(2, 5),
+            "1|l1\n2|l2\n  ... (3 lines)\n6|l6\n7|l7\n"
+        );
+        assert_eq!(buf.boundary_view(3, 2), "2|l2\n3|l3\n4|l4\n5|l5\n");
+        assert_eq!(buf.boundary_view(3, 1), "2|l2\n3|l3\n4|l4\n");
+        assert_eq!(buf.boundary_view(4, 0), "3|l3\n4|l4\n");
+    }
+
+    #[test]
+    fn boundary_view_omits_context_past_file_edges() {
+        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"l1\nl2\nl3\n").unwrap();
+
+        assert_eq!(buf.boundary_view(1, 1), "1|l1\n2|l2\n");
+        assert_eq!(buf.boundary_view(3, 1), "2|l2\n3|l3\n");
+        assert_eq!(buf.boundary_view(1, 3), "1|l1\n  ... (1 lines)\n3|l3\n");
+        assert_eq!(buf.boundary_view(1, 0), "1|l1\n");
+        assert_eq!(buf.boundary_view(4, 0), "3|l3\n");
+
+        let empty = Buffer::from_bytes(PathBuf::from("e.txt"), b"").unwrap();
+        assert_eq!(empty.boundary_view(1, 0), "");
     }
 
     #[test]

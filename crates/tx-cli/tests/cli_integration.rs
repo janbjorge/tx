@@ -92,7 +92,7 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
 
     let find_out = repo.run(&["--agent", "alice", "find", "fn beta"], None);
     assert_eq!(find_out.status.code(), Some(0));
-    assert!(stdout_str(&find_out).contains("src/lib.rs@v1:5"));
+    assert_eq!(stdout_str(&find_out), "src/lib.rs@v1\n5:fn beta() {\n");
 
     let peek_out = repo.run(
         &[
@@ -272,6 +272,156 @@ fn insert_delete_move_and_env_vars() {
 }
 
 #[test]
+fn edit_prints_terse_boundary_view_by_default() {
+    let repo = TestRepo::new("terse");
+    repo.write("a.txt", "one\ntwo\nthree\nfour\nfive\n");
+
+    let replaced = repo.run(
+        &["replace", "a.txt@v1", "2..3", "--start", "two"],
+        Some("A\nB\nC\nD\n"),
+    );
+    assert_eq!(replaced.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&replaced),
+        "OK tx#1 a.txt@v2 2..5 (+4 -2, rebased +0)\n1|one\n2|A\n  ... (2 lines)\n5|D\n6|four\n"
+    );
+
+    let deleted = repo.run(&["delete", "a.txt@v2", "2..5", "--start", "A"], None);
+    assert_eq!(deleted.status.code(), Some(0));
+    let deleted_text = stdout_str(&deleted);
+    assert_eq!(
+        deleted_text,
+        "OK tx#2 a.txt@v3 at 2 (deleted, +0 -4, rebased +0)\n1|one\n2|four\n"
+    );
+    assert!(!deleted_text.contains("--- a/"));
+    assert!(!deleted_text.contains("-A"));
+
+    let staged = repo.run(&["diff"], None);
+    assert_eq!(staged.status.code(), Some(0));
+    assert!(stdout_str(&staged).contains("--- a/a.txt"));
+}
+
+#[test]
+fn near_miss_anchor_snaps_and_far_anchor_conflicts() {
+    let repo = TestRepo::new("snap");
+    repo.write("a.txt", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+
+    let snapped = repo.run(
+        &["replace", "a.txt@v1", "3..4", "--start", "two"],
+        Some("NEW\n"),
+    );
+    assert_eq!(snapped.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&snapped),
+        "OK tx#1 a.txt@v2 2..2 (+1 -3, rebased +0) snapped start 3->2\n1|one\n2|NEW\n3|five\n"
+    );
+
+    let inserted = repo.run(
+        &["insert", "a.txt@v2", "after:3", "--match", "six", "--raw"],
+        Some("X\n"),
+    );
+    assert_eq!(inserted.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&inserted),
+        "OK tx#2 a.txt@v3 5..5 (inserted, +1 -0, rebased +0) snapped anchor 3->4\n\
+         4|six\n5|X\n6|seven\n"
+    );
+
+    let far = repo.run(
+        &["replace", "a.txt@v3", "5", "--start", "one"],
+        Some("FAR\n"),
+    );
+    assert_eq!(far.status.code(), Some(2));
+    assert_eq!(
+        stdout_str(&far),
+        "CONFLICT a.txt@v3 (tx#2 default): checksum mismatch at line 5: expected \"one\"\n\
+         a.txt@v3  1..6 (6/6 lines)\n1|one\n2|NEW\n3|five\n4|six\n5|X\n6|seven\n"
+    );
+}
+
+#[test]
+fn large_span_conflict_prints_capped_viewport() {
+    let repo = TestRepo::new("cap");
+    let mut content = String::new();
+    for line_num in 1..=300 {
+        content.push_str(&format!("row-{line_num:03};\n"));
+    }
+    repo.write("big.txt", &content);
+
+    let conflict = repo.run(
+        &["delete", "big.txt@v1", "51..250", "--start", "absent"],
+        None,
+    );
+    assert_eq!(conflict.status.code(), Some(2));
+    let text = stdout_str(&conflict);
+    assert!(text.starts_with(
+        "CONFLICT big.txt@v1: checksum mismatch at line 51: expected \"absent\"\n\
+         big.txt@v1  47..55 (9/300 lines)\n47|row-047;\n"
+    ));
+    assert!(!text.contains("found"));
+
+    let newer = repo.run(&["delete", "big.txt@v9", "51..250"], None);
+    assert_eq!(newer.status.code(), Some(2));
+    let newer_text = stdout_str(&newer);
+    assert!(newer_text.contains("big.txt@v1  47..254 (14/300 lines)\n"));
+    assert!(newer_text.contains("53|row-053;\n  ... (194 lines)\n248|row-248;\n"));
+    assert!(newer_text.ends_with("254|row-254;\n"));
+    assert_eq!(newer_text.lines().count(), 17);
+}
+
+#[test]
+fn diff_flag_prints_full_diff_for_every_edit_command() {
+    let repo = TestRepo::new("diff-flag");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    repo.write("b.txt", "header\n");
+
+    let replaced = repo.run(
+        &["replace", "a.txt@v1", "2", "--start", "two", "--diff"],
+        Some("TWO\n"),
+    );
+    assert_eq!(replaced.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&replaced),
+        "OK tx#1 a.txt@v2 2..2 (+1 -1, rebased +0)\n\
+         --- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n"
+    );
+
+    let inserted = repo.run(
+        &["insert", "a.txt@v2", "after:1", "--raw", "--diff"],
+        Some("new\n"),
+    );
+    assert_eq!(inserted.status.code(), Some(0));
+    let inserted_text = stdout_str(&inserted);
+    assert!(inserted_text.starts_with("OK tx#2 a.txt@v3 2..2 (inserted, +1 -0, rebased +0)\n"));
+    assert!(inserted_text.contains("--- a/a.txt\n+++ b/a.txt\n"));
+    assert!(inserted_text.contains("+new\n"));
+    assert!(!inserted_text.contains("2|new"));
+
+    let moved = repo.run(
+        &[
+            "move", "a.txt@v3", "2", "--to", "b.txt@v1", "--to-pos", "after:1", "--diff",
+        ],
+        None,
+    );
+    assert_eq!(moved.status.code(), Some(0));
+    let moved_text = stdout_str(&moved);
+    assert!(moved_text.contains("-new\n"));
+    assert!(moved_text.contains("--- a/b.txt\n+++ b/b.txt\n"));
+    assert!(moved_text.contains("+new\n"));
+
+    let deleted = repo.run(&["delete", "a.txt@v4", "3", "--diff"], None);
+    assert_eq!(deleted.status.code(), Some(0));
+    assert!(stdout_str(&deleted).contains("-three\n"));
+
+    let batch = r#"{"ops":[
+        {"op":"replace","path":"b.txt","version":2,"start":1,"end":1,"text":"HEADER\n"}
+    ]}"#;
+    let batched = repo.run(&["batch", "--diff"], Some(batch));
+    assert_eq!(batched.status.code(), Some(0));
+    assert!(stdout_str(&batched).contains("-header\n+HEADER\n"));
+}
+
+#[test]
 fn batch_atomic_rollback_and_export_patch_and_tar() {
     let repo = TestRepo::new("batch");
     repo.write("first.txt", "aaa\n");
@@ -338,6 +488,76 @@ fn hook_guard_blocks_existing_files_only_when_enforced() {
 
     let allowed_new = repo.run_with_env(&["hook"], Some(&missing_payload), &[("TX_ENFORCE", "1")]);
     assert_eq!(allowed_new.status.code(), Some(0));
+}
+
+#[test]
+fn find_groups_hits_by_file_and_peek_uses_bare_gutter() {
+    let repo = TestRepo::new("find-grouped");
+    repo.write("a.py", "def run():\n    value = 1\n    return value\n");
+    repo.write("b.py", "value = 2\n");
+    let long_line = format!("{}value{}\n", "a".repeat(400), "b".repeat(400));
+    repo.write("c.txt", &long_line);
+
+    let find_out = repo.run(&["find", "value"], None);
+    assert_eq!(find_out.status.code(), Some(0));
+    let clipped = format!("{}value{}", "a".repeat(40), "b".repeat(155));
+    assert_eq!(
+        stdout_str(&find_out),
+        format!(
+            "a.py@v1\n2:value = 1\n3:return value\nb.py@v1\n1:value = 2\nc.txt@v1\n1:...{clipped}...\n"
+        )
+    );
+
+    let capped = repo.run(&["find", "value", "--max", "1"], None);
+    assert_eq!(
+        stdout_str(&capped),
+        "a.py@v1\n2:value = 1\n... (more matches truncated; pass --max to see more)\n"
+    );
+
+    let none = repo.run(&["find", "absent_token"], None);
+    assert_eq!(stdout_str(&none), "0 matches\n");
+
+    let peek_out = repo.run(&["peek", "a.py", "2..3"], None);
+    assert_eq!(
+        stdout_str(&peek_out),
+        "a.py@v1  2..3 (2/3 lines)\n2|    value = 1\n3|    return value\n"
+    );
+}
+
+#[test]
+fn daemon_survives_kill_of_spawning_process_group() {
+    use std::os::unix::process::CommandExt;
+
+    let repo = TestRepo::new("pgkill");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+
+    // Emulate an agent tool runner: the client leads its own process group.
+    let client = Command::new(env!("CARGO_BIN_EXE_tx"))
+        .arg("--root")
+        .arg(&repo.dir)
+        .args(["peek", "a.txt", "1..2"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("spawn tx peek");
+    let client_pid = client.id();
+    let out = client.wait_with_output().expect("wait for tx peek");
+    assert_eq!(out.status.code(), Some(0));
+
+    // Tool runners kill the whole group when the call ends. With a detached
+    // daemon the group is already empty, so a non-zero exit here is expected.
+    let _ = Command::new("kill")
+        .args(["-9", &format!("-{client_pid}")])
+        .stderr(Stdio::null())
+        .status();
+
+    let stats = stats_json(&repo, &["stats", "--json"]);
+    assert_eq!(
+        stats.totals.peeks, 1,
+        "daemon session metrics must outlive the spawning process group"
+    );
 }
 
 fn stats_json(repo: &TestRepo, args: &[&str]) -> tx_domain::metrics::StatsSummary {
@@ -423,4 +643,173 @@ fn stats_tracks_token_savings_actor_filter_and_reset() {
         (0, 0, 0)
     );
     assert!(zero.by_actor.is_empty());
+}
+
+#[test]
+fn sub_renames_across_three_files_in_one_transaction_and_commits() {
+    let repo = TestRepo::new("sub-rename");
+    repo.write("src/a.rs", "fn old_name() {}\nlet x = old_name();\n");
+    repo.write("src/b.rs", "use a::old_name;\n");
+    repo.write("src/c.rs", "// old_name old_name\nkeep\n");
+
+    let sub_out = repo.run(
+        &[
+            "sub", "old_name", "new_name", "src/a.rs", "src/b.rs", "src/c.rs", "--expect", "5",
+            "--intent", "rename",
+        ],
+        None,
+    );
+    assert_eq!(sub_out.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&sub_out),
+        "OK tx#1 src/a.rs@v2 sub 2 matches on 2 lines (first 1, last 2)\n\
+         OK tx#1 src/b.rs@v2 sub 1 matches on 1 lines (first 1, last 1)\n\
+         OK tx#1 src/c.rs@v2 sub 2 matches on 1 lines (first 1, last 1)\n"
+    );
+    assert_eq!(repo.read("src/b.rs"), "use a::old_name;\n");
+
+    let diff_out = stdout_str(&repo.run(&["diff", "--tx", "1"], None));
+    assert!(diff_out.contains("-use a::old_name;\n+use a::new_name;\n"));
+    assert!(diff_out.contains("-// old_name old_name\n+// new_name new_name\n"));
+
+    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
+    assert_eq!(
+        repo.read("src/a.rs"),
+        "fn new_name() {}\nlet x = new_name();\n"
+    );
+    assert_eq!(repo.read("src/b.rs"), "use a::new_name;\n");
+    assert_eq!(repo.read("src/c.rs"), "// new_name new_name\nkeep\n");
+}
+
+#[test]
+fn sub_span_capture_groups_diff_flag_and_undo() {
+    let repo = TestRepo::new("sub-span");
+    let original = "get_a()\r\nget_b(get_c())\r\nget_d()\r\nlast";
+    repo.write("api.txt", original);
+
+    let first = repo.run(
+        &["replace", "api.txt@v1", "1", "--start", "get_a"],
+        Some("top\nget_a()\n"),
+    );
+    assert_eq!(first.status.code(), Some(0));
+
+    let sub_out = repo.run(
+        &[
+            "sub",
+            r"get_(\w+)",
+            "fetch_$1",
+            "api.txt@v1",
+            "--span",
+            "2..3",
+            "--diff",
+        ],
+        None,
+    );
+    assert_eq!(sub_out.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&sub_out),
+        "OK tx#2 api.txt@v3 sub 3 matches on 2 lines (first 3, last 4)\n\
+         --- a/api.txt\n+++ b/api.txt\n@@ -1,5 +1,5 @@\n top\n get_a()\n\
+         -get_b(get_c())\n-get_d()\n+fetch_b(fetch_c())\n+fetch_d()\n last\n"
+    );
+
+    let hyphen = repo.run(&["sub", "^last$", "-end", "api.txt"], None);
+    assert_eq!(hyphen.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&hyphen),
+        "OK tx#3 api.txt@v4 sub 1 matches on 1 lines (first 5, last 5)\n"
+    );
+
+    for _ in 0..3 {
+        assert_eq!(repo.run(&["undo"], None).status.code(), Some(0));
+    }
+    let redo = repo.run(&["sub", "get_", "fetch_", "api.txt", "--expect", "4"], None);
+    assert_eq!(redo.status.code(), Some(0));
+    assert!(!stdout_str(&redo).contains("fetch_"));
+    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
+    assert_eq!(repo.read("api.txt"), original.replace("get_", "fetch_"));
+}
+
+#[test]
+fn sub_rejections_stage_nothing_and_use_documented_exit_codes() {
+    let repo = TestRepo::new("sub-reject");
+    repo.write("a.txt", "foo one\nfoo two\nbar\n");
+    repo.write("b.txt", "nothing here\n");
+
+    let zero = repo.run(&["sub", "foo", "baz", "a.txt", "b.txt"], None);
+    assert_eq!(zero.status.code(), Some(2));
+    assert_eq!(
+        stdout_str(&zero),
+        "NO MATCH b.txt@v1: sub pattern 'foo' matches 0 lines\n"
+    );
+
+    let wrong = repo.run(&["sub", "foo", "baz", "a.txt", "--expect", "3"], None);
+    assert_eq!(wrong.status.code(), Some(2));
+    assert_eq!(
+        stdout_str(&wrong),
+        "MISMATCH sub expected 3 substitutions in total, found 2 (a.txt 2)\n"
+    );
+
+    let same = repo.run(&["sub", "foo", "foo", "a.txt"], None);
+    assert_eq!(same.status.code(), Some(2));
+    assert!(stdout_str(&same).starts_with("NO CHANGE a.txt@v1:"));
+
+    let bad_regex = repo.run(&["sub", "(", "baz", "a.txt"], None);
+    assert_eq!(bad_regex.status.code(), Some(3));
+    assert!(stdout_str(&bad_regex).starts_with("invalid regex '(':"));
+
+    let two_spans = repo.run(
+        &["sub", "foo", "baz", "a.txt", "b.txt", "--span", "1"],
+        None,
+    );
+    assert_eq!(two_spans.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&two_spans.stderr).contains("--span needs exactly one target"));
+
+    let newline = repo.run(&["sub", "foo", "baz\nqux", "a.txt"], None);
+    assert_eq!(newline.status.code(), Some(3));
+    assert!(stdout_str(&newline).starts_with("sub replacement must not contain a newline"));
+
+    let status = stdout_str(&repo.run(&["status", "--json"], None));
+    assert!(!status.contains("a.txt"), "{status}");
+    assert_eq!(
+        stdout_str(&repo.run(&["log"], None)).matches("tx#").count(),
+        0
+    );
+
+    let edit = repo.run(
+        &["replace", "a.txt@v1", "2", "--start", "foo two"],
+        Some("FOO\n"),
+    );
+    assert_eq!(edit.status.code(), Some(0));
+    let conflict = repo.run(&["sub", "foo", "baz", "a.txt@v1", "--span", "1..2"], None);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(stdout_str(&conflict).starts_with("CONFLICT a.txt@v2"));
+    assert_eq!(repo.read("a.txt"), "foo one\nfoo two\nbar\n");
+}
+
+#[test]
+fn sub_works_inside_json_batch_with_replace() {
+    let repo = TestRepo::new("sub-batch");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    repo.write("b.txt", "x = two\ny = two\n");
+
+    let payload = r#"{"ops":[
+        {"op":"replace","path":"a.txt","version":1,"start":1,"end":1,"start_match":"one","text":"ONE\n"},
+        {"op":"sub","path":"b.txt","version":1,"pattern":"(\\w) = two","replacement":"$1 = 2","expect":2}
+    ],"expect_subs":2}"#;
+    let out = repo.run(&["batch", "--intent", "mixed"], Some(payload));
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_str(&out));
+    assert_eq!(
+        stdout_str(&out),
+        "OK tx#1 a.txt@v2 1..1 (+1 -1, rebased +0)\n1|ONE\n2|two\n\
+         OK tx#1 b.txt@v2 sub 2 matches on 2 lines (first 1, last 2)\n"
+    );
+
+    let wrong = payload.replace("\"expect\":2", "\"expect\":1");
+    let rejected = repo.run(&["batch"], Some(&wrong));
+    assert_eq!(rejected.status.code(), Some(2));
+
+    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
+    assert_eq!(repo.read("a.txt"), "ONE\ntwo\nthree\n");
+    assert_eq!(repo.read("b.txt"), "x = 2\ny = 2\n");
 }

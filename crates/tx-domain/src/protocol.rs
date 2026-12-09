@@ -68,6 +68,21 @@ pub enum EditOp {
         #[serde(default)]
         to_match: Option<String>,
     },
+    /// Regex substitution on every matching line in scope. Line counts
+    /// never change. Without `start`, the scope is the whole buffer and
+    /// `version` is not used.
+    Sub {
+        path: String,
+        version: u64,
+        pattern: String,
+        replacement: String,
+        #[serde(default)]
+        start: Option<usize>,
+        #[serde(default)]
+        end: Option<usize>,
+        #[serde(default)]
+        expect: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +105,11 @@ pub enum Request {
         ops: Vec<EditOp>,
         actor: String,
         intent: String,
+        #[serde(default)]
+        diff: bool,
+        /// Required total of `sub` substitutions across the whole batch.
+        #[serde(default)]
+        expect_subs: Option<usize>,
     },
     Status {
         json: bool,
@@ -114,6 +134,8 @@ pub enum Request {
     Commit {
         paths: Vec<String>,
         actor: String,
+        #[serde(default)]
+        json: bool,
     },
     ExportPatch {
         by: Option<String>,

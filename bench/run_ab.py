@@ -6,11 +6,18 @@
 """A/B token-savings benchmark harness for tx vs native file editing.
 
 Runs each benchmark task in two isolated temporary workspaces:
-  - Control (`native`): TX_ENFORCE=0
-  - Treatment (`tx`): TX_ENFORCE=1, TX_ROOT=<workdir>, TX_AGENT=bench-tx
+  - Control (`native`): TX_ENFORCE=0, no tx hook or skill in the workdir
+  - Treatment (`tx`): TX_ENFORCE=1, TX_ROOT=<workdir>, TX_AGENT=bench-tx, plus a
+    project-level `tx hook --enforce` hook and the bundled tx skill
 
-Supports three runners:
+The native arm is flagged as contaminated when a tx daemon socket appears for
+its workdir, which means the agent used tx anyway (for example through a
+user-level skill). Keep `~/.cursor/skills` and `~/.claude/skills` free of tx
+for a clean A/B.
+
+Supports four runners:
   - `claude`: invokes Claude Code CLI (`claude -p ... --output-format json`)
+  - `agent` / `cursor`: invokes Cursor Agent CLI (`agent -p --output-format json --force --trust ...`)
   - `cmd`: invokes a user-supplied shell command template (`{prompt}`, `{cwd}`)
   - `mock`: deterministic local runner (native direct file edit vs real `tx` CLI)
 """
@@ -20,6 +27,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -35,15 +43,17 @@ from typing import Any
 BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parent
 DEFAULT_TASKS_PATH = BENCH_DIR / "tasks.json"
+SKILL_SRC_DIR = REPO_ROOT / ".agents" / "skills" / "tx"
 
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
 from fixtures import materialize_fixture  # noqa: E402
 
-FIND_HIT_RE = re.compile(r"^(.+?)@v(\d+):(\d+)\s+(.*)$")
+FIND_HEADER_RE = re.compile(r"^(.+)@v(\d+)$")
+FIND_HIT_RE = re.compile(r"^(\d+):(.*)$")
 PEEK_HEADER_RE = re.compile(r"^(.+?)@v(\d+)\s+(\d+)\.\.(\d+)\s+\((\d+)/(\d+)\s+lines\)$")
-PEEK_LINE_RE = re.compile(r"^\s*(\d+)\| (.*)$")
+PEEK_LINE_RE = re.compile(r"^(\d+)\|(.*)$")
 
 
 @dataclass
@@ -80,6 +90,12 @@ class ArmResult:
     tx_stats: dict[str, Any] | None = None
     workdir: str = ""
     error: str | None = None
+    tx_daemon_seen: bool = False
+
+    @property
+    def contaminated(self) -> bool:
+        """True when the native arm reached the tx daemon."""
+        return self.arm == "native" and self.tx_daemon_seen
 
     @property
     def tx_est_tokens_saved(self) -> int:
@@ -135,7 +151,52 @@ def _arm_to_dict(arm: ArmResult) -> dict[str, Any]:
     data["usage"]["total_input_tokens"] = arm.usage.total_input_tokens
     data["usage"]["total_tokens"] = arm.usage.total_tokens
     data["tx_est_tokens_saved"] = arm.tx_est_tokens_saved
+    data["contaminated"] = arm.contaminated
     return data
+
+
+def tx_socket_path(workdir: Path) -> Path:
+    """Mirror tx-daemon's socket_path_for_root for a workspace root."""
+    canonical = str(workdir.resolve())
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    home = os.environ.get("HOME")
+    base_dir = Path(home) / ".cache" / "tx" if home else Path(tempfile.gettempdir()) / "tx"
+    return base_dir / f"{digest}.sock"
+
+
+def install_tx_arm_config(runner: str, workdir: Path, tx_bin: str) -> None:
+    """Write a project-level enforce hook and the tx skill into the tx arm workdir."""
+    hook_cmd = f"{shlex.quote(tx_bin)} hook --enforce"
+    if runner in ("agent", "cursor"):
+        config_dir = workdir / ".cursor"
+        hooks = {
+            "version": 1,
+            "hooks": {
+                "preToolUse": [
+                    {"matcher": "Write|StrReplace|Edit", "command": hook_cmd}
+                ]
+            },
+        }
+        hooks_file = config_dir / "hooks.json"
+    elif runner == "claude":
+        config_dir = workdir / ".claude"
+        hooks = {
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Edit|Write|MultiEdit",
+                        "hooks": [{"type": "command", "command": hook_cmd}],
+                    }
+                ]
+            }
+        }
+        hooks_file = config_dir / "settings.json"
+    else:
+        return
+
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hooks_file.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
+    shutil.copytree(SKILL_SRC_DIR, config_dir / "skills" / "tx", dirs_exist_ok=True)
 
 
 def pct_saved(baseline: int, treatment: int) -> float:
@@ -175,7 +236,10 @@ def _extract_json_payload(raw: str) -> dict[str, Any] | None:
         if isinstance(parsed, list):
             for entry in reversed(parsed):
                 if isinstance(entry, dict) and (
-                    "usage" in entry or "input_tokens" in entry or "total_cost_usd" in entry
+                    "usage" in entry
+                    or "input_tokens" in entry
+                    or "inputTokens" in entry
+                    or "total_cost_usd" in entry
                 ):
                     return entry
             for entry in reversed(parsed):
@@ -197,8 +261,16 @@ def _extract_json_payload(raw: str) -> dict[str, Any] | None:
     return None
 
 
+def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = mapping.get(key)
+        if value is not None:
+            return value
+    return None
+
+
 def parse_usage(raw_output: str | dict[str, Any]) -> UsageMetrics:
-    """Parse Claude Code `--output-format json` or flat JSON usage output."""
+    """Parse Claude Code, Cursor Agent, or flat JSON usage output."""
     if isinstance(raw_output, dict):
         payload: dict[str, Any] | None = raw_output
     else:
@@ -210,16 +282,20 @@ def parse_usage(raw_output: str | dict[str, Any]) -> UsageMetrics:
     usage_block = payload.get("usage")
     source = usage_block if isinstance(usage_block, dict) else payload
 
-    input_tokens = _to_int(source.get("input_tokens"))
-    cache_read = _to_int(source.get("cache_read_input_tokens"))
-    cache_create = _to_int(source.get("cache_creation_input_tokens"))
-    output_tokens = _to_int(source.get("output_tokens"))
+    input_tokens = _to_int(_first_present(source, "input_tokens", "inputTokens"))
+    cache_read = _to_int(
+        _first_present(source, "cache_read_input_tokens", "cacheReadTokens")
+    )
+    cache_create = _to_int(
+        _first_present(source, "cache_creation_input_tokens", "cacheWriteTokens")
+    )
+    output_tokens = _to_int(_first_present(source, "output_tokens", "outputTokens"))
 
     total_cost_usd = _to_float_or_none(
-        payload.get("total_cost_usd", payload.get("cost_usd"))
+        _first_present(payload, "total_cost_usd", "cost_usd")
     )
-    num_turns = _to_int(payload.get("num_turns", payload.get("turns")))
-    raw_duration = payload.get("duration_ms")
+    num_turns = _to_int(_first_present(payload, "num_turns", "numTurns", "turns"))
+    raw_duration = _first_present(payload, "duration_ms", "durationMs")
     duration_ms = _to_int(raw_duration) if raw_duration is not None else None
 
     return UsageMetrics(
@@ -482,13 +558,20 @@ def _mock_native_block_move(workdir: Path) -> UsageMetrics:
 
 
 def _parse_find_hits(stdout: str) -> list[tuple[str, int, int, str]]:
+    """Parse grouped `tx find` output into (path, version, line, text) hits."""
     hits: list[tuple[str, int, int, str]] = []
+    path: str | None = None
+    version = 0
     for line in stdout.splitlines():
-        match = FIND_HIT_RE.match(line)
-        if match:
-            hits.append(
-                (match.group(1), int(match.group(2)), int(match.group(3)), match.group(4))
-            )
+        hit = FIND_HIT_RE.match(line)
+        if hit:
+            if path is not None:
+                hits.append((path, version, int(hit.group(1)), hit.group(2)))
+            continue
+        header = FIND_HEADER_RE.match(line)
+        if header:
+            path = header.group(1)
+            version = int(header.group(2))
     return hits
 
 
@@ -764,6 +847,49 @@ def _run_claude_arm(
     return parse_usage(proc.stdout)
 
 
+def _resolve_agent_cmd() -> list[str]:
+    """Locate the Cursor Agent CLI (`agent`, `cursor-agent`, or `cursor agent`)."""
+    for name in ("agent", "cursor-agent"):
+        found = shutil.which(name)
+        if found:
+            return [found]
+    cursor_bin = shutil.which("cursor")
+    if cursor_bin:
+        return [cursor_bin, "agent"]
+    raise FileNotFoundError(
+        "Cursor agent CLI not found (`agent`, `cursor-agent`, or `cursor` not on PATH)."
+    )
+
+
+def _run_agent_arm(
+    prompt: str, workdir: Path, env: dict[str, str]
+) -> UsageMetrics:
+    cmd = [
+        *_resolve_agent_cmd(),
+        "-p",
+        "--output-format",
+        "json",
+        "--force",
+        "--trust",
+        "--workspace",
+        str(workdir),
+        prompt,
+    ]
+    proc = subprocess.run(
+        cmd,
+        cwd=workdir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 and not proc.stdout.strip():
+        raise RuntimeError(
+            f"agent runner failed (exit {proc.returncode}): {proc.stderr.strip()}"
+        )
+    return parse_usage(proc.stdout)
+
+
 def _run_cmd_arm(
     template: str, prompt: str, workdir: Path, env: dict[str, str]
 ) -> UsageMetrics:
@@ -799,17 +925,22 @@ def run_arm(
         workdir = Path(tmp).resolve()
         materialize_fixture(task["fixture"], workdir)
         env = _build_arm_env(arm, workdir, tx_bin)
+        if arm == "tx":
+            install_tx_arm_config(runner, workdir, tx_bin)
 
         started = time.perf_counter()
         usage = UsageMetrics()
         tx_stats: dict[str, Any] | None = None
         error: str | None = None
+        tx_daemon_seen = False
 
         try:
             if runner == "mock":
                 usage = _run_mock_arm(task["id"], arm, workdir, tx_bin, env)
             elif runner == "claude":
                 usage = _run_claude_arm(task["prompt"], workdir, env)
+            elif runner in ("agent", "cursor"):
+                usage = _run_agent_arm(task["prompt"], workdir, env)
             elif runner == "cmd":
                 if not runner_cmd:
                     raise ValueError("--runner-cmd is required when --runner cmd")
@@ -817,12 +948,14 @@ def run_arm(
             else:
                 raise ValueError(f"unsupported runner: {runner}")
 
+            # Check before `tx stats`, which would spawn a daemon itself.
+            tx_daemon_seen = tx_socket_path(workdir).exists()
             if arm == "tx":
                 tx_stats = _capture_tx_stats(tx_bin, workdir, env)
         except Exception as exc:  # noqa: BLE001
             error = str(exc)
         finally:
-            if arm == "tx":
+            if arm == "tx" or tx_daemon_seen:
                 _shutdown_tx_daemon(tx_bin, workdir, env)
 
         wall_ms = int((time.perf_counter() - started) * 1000)
@@ -840,6 +973,7 @@ def run_arm(
             tx_stats=tx_stats,
             workdir=str(workdir),
             error=error,
+            tx_daemon_seen=tx_daemon_seen,
         )
 
 
@@ -858,9 +992,11 @@ def compute_totals(comparisons: list[TaskComparison]) -> dict[str, Any]:
     tx_wall_ms = sum(c.tx.wall_ms for c in comparisons)
     tx_passed = sum(1 for c in comparisons if c.tx.passed)
     tx_stats_est_saved = sum(c.tx.tx_est_tokens_saved for c in comparisons)
+    contaminated = sum(1 for c in comparisons if c.native.contaminated)
 
     return {
         "task_count": len(comparisons),
+        "contaminated": contaminated,
         "native_input_tokens": native_in,
         "native_output_tokens": native_out,
         "native_total_tokens": native_total,
@@ -894,6 +1030,8 @@ def format_markdown_report(comparisons: list[TaskComparison]) -> str:
         n = comp.native
         t = comp.tx
         n_pass = "PASS" if n.passed else "FAIL"
+        if n.contaminated:
+            n_pass = "CONTAMINATED"
         t_pass = "PASS" if t.passed else "FAIL"
         rows.append(
             f"| `{comp.task_id}` "
@@ -917,6 +1055,13 @@ def format_markdown_report(comparisons: list[TaskComparison]) -> str:
         f"| {tot['native_passed']}/{tot['task_count']} / {tot['tx_passed']}/{tot['task_count']} "
         f"| {tot['tx_stats_est_saved']} |"
     )
+    if tot["contaminated"]:
+        rows.append("")
+        rows.append(
+            f"WARNING: {tot['contaminated']} native arm(s) used tx. "
+            "Remove tx from user-level skills (~/.cursor/skills, ~/.claude/skills) "
+            "and rerun."
+        )
     return "\n".join(rows)
 
 
@@ -965,9 +1110,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--runner",
-        choices=("claude", "cmd", "mock"),
+        choices=("claude", "agent", "cursor", "cmd", "mock"),
         default="claude",
-        help="Execution runner (default: claude)",
+        help="Execution runner (default: claude; 'cursor' aliases 'agent')",
     )
     parser.add_argument(
         "--runner-cmd",
@@ -1007,6 +1152,9 @@ def main(argv: list[str] | None = None) -> int:
         task_filter=task_filter,
     )
 
+    print(f"runner: {report.runner}")
+    print(f"tx_bin: {report.tx_bin}")
+    print()
     print(format_markdown_report(report.tasks))
 
     if args.out:
@@ -1016,8 +1164,11 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8"
         )
 
-    all_passed = all(c.native.passed and c.tx.passed for c in report.tasks)
-    return 0 if all_passed else 1
+    clean = all(
+        c.native.passed and c.tx.passed and not c.native.contaminated
+        for c in report.tasks
+    )
+    return 0 if clean else 1
 
 
 if __name__ == "__main__":

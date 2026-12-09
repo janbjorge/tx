@@ -2,6 +2,7 @@ use anyhow::{Context, Result, anyhow};
 use std::fs;
 use std::io::{BufRead, BufReader as StdBufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream as StdUnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -173,8 +174,14 @@ async fn dispatch(
             let (resp, events) = ws.peek(&path, start, end, block, &actor);
             (resp, events, false)
         }
-        Request::Batch { ops, actor, intent } => {
-            let (resp, events) = ws.apply_batch(&ops, &actor, &intent);
+        Request::Batch {
+            ops,
+            actor,
+            intent,
+            diff,
+            expect_subs,
+        } => {
+            let (resp, events) = ws.apply_batch_expecting(&ops, &actor, &intent, diff, expect_subs);
             (resp, events, false)
         }
         Request::Status { json } => (ws.status(json), vec![], false),
@@ -189,8 +196,8 @@ async fn dispatch(
             let (resp, events) = ws.undo(tx_id, &actor);
             (resp, events, false)
         }
-        Request::Commit { paths, actor } => {
-            let (resp, events) = ws.commit(&paths, &actor);
+        Request::Commit { paths, actor, json } => {
+            let (resp, events) = ws.commit(&paths, &actor, json);
             (resp, events, false)
         }
         Request::ExportPatch { by } => (ws.diff(None, None, by.as_deref()), vec![], false),
@@ -224,6 +231,8 @@ fn retry_delay_ms(attempt: usize) -> u64 {
 fn spawn_daemon(root: &Path) -> Result<()> {
     let exe = std::env::current_exe().context("cannot locate current tx binary")?;
     let canonical = fs::canonicalize(root)?;
+    // Agent tool runners kill the whole process group when a shell call ends.
+    // A separate group keeps the daemon and its session metrics alive across calls.
     Command::new(exe)
         .arg("__daemon")
         .arg("--root")
@@ -231,6 +240,7 @@ fn spawn_daemon(root: &Path) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .context("failed to auto-spawn tx daemon")?;
     Ok(())
@@ -383,6 +393,26 @@ mod tests {
         received
     }
 
+    fn upper_beta_batch() -> Request {
+        Request::Batch {
+            ops: vec![EditOp::Replace {
+                path: "demo.txt".into(),
+                version: 1,
+                start: Some(2),
+                end: Some(2),
+                start_match: Some("beta".into()),
+                end_match: None,
+                block: None,
+                r#match: None,
+                text: "BETA\n".into(),
+            }],
+            actor: "bot-a".into(),
+            intent: "upper beta".into(),
+            diff: false,
+            expect_subs: None,
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn daemon_streams_events_and_shuts_down_cleanly() {
         let workspace = TempWorkspace::new("events");
@@ -407,32 +437,21 @@ mod tests {
         .expect("send peek");
         assert_eq!(peek_resp.exit_code, 0);
 
-        let batch_resp = send_request(
-            &workspace.dir,
-            &Request::Batch {
-                ops: vec![EditOp::Replace {
-                    path: "demo.txt".into(),
-                    version: 1,
-                    start: Some(2),
-                    end: Some(2),
-                    start_match: Some("beta".into()),
-                    end_match: None,
-                    block: None,
-                    r#match: None,
-                    text: "BETA\n".into(),
-                }],
-                actor: "bot-a".into(),
-                intent: "upper beta".into(),
-            },
-        )
-        .await
-        .expect("send batch");
+        let batch_resp = send_request(&workspace.dir, &upper_beta_batch())
+            .await
+            .expect("send batch");
         assert_eq!(batch_resp.exit_code, 0);
+        assert!(!batch_resp.output.contains("--- a/demo.txt"));
+        assert!(!batch_resp.output.contains("-beta"));
 
         let received = read_events(&mut sub_reader, 4).await;
         assert!(matches!(received[0], Event::Focus { .. }));
         assert!(matches!(received[1], Event::StatsUpdated { .. }));
-        assert!(matches!(received[2], Event::TxApplied { .. }));
+        let Event::TxApplied { tx } = &received[2] else {
+            panic!("expected TxApplied, got {:?}", received[2]);
+        };
+        assert!(tx.diff.contains("--- a/demo.txt\n+++ b/demo.txt\n"));
+        assert!(tx.diff.contains("-beta\n+BETA\n"));
         assert!(matches!(received[3], Event::StatsUpdated { .. }));
 
         let stats_resp = send_request(

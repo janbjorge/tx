@@ -11,11 +11,12 @@ import contextlib
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 BENCH_DIR = Path(__file__).resolve().parent
 if str(BENCH_DIR) not in sys.path:
@@ -25,11 +26,118 @@ import fixtures  # noqa: E402
 import run_ab  # noqa: E402
 
 
-def _expected_socket_path(workdir: str) -> Path:
-    digest = hashlib.sha256(workdir.encode("utf-8")).hexdigest()[:16]
-    home = os.environ.get("HOME")
-    base_dir = Path(home) / ".cache" / "tx" if home else Path(tempfile.gettempdir()) / "tx"
-    return base_dir / f"{digest}.sock"
+class TxArmConfigTests(unittest.TestCase):
+    def test_cursor_runner_writes_project_hook_and_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            run_ab.install_tx_arm_config("cursor", workdir, "/opt/bin/tx")
+            hooks = json.loads((workdir / ".cursor" / "hooks.json").read_text())
+            entry = hooks["hooks"]["preToolUse"][0]
+            self.assertEqual(entry["matcher"], "Write|StrReplace|Edit")
+            self.assertEqual(entry["command"], "/opt/bin/tx hook --enforce")
+            self.assertTrue((workdir / ".cursor" / "skills" / "tx" / "SKILL.md").is_file())
+            self.assertFalse((workdir / ".claude").exists())
+
+    def test_claude_runner_writes_settings_hook_and_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            run_ab.install_tx_arm_config("claude", workdir, "/opt/bin/tx")
+            settings = json.loads((workdir / ".claude" / "settings.json").read_text())
+            entry = settings["hooks"]["PreToolUse"][0]
+            self.assertEqual(entry["matcher"], "Edit|Write|MultiEdit")
+            self.assertEqual(entry["hooks"][0]["command"], "/opt/bin/tx hook --enforce")
+            self.assertTrue((workdir / ".claude" / "skills" / "tx" / "SKILL.md").is_file())
+            self.assertFalse((workdir / ".cursor").exists())
+
+    def test_mock_runner_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            run_ab.install_tx_arm_config("mock", workdir, "/opt/bin/tx")
+            self.assertEqual(list(workdir.iterdir()), [])
+
+    def test_tx_socket_path_matches_daemon_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            canonical = str(workdir.resolve())
+            digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+            self.assertEqual(run_ab.tx_socket_path(workdir).name, f"{digest}.sock")
+
+
+class ContaminationTests(unittest.TestCase):
+    def _arm(self, arm: str, seen: bool) -> run_ab.ArmResult:
+        return run_ab.ArmResult(
+            arm=arm,
+            usage=run_ab.UsageMetrics(input_tokens=100, output_tokens=10),
+            wall_ms=1,
+            passed=True,
+            verify_exit_code=0,
+            tx_daemon_seen=seen,
+        )
+
+    def test_only_native_arm_can_be_contaminated(self) -> None:
+        self.assertTrue(self._arm("native", True).contaminated)
+        self.assertFalse(self._arm("native", False).contaminated)
+        self.assertFalse(self._arm("tx", True).contaminated)
+
+    def test_report_flags_contaminated_native_arm(self) -> None:
+        comp = run_ab.TaskComparison(
+            task_id="demo",
+            description="",
+            native=self._arm("native", True),
+            tx=self._arm("tx", True),
+        )
+        table = run_ab.format_markdown_report([comp])
+        self.assertIn("CONTAMINATED / PASS", table)
+        self.assertIn("WARNING: 1 native arm(s) used tx", table)
+        self.assertEqual(run_ab.compute_totals([comp])["contaminated"], 1)
+
+    def test_clean_report_has_no_warning(self) -> None:
+        comp = run_ab.TaskComparison(
+            task_id="demo",
+            description="",
+            native=self._arm("native", False),
+            tx=self._arm("tx", True),
+        )
+        table = run_ab.format_markdown_report([comp])
+        self.assertNotIn("CONTAMINATED", table)
+        self.assertNotIn("WARNING", table)
+
+    def test_run_arm_marks_native_contaminated_when_daemon_socket_exists(self) -> None:
+        task = {
+            "id": "single_fn_edit",
+            "fixture": "single_fn_edit",
+            "prompt": "fix bug",
+            "verify_cmd": "python -c 'pass'",
+        }
+        usage = run_ab.UsageMetrics(input_tokens=1, output_tokens=1)
+        with (
+            mock.patch.object(run_ab, "_run_agent_arm", return_value=usage),
+            mock.patch.object(run_ab, "_shutdown_tx_daemon") as mock_shutdown,
+            mock.patch.object(run_ab, "tx_socket_path") as mock_sock,
+        ):
+            mock_sock.return_value.exists.return_value = True
+            result = run_ab.run_arm(
+                task=task, arm="native", runner="cursor", tx_bin="/usr/bin/true"
+            )
+        self.assertTrue(result.contaminated)
+        mock_shutdown.assert_called_once()
+
+    def test_main_exit_code_is_1_when_contaminated(self) -> None:
+        contaminated = run_ab.TaskComparison(
+            task_id="single_fn_edit",
+            description="",
+            native=self._arm("native", True),
+            tx=self._arm("tx", True),
+        )
+        report = run_ab.BenchmarkReport(runner="mock", tx_bin="/x/tx", tasks=[contaminated])
+        buf = io.StringIO()
+        with (
+            mock.patch.object(run_ab, "run_benchmark", return_value=report),
+            contextlib.redirect_stdout(buf),
+        ):
+            exit_code = run_ab.main(["--runner", "mock"])
+        self.assertEqual(exit_code, 1)
+        self.assertIn("tx_bin: /x/tx", buf.getvalue())
 
 
 class ParseUsageTests(unittest.TestCase):
@@ -84,9 +192,145 @@ class ParseUsageTests(unittest.TestCase):
         metrics = run_ab.parse_usage(raw)
         self.assertEqual(metrics.total_tokens, 150)
 
+    def test_parses_cursor_agent_json_shape(self) -> None:
+        raw = json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "duration_ms": 7656,
+                "duration_api_ms": 7656,
+                "result": "Done",
+                "session_id": "abc-123",
+                "usage": {
+                    "inputTokens": 5749,
+                    "outputTokens": 250,
+                    "cacheReadTokens": 9728,
+                    "cacheWriteTokens": 400,
+                },
+            }
+        )
+        metrics = run_ab.parse_usage(raw)
+        self.assertEqual(metrics.input_tokens, 5749)
+        self.assertEqual(metrics.cache_read_input_tokens, 9728)
+        self.assertEqual(metrics.cache_creation_input_tokens, 400)
+        self.assertEqual(metrics.total_input_tokens, 15877)
+        self.assertEqual(metrics.output_tokens, 250)
+        self.assertEqual(metrics.total_tokens, 16127)
+        self.assertIsNone(metrics.total_cost_usd)
+        self.assertEqual(metrics.duration_ms, 7656)
+
+    def test_parses_list_with_camel_case_usage(self) -> None:
+        raw = json.dumps(
+            [
+                {"type": "system", "subtype": "init"},
+                {"inputTokens": 300, "outputTokens": 75},
+            ]
+        )
+        metrics = run_ab.parse_usage(raw)
+        self.assertEqual(metrics.total_tokens, 375)
+
     def test_handles_empty_or_invalid_output(self) -> None:
         self.assertEqual(run_ab.parse_usage(""), run_ab.UsageMetrics())
         self.assertEqual(run_ab.parse_usage("not json"), run_ab.UsageMetrics())
+
+
+class AgentRunnerTests(unittest.TestCase):
+    def test_resolve_agent_cmd_resolution_order(self) -> None:
+        with mock.patch("shutil.which", side_effect=lambda name: f"/bin/{name}" if name == "agent" else None):
+            self.assertEqual(run_ab._resolve_agent_cmd(), ["/bin/agent"])
+
+        with mock.patch("shutil.which", side_effect=lambda name: f"/bin/{name}" if name == "cursor-agent" else None):
+            self.assertEqual(run_ab._resolve_agent_cmd(), ["/bin/cursor-agent"])
+
+        with mock.patch("shutil.which", side_effect=lambda name: f"/bin/{name}" if name == "cursor" else None):
+            self.assertEqual(run_ab._resolve_agent_cmd(), ["/bin/cursor", "agent"])
+
+        with mock.patch("shutil.which", return_value=None):
+            with self.assertRaises(FileNotFoundError):
+                run_ab._resolve_agent_cmd()
+
+    def test_run_agent_arm_invokes_cli_and_parses_usage(self) -> None:
+        fake_stdout = json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "duration_ms": 1200,
+                "usage": {
+                    "inputTokens": 1000,
+                    "outputTokens": 150,
+                    "cacheReadTokens": 500,
+                    "cacheWriteTokens": 50,
+                },
+            }
+        )
+        fake_proc = subprocess.CompletedProcess(
+            args=["/bin/agent"], returncode=0, stdout=fake_stdout, stderr=""
+        )
+        workdir = Path("/tmp/demo-work")
+        env = {"TX_ENFORCE": "1"}
+
+        with (
+            mock.patch.object(run_ab, "_resolve_agent_cmd", return_value=["/bin/agent"]),
+            mock.patch("subprocess.run", return_value=fake_proc) as mock_run,
+        ):
+            metrics = run_ab._run_agent_arm("fix bug", workdir, env)
+
+        mock_run.assert_called_once_with(
+            [
+                "/bin/agent",
+                "-p",
+                "--output-format",
+                "json",
+                "--force",
+                "--trust",
+                "--workspace",
+                str(workdir),
+                "fix bug",
+            ],
+            cwd=workdir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(metrics.total_input_tokens, 1550)
+        self.assertEqual(metrics.output_tokens, 150)
+        self.assertEqual(metrics.total_tokens, 1700)
+        self.assertEqual(metrics.duration_ms, 1200)
+
+    def test_run_agent_arm_raises_on_nonzero_without_stdout(self) -> None:
+        fake_proc = subprocess.CompletedProcess(
+            args=["/bin/agent"], returncode=1, stdout="", stderr="auth failed"
+        )
+        with (
+            mock.patch.object(run_ab, "_resolve_agent_cmd", return_value=["/bin/agent"]),
+            mock.patch("subprocess.run", return_value=fake_proc),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "agent runner failed.*auth failed"):
+                run_ab._run_agent_arm("fix bug", Path("/tmp/demo-work"), {})
+
+    def test_arg_parser_accepts_agent_and_cursor_runners(self) -> None:
+        parser = run_ab.build_arg_parser()
+        self.assertEqual(parser.parse_args(["--runner", "agent"]).runner, "agent")
+        self.assertEqual(parser.parse_args(["--runner", "cursor"]).runner, "cursor")
+
+    def test_run_arm_routes_agent_and_cursor(self) -> None:
+        task = {
+            "id": "single_fn_edit",
+            "fixture": "single_fn_edit",
+            "prompt": "fix bug",
+            "verify_cmd": "python -c 'pass'",
+        }
+        expected = run_ab.UsageMetrics(input_tokens=100, output_tokens=20)
+        for runner in ("agent", "cursor"):
+            with mock.patch.object(run_ab, "_run_agent_arm", return_value=expected) as mock_agent:
+                result = run_ab.run_arm(
+                    task=task, arm="native", runner=runner, tx_bin="/usr/bin/true"
+                )
+            mock_agent.assert_called_once()
+            self.assertTrue(result.passed)
+            self.assertEqual(result.usage.total_tokens, 120)
 
 
 class MathAndFormattingTests(unittest.TestCase):
@@ -123,6 +367,44 @@ class MathAndFormattingTests(unittest.TestCase):
         self.assertIn("PASS / PASS", table)
         self.assertIn("| **TOTAL** |", table)
         self.assertIn("| 1800 |", table)
+
+
+class TxOutputParserTests(unittest.TestCase):
+    def test_find_hits_take_path_and_version_from_file_header(self) -> None:
+        stdout = (
+            "pricing.py@v1\n"
+            "12:def calculate_order_total(items):\n"
+            "40:total = calculate_order_total(items)\n"
+            "tests/test_pricing.py@v3\n"
+            "7:assert calculate_order_total([]) == 0.0\n"
+            "... (more matches truncated; pass --max to see more)\n"
+        )
+        self.assertEqual(
+            run_ab._parse_find_hits(stdout),
+            [
+                ("pricing.py", 1, 12, "def calculate_order_total(items):"),
+                ("pricing.py", 1, 40, "total = calculate_order_total(items)"),
+                ("tests/test_pricing.py", 3, 7, "assert calculate_order_total([]) == 0.0"),
+            ],
+        )
+
+    def test_find_hits_reject_zero_matches_and_old_format(self) -> None:
+        self.assertEqual(run_ab._parse_find_hits("0 matches\n"), [])
+        self.assertEqual(run_ab._parse_find_hits("a.py@v1:5  def run():\n"), [])
+        self.assertEqual(run_ab._parse_find_hits("5:hit without header\n"), [])
+
+    def test_peek_output_keeps_indentation_after_bare_gutter(self) -> None:
+        stdout = "a.py@v2  9..10 (2/120 lines)\n9|def run():\n10|    return 1\n"
+        self.assertEqual(
+            run_ab._parse_peek_output(stdout),
+            ("a.py", 2, 9, 10, 120, [(9, "def run():"), (10, "    return 1")]),
+        )
+
+    def test_peek_output_rejects_bad_header(self) -> None:
+        with self.assertRaises(RuntimeError):
+            run_ab._parse_peek_output("9|def run():\n")
+        with self.assertRaises(RuntimeError):
+            run_ab._parse_peek_output("")
 
 
 class FixtureSizeTests(unittest.TestCase):
@@ -178,7 +460,11 @@ class EndToEndMockBenchmarkTests(unittest.TestCase):
                 comp.native.usage.total_tokens,
                 f"{comp.task_id} expected tx arm to use fewer total tokens than native",
             )
-            sock_path = _expected_socket_path(comp.tx.workdir)
+            self.assertFalse(
+                comp.native.contaminated, f"{comp.task_id} native arm used tx"
+            )
+            self.assertTrue(comp.tx.tx_daemon_seen, f"{comp.task_id} tx arm never used tx")
+            sock_path = run_ab.tx_socket_path(Path(comp.tx.workdir))
             self.assertFalse(
                 sock_path.exists(),
                 f"stray tx daemon socket remained at {sock_path}",

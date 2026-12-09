@@ -62,8 +62,22 @@ EditOp variants (tagged by "op"):
   insert:  {"op":"insert","path":"a.rs","version":1,"pos":"after:10","match":"use ","raw":false,"text":"..."}
   delete:  {"op":"delete","path":"a.rs","version":1,"block":"brace:10","match":"fn old"}
   move:    {"op":"move","path":"a.rs","version":1,"block":"brace:10","to_path":"b.rs","to_version":1,"to_pos":"after:1"}
+  sub:     {"op":"sub","path":"a.rs","version":1,"pattern":"old_(\\w+)","replacement":"new_$1","start":10,"end":40,"expect":3}
 
-Optional match fields may be omitted. Replace, delete, and move accept either start+end or block."#;
+Optional match fields may be omitted. Replace, delete, and move accept either start+end or block.
+Sub accepts optional start+end (whole file when omitted) and an optional per-op expect count.
+A top-level "expect_subs":N requires N substitutions in total across all sub ops."#;
+
+const SUB_AFTER_HELP: &str = "\
+Replaces every match on each line in scope. Line counts never change.
+PATTERN uses the same regex engine as `tx find`. REPLACEMENT accepts $1 and ${name}.
+Use ${1}_suffix when text follows a group, and $$ for a literal dollar sign.
+All targets form one transaction. Zero matches in any target rejects all (exit 2).
+
+Examples:
+  tx sub 'old_name' 'new_name' src/a.rs src/b.rs src/c.rs --expect 7
+  tx sub 'get_(\\w+)' 'fetch_$1' src/api.rs@v3 --span 40..90
+  tx sub '\\bfoo\\b' 'bar' src/lib.rs --diff";
 
 #[derive(Parser)]
 #[command(
@@ -106,6 +120,9 @@ struct TargetArgs {
     /// Short human-readable reason recorded in the transaction log
     #[arg(long, default_value = "")]
     intent: String,
+    /// Print the full diff instead of the boundary view
+    #[arg(long)]
+    diff: bool,
 }
 
 #[derive(Subcommand)]
@@ -153,6 +170,9 @@ enum Cmd {
         /// Short human-readable reason recorded in the transaction log
         #[arg(long, default_value = "")]
         intent: String,
+        /// Print the full diff instead of the boundary view
+        #[arg(long)]
+        diff: bool,
     },
     /// Delete a verified line span or block
     #[command(after_help = DELETE_AFTER_HELP)]
@@ -175,12 +195,40 @@ enum Cmd {
         #[arg(long)]
         to_match: Option<String>,
     },
+    /// Regex-substitute on every matching line of one or more files (one transaction)
+    #[command(after_help = SUB_AFTER_HELP)]
+    Sub {
+        /// Regular expression applied to each line (same engine as find)
+        #[arg(allow_hyphen_values = true)]
+        pattern: String,
+        /// Replacement text; $1 and ${name} insert capture groups
+        #[arg(allow_hyphen_values = true)]
+        replacement: String,
+        /// File targets with optional buffer version: path or path@vN
+        #[arg(required = true)]
+        targets: Vec<String>,
+        /// Limit the scope to a line range (start..end) or line (N) in @vN coordinates; one target only
+        #[arg(long)]
+        span: Option<String>,
+        /// Require exactly N substitutions in total across all targets
+        #[arg(long, value_name = "N")]
+        expect: Option<usize>,
+        /// Short human-readable reason recorded in the transaction log
+        #[arg(long, default_value = "")]
+        intent: String,
+        /// Print the full diff after the OK lines
+        #[arg(long)]
+        diff: bool,
+    },
     /// Apply atomic multi-file JSON ops from stdin: {"ops":[...]}
     #[command(after_help = BATCH_AFTER_HELP)]
     Batch {
         /// Short human-readable reason recorded in the transaction log
         #[arg(long, default_value = "")]
         intent: String,
+        /// Print the full diff instead of the boundary view
+        #[arg(long)]
+        diff: bool,
     },
     /// Show dirty buffers and staged tx count
     Status {
@@ -224,7 +272,12 @@ enum Cmd {
     /// Undo latest (or specified) staged transaction in RAM
     Undo { tx_id: Option<u64> },
     /// Atomically write staged buffers to disk
-    Commit { paths: Vec<String> },
+    Commit {
+        paths: Vec<String>,
+        /// Emit structured JSON summary (files modified, line counts, tx IDs)
+        #[arg(long)]
+        json: bool,
+    },
     /// Export staged edits as unified patch or .tar.gz of numbered patches
     Export {
         #[arg(long)]
@@ -259,6 +312,8 @@ enum Cmd {
 #[derive(serde::Deserialize)]
 struct BatchInput {
     ops: Vec<EditOp>,
+    #[serde(default)]
+    expect_subs: Option<usize>,
 }
 
 fn parse_target(raw: &str) -> Result<(String, u64)> {
@@ -377,12 +432,32 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
                 actor,
             })
         }
-        Cmd::Batch { intent } => {
+        Cmd::Batch { intent, diff } => {
             let parsed: BatchInput = serde_json::from_str(&read_stdin_string()?)?;
             Ok(Request::Batch {
                 ops: parsed.ops,
                 actor,
                 intent,
+                diff,
+                expect_subs: parsed.expect_subs,
+            })
+        }
+        Cmd::Sub {
+            pattern,
+            replacement,
+            targets,
+            span,
+            expect,
+            intent,
+            diff,
+        } => {
+            let ops = build_sub_ops(&pattern, &replacement, &targets, span)?;
+            Ok(Request::Batch {
+                ops,
+                actor,
+                intent,
+                diff,
+                expect_subs: expect,
             })
         }
         Cmd::Status { json } => Ok(Request::Status { json }),
@@ -395,7 +470,7 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             by,
         }),
         Cmd::Undo { tx_id } => Ok(Request::Undo { tx_id, actor }),
-        Cmd::Commit { paths } => Ok(Request::Commit { paths, actor }),
+        Cmd::Commit { paths, json } => Ok(Request::Commit { paths, actor, json }),
         Cmd::Export { tar, patch: _, by } => Ok(match tar {
             Some(out_path) => Request::ExportTar { out_path, by },
             None => Request::ExportPatch { by },
@@ -411,7 +486,7 @@ fn build_move_op(
     to: &str,
     to_pos: String,
     to_match: Option<String>,
-) -> Result<(EditOp, String)> {
+) -> Result<(EditOp, String, bool)> {
     let (path, version) = parse_target(&args.target)?;
     let (to_path, to_version) = parse_target(to)?;
     let (start, end) = parse_opt_span(args.span)?;
@@ -431,10 +506,11 @@ fn build_move_op(
             to_match,
         },
         args.intent,
+        args.diff,
     ))
 }
 
-fn build_replace_op(args: TargetArgs) -> Result<(EditOp, String)> {
+fn build_replace_op(args: TargetArgs) -> Result<(EditOp, String, bool)> {
     let (path, version) = parse_target(&args.target)?;
     let (start, end) = parse_opt_span(args.span)?;
     let text = read_stdin_string()?;
@@ -451,11 +527,12 @@ fn build_replace_op(args: TargetArgs) -> Result<(EditOp, String)> {
             text,
         },
         args.intent,
+        args.diff,
     ))
 }
 
 fn build_edit_request(cmd: Cmd, actor: String) -> Result<Request> {
-    let (op, intent) = match cmd {
+    let (op, intent, diff) = match cmd {
         Cmd::Replace { args } => build_replace_op(args)?,
         Cmd::Insert {
             target,
@@ -463,6 +540,7 @@ fn build_edit_request(cmd: Cmd, actor: String) -> Result<Request> {
             anchor_match,
             raw,
             intent,
+            diff,
         } => {
             let (path, version) = parse_target(&target)?;
             let text = read_stdin_string()?;
@@ -476,6 +554,7 @@ fn build_edit_request(cmd: Cmd, actor: String) -> Result<Request> {
                     text,
                 },
                 intent,
+                diff,
             )
         }
         Cmd::Delete { args } => {
@@ -493,6 +572,7 @@ fn build_edit_request(cmd: Cmd, actor: String) -> Result<Request> {
                     r#match: args.block_match,
                 },
                 args.intent,
+                args.diff,
             )
         }
         Cmd::Move {
@@ -507,7 +587,35 @@ fn build_edit_request(cmd: Cmd, actor: String) -> Result<Request> {
         ops: vec![op],
         actor,
         intent,
+        diff,
+        expect_subs: None,
     })
+}
+
+fn build_sub_ops(
+    pattern: &str,
+    replacement: &str,
+    targets: &[String],
+    span: Option<String>,
+) -> Result<Vec<EditOp>> {
+    if span.is_some() && targets.len() != 1 {
+        return Err(anyhow!("--span needs exactly one target"));
+    }
+    let (start, end) = parse_opt_span(span)?;
+    let mut ops = Vec::with_capacity(targets.len());
+    for target in targets {
+        let (path, version) = parse_target(target)?;
+        ops.push(EditOp::Sub {
+            path,
+            version,
+            pattern: pattern.to_string(),
+            replacement: replacement.to_string(),
+            start,
+            end,
+            expect: None,
+        });
+    }
+    Ok(ops)
 }
 
 #[cfg(test)]

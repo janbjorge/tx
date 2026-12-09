@@ -110,7 +110,13 @@ impl FileStore for OsFileStore {
         let mut out = Vec::new();
         for root in roots {
             let mut builder = WalkBuilder::new(&root);
-            builder.hidden(false).git_ignore(true).git_global(true);
+            // Directory read order differs between file systems. Sort so
+            // that `find` output is deterministic.
+            builder
+                .hidden(false)
+                .git_ignore(true)
+                .git_global(true)
+                .sort_by_file_name(Ord::cmp);
             for entry in builder.build().flatten() {
                 if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                     continue;
@@ -207,6 +213,23 @@ mod tests {
             err.contains("escapes workspace root"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn list_files_returns_sorted_paths() {
+        let dir = TempDir::new("sorted");
+        fs::create_dir_all(dir.path().join("sub")).expect("create sub dir");
+        for name in ["c.txt", "a.py", "sub/z.txt", "b.py", "sub/y.txt"] {
+            fs::write(dir.path().join(name), b"x").expect("write file");
+        }
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        let listed = store.list_files(&[]);
+        let expected: Vec<PathBuf> = ["a.py", "b.py", "c.txt", "sub/y.txt", "sub/z.txt"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(listed, expected);
     }
 
     #[cfg(unix)]

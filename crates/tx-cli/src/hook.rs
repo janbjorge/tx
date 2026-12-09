@@ -24,32 +24,157 @@ const BLOCK_REASON: &str = "Blocked by TX_ENFORCE=1: use tx (tx peek, tx replace
 enum HookDecision {
     Allow,
     BlockStderr(&'static str),
-    BlockCopilotJson(String),
+    BlockJson(String),
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StopSnapshot {
+    dirty_files: Vec<String>,
+    files_modified: Vec<String>,
+    lines_added: u64,
+    lines_removed: u64,
 }
 
 pub fn run_hook(enforce_flag: bool) -> i32 {
-    let enforced = enforce_flag || std::env::var("TX_ENFORCE").as_deref() == Ok("1");
-    if !enforced {
-        return 0;
-    }
-
     let mut raw_input = String::new();
     if io::stdin().read_to_string(&mut raw_input).is_err() {
         return 0;
     }
 
     let fallback_cwd = std::env::current_dir().unwrap_or_default();
-    match evaluate_payload(&raw_input, &fallback_cwd, Path::exists) {
+    if let Ok(payload) = serde_json::from_str::<Value>(&raw_input)
+        && is_stop_event(&payload)
+    {
+        let root = resolve_hook_cwd(&payload, &fallback_cwd);
+        let Some(snapshot) = query_stop_snapshot(&root) else {
+            return 0;
+        };
+        return emit_decision(evaluate_stop_event(&payload, &snapshot));
+    }
+
+    let enforced = enforce_flag || std::env::var("TX_ENFORCE").as_deref() == Ok("1");
+    if !enforced {
+        return 0;
+    }
+
+    emit_decision(evaluate_payload(&raw_input, &fallback_cwd, Path::exists))
+}
+
+fn emit_decision(decision: HookDecision) -> i32 {
+    match decision {
         HookDecision::Allow => 0,
         HookDecision::BlockStderr(message) => {
             eprintln!("{message}");
             2
         }
-        HookDecision::BlockCopilotJson(body) => {
+        HookDecision::BlockJson(body) => {
             println!("{body}");
             0
         }
     }
+}
+
+fn is_stop_event(payload: &Value) -> bool {
+    matches!(
+        payload.get("hook_event_name").and_then(Value::as_str),
+        Some("Stop" | "stop")
+    )
+}
+
+fn resolve_hook_cwd(payload: &Value, fallback_cwd: &Path) -> PathBuf {
+    if let Some(hook_cwd) = payload.get("cwd").and_then(Value::as_str)
+        && !hook_cwd.is_empty()
+    {
+        return PathBuf::from(hook_cwd);
+    }
+    fallback_cwd.to_path_buf()
+}
+
+fn query_stop_snapshot(root: &Path) -> Option<StopSnapshot> {
+    let sock = tx_daemon::socket_path_for_root(root).ok()?;
+    if !sock.exists() {
+        return None;
+    }
+    let status_resp = tx_daemon::send_request_blocking(
+        root,
+        &tx_domain::protocol::Request::Status { json: true },
+    )
+    .ok()?;
+    let stats_resp = tx_daemon::send_request_blocking(
+        root,
+        &tx_domain::protocol::Request::Stats {
+            json: true,
+            by: None,
+            reset: false,
+        },
+    )
+    .ok()?;
+
+    let mut snapshot = StopSnapshot::default();
+    if let Some(buffers) = status_resp
+        .data
+        .as_ref()
+        .and_then(|val| val.get("buffers"))
+        .and_then(Value::as_array)
+    {
+        for buf in buffers {
+            if buf.get("dirty").and_then(Value::as_bool) == Some(true)
+                && let Some(path) = buf.get("path").and_then(Value::as_str)
+            {
+                snapshot.dirty_files.push(path.to_string());
+            }
+        }
+    }
+    if let Some(totals) = stats_resp.data.as_ref().and_then(|val| val.get("totals")) {
+        snapshot.lines_added = totals
+            .get("lines_added")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        snapshot.lines_removed = totals
+            .get("lines_removed")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if let Some(files) = totals.get("files_modified").and_then(Value::as_array) {
+            for file in files {
+                if let Some(path) = file.as_str() {
+                    snapshot.files_modified.push(path.to_string());
+                }
+            }
+        }
+    }
+    Some(snapshot)
+}
+
+fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision {
+    let is_cursor = payload.get("hook_event_name").and_then(Value::as_str) == Some("stop");
+    if !snapshot.dirty_files.is_empty() {
+        let message = format!(
+            "Uncommitted tx edits remain in RAM ({}). Run `tx commit` before finishing.",
+            snapshot.dirty_files.join(", ")
+        );
+        let response = if is_cursor {
+            json!({ "followup_message": message })
+        } else {
+            json!({ "decision": "block", "reason": message })
+        };
+        return HookDecision::BlockJson(response.to_string());
+    }
+    if !snapshot.files_modified.is_empty() {
+        let summary = format!(
+            "tx: {} files modified (+{}/-{}): {}",
+            snapshot.files_modified.len(),
+            snapshot.lines_added,
+            snapshot.lines_removed,
+            snapshot.files_modified.join(", ")
+        );
+        let response = if is_cursor {
+            json!({ "user_message": summary })
+        } else {
+            json!({ "systemMessage": summary })
+        };
+        return HookDecision::BlockJson(response.to_string());
+    }
+    HookDecision::Allow
 }
 
 fn extract_str_field<'src>(object: &'src Value, keys: &[&str]) -> Option<&'src str> {
@@ -119,7 +244,16 @@ where
             "permissionDecision": "deny",
             "permissionDecisionReason": BLOCK_REASON,
         });
-        return HookDecision::BlockCopilotJson(response.to_string());
+        return HookDecision::BlockJson(response.to_string());
+    }
+
+    if payload.get("hook_event_name").and_then(Value::as_str) == Some("preToolUse") {
+        let response = json!({
+            "permission": "deny",
+            "user_message": BLOCK_REASON,
+            "agent_message": BLOCK_REASON,
+        });
+        return HookDecision::BlockJson(response.to_string());
     }
 
     HookDecision::BlockStderr(BLOCK_REASON)
@@ -155,11 +289,105 @@ mod tests {
         let raw = r#"{"toolName":"edit_file","toolArgs":"{\"path\":\"AGENTS.md\"}"}"#;
         let decision = evaluate_payload(raw, Path::new("/repo"), |_| true);
         match decision {
-            HookDecision::BlockCopilotJson(body) => {
+            HookDecision::BlockJson(body) => {
                 assert!(body.contains(r#""permissionDecision":"deny""#));
             }
             other => panic!("expected copilot deny json, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cursor_payload_returns_deny_json_with_agent_message() {
+        let raw = r#"{"hook_event_name":"preToolUse","tool_name":"Write","tool_input":{"file_path":"pricing.py"}}"#;
+        let decision = evaluate_payload(raw, Path::new("/repo"), |_| true);
+        match decision {
+            HookDecision::BlockJson(body) => {
+                let parsed: Value = serde_json::from_str(&body).expect("valid json");
+                assert_eq!(parsed["permission"], "deny");
+                assert_eq!(parsed["user_message"], BLOCK_REASON);
+                assert_eq!(parsed["agent_message"], BLOCK_REASON);
+            }
+            other => panic!("expected cursor deny json, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cursor_payload_allows_new_file_creation() {
+        let raw = r#"{"hook_event_name":"preToolUse","tool_name":"Write","tool_input":{"file_path":"new.py"}}"#;
+        let decision = evaluate_payload(raw, Path::new("/repo"), |_| false);
+        assert_eq!(decision, HookDecision::Allow);
+    }
+
+    #[test]
+    fn stop_event_blocks_when_dirty_buffers_remain() {
+        let claude_payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
+        let cursor_payload: Value = serde_json::from_str(r#"{"hook_event_name":"stop"}"#).unwrap();
+        let snapshot = StopSnapshot {
+            dirty_files: vec!["src/lib.rs".into()],
+            ..Default::default()
+        };
+
+        match evaluate_stop_event(&claude_payload, &snapshot) {
+            HookDecision::BlockJson(body) => {
+                let parsed: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(parsed["decision"], "block");
+                assert!(parsed["reason"].as_str().unwrap().contains("src/lib.rs"));
+            }
+            other => panic!("expected claude stop block, got {other:?}"),
+        }
+
+        match evaluate_stop_event(&cursor_payload, &snapshot) {
+            HookDecision::BlockJson(body) => {
+                let parsed: Value = serde_json::from_str(&body).unwrap();
+                assert!(
+                    parsed["followup_message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("src/lib.rs")
+                );
+            }
+            other => panic!("expected cursor stop followup, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stop_event_emits_modified_file_summary_when_clean() {
+        let claude_payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
+        let cursor_payload: Value = serde_json::from_str(r#"{"hook_event_name":"stop"}"#).unwrap();
+        let snapshot = StopSnapshot {
+            dirty_files: vec![],
+            files_modified: vec!["src/a.rs".into(), "src/b.rs".into()],
+            lines_added: 7,
+            lines_removed: 2,
+        };
+
+        match evaluate_stop_event(&claude_payload, &snapshot) {
+            HookDecision::BlockJson(body) => {
+                let parsed: Value = serde_json::from_str(&body).unwrap();
+                let msg = parsed["systemMessage"].as_str().unwrap();
+                assert!(msg.contains("2 files modified (+7/-2)"));
+                assert!(msg.contains("src/a.rs, src/b.rs"));
+            }
+            other => panic!("expected claude stop summary, got {other:?}"),
+        }
+
+        match evaluate_stop_event(&cursor_payload, &snapshot) {
+            HookDecision::BlockJson(body) => {
+                let parsed: Value = serde_json::from_str(&body).unwrap();
+                let msg = parsed["user_message"].as_str().unwrap();
+                assert!(msg.contains("2 files modified (+7/-2)"));
+            }
+            other => panic!("expected cursor stop summary, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stop_event_allows_when_clean_and_no_files_modified() {
+        let payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
+        assert_eq!(
+            evaluate_stop_event(&payload, &StopSnapshot::default()),
+            HookDecision::Allow
+        );
     }
 
     #[test]
