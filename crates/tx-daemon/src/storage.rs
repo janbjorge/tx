@@ -309,6 +309,8 @@ fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
             trailing_newline: trailing_newline != 0,
             crlf: crlf != 0,
             disk_hash,
+            // This schema predates base_version; match the serde compatibility default.
+            base_version: 1,
             version: u64::try_from(version_raw).unwrap_or(1),
             history,
         });
@@ -786,6 +788,8 @@ mod tests {
         assert_eq!(loaded.next_tx_id, 2);
         assert_eq!(loaded.buffers.len(), 1);
         assert_eq!(loaded.buffers[0].lines, vec!["ALPHA", "beta"]);
+        assert_eq!(loaded.buffers[0].base_version, 1);
+        assert_eq!(loaded.buffers[0].version, 2);
         assert_eq!(loaded.tx_log.len(), 1);
         assert_eq!(loaded.tx_log[0].actor, "agent-1");
         assert_eq!(loaded.metrics.summary(None).totals.peeks, 1);
