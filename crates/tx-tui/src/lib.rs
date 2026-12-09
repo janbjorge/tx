@@ -18,9 +18,16 @@ use tokio::sync::mpsc;
 use tx_daemon::{connect_or_spawn, send_request};
 use tx_domain::protocol::{Event, Request, TxSummary};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusPane {
+    Transactions,
+    Diff,
+}
+
 struct WatchState {
     txs: Vec<TxSummary>,
     selected: usize,
+    focus: FocusPane,
     follow: bool,
     filter: Option<String>,
     focus_banner: String,
@@ -28,6 +35,7 @@ struct WatchState {
     viewport_text: String,
     status_msg: String,
     scroll: u16,
+    diff_height: u16,
 }
 
 impl WatchState {
@@ -43,6 +51,76 @@ impl WatchState {
             self.viewport_text.clone_from(&tx.diff);
             self.scroll = 0;
         }
+    }
+
+    fn diff_line_count(&self) -> u16 {
+        u16::try_from(self.viewport_text.lines().count()).unwrap_or(u16::MAX)
+    }
+
+    fn max_diff_scroll(&self) -> u16 {
+        let total = self.diff_line_count();
+        let visible = self.diff_height.max(1);
+        total.saturating_sub(visible)
+    }
+
+    fn scroll_diff_down(&mut self, amount: u16) {
+        let max_scroll = self.max_diff_scroll();
+        self.scroll = self.scroll.saturating_add(amount).min(max_scroll);
+    }
+
+    fn scroll_diff_up(&mut self, amount: u16) {
+        self.scroll = self.scroll.saturating_sub(amount);
+    }
+
+    fn handle_nav_key(&mut self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.focus = match self.focus {
+                    FocusPane::Transactions => FocusPane::Diff,
+                    FocusPane::Diff => FocusPane::Transactions,
+                };
+            }
+            KeyCode::Char('h') | KeyCode::Left => self.focus = FocusPane::Transactions,
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => self.focus = FocusPane::Diff,
+            KeyCode::PageDown | KeyCode::Char('d' | ' ') => self.scroll_diff_down(15),
+            KeyCode::PageUp | KeyCode::Char('b') => self.scroll_diff_up(15),
+            KeyCode::Char('j') | KeyCode::Down => match self.focus {
+                FocusPane::Transactions => {
+                    self.follow = false;
+                    if self.selected + 1 < self.txs.len() {
+                        self.select_tx(self.selected + 1);
+                    }
+                }
+                FocusPane::Diff => self.scroll_diff_down(1),
+            },
+            KeyCode::Char('k') | KeyCode::Up => match self.focus {
+                FocusPane::Transactions => {
+                    self.follow = false;
+                    if self.selected > 0 {
+                        self.select_tx(self.selected - 1);
+                    }
+                }
+                FocusPane::Diff => self.scroll_diff_up(1),
+            },
+            KeyCode::Char('g') | KeyCode::Home => match self.focus {
+                FocusPane::Transactions => {
+                    self.follow = false;
+                    self.select_tx(0);
+                }
+                FocusPane::Diff => self.scroll = 0,
+            },
+            KeyCode::Char('G') | KeyCode::End => match self.focus {
+                FocusPane::Transactions => {
+                    self.follow = false;
+                    if !self.txs.is_empty() {
+                        self.select_tx(self.txs.len() - 1);
+                    }
+                }
+                FocusPane::Diff => self.scroll = self.max_diff_scroll(),
+            },
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -64,6 +142,7 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
     let mut state = WatchState {
         txs: initial_txs,
         selected: 0,
+        focus: FocusPane::Transactions,
         follow: true,
         filter,
         focus_banner: "waiting for agent activity...".into(),
@@ -71,6 +150,7 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
         viewport_text: "No edits yet. Run `tx peek` or `tx replace` in another terminal.\n".into(),
         status_msg: String::new(),
         scroll: 0,
+        diff_height: 20,
     };
     if !state.txs.is_empty() {
         state.select_tx(0);
@@ -160,26 +240,15 @@ async fn watch_loop(
 }
 
 async fn handle_key(code: KeyCode, root: &Path, state: &mut WatchState) -> bool {
+    if state.handle_nav_key(code) {
+        return false;
+    }
     match code {
         KeyCode::Char('q') => return true,
         KeyCode::Char('f') => {
             state.follow = !state.follow;
             state.status_msg = format!("follow {}", if state.follow { "ON" } else { "OFF" });
         }
-        KeyCode::Char('j') | KeyCode::Down => {
-            state.follow = false;
-            if state.selected + 1 < state.txs.len() {
-                state.select_tx(state.selected + 1);
-            }
-        }
-        KeyCode::Char('k') | KeyCode::Up => {
-            state.follow = false;
-            if state.selected > 0 {
-                state.select_tx(state.selected - 1);
-            }
-        }
-        KeyCode::PageDown => state.scroll = state.scroll.saturating_add(10),
-        KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(10),
         KeyCode::Char('u') => {
             if let Ok(resp) = send_request(
                 root,
@@ -276,7 +345,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
     }
 }
 
-fn render_ui(frame: &mut ratatui::Frame, state: &WatchState) {
+fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -304,6 +373,7 @@ fn render_ui(frame: &mut ratatui::Frame, state: &WatchState) {
         .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
         .split(outer[1]);
 
+    state.diff_height = body[1].height.saturating_sub(2).max(1);
     render_tx_list(frame, body[0], state);
     render_diff_pane(frame, body[1], state);
 
@@ -321,10 +391,22 @@ fn render_ui(frame: &mut ratatui::Frame, state: &WatchState) {
                 Color::Yellow
             }),
         ),
-        Span::raw("  [f] follow  [j/k] select  [u] undo  [c] commit  [q] quit   "),
+        Span::raw(
+            "  [Tab/h/l] pane  [j/k/g/G/PgDn] scroll  [f] follow  [u] undo  [c] commit  [q] quit   ",
+        ),
         Span::styled(&state.status_msg, Style::default().fg(Color::Magenta)),
     ]));
     frame.render_widget(footer, outer[2]);
+}
+
+fn pane_border_style(active: bool) -> Style {
+    if active {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    }
 }
 
 fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
@@ -356,6 +438,7 @@ fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
+                .border_style(pane_border_style(state.focus == FocusPane::Transactions))
                 .title(format!(" Transactions ({}) ", state.txs.len())),
         )
         .highlight_style(
@@ -386,11 +469,23 @@ fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) 
             }
         })
         .collect();
+    let total_lines = state.diff_line_count();
+    let title = if total_lines > state.diff_height {
+        format!(
+            " {} (L{}/{}) ",
+            state.viewport_title,
+            state.scroll.saturating_add(1),
+            total_lines
+        )
+    } else {
+        format!(" {} ", state.viewport_title)
+    };
     let diff_view = Paragraph::new(diff_lines)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(format!(" {} ", state.viewport_title)),
+                .border_style(pane_border_style(state.focus == FocusPane::Diff))
+                .title(title),
         )
         .wrap(Wrap { trim: false })
         .scroll((state.scroll, 0));
@@ -410,6 +505,7 @@ mod tests {
         WatchState {
             txs: vec![],
             selected: 0,
+            focus: FocusPane::Transactions,
             follow,
             filter,
             focus_banner: String::new(),
@@ -417,7 +513,43 @@ mod tests {
             viewport_text: String::new(),
             status_msg: String::new(),
             scroll: 0,
+            diff_height: 10,
         }
+    }
+
+    #[test]
+    fn column_navigation_and_diff_scrolling_clamp_cleanly() {
+        let mut state = sample_state(None, true);
+        let big_diff = (1..=40)
+            .map(|num| format!("+line {num}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut tx_one = sample_tx(1, "alice", "a.rs");
+        tx_one.diff = big_diff;
+        let tx_two = sample_tx(2, "bob", "b.rs");
+        state.txs = vec![tx_one, tx_two];
+        state.select_tx(0);
+
+        assert_eq!(state.focus, FocusPane::Transactions);
+        assert!(state.handle_nav_key(KeyCode::Char('l')));
+        assert_eq!(state.focus, FocusPane::Diff);
+
+        assert!(state.handle_nav_key(KeyCode::Char('j')));
+        assert_eq!(state.scroll, 1);
+        assert!(state.handle_nav_key(KeyCode::PageDown));
+        assert_eq!(state.scroll, 16);
+        assert!(state.handle_nav_key(KeyCode::Char('G')));
+        assert_eq!(state.scroll, 30);
+        assert!(state.handle_nav_key(KeyCode::PageDown));
+        assert_eq!(state.scroll, 30);
+        assert!(state.handle_nav_key(KeyCode::Char('g')));
+        assert_eq!(state.scroll, 0);
+
+        assert!(state.handle_nav_key(KeyCode::Tab));
+        assert_eq!(state.focus, FocusPane::Transactions);
+        assert!(state.handle_nav_key(KeyCode::Char('j')));
+        assert_eq!(state.selected, 1);
+        assert_eq!(state.scroll, 0);
     }
 
     fn sample_tx(id: u64, actor: &str, file: &str) -> TxSummary {
