@@ -82,6 +82,10 @@ Mark assumptions about versions, files, and prior steps.
 
 ## Draw one idea at a time
 
+Use a diagram when its layout explains a relationship better than prose.
+Show concrete states, changes, or dependencies that readers need to compare.
+Use prose when a diagram only repeats a sentence in boxes.
+
 Use SVG diagrams instead of ASCII diagrams.
 Give each diagram one message and a clear reading direction.
 Label the shapes directly. Avoid crossed connectors and small legends.
