@@ -9,7 +9,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros", "signal"] }
 tx-app = { path = "../tx-app" }

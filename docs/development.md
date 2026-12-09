@@ -39,6 +39,10 @@ Use the individual commands while you work.
 Keep business logic in the domain and application crates.
 Do not weaken the layer check to permit an outward dependency.
 
+CI also runs `just audit` against the RustSec advisory database.
+Install its tool with `cargo install cargo-audit --version 0.23.0 --locked`.
+Run `just audit` after dependency changes.
+
 Run the first-edit tutorial against the built binary:
 
 ```sh

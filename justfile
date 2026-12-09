@@ -20,6 +20,10 @@ fmt *args:
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
 
+# Check locked dependencies against RustSec advisories.
+audit:
+    cargo audit
+
 # Verify hexagonal crate boundaries (ADR-0006).
 layers:
     uv run --script scripts/check_layers.py
