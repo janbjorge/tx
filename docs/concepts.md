@@ -75,7 +75,6 @@ The transaction records the actor, intent, affected files, and changes.
 
 A batch first applies operations to temporary buffer copies.
 The workspace accepts those copies only after all operations succeed.
-This gives all-or-nothing behavior in memory.
 
 ## Undo and commit have different boundaries
 

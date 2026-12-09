@@ -22,8 +22,8 @@ Keep design alternatives in the decision records.
 
 ## Follow ASD-STE100
 
-The project uses ASD-STE100 Simplified Technical English.
-The [prose decision][prose] defines the project rules.
+The [prose decision][prose] defines the project rules for ASD-STE100
+Simplified Technical English.
 
 - Use one topic per sentence.
 - Keep instructions to 20 words or fewer.

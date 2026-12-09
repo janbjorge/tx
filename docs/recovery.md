@@ -2,7 +2,6 @@
 
 A rejected edit protects existing work.
 Read the error before you retry.
-Different failures need different recovery steps.
 
 ## An edit overlaps another change
 

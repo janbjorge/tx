@@ -1,8 +1,7 @@
 # Review and commit
 
-Staging gives you a review point before a change reaches disk.
-Use that point to inspect intent, remove mistakes, and choose the files
-that you want to test.
+Review staged changes before they reach disk.
+Check the intent, undo mistakes, and choose which files to commit and test.
 
 ## Review staged work
 

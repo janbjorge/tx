@@ -11,18 +11,18 @@ It uses the same commands for source code, configuration, and text.
 
 ## What changes with tx
 
-- **Stage first.** Edit buffers in memory without changing source files.
-- **Keep useful coordinates.** Reuse line numbers after unrelated edits.
+- Edit buffers in memory without changing source files.
+- Reuse line numbers after unrelated edits.
   `tx` adjusts the target and rejects overlapping changes.
-- **Review together.** Follow agent activity in `tx watch`.
+- Follow agent activity in `tx watch`.
   Each transaction records an agent name and an intent.
-- **Choose when to write.** Run `tx commit` to write staged files.
+- Run `tx commit` to write staged files.
   Export a patch when someone else needs to apply the work.
 
 ## Start with one edit
 
-[Install and try tx](getting-started.md) gives you a complete example.
-It starts with a small text file and ends with a reviewed disk write.
+Follow [Install and try tx](getting-started.md) to edit and review a small
+text file before you write it to disk.
 
 If you already use `tx`, choose a task:
 

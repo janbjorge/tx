@@ -1,7 +1,6 @@
 # Install and try tx
 
-This example shows the main benefit: an edit does not change the source
-file until you commit it.
+An edit does not change the source file until you commit it.
 
 ## Install
 
@@ -23,8 +22,8 @@ For fish, use `fish_add_path "$HOME/.local/bin"` instead.
 If your shell cannot find `tx`, open a new terminal.
 You can also run `~/.local/bin/tx --version` to check the installed binary.
 
-You can also download an archive from [GitHub Releases][releases].
-Archives include the agent skill and Neovim plugin.
+You can download archives with the agent skill and Neovim plugin from
+[GitHub Releases][releases].
 SHA-256 checksum files are separate release assets.
 The shell installer installs only the binary and shell setup files.
 

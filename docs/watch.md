@@ -62,8 +62,7 @@ Editor selection uses this order:
 4. `EDITOR`
 
 If you configure no editor, `tx` reports an error.
-The editor preview is an inspection tool.
-Changes to its temporary file do not become `tx` transactions.
+Changes to the temporary preview do not become `tx` transactions.
 Use `tx` commands to change staged content.
 
 ## Use Neovim quickfix

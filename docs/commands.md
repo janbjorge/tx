@@ -1,6 +1,5 @@
 # Command reference
 
-Use this page to choose a command.
 Run `tx <command> --help` for the exact flags in your installed version.
 
 ## Global options
@@ -89,7 +88,7 @@ EOF
 ```
 
 This example expects the original file from [the tutorial][tutorial].
-Run it before the tutorial's replacement, not after that replacement.
+Run it before the tutorial's replacement.
 
 All operations succeed together in memory, or none apply.
 Operations can share a base version.

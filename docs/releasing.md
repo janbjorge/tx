@@ -36,7 +36,7 @@ Pull requests never publish releases.
 
 After merging, run the **Release** workflow manually on `main`.
 Manual runs build and test everything without publishing.
-Manual runs do not test attestations, release permissions, or publication.
+They do not test attestations, release permissions, or publication.
 Download `release-complete` from the successful run to inspect its files.
 
 The install tests cover:
@@ -67,7 +67,7 @@ The release plan rejects tags that do not match the package version.
 CI builds all targets, generates the installer, and tests installed binaries.
 Only the final publish job receives release write permissions.
 It uploads assets to a draft before making the release public.
-It uses `GITHUB_TOKEN`. No additional publishing secret is required.
+The publish job uses `GITHUB_TOKEN` and needs no additional publishing secret.
 
 Use a version such as `0.2.0-rc.1` and tag `v0.2.0-rc.1` for a prerelease.
 Prereleases do not replace the latest stable installer.
@@ -118,5 +118,5 @@ Link agent users to [Coordinate agents](agents.md).
 
 Use the same install command for upgrades.
 The initial release uses GitHub only.
-Homebrew and package registries can be added when users need them.
-No tap repository or registry credentials are needed for this setup.
+The project can add Homebrew and package registries when users need them.
+This setup needs no tap repository or registry credentials.
