@@ -121,6 +121,24 @@ time:
 - **Quickfix output (`--qf`)**: Run `tx diff --qf` or `tx status --qf` to emit
   Vim/Neovim quickfix lines (`path:line:col: message`). Load them directly in
   Neovim with `:cexpr system('tx diff --qf')`.
+
+For direct Neovim inspection, install `editors/nvim/plugin/tx.lua` in your
+Neovim runtime path. It adds these commands:
+
+For example:
+
+```sh
+mkdir -p ~/.local/share/nvim/site/pack/tx/start/tx/plugin
+cp editors/nvim/plugin/tx.lua \
+  ~/.local/share/nvim/site/pack/tx/start/tx/plugin/tx.lua
+```
+
+- `:TxFiles` opens the staged-file quickfix list.
+- `:TxOpen path` opens a read-only `tx://` buffer from daemon RAM.
+- `:TxDiff path` compares the staged `tx://` buffer with the disk file.
+
+The `tx://` buffer is read-only. Neovim cannot write staged content to disk.
+
 - **One-key actions**: Press `u` to undo a staged transaction, `c` to commit
   staged buffers to disk, or `q` to quit.
 - **Reconnect and sessions (`--session`)**: `tx watch` saves your view mode,
