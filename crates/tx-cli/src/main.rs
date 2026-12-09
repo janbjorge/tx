@@ -1,3 +1,5 @@
+mod hook;
+
 use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand};
 use std::io::{self, Read};
@@ -229,6 +231,12 @@ enum Cmd {
     },
     /// Stop the background daemon for this workspace
     Shutdown,
+    /// `PreToolUse` guard that redirects existing-file edits to tx when `TX_ENFORCE=1`
+    Hook {
+        /// Enforce even when `TX_ENFORCE` is not set
+        #[arg(long)]
+        enforce: bool,
+    },
     #[command(name = "__daemon", hide = true)]
     InternalDaemon {
         #[arg(long)]
@@ -304,6 +312,14 @@ fn run() -> Result<()> {
 
     if let Cmd::InternalDaemon { root } = cli.cmd {
         return run_async(tx_daemon::run_daemon(root));
+    }
+
+    if let Cmd::Hook { enforce } = cli.cmd {
+        let code = hook::run_hook(enforce);
+        if code != 0 {
+            process::exit(code);
+        }
+        return Ok(());
     }
 
     let root = match cli.root {

@@ -309,3 +309,33 @@ fn batch_atomic_rollback_and_export_patch_and_tar() {
     assert_eq!(tar_out.status.code(), Some(0));
     assert!(tar_path.exists());
 }
+
+#[test]
+fn hook_guard_blocks_existing_files_only_when_enforced() {
+    let repo = TestRepo::new("hook");
+    repo.write("existing.txt", "hello\n");
+    let existing = repo.dir.join("existing.txt");
+    let missing = repo.dir.join("new_file.txt");
+
+    let existing_payload = format!(
+        r#"{{"tool_name":"Edit","tool_input":{{"file_path":"{}"}}}}"#,
+        existing.display()
+    );
+    let missing_payload = format!(
+        r#"{{"tool_name":"Write","tool_input":{{"file_path":"{}"}}}}"#,
+        missing.display()
+    );
+
+    let disabled = repo.run(&["hook"], Some(&existing_payload));
+    assert_eq!(disabled.status.code(), Some(0));
+
+    let blocked = repo.run_with_env(&["hook"], Some(&existing_payload), &[("TX_ENFORCE", "1")]);
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("TX_ENFORCE=1"));
+
+    let blocked_flag = repo.run(&["hook", "--enforce"], Some(&existing_payload));
+    assert_eq!(blocked_flag.status.code(), Some(2));
+
+    let allowed_new = repo.run_with_env(&["hook"], Some(&missing_payload), &[("TX_ENFORCE", "1")]);
+    assert_eq!(allowed_new.status.code(), Some(0));
+}
