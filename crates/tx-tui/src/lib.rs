@@ -10,6 +10,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use regex::{Regex, RegexBuilder};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -76,38 +77,33 @@ impl WatchState {
     }
 
     fn diff_match_lines(&self) -> Vec<u16> {
-        if self.search_query.is_empty() {
+        let Some(matcher) = compile_search(&self.search_query) else {
             return Vec::new();
-        }
-        let needle = self.search_query.to_lowercase();
-        let mut matches = Vec::new();
+        };
+        let mut hits = Vec::new();
         for (idx, line) in self.viewport_text.lines().enumerate() {
-            if line.to_lowercase().contains(&needle) {
-                matches.push(u16::try_from(idx).unwrap_or(u16::MAX));
+            if matcher.is_match(line) {
+                hits.push(u16::try_from(idx).unwrap_or(u16::MAX));
             }
         }
-        matches
+        hits
     }
 
     fn tx_match_indices(&self) -> Vec<usize> {
-        if self.search_query.is_empty() {
+        let Some(matcher) = compile_search(&self.search_query) else {
             return Vec::new();
-        }
-        let needle = self.search_query.to_lowercase();
-        let mut matches = Vec::new();
+        };
+        let mut hits = Vec::new();
         for (idx, tx) in self.txs.iter().enumerate() {
-            let hit = tx.actor.to_lowercase().contains(&needle)
-                || tx.intent.to_lowercase().contains(&needle)
-                || tx
-                    .files
-                    .iter()
-                    .any(|file| file.to_lowercase().contains(&needle))
-                || tx.diff.to_lowercase().contains(&needle);
-            if hit {
-                matches.push(idx);
+            let found = matcher.is_match(&tx.actor)
+                || matcher.is_match(&tx.intent)
+                || tx.files.iter().any(|file| matcher.is_match(file))
+                || matcher.is_match(&tx.diff);
+            if found {
+                hits.push(idx);
             }
         }
-        matches
+        hits
     }
 
     fn jump_to_match(&mut self, step: isize) {
@@ -597,8 +593,32 @@ fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
     frame.render_stateful_widget(list, area, &mut list_state);
 }
 
+enum SearchMatcher {
+    Regex(Regex),
+    Literal(String),
+}
+
+impl SearchMatcher {
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Regex(re) => re.is_match(text),
+            Self::Literal(needle) => text.to_lowercase().contains(needle),
+        }
+    }
+}
+
+fn compile_search(query: &str) -> Option<SearchMatcher> {
+    if query.is_empty() {
+        return None;
+    }
+    match RegexBuilder::new(query).case_insensitive(true).build() {
+        Ok(re) => Some(SearchMatcher::Regex(re)),
+        Err(_) => Some(SearchMatcher::Literal(query.to_lowercase())),
+    }
+}
+
 fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
-    let needle = state.search_query.to_lowercase();
+    let matcher = compile_search(&state.search_query);
     let diff_lines: Vec<Line> = state
         .viewport_text
         .lines()
@@ -612,7 +632,7 @@ fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) 
             } else {
                 Style::default()
             };
-            let style = if !needle.is_empty() && line.to_lowercase().contains(&needle) {
+            let style = if matcher.as_ref().is_some_and(|pat| pat.is_match(line)) {
                 base_style.bg(Color::DarkGray).add_modifier(Modifier::BOLD)
             } else {
                 base_style
@@ -705,6 +725,23 @@ mod tests {
         state.handle_search_key(KeyCode::Enter);
         assert_eq!(state.selected, 1);
         assert!(!state.follow);
+    }
+
+    #[test]
+    fn search_supports_regex_with_literal_fallback() {
+        let mut state = sample_state(None, true);
+        let mut tx_one = sample_tx(1, "alice", "a.rs");
+        tx_one.diff = "line 0\n+fn target_one(x)\nline 2\n+fn target_two()\n".into();
+        state.txs = vec![tx_one];
+        state.select_tx(0);
+        state.diff_height = 2;
+        state.focus = FocusPane::Diff;
+
+        state.search_query = "target_(one|two)".into();
+        assert_eq!(state.diff_match_lines(), vec![1, 3]);
+
+        state.search_query = "target_one(".into();
+        assert_eq!(state.diff_match_lines(), vec![1]);
     }
 
     #[test]
