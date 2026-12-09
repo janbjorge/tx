@@ -23,7 +23,7 @@ pub struct ConflictError {
     pub viewport: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Buffer {
     pub rel_path: PathBuf,
     pub base_lines: Vec<String>,

@@ -649,6 +649,62 @@ fn stats_tracks_token_savings_actor_filter_and_reset() {
 }
 
 #[test]
+fn stats_reports_net_input_spent_bytes_and_rejected_edits() {
+    let repo = TestRepo::new("stats-net");
+    let mut big = String::new();
+    for index in 1..=100 {
+        use std::fmt::Write as _;
+        let _ = writeln!(big, "line_{index:03}: padding text so the file is large");
+    }
+    repo.write("src/big.rs", &big);
+
+    let first_peek = repo.run(&["peek", "src/big.rs", "1..3"], None);
+    let second_peek = repo.run(&["peek", "src/big.rs", "40..45"], None);
+    let find_out = repo.run(&["find", "line_050"], None);
+    let edit_out = repo.run(
+        &["replace", "src/big.rs@v1", "2", "--start", "line_002"],
+        Some("line_002: updated\n"),
+    );
+    assert_eq!(edit_out.status.code(), Some(0));
+    let rejected = repo.run(
+        &["replace", "src/big.rs@v2", "90", "--start", "absent anchor"],
+        Some("never applied\n"),
+    );
+    assert_eq!(rejected.status.code(), Some(2));
+    let no_match = repo.run(&["sub", "absent_symbol", "other", "src/big.rs"], None);
+    assert_eq!(no_match.status.code(), Some(2));
+
+    let stats = stats_json(&repo, &["stats", "--json"]);
+    let totals = &stats.totals;
+    assert_eq!((totals.peeks, totals.finds, totals.edits), (2, 1, 1));
+    assert_eq!(totals.rejected_edits, 2);
+    assert_eq!(
+        totals.input_bytes_saved,
+        (big.len() - first_peek.stdout.len()) as u64
+    );
+    let spent = second_peek.stdout.len()
+        + find_out.stdout.len()
+        + edit_out.stdout.len()
+        + rejected.stdout.len()
+        + rejected.stderr.len()
+        + no_match.stdout.len()
+        + no_match.stderr.len();
+    assert_eq!(totals.input_bytes_spent, spent as u64);
+    assert_eq!(
+        stats.est_input_tokens_saved,
+        (totals.input_bytes_saved - totals.input_bytes_spent) / 4
+    );
+
+    let raw = stdout_str(&repo.run(&["stats", "--json"], None));
+    assert!(raw.contains("\"input_bytes_spent\"") && raw.contains("\"rejected_edits\""));
+
+    let text = stdout_str(&repo.run(&["stats"], None));
+    assert!(text.contains(" in net, "), "{text}");
+    assert!(text.contains("1 edits, 2 rejected, 0 commits"), "{text}");
+    assert!(text.contains("ops: 2p/1f/1e/2r"), "{text}");
+}
+
+#[test]
 fn sub_renames_across_three_files_in_one_transaction_and_commits() {
     let repo = TestRepo::new("sub-rename");
     repo.write("src/a.rs", "fn old_name() {}\nlet x = old_name();\n");
@@ -815,4 +871,56 @@ fn sub_works_inside_json_batch_with_replace() {
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     assert_eq!(repo.read("a.txt"), "ONE\ntwo\nthree\n");
     assert_eq!(repo.read("b.txt"), "x = 2\ny = 2\n");
+}
+
+#[test]
+fn sqlite_persistence_survives_daemon_stop_and_restart() {
+    let repo = TestRepo::new("sqlite-restart");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+
+    let peek = repo.run(&["--agent", "bot-a", "peek", "a.txt", "1..3"], None);
+    assert_eq!(peek.status.code(), Some(0));
+
+    let edit = repo.run(
+        &[
+            "--agent", "bot-a", "replace", "a.txt@v1", "2", "--start", "two", "--intent", "cap two",
+        ],
+        Some("TWO\n"),
+    );
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+    assert_eq!(repo.read("a.txt"), "one\ntwo\nthree\n");
+
+    let stop = repo.run(&["shutdown"], None);
+    assert_eq!(stop.status.code(), Some(0));
+
+    let status = stdout_str(&repo.run(&["status"], None));
+    assert!(status.contains("a.txt"), "{status}");
+    assert!(status.contains("v2"), "{status}");
+
+    let log = stdout_str(&repo.run(&["log"], None));
+    assert!(log.contains("#1"), "{log}");
+    assert!(log.contains("bot-a"), "{log}");
+    assert!(log.contains("cap two"), "{log}");
+
+    let stats_raw = stdout_str(&repo.run(&["stats", "--json"], None));
+    let metrics: serde_json::Value = serde_json::from_str(&stats_raw).expect("valid stats json");
+    assert_eq!(metrics["totals"]["peeks"].as_u64(), Some(1));
+    assert_eq!(metrics["totals"]["edits"].as_u64(), Some(1));
+
+    let undo = repo.run(&["--agent", "bot-a", "undo", "1"], None);
+    assert_eq!(undo.status.code(), Some(0), "{}", stdout_str(&undo));
+
+    let edit_again = repo.run(
+        &["replace", "a.txt@v3", "2", "--start", "two"],
+        Some("SECOND\n"),
+    );
+    assert_eq!(
+        edit_again.status.code(),
+        Some(0),
+        "{}",
+        stdout_str(&edit_again)
+    );
+    assert_eq!(repo.run(&["shutdown"], None).status.code(), Some(0));
+    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
+    assert_eq!(repo.read("a.txt"), "one\nSECOND\nthree\n");
 }

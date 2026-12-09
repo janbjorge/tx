@@ -1,3 +1,5 @@
+mod storage;
+
 use anyhow::{Context, Result, anyhow};
 use std::fs;
 use std::io::{BufRead, BufReader as StdBufReader, ErrorKind, Write};
@@ -7,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
+use storage::{SqliteStore, StorageWriter};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, Notify, broadcast};
@@ -27,6 +30,12 @@ pub fn socket_path_for_root(root: &Path) -> Result<PathBuf> {
     };
     fs::create_dir_all(&base_dir)?;
     Ok(base_dir.join(format!("{short}.sock")))
+}
+
+pub fn db_path_for_root(root: &Path) -> Result<PathBuf> {
+    let mut path = socket_path_for_root(root)?;
+    path.set_extension("db");
+    Ok(path)
 }
 
 async fn bind_daemon_listener(sock_path: &Path) -> Result<Option<UnixListener>> {
@@ -50,8 +59,16 @@ async fn bind_daemon_listener(sock_path: &Path) -> Result<Option<UnixListener>> 
 
 pub async fn run_daemon(root: PathBuf) -> Result<()> {
     let sock_path = socket_path_for_root(&root)?;
+    let db_path = db_path_for_root(&root)?;
     let store = OsFileStore::new(&root).map_err(|err| anyhow!(err))?;
-    let ws = Workspace::new(store);
+    let mut ws = Workspace::new(store);
+
+    let sqlite = SqliteStore::open(&db_path)?;
+    if let Some(snapshot) = sqlite.load_snapshot()? {
+        ws.restore_snapshot(snapshot);
+    }
+    let writer = Arc::new(StorageWriter::spawn(sqlite));
+
     let state = Arc::new(Mutex::new(ws));
     let (tx_events, _) = broadcast::channel::<Event>(512);
     let shutdown = Arc::new(Notify::new());
@@ -68,15 +85,17 @@ pub async fn run_daemon(root: PathBuf) -> Result<()> {
             res = listener.accept() => {
                 let Ok((stream, _)) = res else { continue };
                 let state = Arc::clone(&state);
+                let writer = Arc::clone(&writer);
                 let tx_events = tx_events.clone();
                 let shutdown = Arc::clone(&shutdown);
                 tokio::spawn(async move {
-                    let _ = handle_client(stream, state, tx_events, shutdown).await;
+                    let _ = handle_client(stream, state, writer, tx_events, shutdown).await;
                 });
             }
         }
     }
 
+    writer.flush();
     let _ = fs::remove_file(&sock_path);
     Ok(())
 }
@@ -84,6 +103,7 @@ pub async fn run_daemon(root: PathBuf) -> Result<()> {
 async fn handle_client(
     stream: UnixStream,
     state: Arc<Mutex<Workspace<OsFileStore>>>,
+    writer: Arc<StorageWriter>,
     tx_events: broadcast::Sender<Event>,
     shutdown: Arc<Notify>,
 ) -> Result<()> {
@@ -110,7 +130,7 @@ async fn handle_client(
         return Ok(());
     }
 
-    let (resp, events, should_shutdown) = dispatch(&state, req).await;
+    let (resp, events, should_shutdown) = dispatch(&state, &writer, req).await;
 
     for event in events {
         let _ = tx_events.send(event);
@@ -149,12 +169,27 @@ async fn stream_events(
     }
 }
 
+fn should_persist(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::Find { .. }
+            | Request::Peek { .. }
+            | Request::Batch { .. }
+            | Request::Undo { .. }
+            | Request::Commit { .. }
+            | Request::Reload { .. }
+            | Request::Stats { reset: true, .. }
+    )
+}
+
 async fn dispatch(
     state: &Arc<Mutex<Workspace<OsFileStore>>>,
+    writer: &StorageWriter,
     req: Request,
 ) -> (Response, Vec<Event>, bool) {
+    let persist = should_persist(&req);
     let mut ws = state.lock().await;
-    match req {
+    let (resp, events, should_shutdown) = match req {
         Request::Find {
             pattern,
             paths,
@@ -214,7 +249,11 @@ async fn dispatch(
         }
         Request::Shutdown => (Response::ok("daemon stopped\n"), vec![], true),
         Request::Subscribe => unreachable!(),
+    };
+    if persist {
+        writer.enqueue(ws.snapshot());
     }
+    (resp, events, should_shutdown)
 }
 
 const MAX_CONNECT_ATTEMPTS: usize = 60;

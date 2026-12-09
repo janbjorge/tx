@@ -1,6 +1,6 @@
 # ADR-0003: A local daemon owns buffers and rebases concurrent edits
 
-Status: Accepted 2026-12-09
+Status: Accepted 2026-12-09 (revised 2026-12-09)
 
 ## Context
 
@@ -47,5 +47,7 @@ Rejected alternatives:
   parallel without silent overwrites.
 - Non-overlapping concurrent edits succeed with zero retries.
 - Undo of staged transactions is O(1) in RAM.
-- State lives in daemon RAM until committed or exported; killing the
-  daemon drops uncommitted staged edits.
+- State stays in daemon RAM for fast reads and edits, and persists
+  asynchronously to a per-repo SQLite WAL database
+  (`~/.cache/tx/<repo-hash>.db`) so staged edits, logs, and metrics
+  survive daemon restarts without touching the working tree.
