@@ -197,7 +197,10 @@ async fn dispatch(
         Request::ExportTar { out_path, by } => {
             (ws.export_tar(&out_path, by.as_deref()), vec![], false)
         }
-        Request::Reload { paths } => (ws.reload(&paths), vec![], false),
+        Request::Reload { paths } => {
+            let (resp, events) = ws.reload(&paths);
+            (resp, events, false)
+        }
         Request::Stats { json, by, reset } => {
             let (resp, events) = ws.stats(json, by.as_deref(), reset);
             (resp, events, false)

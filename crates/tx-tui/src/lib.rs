@@ -1,5 +1,5 @@
 use anyhow::Result;
-use crossterm::event::{self, Event as CEvent, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event as CEvent, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{
     BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
     disable_raw_mode, enable_raw_mode,
@@ -105,6 +105,8 @@ impl DiffBuffer {
     }
 }
 
+const MAX_WATCH_TXS: usize = 100;
+
 struct WatchState {
     txs: Vec<TxSummary>,
     selected: usize,
@@ -119,11 +121,21 @@ struct WatchState {
     diff_height: usize,
     search_mode: bool,
     search_query: String,
+    search_matcher: Option<SearchMatcher>,
     search_match_idx: usize,
     stats: StatsSummary,
 }
 
 impl WatchState {
+    fn sync_search_matcher(&mut self) {
+        self.search_matcher = compile_search(&self.search_query);
+    }
+
+    fn clear_search(&mut self) {
+        self.search_query.clear();
+        self.sync_search_matcher();
+    }
+
     fn rebuild_diff_buffer(&mut self) {
         self.diff_buffer = DiffBuffer::from_txs(&self.txs);
         self.scroll = self.scroll.min(self.max_diff_scroll());
@@ -133,13 +145,17 @@ impl WatchState {
         let was_empty = self.txs.is_empty();
         let old_len = self.diff_buffer.line_count();
         self.txs.insert(0, tx);
+        self.txs.truncate(MAX_WATCH_TXS);
         self.diff_buffer = DiffBuffer::from_txs(&self.txs);
         let new_len = self.diff_buffer.line_count();
         if self.follow || was_empty {
             self.selected = 0;
             self.scroll = 0;
         } else {
-            self.selected += 1;
+            self.selected = self
+                .selected
+                .saturating_add(1)
+                .min(self.txs.len().saturating_sub(1));
             // Keep the current diff lines pinned in view when new edits prepend above.
             let inserted_lines = new_len.saturating_sub(old_len);
             self.scroll = self
@@ -207,7 +223,7 @@ impl WatchState {
     }
 
     fn diff_match_lines(&self) -> Vec<usize> {
-        let Some(matcher) = compile_search(&self.search_query) else {
+        let Some(matcher) = self.search_matcher.as_ref() else {
             return Vec::new();
         };
         let mut hits = Vec::new();
@@ -220,7 +236,7 @@ impl WatchState {
     }
 
     fn tx_match_indices(&self) -> Vec<usize> {
-        let Some(matcher) = compile_search(&self.search_query) else {
+        let Some(matcher) = self.search_matcher.as_ref() else {
             return Vec::new();
         };
         let mut hits = Vec::new();
@@ -277,33 +293,80 @@ impl WatchState {
         match code {
             KeyCode::Esc => {
                 self.search_mode = false;
-                self.search_query.clear();
+                self.clear_search();
                 self.status_msg.clear();
             }
             KeyCode::Enter => {
                 self.search_mode = false;
                 self.search_match_idx = 0;
+                self.sync_search_matcher();
                 self.jump_to_match(0);
             }
             KeyCode::Backspace => {
                 self.search_query.pop();
+                self.sync_search_matcher();
             }
             KeyCode::Char(ch) => {
                 self.search_query.push(ch);
+                self.sync_search_matcher();
             }
             _ => {}
         }
     }
 
-    fn handle_nav_key(&mut self, code: KeyCode) -> bool {
+    fn jump_top(&mut self) {
+        match self.focus {
+            FocusPane::Transactions => {
+                self.follow = false;
+                self.select_tx(0);
+            }
+            FocusPane::Diff => {
+                self.scroll = 0;
+                self.sync_selected_from_scroll();
+            }
+        }
+    }
+
+    fn jump_bottom(&mut self) {
+        match self.focus {
+            FocusPane::Transactions => {
+                self.follow = false;
+                if !self.txs.is_empty() {
+                    self.select_tx(self.txs.len() - 1);
+                }
+            }
+            FocusPane::Diff => {
+                self.scroll = self.max_diff_scroll();
+                if self.scroll > 0 {
+                    self.follow = false;
+                }
+                self.sync_selected_from_scroll();
+            }
+        }
+    }
+
+    fn handle_nav_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            match code {
+                KeyCode::Char('d') => {
+                    self.scroll_diff_down(15);
+                    return true;
+                }
+                KeyCode::Char('u') => {
+                    self.scroll_diff_up(15);
+                    return true;
+                }
+                _ => return false,
+            }
+        }
         match code {
             KeyCode::Char('/') => {
                 self.search_mode = true;
-                self.search_query.clear();
+                self.clear_search();
                 self.search_match_idx = 0;
             }
             KeyCode::Esc => {
-                self.search_query.clear();
+                self.clear_search();
                 self.status_msg.clear();
             }
             KeyCode::Char('n') => self.jump_to_match(1),
@@ -336,31 +399,8 @@ impl WatchState {
                 }
                 FocusPane::Diff => self.scroll_diff_up(1),
             },
-            KeyCode::Char('g') | KeyCode::Home => match self.focus {
-                FocusPane::Transactions => {
-                    self.follow = false;
-                    self.select_tx(0);
-                }
-                FocusPane::Diff => {
-                    self.scroll = 0;
-                    self.sync_selected_from_scroll();
-                }
-            },
-            KeyCode::Char('G') | KeyCode::End => match self.focus {
-                FocusPane::Transactions => {
-                    self.follow = false;
-                    if !self.txs.is_empty() {
-                        self.select_tx(self.txs.len() - 1);
-                    }
-                }
-                FocusPane::Diff => {
-                    self.scroll = self.max_diff_scroll();
-                    if self.scroll > 0 {
-                        self.follow = false;
-                    }
-                    self.sync_selected_from_scroll();
-                }
-            },
+            KeyCode::Char('g') | KeyCode::Home => self.jump_top(),
+            KeyCode::Char('G') | KeyCode::End => self.jump_bottom(),
             _ => return false,
         }
         true
@@ -410,6 +450,7 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
         diff_height: 20,
         search_mode: false,
         search_query: String::new(),
+        search_matcher: None,
         search_match_idx: 0,
         stats: initial_stats,
     };
@@ -510,7 +551,7 @@ enum InputOutcome {
 async fn handle_input_event(ev: CEvent, root: &Path, state: &mut WatchState) -> InputOutcome {
     match ev {
         CEvent::Key(key) if key.kind != KeyEventKind::Release => {
-            if handle_key(key.code, root, state).await {
+            if handle_key(key.code, key.modifiers, root, state).await {
                 InputOutcome::Quit
             } else {
                 InputOutcome::Redraw
@@ -589,12 +630,23 @@ fn advance_index(current: usize, len: usize, step: isize) -> usize {
     }
 }
 
-async fn handle_key(code: KeyCode, root: &Path, state: &mut WatchState) -> bool {
+async fn handle_key(
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    root: &Path,
+    state: &mut WatchState,
+) -> bool {
+    if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
+        return true;
+    }
     if state.search_mode {
         state.handle_search_key(code);
         return false;
     }
-    if state.handle_nav_key(code) {
+    if state.handle_nav_key(code, modifiers) {
+        return false;
+    }
+    if modifiers.contains(KeyModifiers::CONTROL) {
         return false;
     }
     match code {
@@ -677,9 +729,13 @@ fn apply_event(state: &mut WatchState, ev: Event) {
             state.rebuild_diff_buffer();
             state.status_msg = format!("tx#{tx_id} reverted by {actor}");
         }
-        Event::Committed { files, actor } => {
+        Event::Committed {
+            files,
+            tx_ids,
+            actor,
+        } => {
             for item in &mut state.txs {
-                if item.status == "staged" {
+                if item.status == "staged" && tx_ids.contains(&item.id) {
                     item.status = "committed".into();
                 }
             }
@@ -815,7 +871,7 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
                 }),
             ),
             Span::raw(
-                "  [Tab/h/l] pane  [j/k/g/G] scroll  [/] search  [n/N] match  [f] follow  [u] undo  [c] commit  [q] quit   ",
+                "  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [u] undo  [c] commit  [q] quit   ",
             ),
             Span::styled(&state.status_msg, Style::default().fg(Color::Magenta)),
         ]))
@@ -951,7 +1007,7 @@ fn style_diff_line(line: &str, is_match: bool) -> Line<'static> {
 }
 
 fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
-    let matcher = compile_search(&state.search_query);
+    let matcher = state.search_matcher.as_ref();
     let total_lines = state.diff_line_count();
     let visible_lines: Vec<Line<'static>> = if total_lines == 0 {
         vec![Line::from(
@@ -962,9 +1018,7 @@ fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) 
         let end = start.saturating_add(state.diff_height).min(total_lines);
         let mut out = Vec::with_capacity(end.saturating_sub(start));
         for buf_line in &state.diff_buffer.lines[start..end] {
-            let is_match = matcher
-                .as_ref()
-                .is_some_and(|pat| pat.is_match(buf_line.as_search_text()));
+            let is_match = matcher.is_some_and(|pat| pat.is_match(buf_line.as_search_text()));
             let rendered = match buf_line {
                 DiffBufferLine::TxHeader { tx_idx, text } => {
                     let active = *tx_idx == state.selected;
@@ -1022,6 +1076,7 @@ mod tests {
             diff_height: 10,
             search_mode: false,
             search_query: String::new(),
+            search_matcher: None,
             search_match_idx: 0,
             stats: StatsSummary::default(),
         }
@@ -1042,8 +1097,8 @@ mod tests {
 
         // tx_one: header(0), line 0(1), target_one(2), line 2(3), line 3(4), target_two(5), sep(6)
         // tx_two: header(7), target_three(8)
-        state.handle_nav_key(KeyCode::Char('l'));
-        state.handle_nav_key(KeyCode::Char('/'));
+        state.handle_nav_key(KeyCode::Char('l'), KeyModifiers::NONE);
+        state.handle_nav_key(KeyCode::Char('/'), KeyModifiers::NONE);
         assert!(state.search_mode);
         for ch in "target".chars() {
             state.handle_search_key(KeyCode::Char(ch));
@@ -1054,18 +1109,18 @@ mod tests {
         assert_eq!(state.selected, 0);
         assert!(state.status_msg.contains("[1/3]"));
 
-        state.handle_nav_key(KeyCode::Char('n'));
+        state.handle_nav_key(KeyCode::Char('n'), KeyModifiers::NONE);
         assert_eq!(state.scroll, 5);
         assert_eq!(state.selected, 0);
         assert!(state.status_msg.contains("[2/3]"));
 
-        state.handle_nav_key(KeyCode::Char('n'));
+        state.handle_nav_key(KeyCode::Char('n'), KeyModifiers::NONE);
         assert_eq!(state.scroll, 7);
         assert_eq!(state.selected, 1);
         assert!(state.status_msg.contains("[3/3]"));
 
-        state.handle_nav_key(KeyCode::Char('h'));
-        state.handle_nav_key(KeyCode::Char('/'));
+        state.handle_nav_key(KeyCode::Char('h'), KeyModifiers::NONE);
+        state.handle_nav_key(KeyCode::Char('/'), KeyModifiers::NONE);
         for ch in "timeout".chars() {
             state.handle_search_key(KeyCode::Char(ch));
         }
@@ -1087,9 +1142,11 @@ mod tests {
 
         // header is line 0, diff lines start at line 1
         state.search_query = "target_(one|two)".into();
+        state.sync_search_matcher();
         assert_eq!(state.diff_match_lines(), vec![2, 4]);
 
         state.search_query = "target_one(".into();
+        state.sync_search_matcher();
         assert_eq!(state.diff_match_lines(), vec![2]);
     }
 
@@ -1120,42 +1177,83 @@ mod tests {
         assert_eq!(state.max_diff_scroll(), 28);
 
         assert_eq!(state.focus, FocusPane::Transactions);
-        assert!(state.handle_nav_key(KeyCode::Char('l')));
+        assert!(state.handle_nav_key(KeyCode::Char('l'), KeyModifiers::NONE));
         assert_eq!(state.focus, FocusPane::Diff);
 
-        assert!(state.handle_nav_key(KeyCode::Char('j')));
+        assert!(state.handle_nav_key(KeyCode::Char('j'), KeyModifiers::NONE));
         assert_eq!(state.scroll, 1);
         assert_eq!(state.selected, 0);
         assert!(!state.follow);
 
-        assert!(state.handle_nav_key(KeyCode::PageDown));
+        assert!(state.handle_nav_key(KeyCode::PageDown, KeyModifiers::NONE));
         assert_eq!(state.scroll, 16);
         assert_eq!(state.selected, 0);
 
         // Scroll seamlessly across the boundary into tx_two without resetting scroll to 0.
-        assert!(state.handle_nav_key(KeyCode::PageDown));
+        assert!(state.handle_nav_key(KeyCode::PageDown, KeyModifiers::NONE));
         assert_eq!(state.scroll, 28);
         assert_eq!(state.selected, 1);
 
         // Scroll back up across the boundary into tx_one.
-        assert!(state.handle_nav_key(KeyCode::PageUp));
+        assert!(state.handle_nav_key(KeyCode::PageUp, KeyModifiers::NONE));
         assert_eq!(state.scroll, 13);
         assert_eq!(state.selected, 0);
 
-        assert!(state.handle_nav_key(KeyCode::Char('G')));
+        assert!(state.handle_nav_key(KeyCode::Char('G'), KeyModifiers::NONE));
         assert_eq!(state.scroll, 28);
         assert_eq!(state.selected, 1);
 
-        assert!(state.handle_nav_key(KeyCode::Char('g')));
+        assert!(state.handle_nav_key(KeyCode::Char('g'), KeyModifiers::NONE));
         assert_eq!(state.scroll, 0);
         assert_eq!(state.selected, 0);
 
         // Selecting tx_two from Transactions pane jumps directly to its section offset.
-        assert!(state.handle_nav_key(KeyCode::Tab));
+        assert!(state.handle_nav_key(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(state.focus, FocusPane::Transactions);
-        assert!(state.handle_nav_key(KeyCode::Char('j')));
+        assert!(state.handle_nav_key(KeyCode::Char('j'), KeyModifiers::NONE));
         assert_eq!(state.selected, 1);
         assert_eq!(state.scroll, 22);
+    }
+
+    #[test]
+    fn ctrl_d_and_ctrl_u_scroll_diff_without_blocking_bare_undo() {
+        let mut state = sample_state(None, true);
+        let mut tx_one = sample_tx(1, "alice", "a.rs");
+        tx_one.diff = (1..=40)
+            .map(|num| format!("+line {num}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.txs = vec![tx_one];
+        state.rebuild_diff_buffer();
+        state.select_tx(0);
+
+        assert!(state.handle_nav_key(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(state.scroll, 15);
+        assert!(!state.follow);
+
+        assert!(state.handle_nav_key(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(state.scroll, 30);
+
+        assert!(state.handle_nav_key(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(state.scroll, 15);
+
+        assert!(state.handle_nav_key(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(state.scroll, 0);
+
+        assert!(!state.handle_nav_key(KeyCode::Char('u'), KeyModifiers::NONE));
+        assert!(!state.handle_nav_key(KeyCode::Char('j'), KeyModifiers::CONTROL));
+        assert!(!state.handle_nav_key(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn handle_key_quits_on_ctrl_c_and_ignores_other_ctrl_shortcuts() {
+        let mut state = sample_state(None, true);
+        let root = Path::new(".");
+
+        assert!(!handle_key(KeyCode::Char('f'), KeyModifiers::CONTROL, root, &mut state).await);
+        assert!(state.follow);
+
+        assert!(handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, root, &mut state).await);
     }
 
     #[test]
@@ -1256,6 +1354,7 @@ mod tests {
             &mut state,
             Event::Committed {
                 files: vec!["src/lib.rs".into()],
+                tx_ids: vec![2],
                 actor: "human".into(),
             },
         );
@@ -1270,6 +1369,50 @@ mod tests {
             },
         );
         assert!(state.status_msg.contains("CONFLICT"));
+    }
+
+    #[test]
+    fn partial_commit_leaves_other_staged_txs_staged() {
+        let mut state = sample_state(None, true);
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(1, "alice", "a.rs"),
+            },
+        );
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(2, "bob", "b.rs"),
+            },
+        );
+
+        apply_event(
+            &mut state,
+            Event::Committed {
+                files: vec!["a.rs".into()],
+                tx_ids: vec![1],
+                actor: "human".into(),
+            },
+        );
+
+        assert_eq!(state.txs[0].id, 2);
+        assert_eq!(state.txs[0].status, "staged");
+        assert_eq!(state.txs[1].id, 1);
+        assert_eq!(state.txs[1].status, "committed");
+    }
+
+    #[test]
+    fn prepend_tx_caps_retained_transactions_and_clamps_selection() {
+        let mut state = sample_state(None, false);
+        let total = u64::try_from(MAX_WATCH_TXS).expect("MAX_WATCH_TXS fits u64") + 25;
+        for tx_id in 1..=total {
+            state.prepend_tx(sample_tx(tx_id, "alice", "a.rs"));
+        }
+
+        assert_eq!(state.txs.len(), MAX_WATCH_TXS);
+        assert_eq!(state.txs[0].id, total);
+        assert_eq!(state.selected, MAX_WATCH_TXS - 1);
     }
 
     #[tokio::test(flavor = "current_thread")]

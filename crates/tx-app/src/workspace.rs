@@ -85,23 +85,39 @@ impl<S: FileStore> Workspace<S> {
 
     pub fn ensure_loaded(&mut self, rel: &Path) -> Result<&mut Buffer, (i32, String)> {
         if self.buffers.contains_key(rel) {
-            if let Ok(bytes) = self.store.read_bytes(rel) {
-                let current_hash = sha256_hex(&bytes);
-                let buf = self.buffers.get_mut(rel).expect("checked contains_key");
-                if current_hash != buf.disk_hash {
+            match self.store.read_bytes(rel) {
+                Ok(bytes) => {
+                    let current_hash = sha256_hex(&bytes);
+                    let buf = self.buffers.get_mut(rel).expect("checked contains_key");
+                    if current_hash != buf.disk_hash {
+                        if buf.is_dirty() {
+                            return Err((
+                                4,
+                                format!(
+                                    "STALE {} (modified externally on disk; run `tx reload {}` or `tx commit`)\n",
+                                    rel.display(),
+                                    rel.display()
+                                ),
+                            ));
+                        }
+                        let reloaded = Buffer::from_bytes(rel.to_path_buf(), &bytes)
+                            .map_err(|err| (3, err))?;
+                        *buf = reloaded;
+                    }
+                }
+                Err(err) => {
+                    let buf = self.buffers.get(rel).expect("checked contains_key");
                     if buf.is_dirty() {
                         return Err((
                             4,
                             format!(
-                                "STALE {} (modified externally on disk; run `tx reload {}` or `tx commit`)\n",
+                                "STALE {} (deleted or unreadable on disk; run `tx reload {}` or `tx commit`)\n",
                                 rel.display(),
                                 rel.display()
                             ),
                         ));
                     }
-                    let reloaded =
-                        Buffer::from_bytes(rel.to_path_buf(), &bytes).map_err(|err| (3, err))?;
-                    *buf = reloaded;
+                    return Err((3, format!("{err}\n")));
                 }
             }
             return Ok(self.buffers.get_mut(rel).expect("checked contains_key"));
@@ -142,23 +158,27 @@ impl<S: FileStore> Workspace<S> {
         }
 
         let mut hits = Vec::new();
-        let mut total_matches = 0usize;
+        let mut truncated = false;
         for rel in self.store.list_files(&roots) {
-            let Some((version, lines)) = self.read_lines_for_search(&rel) else {
+            if let Some(buf) = self.buffers.get(&rel) {
+                if scan_lines(&rel, buf.version, &buf.lines, &re, max, &mut hits) {
+                    truncated = true;
+                    break;
+                }
+                continue;
+            }
+            let Ok(bytes) = self.store.read_bytes(&rel) else {
                 continue;
             };
-            for (idx, line) in lines.iter().enumerate() {
-                if re.is_match(line) {
-                    total_matches += 1;
-                    if hits.len() < max {
-                        hits.push(format!(
-                            "{}@v{}:{}  {line}\n",
-                            rel.display(),
-                            version,
-                            idx + 1
-                        ));
-                    }
-                }
+            if bytes.contains(&0) {
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            if scan_lines(&rel, 1, text.lines(), &re, max, &mut hits) {
+                truncated = true;
+                break;
             }
         }
 
@@ -167,30 +187,14 @@ impl<S: FileStore> Workspace<S> {
             stats: self.metrics.summary(None),
         };
 
-        if hits.is_empty() {
+        if hits.is_empty() && !truncated {
             return (Response::ok("0 matches\n"), vec![stats_event]);
         }
         let mut out = hits.join("");
-        if total_matches > max {
-            let _ = writeln!(
-                out,
-                "... ({} more matches truncated; pass --max to see more)",
-                total_matches - max
-            );
+        if truncated {
+            out.push_str("... (more matches truncated; pass --max to see more)\n");
         }
         (Response::ok(out), vec![stats_event])
-    }
-
-    fn read_lines_for_search(&self, rel: &Path) -> Option<(u64, Vec<String>)> {
-        if let Some(buf) = self.buffers.get(rel) {
-            return Some((buf.version, buf.lines.clone()));
-        }
-        let bytes = self.store.read_bytes(rel).ok()?;
-        if bytes.contains(&0) {
-            return None;
-        }
-        let text = std::str::from_utf8(&bytes).ok()?;
-        Some((1, text.lines().map(String::from).collect()))
     }
 
     pub fn peek(
@@ -220,11 +224,10 @@ impl<S: FileStore> Workspace<S> {
                 Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
             }
         } else {
-            let clamped_start = start.unwrap_or(1).max(1);
-            let clamped_end = end
-                .unwrap_or(clamped_start + 50)
-                .min(buf.lines.len().max(1));
-            (clamped_start, clamped_end)
+            match validate_peek_range(buf.lines.len(), start, end) {
+                Ok(range) => range,
+                Err(msg) => return (Response::err(3, msg), vec![]),
+            }
         };
 
         let full_file_bytes = buf.byte_len();
@@ -371,11 +374,16 @@ impl<S: FileStore> Workspace<S> {
         tx_id: u64,
     ) -> Result<AppliedOpOutput, OpErr> {
         match op {
-            EditOp::Replace { path, text, .. } => {
-                self.stage_replace(staged, path, TargetSpec::from_op(op), text, actor, tx_id)
-            }
+            EditOp::Replace { path, text, .. } => self.stage_span_splice(
+                staged,
+                path,
+                TargetSpec::from_op(op),
+                Some(text),
+                actor,
+                tx_id,
+            ),
             EditOp::Delete { path, .. } => {
-                self.stage_delete(staged, path, TargetSpec::from_op(op), actor, tx_id)
+                self.stage_span_splice(staged, path, TargetSpec::from_op(op), None, actor, tx_id)
             }
             EditOp::Insert {
                 path,
@@ -414,12 +422,12 @@ impl<S: FileStore> Workspace<S> {
         }
     }
 
-    fn stage_replace(
+    fn stage_span_splice(
         &self,
         staged: &mut HashMap<PathBuf, Buffer>,
         path: &str,
         spec: TargetSpec<'_>,
-        text: &str,
+        replacement: Option<&str>,
         actor: &str,
         tx_id: u64,
     ) -> Result<AppliedOpOutput, OpErr> {
@@ -429,13 +437,21 @@ impl<S: FileStore> Workspace<S> {
             .map_err(|err| (3, format!("{err}\n"), None))?;
         let buf = staged.get_mut(&rel).expect("preloaded");
         let (start, end, shift) = resolve_target_range(buf, spec)?;
-        let new_lines = split_input_text(text);
         let old_len = end - start + 1;
+        let new_lines = replacement.map_or_else(Vec::new, split_input_text);
         let new_len = new_lines.len();
         let (removed_lines, diff) = buf.apply_splice(start, old_len, new_lines, actor, tx_id);
         let removed_bytes = lines_byte_len(&removed_lines);
         let output_bytes_saved = removed_bytes.saturating_sub(spec.anchor_bytes());
-        let header = format!("{}@v{} (rebased {shift:+})", rel.display(), buf.version);
+        let header = if replacement.is_some() {
+            format!("{}@v{} (rebased {shift:+})", rel.display(), buf.version)
+        } else {
+            format!(
+                "{}@v{} (deleted {old_len} lines, rebased {shift:+})",
+                rel.display(),
+                buf.version
+            )
+        };
         let labeled_diff = format!("--- a/{}\n+++ b/{}\n{diff}", rel.display(), rel.display());
         Ok(AppliedOpOutput {
             paths: vec![rel.clone()],
@@ -448,46 +464,6 @@ impl<S: FileStore> Workspace<S> {
                 path: rel,
                 start,
                 inserted_len: new_len,
-                removed_lines,
-            }],
-        })
-    }
-
-    fn stage_delete(
-        &self,
-        staged: &mut HashMap<PathBuf, Buffer>,
-        path: &str,
-        spec: TargetSpec<'_>,
-        actor: &str,
-        tx_id: u64,
-    ) -> Result<AppliedOpOutput, OpErr> {
-        let rel = self
-            .store
-            .resolve_rel_path(path)
-            .map_err(|err| (3, format!("{err}\n"), None))?;
-        let buf = staged.get_mut(&rel).expect("preloaded");
-        let (start, end, shift) = resolve_target_range(buf, spec)?;
-        let old_len = end - start + 1;
-        let (removed_lines, diff) = buf.apply_splice(start, old_len, Vec::new(), actor, tx_id);
-        let removed_bytes = lines_byte_len(&removed_lines);
-        let output_bytes_saved = removed_bytes.saturating_sub(spec.anchor_bytes());
-        let header = format!(
-            "{}@v{} (deleted {old_len} lines, rebased {shift:+})",
-            rel.display(),
-            buf.version
-        );
-        let labeled_diff = format!("--- a/{}\n+++ b/{}\n{diff}", rel.display(), rel.display());
-        Ok(AppliedOpOutput {
-            paths: vec![rel.clone()],
-            added: 0,
-            removed: old_len,
-            output_bytes_saved,
-            header,
-            diff: labeled_diff,
-            inverses: vec![InverseSplice {
-                path: rel,
-                start,
-                inserted_len: 0,
                 removed_lines,
             }],
         })
@@ -823,21 +799,31 @@ impl<S: FileStore> Workspace<S> {
             };
         }
         if let Some(actor) = by {
+            let target_rel = match path {
+                Some(raw_path) => match self.store.resolve_rel_path(raw_path) {
+                    Ok(rel) => Some(rel),
+                    Err(err) => return Response::err(3, format!("{err}\n")),
+                },
+                None => None,
+            };
             let mut out = String::new();
             for tx in &self.tx_log {
                 if tx.status != TxStatus::Staged || tx.actor != actor {
                     continue;
                 }
-                if let Some(raw_path) = path {
-                    let Ok(rel) = self.store.resolve_rel_path(raw_path) else {
-                        return Response::err(3, format!("invalid path '{raw_path}'\n"));
-                    };
-                    if !tx.files.contains(&rel) {
+                if let Some(ref rel) = target_rel {
+                    if !tx.files.contains(rel) {
                         continue;
                     }
+                    let filtered = filter_diff_for_path(&tx.diff, rel);
+                    if !filtered.is_empty() {
+                        let _ = writeln!(out, "# tx#{} {} - {}", tx.id, tx.actor, tx.intent);
+                        out.push_str(&filtered);
+                    }
+                } else {
+                    let _ = writeln!(out, "# tx#{} {} - {}", tx.id, tx.actor, tx.intent);
+                    out.push_str(&tx.diff);
                 }
-                let _ = writeln!(out, "# tx#{} {} - {}", tx.id, tx.actor, tx.intent);
-                out.push_str(&tx.diff);
             }
             return Response::ok(out);
         }
@@ -869,17 +855,29 @@ impl<S: FileStore> Workspace<S> {
             if !buf.is_dirty() {
                 continue;
             }
-            if let Ok(disk_bytes) = self.store.read_bytes(rel)
-                && sha256_hex(&disk_bytes) != buf.disk_hash
-            {
-                return Err(Response::err(
-                    4,
-                    format!(
-                        "STALE {} (modified externally on disk; run `tx reload {}`)\n",
-                        rel.display(),
-                        rel.display()
-                    ),
-                ));
+            match self.store.read_bytes(rel) {
+                Ok(disk_bytes) => {
+                    if sha256_hex(&disk_bytes) != buf.disk_hash {
+                        return Err(Response::err(
+                            4,
+                            format!(
+                                "STALE {} (modified externally on disk; run `tx reload {}`)\n",
+                                rel.display(),
+                                rel.display()
+                            ),
+                        ));
+                    }
+                }
+                Err(_) => {
+                    return Err(Response::err(
+                        4,
+                        format!(
+                            "STALE {} (deleted or unreadable on disk; run `tx reload {}`)\n",
+                            rel.display(),
+                            rel.display()
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
@@ -928,6 +926,7 @@ impl<S: FileStore> Workspace<S> {
             written.push(rel.display().to_string());
         }
 
+        let mut committed_tx_ids = Vec::new();
         for tx in &mut self.tx_log {
             if tx.status != TxStatus::Staged {
                 continue;
@@ -938,6 +937,7 @@ impl<S: FileStore> Workspace<S> {
                 .all(|file| self.buffers.get(file).is_none_or(|buf| !buf.is_dirty()));
             if all_clean {
                 tx.status = TxStatus::Committed;
+                committed_tx_ids.push(tx.id);
             }
         }
 
@@ -950,6 +950,7 @@ impl<S: FileStore> Workspace<S> {
             Response::ok(out),
             vec![Event::Committed {
                 files: written,
+                tx_ids: committed_tx_ids,
                 actor: actor.to_string(),
             }],
         )
@@ -998,7 +999,7 @@ impl<S: FileStore> Workspace<S> {
         Response::ok(format!("EXPORTED {} patches -> {out_path}\n", staged.len()))
     }
 
-    pub fn reload(&mut self, paths: &[String]) -> Response {
+    pub fn reload(&mut self, paths: &[String]) -> (Response, Vec<Event>) {
         let targets: Vec<PathBuf> = if paths.is_empty() {
             self.buffers.keys().cloned().collect()
         } else {
@@ -1006,13 +1007,14 @@ impl<S: FileStore> Workspace<S> {
             for path in paths {
                 match self.store.resolve_rel_path(path) {
                     Ok(rel) => out.push(rel),
-                    Err(err) => return Response::err(3, format!("{err}\n")),
+                    Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
                 }
             }
             out
         };
 
         let mut reloaded = 0usize;
+        let mut events = Vec::new();
         for rel in targets {
             if let Ok(bytes) = self.store.read_bytes(&rel)
                 && let Ok(buf) = Buffer::from_bytes(rel.clone(), &bytes)
@@ -1021,12 +1023,19 @@ impl<S: FileStore> Workspace<S> {
                 for tx in &mut self.tx_log {
                     if tx.status == TxStatus::Staged && tx.files.contains(&rel) {
                         tx.status = TxStatus::Reverted;
+                        events.push(Event::TxReverted {
+                            tx_id: tx.id,
+                            actor: "reload".into(),
+                        });
                     }
                 }
                 reloaded += 1;
             }
         }
-        Response::ok(format!("RELOADED {reloaded} buffers from disk\n"))
+        (
+            Response::ok(format!("RELOADED {reloaded} buffers from disk\n")),
+            events,
+        )
     }
 
     pub fn stats(&mut self, json: bool, by: Option<&str>, reset: bool) -> (Response, Vec<Event>) {
@@ -1185,9 +1194,8 @@ struct MoveDest<'a> {
     anchor_match: Option<&'a str>,
 }
 
-fn format_patch_entry(num: usize, total: usize, tx: &TxRecord) -> (String, String) {
-    let slug: String = tx
-        .intent
+fn slugify(raw: &str, fallback: &str, max_len: usize) -> String {
+    let cleaned: String = raw
         .chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() {
@@ -1196,15 +1204,93 @@ fn format_patch_entry(num: usize, total: usize, tx: &TxRecord) -> (String, Strin
                 '-'
             }
         })
-        .take(40)
+        .take(max_len)
         .collect();
-    let slug = slug.trim_matches('-');
-    let slug = if slug.is_empty() { "edit" } else { slug };
-    let name = format!("{num:04}-tx{}-{}-{slug}.patch", tx.id, tx.actor);
-    let subject = if tx.intent.is_empty() {
-        "tx edit"
+    let trimmed = cleaned.trim_matches('-');
+    if trimmed.is_empty() {
+        fallback.to_string()
     } else {
-        &tx.intent
+        trimmed.to_string()
+    }
+}
+
+fn validate_peek_range(
+    line_count: usize,
+    start: Option<usize>,
+    end: Option<usize>,
+) -> Result<(usize, usize), String> {
+    if start == Some(0) || end == Some(0) {
+        return Err("line numbers are 1-based\n".into());
+    }
+    let req_start = start.unwrap_or(1);
+    if line_count > 0 && req_start > line_count {
+        return Err(format!(
+            "start line {req_start} out of bounds (file has {line_count} lines)\n"
+        ));
+    }
+    if let Some(req_end) = end
+        && req_end < req_start
+    {
+        return Err(format!("invalid line range {req_start}..{req_end}\n"));
+    }
+    let clamped_end = end
+        .unwrap_or_else(|| req_start.saturating_add(50))
+        .min(line_count.max(1));
+    Ok((req_start, clamped_end))
+}
+
+fn scan_lines<Lines>(
+    rel: &Path,
+    version: u64,
+    lines: Lines,
+    regex: &Regex,
+    max: usize,
+    hits: &mut Vec<String>,
+) -> bool
+where
+    Lines: IntoIterator,
+    Lines::Item: AsRef<str>,
+{
+    for (idx, line) in lines.into_iter().enumerate() {
+        let line = line.as_ref();
+        if regex.is_match(line) {
+            if hits.len() == max {
+                return true;
+            }
+            hits.push(format!(
+                "{}@v{}:{}  {line}\n",
+                rel.display(),
+                version,
+                idx + 1
+            ));
+        }
+    }
+    false
+}
+
+fn filter_diff_for_path(diff: &str, rel: &Path) -> String {
+    let target_header = format!("--- a/{}\n", rel.display());
+    let mut out = String::new();
+    let mut keep = false;
+    for line in diff.split_inclusive('\n') {
+        if line.starts_with("--- a/") {
+            keep = line == target_header;
+        }
+        if keep {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn format_patch_entry(num: usize, total: usize, tx: &TxRecord) -> (String, String) {
+    let actor_slug = slugify(&tx.actor, "agent", 32);
+    let intent_slug = slugify(&tx.intent, "edit", 40);
+    let name = format!("{num:04}-tx{}-{actor_slug}-{intent_slug}.patch", tx.id);
+    let subject = if tx.intent.is_empty() {
+        "tx edit".to_string()
+    } else {
+        tx.intent.replace(['\r', '\n'], " ")
     };
     let content = format!(
         "From: {} <tx@local>\nSubject: [PATCH {num:04}/{total}] {subject}\n\n{}",
@@ -1229,6 +1315,8 @@ fn resolve_target_range(
         }
         let (start, end) = select_block(&buf.lines, rebased_line, kind)
             .map_err(|err| (3, format!("{err}\n"), None))?;
+        buf.check_overlap_since(spec.version, start, end)
+            .map_err(|conflict| format_conflict(&buf.rel_path, conflict))?;
         return Ok((start, end, shift));
     }
 
@@ -1634,9 +1722,13 @@ mod tests {
         disk.lock()
             .unwrap()
             .insert(PathBuf::from("notes.txt"), b"fresh\n".to_vec());
-        let reload_resp = ws.reload(&["notes.txt".into()]);
+        let (reload_resp, reload_events) = ws.reload(&["notes.txt".into()]);
         assert_eq!(reload_resp.exit_code, 0);
         assert_eq!(ws.tx_log[0].status, TxStatus::Reverted);
+        assert!(matches!(
+            reload_events.as_slice(),
+            [Event::TxReverted { tx_id: 1, .. }]
+        ));
 
         let (undo_resp, _) = ws.undo(None, "human");
         assert_eq!(undo_resp.exit_code, 3);
@@ -1905,5 +1997,261 @@ mod tests {
             [Event::StatsUpdated { .. }]
         ));
         assert_eq!(ws.metrics.summary(None).totals.finds, 0);
+    }
+
+    #[test]
+    fn peek_rejects_out_of_bounds_zero_and_inverted_ranges() {
+        let (store, _) = MemFileStore::with_files(&[("a.txt", "one\ntwo\n")]);
+        let mut ws = Workspace::new(store);
+
+        let (zero_start, _) = ws.peek("a.txt", Some(0), Some(1), None, "agent-a");
+        assert_eq!(zero_start.exit_code, 3);
+        assert!(zero_start.output.contains("1-based"));
+
+        let (zero_end, _) = ws.peek("a.txt", Some(1), Some(0), None, "agent-a");
+        assert_eq!(zero_end.exit_code, 3);
+        assert!(zero_end.output.contains("1-based"));
+
+        let (oob_resp, _) = ws.peek("a.txt", Some(5), None, None, "agent-a");
+        assert_eq!(oob_resp.exit_code, 3);
+        assert!(oob_resp.output.contains("out of bounds"));
+
+        let (inv_resp, _) = ws.peek("a.txt", Some(2), Some(1), None, "agent-a");
+        assert_eq!(inv_resp.exit_code, 3);
+        assert!(inv_resp.output.contains("invalid line range"));
+    }
+
+    #[test]
+    fn block_replace_conflicts_when_interior_line_changed() {
+        let source = "fn compute() {\n    let first = 1;\n    let second = 2;\n}\n";
+        let (store, _) = MemFileStore::with_files(&[("lib.rs", source)]);
+        let mut ws = Workspace::new(store);
+
+        let agent_b_op = EditOp::Replace {
+            path: "lib.rs".into(),
+            version: 1,
+            start: Some(3),
+            end: Some(3),
+            start_match: Some("let second = 2;".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+            text: "    let second = 20;".into(),
+        };
+        assert_eq!(
+            ws.apply_batch(&[agent_b_op], "agent-b", "update interior")
+                .0
+                .exit_code,
+            0
+        );
+
+        let block_replace_op = EditOp::Replace {
+            path: "lib.rs".into(),
+            version: 1,
+            start: None,
+            end: None,
+            start_match: None,
+            end_match: None,
+            block: Some("brace:1".into()),
+            r#match: Some("fn compute()".into()),
+            text: "fn compute() {\n    let replaced = 0;\n}".into(),
+        };
+        let (resp, _) = ws.apply_batch(&[block_replace_op], "agent-a", "replace block");
+        assert_eq!(resp.exit_code, 2);
+        assert!(resp.output.contains("CONFLICT"));
+    }
+
+    #[test]
+    fn externally_deleted_dirty_file_returns_stale() {
+        let (store, disk) = MemFileStore::with_files(&[("app.txt", "hello\n")]);
+        let mut ws = Workspace::new(store);
+        let op = EditOp::Replace {
+            path: "app.txt".into(),
+            version: 1,
+            start: Some(1),
+            end: Some(1),
+            start_match: Some("hello".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+            text: "world".into(),
+        };
+        assert_eq!(ws.apply_batch(&[op], "agent-a", "edit").0.exit_code, 0);
+
+        disk.lock().unwrap().remove(Path::new("app.txt"));
+
+        let (commit_resp, _) = ws.commit(&["app.txt".into()], "human");
+        assert_eq!(commit_resp.exit_code, 4);
+        assert!(commit_resp.output.contains("STALE app.txt"));
+
+        let load_err = ws.ensure_loaded(Path::new("app.txt")).unwrap_err();
+        assert_eq!(load_err.0, 4);
+        assert!(load_err.1.contains("STALE app.txt"));
+    }
+
+    #[test]
+    fn diff_by_actor_filters_to_requested_path_and_rejects_invalid_path() {
+        let (store, _) = MemFileStore::with_files(&[("a.txt", "one\n"), ("b.txt", "alpha\n")]);
+        let mut ws = Workspace::new(store);
+        let ops = vec![
+            EditOp::Replace {
+                path: "a.txt".into(),
+                version: 1,
+                start: Some(1),
+                end: Some(1),
+                start_match: Some("one".into()),
+                end_match: None,
+                block: None,
+                r#match: None,
+                text: "ONE".into(),
+            },
+            EditOp::Replace {
+                path: "b.txt".into(),
+                version: 1,
+                start: Some(1),
+                end: Some(1),
+                start_match: Some("alpha".into()),
+                end_match: None,
+                block: None,
+                r#match: None,
+                text: "ALPHA".into(),
+            },
+        ];
+        assert_eq!(ws.apply_batch(&ops, "agent-a", "edit both").0.exit_code, 0);
+
+        let diff_a = ws.diff(Some("a.txt"), None, Some("agent-a"));
+        assert_eq!(diff_a.exit_code, 0);
+        assert!(diff_a.output.contains("--- a/a.txt"));
+        assert!(diff_a.output.contains("+ONE"));
+        assert!(!diff_a.output.contains("--- a/b.txt"));
+        assert!(!diff_a.output.contains("+ALPHA"));
+
+        let bad_path = ws.diff(Some("../escape.txt"), None, Some("agent-z"));
+        assert_eq!(bad_path.exit_code, 3);
+    }
+
+    #[test]
+    fn same_file_move_and_undo_restores_original_buffer() {
+        let (store, _) = MemFileStore::with_files(&[("list.txt", "one\ntwo\nthree\nfour\n")]);
+        let mut ws = Workspace::new(store);
+        let move_op = EditOp::Move {
+            path: "list.txt".into(),
+            version: 1,
+            start: Some(1),
+            end: Some(1),
+            start_match: Some("one".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+            to_path: "list.txt".into(),
+            to_version: 1,
+            to_pos: "after:3".into(),
+            to_match: Some("three".into()),
+        };
+        assert_eq!(
+            ws.apply_batch(&[move_op], "agent-a", "reorder").0.exit_code,
+            0
+        );
+        assert_eq!(
+            ws.buffers[Path::new("list.txt")].lines,
+            vec!["two", "three", "one", "four"]
+        );
+
+        let (undo_resp, _) = ws.undo(None, "human");
+        assert_eq!(undo_resp.exit_code, 0);
+        assert_eq!(
+            ws.buffers[Path::new("list.txt")].lines,
+            vec!["one", "two", "three", "four"]
+        );
+    }
+
+    #[test]
+    fn out_of_order_undo_rejected_and_leaves_buffers_untouched() {
+        let (store, _) = MemFileStore::with_files(&[("notes.txt", "first\nsecond\n")]);
+        let mut ws = Workspace::new(store);
+        let op_one = EditOp::Replace {
+            path: "notes.txt".into(),
+            version: 1,
+            start: Some(1),
+            end: Some(1),
+            start_match: Some("first".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+            text: "FIRST".into(),
+        };
+        let op_two = EditOp::Replace {
+            path: "notes.txt".into(),
+            version: 2,
+            start: Some(2),
+            end: Some(2),
+            start_match: Some("second".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+            text: "SECOND".into(),
+        };
+        assert_eq!(ws.apply_batch(&[op_one], "agent-a", "tx1").0.exit_code, 0);
+        assert_eq!(ws.apply_batch(&[op_two], "agent-b", "tx2").0.exit_code, 0);
+
+        let (undo_resp, _) = ws.undo(Some(1), "human");
+        assert_eq!(undo_resp.exit_code, 3);
+        assert_eq!(
+            ws.buffers[Path::new("notes.txt")].lines,
+            vec!["FIRST", "SECOND"]
+        );
+        assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
+        assert_eq!(ws.tx_log[1].status, TxStatus::Staged);
+    }
+
+    #[test]
+    fn export_tar_sanitizes_filenames_and_writes_valid_patches() {
+        use std::io::Read as _;
+
+        let (store, disk) = MemFileStore::with_files(&[("file.txt", "hello\n")]);
+        let mut ws = Workspace::new(store);
+        let op = EditOp::Replace {
+            path: "file.txt".into(),
+            version: 1,
+            start: Some(1),
+            end: Some(1),
+            start_match: Some("hello".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+            text: "world".into(),
+        };
+        assert_eq!(
+            ws.apply_batch(&[op], "../team/bot", "fix\nheader")
+                .0
+                .exit_code,
+            0
+        );
+
+        let resp = ws.export_tar("out.tar.gz", None);
+        assert_eq!(resp.exit_code, 0);
+
+        let archive_bytes = disk.lock().unwrap()[Path::new("out.tar.gz")].clone();
+        let decoder = flate2::read::GzDecoder::new(archive_bytes.as_slice());
+        let mut archive = tar::Archive::new(decoder);
+        let mut entries = Vec::new();
+        for entry_res in archive.entries().unwrap() {
+            let mut entry = entry_res.unwrap();
+            let path = entry.path().unwrap().display().to_string();
+            let mut content = String::new();
+            entry.read_to_string(&mut content).unwrap();
+            entries.push((path, content));
+        }
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "0001-tx1-team-bot-fix-header.patch");
+        assert!(!entries[0].0.contains(".."));
+        assert!(!entries[0].0.contains('/'));
+        assert!(
+            entries[0]
+                .1
+                .contains("Subject: [PATCH 0001/1] fix header\n")
+        );
+        assert!(entries[0].1.contains("+world\n"));
     }
 }

@@ -262,14 +262,17 @@ struct BatchInput {
 }
 
 fn parse_target(raw: &str) -> Result<(String, u64)> {
-    if let Some((path, ver)) = raw.rsplit_once("@v") {
+    if let Some((path, ver)) = raw.rsplit_once("@v")
+        && !path.is_empty()
+        && !ver.is_empty()
+        && ver.bytes().all(|byte| byte.is_ascii_digit())
+    {
         let version: u64 = ver
             .parse()
             .map_err(|_| anyhow!("invalid version '@v{ver}' in '{raw}'"))?;
-        Ok((path.to_string(), version))
-    } else {
-        Ok((raw.to_string(), 1))
+        return Ok((path.to_string(), version));
     }
+    Ok((raw.to_string(), 1))
 }
 
 fn parse_span(raw: &str) -> Result<(usize, usize)> {
@@ -505,4 +508,43 @@ fn build_edit_request(cmd: Cmd, actor: String) -> Result<Request> {
         actor,
         intent,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_target_handles_plain_and_versioned_paths() {
+        assert_eq!(
+            parse_target("src/lib.rs").unwrap(),
+            ("src/lib.rs".into(), 1)
+        );
+        assert_eq!(
+            parse_target("src/lib.rs@v3").unwrap(),
+            ("src/lib.rs".into(), 3)
+        );
+    }
+
+    #[test]
+    fn parse_target_preserves_at_v_inside_path_segments() {
+        assert_eq!(
+            parse_target("packages/@vue/core/index.ts").unwrap(),
+            ("packages/@vue/core/index.ts".into(), 1)
+        );
+        assert_eq!(
+            parse_target("packages/@vue/core/index.ts@v4").unwrap(),
+            ("packages/@vue/core/index.ts".into(), 4)
+        );
+        assert_eq!(parse_target("@v2").unwrap(), ("@v2".into(), 1));
+        assert_eq!(
+            parse_target("src/lib.rs@v").unwrap(),
+            ("src/lib.rs@v".into(), 1)
+        );
+    }
+
+    #[test]
+    fn parse_target_rejects_overflowing_version() {
+        assert!(parse_target("src/lib.rs@v99999999999999999999999").is_err());
+    }
 }

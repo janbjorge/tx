@@ -199,6 +199,8 @@ pub enum Event {
     },
     Committed {
         files: Vec<String>,
+        #[serde(default)]
+        tx_ids: Vec<u64>,
         actor: String,
     },
     Conflict {

@@ -208,6 +208,62 @@ impl Buffer {
         Ok((final_start, final_end, total_shift))
     }
 
+    /// Check whether any edit since `base_version` touched the 1-based inclusive
+    /// `(start, end)` range given in `self.version` coordinates.
+    pub fn check_overlap_since(
+        &self,
+        base_version: u64,
+        start: usize,
+        end: usize,
+    ) -> Result<(), ConflictError> {
+        let mut cur_start = isize::try_from(start).unwrap_or(isize::MAX);
+        let mut cur_end = isize::try_from(end).unwrap_or(isize::MAX);
+
+        for delta in self.history.iter().rev() {
+            if delta.version <= base_version {
+                continue;
+            }
+            let delta_start = isize::try_from(delta.start).unwrap_or(isize::MAX);
+            let old_len = isize::try_from(delta.old_len).unwrap_or(isize::MAX);
+            let new_len = isize::try_from(delta.new_len).unwrap_or(isize::MAX);
+            let owner = Some((delta.tx_id, delta.actor.clone()));
+
+            if delta.new_len == 0 {
+                if delta_start <= cur_start {
+                    cur_start += old_len;
+                    cur_end += old_len;
+                } else if delta_start <= cur_end {
+                    return Err(self.conflict(
+                        format!(
+                            "concurrent deletion at line {delta_start} overlaps {cur_start}..{cur_end}"
+                        ),
+                        owner,
+                        start,
+                        end,
+                    ));
+                }
+            } else {
+                let delta_new_end = delta_start + new_len - 1;
+                if delta_new_end < cur_start {
+                    let back_shift = old_len - new_len;
+                    cur_start += back_shift;
+                    cur_end += back_shift;
+                } else if delta_start <= cur_end {
+                    return Err(self.conflict(
+                        format!(
+                            "overlapping edit at {delta_start}..{delta_new_end} conflicts with {cur_start}..{cur_end}"
+                        ),
+                        owner,
+                        start,
+                        end,
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     fn conflict(
         &self,
         reason: String,
@@ -243,7 +299,7 @@ impl Buffer {
         }
         let actual = self.lines[line_1based - 1].trim();
         let needle = expected.trim();
-        if needle.is_empty() || actual.starts_with(needle) || actual.contains(needle) {
+        if needle.is_empty() || actual.contains(needle) {
             Ok(())
         } else {
             Err(self.conflict(
@@ -268,8 +324,8 @@ impl Buffer {
                 self.version
             );
         }
-        let view_start = start.saturating_sub(pad).max(1);
-        let view_end = (end + pad).min(self.lines.len());
+        let view_start = start.saturating_sub(pad).clamp(1, self.lines.len());
+        let view_end = end.saturating_add(pad).clamp(view_start, self.lines.len());
         let mut out = format!(
             "{}@v{}  {view_start}..{view_end} ({}/{} lines)\n",
             self.rel_path.display(),
@@ -440,5 +496,86 @@ mod tests {
         let (old_over, _) = buf.apply_splice(2, 100, vec!["end".into()], "agent", 3);
         assert_eq!(old_over, vec!["two", "tail"]);
         assert_eq!(buf.lines, vec!["zero", "end"]);
+    }
+
+    #[test]
+    fn viewport_clamps_out_of_bounds_and_inverted_ranges() {
+        let content = "line 1\nline 2\nline 3\nline 4\nline 5\n";
+        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+
+        let past_end = buf.viewport(50, 60, 2);
+        assert!(past_end.starts_with("a.txt@v1  5..5 (1/5 lines)\n"));
+        assert!(past_end.contains("line 5"));
+
+        let inverted = buf.viewport(4, 2, 0);
+        assert!(inverted.starts_with("a.txt@v1  4..4 (1/5 lines)\n"));
+        assert!(inverted.contains("line 4"));
+
+        let saturating = buf.viewport(10, usize::MAX, 4);
+        assert!(saturating.starts_with("a.txt@v1  5..5 (1/5 lines)\n"));
+    }
+
+    #[test]
+    fn check_overlap_since_allows_non_overlapping_edits() {
+        let content = (1..=20)
+            .map(|line_num| format!("line {line_num}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+
+        // Insert 3 lines before block 10..=14 (shifts block to 13..=17).
+        buf.apply_splice(2, 0, vec!["x".into(), "y".into(), "z".into()], "agent-a", 1);
+        // Delete 1 line before block (shifts block to 12..=16).
+        buf.apply_splice(1, 1, Vec::new(), "agent-a", 2);
+        // Replace lines after block.
+        buf.apply_splice(19, 2, vec!["tail".into()], "agent-b", 3);
+
+        assert!(buf.check_overlap_since(1, 12, 16).is_ok());
+    }
+
+    #[test]
+    fn check_overlap_since_detects_edit_and_deletion_inside_block() {
+        let content = (1..=10)
+            .map(|line_num| format!("line {line_num}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+
+        let mut buf_edit = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+        buf_edit.apply_splice(5, 1, vec!["edited".into()], "agent-a", 10);
+        let err = buf_edit.check_overlap_since(1, 4, 8).unwrap_err();
+        assert_eq!(err.touched_by, Some((10, "agent-a".into())));
+
+        let mut buf_del = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+        buf_del.apply_splice(6, 2, Vec::new(), "agent-b", 11);
+        let err = buf_del.check_overlap_since(1, 4, 7).unwrap_err();
+        assert_eq!(err.touched_by, Some((11, "agent-b".into())));
+    }
+
+    #[test]
+    fn check_overlap_since_detects_overlap_after_multiple_prior_edits() {
+        let content = (1..=20)
+            .map(|line_num| format!("line {line_num}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+
+        // Edit inside block 10..=15 -> block becomes 10..=16.
+        buf.apply_splice(12, 1, vec!["new1".into(), "new2".into()], "agent-inner", 20);
+        // Insert 3 lines before block -> block shifts to 13..=19.
+        buf.apply_splice(
+            2,
+            0,
+            vec!["a".into(), "b".into(), "c".into()],
+            "agent-before",
+            21,
+        );
+        // Delete 1 line before block -> block shifts to 12..=18.
+        buf.apply_splice(1, 1, Vec::new(), "agent-before", 22);
+
+        let err = buf.check_overlap_since(1, 12, 18).unwrap_err();
+        assert_eq!(err.touched_by, Some((20, "agent-inner".into())));
     }
 }
