@@ -1,3 +1,8 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Unit and end-to-end tests for the tx A/B benchmark harness."""
 
 from __future__ import annotations

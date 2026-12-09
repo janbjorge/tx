@@ -22,11 +22,11 @@ lint:
 
 # Verify hexagonal crate boundaries (ADR-0006).
 layers:
-    uv run python scripts/check_layers.py
+    uv run --script scripts/check_layers.py
 
 # Verify agent skill sync and doc links.
 docs:
-    uv run python scripts/check_docs.py
+    uv run --script scripts/check_docs.py
 
 # Run all workspace tests.
 test *args:
@@ -34,11 +34,11 @@ test *args:
 
 # Run the A/B token-savings benchmark harness.
 bench *args:
-    uv run python bench/run_ab.py {{args}}
+    uv run --script bench/run_ab.py {{args}}
 
 # Run benchmark harness unit and end-to-end tests.
 bench-test:
-    uv run python -m unittest discover -s bench -p 'test_*.py'
+    uv run --script bench/test_harness.py
 
 # Run all local gates before committing.
 check: (fmt "--check") lint layers docs test

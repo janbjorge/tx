@@ -1,3 +1,8 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """A/B token-savings benchmark harness for tx vs native file editing.
 
 Runs each benchmark task in two isolated temporary workspaces:
