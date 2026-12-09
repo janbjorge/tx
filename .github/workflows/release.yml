@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
-          tool: just,cargo-dist@0.34.0
+          tool: just,uv,cargo-dist@0.34.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: release-local-*

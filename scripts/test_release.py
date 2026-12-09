@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,8 @@ import sys
 import tarfile
 import tempfile
 import threading
+
+from prepare_installer import ORIGINAL_SHA256, VERIFIED_SHA256, prepare_installer
 
 
 def run(
@@ -40,6 +43,7 @@ def environment_for(home: Path) -> dict[str, str]:
     environment.pop("GITHUB_PATH", None)
     environment.update(
         HOME=str(home),
+        PATH="/usr/bin:/bin:/usr/sbin",
         XDG_CONFIG_HOME=str(home / ".config"),
         ZDOTDIR=str(home),
         no_proxy="127.0.0.1,localhost",
@@ -84,6 +88,21 @@ def check_workflow(binary: Path, directory: Path, environment: dict[str, str]) -
         command("shutdown")
 
 
+def check_preparation(directory: Path, environment: dict[str, str]) -> None:
+    assert prepare_installer(ORIGINAL_SHA256) == VERIFIED_SHA256
+    assert prepare_installer(VERIFIED_SHA256) == VERIFIED_SHA256
+    for invalid in ("", ORIGINAL_SHA256 * 2, VERIFIED_SHA256 * 2,
+                    ORIGINAL_SHA256 + VERIFIED_SHA256):
+        try:
+            prepare_installer(invalid)
+        except ValueError:
+            continue
+        raise AssertionError("Unexpected verifier template was accepted")
+    shell = 'check_cmd() { return 1; }; err() { echo "$1" >&2; exit 1; };\n'
+    output = run(["sh", "-c", shell + VERIFIED_SHA256], directory, environment, success=False)
+    assert "SHA-256 verification requires" in output, output
+
+
 def check_install(
     directory: Path, artifacts: Path, target: str, base_url: str, environment: dict[str, str]
 ) -> None:
@@ -91,6 +110,10 @@ def check_install(
     command = ["sh", str(installer)]
     environment["TX_CLI_DOWNLOAD_URL"] = base_url
     binary = Path(environment["HOME"]) / ".local/bin/tx"
+    if sys.platform == "darwin":
+        assert shutil.which("sha256sum", path=environment["PATH"]) is None
+    check_preparation(directory, environment)
+    assert prepare_installer(installer.read_text()) == installer.read_text()
     manifest = json.loads((artifacts / "dist-manifest.json").read_text())
     version = manifest["releases"][0]["app_version"]
 
@@ -103,9 +126,11 @@ def check_install(
 
     run(command, directory, environment)
     original = binary.read_bytes()
-    for suffix in ("missing", "corrupt"):
+    for suffix in ("missing", "corrupt", "tampered"):
         environment["TX_CLI_DOWNLOAD_URL"] = f"{base_url}/{suffix}"
-        run(command, directory, environment, success=False)
+        output = run(command, directory, environment, success=False)
+        if suffix == "tampered":
+            assert "checksum mismatch" in output, output
         assert binary.read_bytes() == original, "Failed update changed the installed binary"
 
     environment["TX_CLI_DOWNLOAD_URL"] = base_url
@@ -115,6 +140,20 @@ def check_install(
     custom = Path(environment["TX_CLI_INSTALL_DIR"]) / "tx"
     assert custom.read_bytes() == original
     print(f"OK: {target}: install, PATH, edit, undo, commit, reinstall, failed updates, custom path")
+
+
+def tamper_archive(source: Path, destination: Path) -> None:
+    replacement = b"#!/bin/sh\nprintf '%s\\n' 'tampered tx'\n"
+    with tarfile.open(source) as original, tarfile.open(destination, "w:gz") as tampered:
+        changed = False
+        for member in original.getmembers():
+            if member.isfile() and Path(member.name).name == "tx":
+                member.size = len(replacement)
+                tampered.addfile(member, io.BytesIO(replacement))
+                changed = True
+            else:
+                tampered.addfile(member, original.extractfile(member) if member.isfile() else None)
+        assert changed, "Fixture did not change the executable"
 
 
 def main() -> None:
@@ -133,6 +172,9 @@ def main() -> None:
         corrupt = downloads / "corrupt"
         corrupt.mkdir()
         (corrupt / archive.name).write_bytes(b"not a release archive")
+        tampered = downloads / "tampered"
+        tampered.mkdir()
+        tamper_archive(archive, tampered / archive.name)
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(downloads))
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)

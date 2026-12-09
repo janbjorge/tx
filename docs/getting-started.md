@@ -24,8 +24,8 @@ If your shell cannot find `tx`, open a new terminal.
 You can also run `~/.local/bin/tx --version` to check the installed binary.
 
 You can also download an archive from [GitHub Releases][releases].
-Archives include SHA-256 checksum files, the agent skill, and the Neovim
-plugin.
+Archives include the agent skill and Neovim plugin.
+SHA-256 checksum files are separate release assets.
 The shell installer installs only the binary and shell setup files.
 
 If no release is available yet, install from source with Rust `1.100.1`:

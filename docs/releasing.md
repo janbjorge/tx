@@ -22,6 +22,11 @@ The release workflow owns job order and publication.
 Do not run `dist init` to replace that workflow.
 The custom workflow ensures installed-binary tests finish before publication.
 
+Packaging adds a native `shasum` fallback for macOS.
+The installer stops if neither `sha256sum` nor `shasum` is available.
+The preparation step rejects unknown verifier templates when cargo-dist
+changes.
+
 ## Test before the first release
 
 Pull requests build all four targets and test their installers.
@@ -31,6 +36,7 @@ Pull requests never publish releases.
 
 After merging, run the **Release** workflow manually on `main`.
 Manual runs build and test everything without publishing.
+Manual runs do not test attestations, release permissions, or publication.
 Download `release-complete` from the successful run to inspect its files.
 
 The install tests cover:
@@ -41,6 +47,8 @@ The install tests cover:
 - A rejected edit, undo, and commit.
 - Reinstallation and a custom install path containing spaces.
 - Failed downloads and corrupt archives that preserve the installed binary.
+- Valid archives with altered executables rejected by checksum verification.
+- Missing checksum tools and unexpected installer templates rejected safely.
 
 ## Publish a version
 
@@ -96,12 +104,19 @@ profile or installed `tx`.
 
 ## Public rollout
 
-Publish `v0.1.0`, then verify the stable install command on a clean machine.
+For the first rollout, use a tagged prerelease to verify publication.
+Set the package version to `0.1.0-rc.1` and follow the publish steps with tag
+`v0.1.0-rc.1`.
+Check the release attestations and its exact-version install command.
+This tests publication without changing the latest stable installer.
+
+Then publish version `0.1.0` with tag `v0.1.0`.
+Verify the stable install command on a clean machine.
 Link users to [Install and try tx](getting-started.md).
 The guide shows a complete edit and commit without cloning this repository.
 Link agent users to [Coordinate agents](agents.md).
 
 Use the same install command for upgrades.
-Keep Homebrew and package registries out of the first release.
-Add them when users need those distribution channels.
-The initial release needs no tap repository or registry credentials.
+The initial release uses GitHub only.
+Homebrew and package registries can be added when users need them.
+No tap repository or registry credentials are needed for this setup.

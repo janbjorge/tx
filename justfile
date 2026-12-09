@@ -60,6 +60,7 @@ release-plan tag="":
 
 # Build one platform archive.
 release-build target tag="":
+    rustup target add "$1"
     mkdir -p target
     dist build --artifacts=local --target "$1" ${2:+--tag="$2"} --output-format=json > target/release-manifest.json
     cp target/release-manifest.json "target/distrib/$1-dist-manifest.json"
@@ -68,6 +69,7 @@ release-build target tag="":
 release-package tag="":
     mkdir -p target
     dist build --artifacts=global ${1:+--tag="$1"} --output-format=json > target/release-manifest.json
+    uv run --script scripts/prepare_installer.py target/distrib/tx-cli-installer.sh
     cp target/release-manifest.json target/distrib/dist-manifest.json
 
 # Test installation and the first-edit workflow in temporary directories.
