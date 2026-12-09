@@ -1,0 +1,240 @@
+use ignore::WalkBuilder;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Port abstracting filesystem access so `Workspace` can be tested in memory.
+pub trait FileStore: Send {
+    fn root_display(&self) -> String;
+    fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String>;
+    fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String>;
+    fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String>;
+    fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf>;
+}
+
+pub struct OsFileStore {
+    root: PathBuf,
+}
+
+impl OsFileStore {
+    pub fn new(root: &Path) -> Result<Self, String> {
+        let canonical = fs::canonicalize(root)
+            .map_err(|err| format!("failed to canonicalize root {}: {err}", root.display()))?;
+        Ok(Self { root: canonical })
+    }
+}
+
+impl FileStore for OsFileStore {
+    fn root_display(&self) -> String {
+        self.root.display().to_string()
+    }
+
+    fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String> {
+        let input = Path::new(raw);
+        let joined = if input.is_absolute() {
+            input.to_path_buf()
+        } else {
+            self.root.join(input)
+        };
+        let mut norm = PathBuf::new();
+        for comp in joined.components() {
+            match comp {
+                Component::ParentDir => {
+                    norm.pop();
+                }
+                Component::CurDir => {}
+                other => norm.push(other),
+            }
+        }
+        let checked = if norm.exists() {
+            fs::canonicalize(&norm).map_err(|err| format!("cannot access {raw}: {err}"))?
+        } else if let (Some(parent), Some(file_name)) = (norm.parent(), norm.file_name())
+            && parent.exists()
+        {
+            fs::canonicalize(parent)
+                .map_err(|err| format!("cannot access {raw}: {err}"))?
+                .join(file_name)
+        } else {
+            norm
+        };
+        if !checked.starts_with(&self.root) {
+            return Err(format!("path '{raw}' escapes workspace root"));
+        }
+        checked
+            .strip_prefix(&self.root)
+            .map(Path::to_path_buf)
+            .map_err(|_| format!("path '{raw}' is outside workspace root"))
+    }
+
+    fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
+        let abs = self.root.join(rel);
+        fs::read(&abs).map_err(|err| format!("cannot read {}: {err}", rel.display()))
+    }
+
+    fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
+        let abs = self.root.join(rel);
+        let base_name = abs
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("file");
+        let pid = std::process::id();
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{base_name}.{pid}.{seq}.tx-tmp");
+        let tmp_path = abs.with_file_name(tmp_name);
+        fs::write(&tmp_path, bytes)
+            .map_err(|err| format!("failed writing temp file for {}: {err}", rel.display()))?;
+        if let Ok(meta) = fs::metadata(&abs)
+            && let Err(err) = fs::set_permissions(&tmp_path, meta.permissions())
+        {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "failed preserving permissions for {}: {err}",
+                rel.display()
+            ));
+        }
+        if let Err(err) = fs::rename(&tmp_path, &abs) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("failed atomic rename for {}: {err}", rel.display()));
+        }
+        Ok(())
+    }
+
+    fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
+        let roots: Vec<PathBuf> = if search_roots.is_empty() {
+            vec![self.root.clone()]
+        } else {
+            search_roots.iter().map(|rel| self.root.join(rel)).collect()
+        };
+        let mut out = Vec::new();
+        for root in roots {
+            let mut builder = WalkBuilder::new(&root);
+            builder.hidden(false).git_ignore(true).git_global(true);
+            for entry in builder.build().flatten() {
+                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                    continue;
+                }
+                let abs = entry.path();
+                if abs.components().any(|comp| comp.as_os_str() == ".git") {
+                    continue;
+                }
+                if let Ok(rel) = abs.strip_prefix(&self.root) {
+                    out.push(rel.to_path_buf());
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileStore, OsFileStore, TMP_COUNTER};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let pid = std::process::id();
+            let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("tx-store-test-{label}-{pid}-{seq}"));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn resolve_rel_path_accepts_valid_relative_path() {
+        let dir = TempDir::new("valid-rel");
+        fs::create_dir_all(dir.path().join("nested")).expect("create nested dir");
+        fs::write(dir.path().join("nested/file.txt"), b"hello").expect("write file");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        let resolved = store
+            .resolve_rel_path("nested/file.txt")
+            .expect("resolve relative path");
+        assert_eq!(resolved, PathBuf::from("nested/file.txt"));
+    }
+
+    #[test]
+    fn resolve_rel_path_rejects_parent_traversal() {
+        let dir = TempDir::new("traversal");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        let err = store
+            .resolve_rel_path("../outside.txt")
+            .expect_err("traversal should be rejected");
+        assert!(
+            err.contains("escapes workspace root"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rel_path_rejects_escaping_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let root_dir = TempDir::new("symlink-root");
+        let outside_dir = TempDir::new("symlink-outside");
+        let outside_file = outside_dir.path().join("secret.txt");
+        fs::write(&outside_file, b"secret").expect("write outside file");
+
+        let link_path = root_dir.path().join("escape.txt");
+        symlink(&outside_file, &link_path).expect("create symlink");
+
+        let store = OsFileStore::new(root_dir.path()).expect("init store");
+        let err = store
+            .resolve_rel_path("escape.txt")
+            .expect_err("escaping symlink should be rejected");
+        assert!(
+            err.contains("escapes workspace root"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserves_executable_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("exec-mode");
+        let script_rel = Path::new("run.sh");
+        let script_abs = dir.path().join(script_rel);
+        fs::write(&script_abs, b"#!/bin/sh\necho old\n").expect("write initial script");
+        fs::set_permissions(&script_abs, fs::Permissions::from_mode(0o755))
+            .expect("set executable permissions");
+
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        store
+            .write_atomic(script_rel, b"#!/bin/sh\necho new\n")
+            .expect("atomic write should succeed");
+
+        let mode = fs::metadata(&script_abs)
+            .expect("read updated metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+        assert_eq!(
+            fs::read(&script_abs).expect("read updated script"),
+            b"#!/bin/sh\necho new\n"
+        );
+    }
+}

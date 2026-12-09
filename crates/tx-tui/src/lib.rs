@@ -1,0 +1,543 @@
+use anyhow::Result;
+use crossterm::event::{self, Event as CEvent, KeyCode};
+use crossterm::execute;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use tx_daemon::{connect_or_spawn, send_request};
+use tx_domain::protocol::{Event, Request, TxSummary};
+
+struct WatchState {
+    txs: Vec<TxSummary>,
+    selected: usize,
+    follow: bool,
+    filter: Option<String>,
+    focus_banner: String,
+    viewport_title: String,
+    viewport_text: String,
+    status_msg: String,
+    scroll: u16,
+}
+
+impl WatchState {
+    fn select_tx(&mut self, idx: usize) {
+        if let Some(tx) = self.txs.get(idx) {
+            self.selected = idx;
+            let detail = if tx.intent.is_empty() {
+                tx.files.join(", ")
+            } else {
+                tx.intent.clone()
+            };
+            self.viewport_title = format!("tx#{} [{}] {} - {detail}", tx.id, tx.status, tx.actor);
+            self.viewport_text.clone_from(&tx.diff);
+            self.scroll = 0;
+        }
+    }
+}
+
+pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
+    let init_log = send_request(
+        &root,
+        &Request::Log {
+            limit: 100,
+            json: true,
+            by: filter.clone(),
+        },
+    )
+    .await?;
+    let initial_txs: Vec<TxSummary> = init_log
+        .data
+        .and_then(|val| serde_json::from_value(val).ok())
+        .unwrap_or_default();
+
+    let mut state = WatchState {
+        txs: initial_txs,
+        selected: 0,
+        follow: true,
+        filter,
+        focus_banner: "waiting for agent activity...".into(),
+        viewport_title: "Live Viewport".into(),
+        viewport_text: "No edits yet. Run `tx peek` or `tx replace` in another terminal.\n".into(),
+        status_msg: String::new(),
+        scroll: 0,
+    };
+    if !state.txs.is_empty() {
+        state.select_tx(0);
+    }
+
+    let mut ev_rx = spawn_event_subscriber(root.clone());
+
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    let res = watch_loop(&mut terminal, &root, &mut state, &mut ev_rx).await;
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    res
+}
+
+fn spawn_event_subscriber(root: PathBuf) -> mpsc::Receiver<Event> {
+    let (ev_tx, ev_rx) = mpsc::channel::<Event>(256);
+    tokio::spawn(async move {
+        let Ok(mut subscribe_bytes) = serde_json::to_vec(&Request::Subscribe) else {
+            return;
+        };
+        subscribe_bytes.push(b'\n');
+
+        while !ev_tx.is_closed() {
+            let Ok(stream) = connect_or_spawn(&root).await else {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            };
+            let (read_half, mut write_half) = stream.into_split();
+            if write_half.write_all(&subscribe_bytes).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            while let Ok(read_len) = reader.read_line(&mut line).await {
+                if read_len == 0 {
+                    break;
+                }
+                if let Ok(ev) = serde_json::from_str::<Event>(&line)
+                    && ev_tx.send(ev).await.is_err()
+                {
+                    return;
+                }
+                line.clear();
+            }
+            if !ev_tx.is_closed() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+    });
+    ev_rx
+}
+
+async fn watch_loop(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    root: &Path,
+    state: &mut WatchState,
+    ev_rx: &mut mpsc::Receiver<Event>,
+) -> Result<()> {
+    loop {
+        while let Ok(ev) = ev_rx.try_recv() {
+            apply_event(state, ev);
+        }
+
+        terminal.draw(|frame| render_ui(frame, state))?;
+
+        while event::poll(Duration::from_millis(0))? {
+            if let CEvent::Key(key) = event::read()?
+                && handle_key(key.code, root, state).await
+            {
+                return Ok(());
+            }
+        }
+
+        tokio::select! {
+            Some(ev) = ev_rx.recv() => apply_event(state, ev),
+            () = tokio::time::sleep(Duration::from_millis(30)) => {}
+        }
+    }
+}
+
+async fn handle_key(code: KeyCode, root: &Path, state: &mut WatchState) -> bool {
+    match code {
+        KeyCode::Char('q') => return true,
+        KeyCode::Char('f') => {
+            state.follow = !state.follow;
+            state.status_msg = format!("follow {}", if state.follow { "ON" } else { "OFF" });
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            state.follow = false;
+            if state.selected + 1 < state.txs.len() {
+                state.select_tx(state.selected + 1);
+            }
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            state.follow = false;
+            if state.selected > 0 {
+                state.select_tx(state.selected - 1);
+            }
+        }
+        KeyCode::PageDown => state.scroll = state.scroll.saturating_add(10),
+        KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(10),
+        KeyCode::Char('u') => {
+            if let Ok(resp) = send_request(
+                root,
+                &Request::Undo {
+                    tx_id: None,
+                    actor: "human".into(),
+                },
+            )
+            .await
+            {
+                state.status_msg = resp.output.trim().to_string();
+            }
+        }
+        KeyCode::Char('c') => {
+            if let Ok(resp) = send_request(
+                root,
+                &Request::Commit {
+                    paths: vec![],
+                    actor: "human".into(),
+                },
+            )
+            .await
+            {
+                state.status_msg = resp.output.trim().to_string();
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+fn apply_event(state: &mut WatchState, ev: Event) {
+    match ev {
+        Event::Focus {
+            actor,
+            path,
+            start,
+            end,
+            action,
+        } => {
+            if let Some(ref flt) = state.filter
+                && !actor.contains(flt)
+                && !path.contains(flt)
+            {
+                return;
+            }
+            state.focus_banner = format!("[{actor}] {action} {path}:{start}..{end}");
+        }
+        Event::TxApplied { tx } => {
+            if let Some(ref flt) = state.filter
+                && !tx.actor.contains(flt)
+                && !tx.files.iter().any(|file| file.contains(flt))
+            {
+                return;
+            }
+            state.focus_banner = format!(
+                "[{}] tx#{} (+{} -{}) {}",
+                tx.actor,
+                tx.id,
+                tx.added,
+                tx.removed,
+                tx.files.join(",")
+            );
+            state.txs.insert(0, tx);
+            if state.follow {
+                state.select_tx(0);
+            } else {
+                state.selected += 1;
+            }
+        }
+        Event::TxReverted { tx_id, actor } => {
+            for item in &mut state.txs {
+                if item.id == tx_id {
+                    item.status = "reverted".into();
+                }
+            }
+            state.status_msg = format!("tx#{tx_id} reverted by {actor}");
+        }
+        Event::Committed { files, actor } => {
+            for item in &mut state.txs {
+                if item.status == "staged" {
+                    item.status = "committed".into();
+                }
+            }
+            state.status_msg = format!("committed {} files ({actor})", files.len());
+        }
+        Event::Conflict {
+            actor,
+            path,
+            reason,
+        } => {
+            state.status_msg = format!("CONFLICT [{actor}] {path}: {reason}");
+        }
+    }
+}
+
+fn render_ui(frame: &mut ratatui::Frame, state: &WatchState) {
+    let outer = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(5),
+            Constraint::Length(1),
+        ])
+        .split(frame.area());
+
+    let header = Paragraph::new(Line::from(vec![
+        Span::styled(
+            " tx watch ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(&state.focus_banner, Style::default().fg(Color::Yellow)),
+    ]));
+    frame.render_widget(header, outer[0]);
+
+    let body = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
+        .split(outer[1]);
+
+    render_tx_list(frame, body[0], state);
+    render_diff_pane(frame, body[1], state);
+
+    let follow_badge = if state.follow {
+        "FOLLOW:ON"
+    } else {
+        "FOLLOW:OFF"
+    };
+    let footer = Paragraph::new(Line::from(vec![
+        Span::styled(
+            format!(" {follow_badge} "),
+            Style::default().fg(Color::Black).bg(if state.follow {
+                Color::Green
+            } else {
+                Color::Yellow
+            }),
+        ),
+        Span::raw("  [f] follow  [j/k] select  [u] undo  [c] commit  [q] quit   "),
+        Span::styled(&state.status_msg, Style::default().fg(Color::Magenta)),
+    ]));
+    frame.render_widget(footer, outer[2]);
+}
+
+fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
+    let items: Vec<ListItem> = state
+        .txs
+        .iter()
+        .map(|tx| {
+            let status_color = match tx.status.as_str() {
+                "staged" => Color::Yellow,
+                "committed" => Color::Green,
+                _ => Color::DarkGray,
+            };
+            let label = if tx.intent.is_empty() {
+                tx.files.join(",")
+            } else {
+                tx.intent.clone()
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("#{} ", tx.id), Style::default().fg(Color::Cyan)),
+                Span::styled(
+                    format!("[{}] ", tx.status),
+                    Style::default().fg(status_color),
+                ),
+                Span::raw(format!("{}: {label}", tx.actor)),
+            ]))
+        })
+        .collect();
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(" Transactions ({}) ", state.txs.len())),
+        )
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        );
+    let mut list_state = ListState::default();
+    if !state.txs.is_empty() {
+        list_state.select(Some(state.selected));
+    }
+    frame.render_stateful_widget(list, area, &mut list_state);
+}
+
+fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
+    let diff_lines: Vec<Line> = state
+        .viewport_text
+        .lines()
+        .map(|line| {
+            if line.starts_with('+') && !line.starts_with("+++") {
+                Line::from(Span::styled(line, Style::default().fg(Color::Green)))
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                Line::from(Span::styled(line, Style::default().fg(Color::Red)))
+            } else if line.starts_with("@@") {
+                Line::from(Span::styled(line, Style::default().fg(Color::Cyan)))
+            } else {
+                Line::from(line)
+            }
+        })
+        .collect();
+    let diff_view = Paragraph::new(diff_lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(" {} ", state.viewport_title)),
+        )
+        .wrap(Wrap { trim: false })
+        .scroll((state.scroll, 0));
+    frame.render_widget(diff_view, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tx_daemon::{run_daemon, socket_path_for_root};
+
+    static TUI_TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn sample_state(filter: Option<String>, follow: bool) -> WatchState {
+        WatchState {
+            txs: vec![],
+            selected: 0,
+            follow,
+            filter,
+            focus_banner: String::new(),
+            viewport_title: String::new(),
+            viewport_text: String::new(),
+            status_msg: String::new(),
+            scroll: 0,
+        }
+    }
+
+    fn sample_tx(id: u64, actor: &str, file: &str) -> TxSummary {
+        TxSummary {
+            id,
+            actor: actor.into(),
+            intent: format!("edit {id}"),
+            status: "staged".into(),
+            files: vec![file.into()],
+            added: 1,
+            removed: 1,
+            diff: format!("+{id}\n"),
+        }
+    }
+
+    #[test]
+    fn apply_event_tracks_follow_filter_revert_commit_and_conflict() {
+        let mut state = sample_state(Some("alice".into()), true);
+
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(1, "bob", "other.rs"),
+            },
+        );
+        assert!(state.txs.is_empty());
+
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(2, "alice", "src/lib.rs"),
+            },
+        );
+        assert_eq!(state.txs.len(), 1);
+        assert_eq!(state.selected, 0);
+        assert!(state.viewport_title.contains("tx#2"));
+
+        state.follow = false;
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(3, "alice", "src/lib.rs"),
+            },
+        );
+        assert_eq!(state.txs.len(), 2);
+        assert_eq!(state.selected, 1);
+
+        apply_event(
+            &mut state,
+            Event::TxReverted {
+                tx_id: 3,
+                actor: "human".into(),
+            },
+        );
+        assert_eq!(state.txs[0].status, "reverted");
+
+        apply_event(
+            &mut state,
+            Event::Committed {
+                files: vec!["src/lib.rs".into()],
+                actor: "human".into(),
+            },
+        );
+        assert_eq!(state.txs[1].status, "committed");
+
+        apply_event(
+            &mut state,
+            Event::Conflict {
+                actor: "bob".into(),
+                path: "src/lib.rs".into(),
+                reason: "overlap".into(),
+            },
+        );
+        assert!(state.status_msg.contains("CONFLICT"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn subscriber_receives_live_events_on_current_thread_runtime() {
+        let seq = TUI_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tx-tui-test-{}-{seq}", std::process::id()));
+        fs::create_dir_all(&root).expect("create temp root");
+        fs::write(root.join("app.rs"), "fn main() {}\n").expect("write app.rs");
+
+        let daemon_root = root.clone();
+        let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+
+        let sock_path = socket_path_for_root(&root).expect("socket path");
+        for _ in 0..40 {
+            if sock_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let mut ev_rx = spawn_event_subscriber(root.clone());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let resp = send_request(
+            &root,
+            &Request::Peek {
+                path: "app.rs".into(),
+                start: Some(1),
+                end: Some(1),
+                block: None,
+                actor: "watcher-test".into(),
+            },
+        )
+        .await
+        .expect("send peek");
+        assert_eq!(resp.exit_code, 0);
+
+        let received = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv())
+            .await
+            .expect("timed out waiting for live event")
+            .expect("event channel closed");
+        assert!(matches!(received, Event::Focus { .. }));
+
+        let _ = send_request(&root, &Request::Shutdown).await;
+        let _ = daemon_task.await;
+        let _ = fs::remove_file(sock_path);
+        let _ = fs::remove_dir_all(root);
+    }
+}

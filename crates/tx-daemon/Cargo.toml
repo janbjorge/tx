@@ -1,0 +1,15 @@
+[package]
+name = "tx-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+tx-app = { path = "../tx-app" }
+tx-domain = { path = "../tx-domain" }

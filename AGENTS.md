@@ -1,0 +1,89 @@
+# AGENTS.md
+
+`tx` is a file-agnostic transactional file editor for coding agents and
+humans, written in Rust. The records in `docs/adr/` hold settled
+decisions. If a record and this file disagree, the record is correct.
+
+## Hard constraints
+
+1. Follow the hexagonal crate architecture (ADR-0006). Business logic
+   depends inward on `tx-domain` and ports, never on infrastructure. Do
+   not weaken `scripts/check_layers.py` to make a change pass.
+2. Keep `tx` file-agnostic with zero AST parsers (ADR-0002) and never
+   mutate disk before `tx commit` (ADR-0005).
+3. Exercise senior-engineer judgment. Choose the simplest correct
+   solution that meets the request. Complexity needs a concrete reason.
+
+## Architecture
+
+Under `crates/`:
+
+- `tx-domain`: pure, synchronous, zero-I/O domain (`Buffer`,
+  `BlockKind`, `LineDelta` rebasing, checksum verification, protocol
+  types). Must not depend on `std::fs`, `std::net`, or `tokio`.
+- `tx-app`: synchronous workspace use cases (`Workspace`, atomic
+  `batch`, `undo`, `commit`, `export`) and the `FileStore` port trait.
+- `tx-daemon`: async Unix socket daemon, broadcast event bus, and
+  client transport.
+- `tx-tui`: `ratatui` live human TUI (`tx watch`).
+- `tx-cli`: thin `tx` binary composition root.
+
+`scripts/check_layers.py` enforces crate boundaries in CI.
+
+## Working standards
+
+Write prose in ASD-STE100 Simplified Technical English (ADR-0008): one
+topic per sentence, active voice, simple tenses, max 20 words for
+instructions and 25 for descriptions. Wrap markdown at 78 columns. Do
+not use em dashes.
+
+- Read affected code and tests first. Reuse existing patterns and keep
+  changes within scope. Avoid speculative abstractions and unrelated
+  cleanup.
+- Keep functions under 70 lines, forbid `unsafe`, use whole-word
+  identifiers (`min_ident_chars`), and prefer plain `for` loops and
+  `let ... else` early returns over closure chains (ADR-0007).
+- Silence a lint only with `#[expect(..., reason = "...")]`.
+- Comments explain the non-obvious *why* or invariants. Omit narration,
+  ticket references, and `# TODO` comments. Put design rationale in
+  `docs/adr/`.
+- Before adding a crate dependency, inspect `std`. Add a crate only for
+  a capability `std` lacks or a measured gain.
+- Non-TTY CLI output must stay compact, deterministic, and free of ANSI
+  escape codes (ADR-0004).
+- Add positive and negative tests for every behaviour change, plus
+  concurrency or property tests for rebasing and undo state transitions.
+- Always run `git --no-pager` for git commands that produce output.
+
+## Documents
+
+A change is complete only when every document that describes it is
+correct again. Fix documents in the same commit as the code.
+
+- `docs/adr/`: if a change alters a settled decision, edit that record
+  and update its revised date (ADR-0001). Record new architectural
+  forks in a new numbered ADR and list it in `docs/adr/README.md`.
+- `research/`: state empirical findings with evidence tags (`R`, `U`,
+  `I`). Make no decisions in `research/`.
+- `README.md` and this file: keep commands, flags, exit codes, and
+  layer maps accurate.
+
+## Verification
+
+Run checks through `just` locally and in CI. Never weaken lints to
+silence a warning without an explicit reason.
+
+```bash
+just fmt --check   # rustfmt across workspace
+just lint          # cargo clippy --workspace --all-targets -- -D warnings
+just layers        # hexagonal crate boundary check
+just test          # cargo test --workspace
+just check         # runs all four gates above
+```
+
+## Commit conventions
+
+Use short, lowercase imperative Conventional Commits (`feat:`, `fix:`,
+`refactor:`, `docs:`, `test:`, `ci:`). Explain why in the body when not
+obvious. Make one logical change per commit and update affected docs
+in the same commit.

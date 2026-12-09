@@ -1,0 +1,2 @@
+# ADR-0007: functions stay under 70 lines.
+too-many-lines-threshold = 70
