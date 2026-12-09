@@ -1483,11 +1483,11 @@ mod tests {
 
         let mut tracker = tx_domain::metrics::MetricsTracker::default();
         // alice: input 3920 bytes (980 tok), output 960 bytes (240 tok) => total 1220 tok
-        tracker.record_peek("alice", 4000, 80);
-        tracker.record_edit("alice", 960);
+        tracker.record_peek("alice", "file.rs", 4000, 80);
+        tracker.record_edit("alice", 960, 0);
         // bob: input 400 bytes (100 tok), output 200 bytes (50 tok) => total 150 tok
-        tracker.record_peek("bob", 500, 100);
-        tracker.record_edit("bob", 200);
+        tracker.record_peek("bob", "file.rs", 500, 100);
+        tracker.record_edit("bob", 200, 0);
 
         let summary = tracker.summary(None);
         assert_eq!(
@@ -1511,9 +1511,9 @@ mod tests {
     #[test]
     fn apply_event_updates_stats_and_respects_filter_on_render() {
         let mut tracker = tx_domain::metrics::MetricsTracker::default();
-        tracker.record_peek("alice", 4000, 80);
-        tracker.record_edit("alice", 960);
-        tracker.record_peek("bob", 500, 100);
+        tracker.record_peek("alice", "file.rs", 4000, 80);
+        tracker.record_edit("alice", 960, 0);
+        tracker.record_peek("bob", "file.rs", 500, 100);
         let summary = tracker.summary(None);
 
         let mut state = sample_state(Some("alice".into()), true);

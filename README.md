@@ -23,6 +23,9 @@ in RAM while your disk stays untouched. You watch every edit live in
 - **Works on any file**: Edits target verified line spans and structural
   blocks (braces, brackets, parens, indentation, paragraphs) with zero AST
   parsers.
+- **Low token cost**: Each edit confirms itself in a few lines. An anchor
+  that is one or two lines off snaps to the correct line. `tx sub` renames
+  across files in one transaction.
 - **Live terminal UI**: Run `tx watch` in a side pane to follow agent focus,
   search diffs, undo (`u`), or commit (`c`).
 - **Git-friendly export**: Ship staged work as a unified diff or a `.tar.gz`
@@ -71,10 +74,29 @@ fn main() {
 }
 EOF
 
-# 4. Review and write to disk
-tx diff
+# 4. Write to disk (run `tx diff` first if you want a full review)
 tx commit
 ```
+
+Each edit prints one `OK` line with the new line range and line counts,
+then the lines at the edges of the new text:
+
+```text
+OK tx#1 src/main.rs@v2 1..3 (+3 -3, rebased +0)
+1|fn main() {
+  ... (1 lines)
+3|}
+```
+
+Add `--diff` to an edit command to print the full diff instead. For a
+rename or a small in-line change, use a regex substitution:
+
+```sh
+tx sub 'old_name' 'new_name' src/main.rs src/lib.rs --expect 4
+```
+
+Line numbers that you read at `path@vN` stay valid after later edits to
+other lines. The daemon rebases them.
 
 To undo a staged edit before it hits disk, press `u` in `tx watch` or run
 `tx undo`.
@@ -97,6 +119,8 @@ time:
 [`llms.txt`](llms.txt) for the agent doc index, or install the bundled skill
 in [`.agents/skills/tx/SKILL.md`](.agents/skills/tx/SKILL.md). Agents can
 also run `tx --help` and `tx <command> --help` for live flags and examples.
+Agents do not need `tx diff` or a second `tx peek` after an edit. The `OK`
+output is the confirmation.
 
 If you want to block built-in file-edit tools and redirect agents to `tx` on
 existing files, set `TX_ENFORCE=1` and configure `tx hook`. Copy-paste

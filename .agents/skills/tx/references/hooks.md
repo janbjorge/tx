@@ -7,6 +7,10 @@ existing files and redirect agents to `tx`. Without `TX_ENFORCE=1`,
 New-file creation stays allowed because `tx` edits existing files only.
 Because `tx` is on `PATH`, the same config works in project or user scope.
 
+`tx hook` also answers `Stop` events, with or without `TX_ENFORCE=1`. If
+staged edits remain in RAM, it tells the agent to run `tx commit`.
+Otherwise it reports the files that the session modified.
+
 ## Claude Code (`.claude/settings.json` or `~/.claude/settings.json`)
 
 ```json

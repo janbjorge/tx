@@ -8,51 +8,52 @@ description: >-
 
 # tx
 
-`tx` stages verified file edits in daemon RAM and leaves disk untouched
-until `tx commit` or `tx export`.
+`tx` stages verified edits in daemon RAM. Disk stays untouched until
+`tx commit` or `tx export`.
 
 ## Core workflow
 
-1. Locate targets: `tx find '<regex>' [path...]`
-2. Inspect a narrow span or block:
-   `tx peek <path> <start..end>` or `tx peek <path> --block <kind>:<line>`
-3. Stage edits with version `@vN`, checksums, and `--intent`:
+1. Find: `tx find '<regex>' [path...]` prints `path@vN`, then `LINE:TEXT`.
+2. Peek: `tx peek <path> <start..end>` or `--block <kind>:<line>`.
+3. Edit with `path@vN`, anchors, and `--intent`:
    ```sh
-   tx replace path@v1 10..15 --start 'fn run' --end '}' \
-     --intent "simplify run" <<'EOF'
+   tx replace path@v1 10..15 --start 'fn run' --end '}' <<'EOF'
    fn run() {}
    EOF
+   tx sub 'old_(\w+)' 'new_$1' a.rs b.rs --expect 7
    ```
-   Other edit commands: `insert`, `delete`, `move`, `batch`.
-4. Review staged changes: `tx diff` or `tx status`.
-5. Flush to disk: `tx commit [path...]` (or `tx export --tar out.tar.gz`).
+   Also: `insert`, `delete`, `move`, `batch`.
+4. Commit: `tx commit [path...]` (or `tx export --tar out.tar.gz`).
 
-## Rules and gotchas
+## Rules
 
-- **RAM-first**: compilers, linters, and test runners read disk. Run
-  `tx commit` before running builds or tests.
-- **Commit scope**: pass explicit paths to `tx commit <path...>` if other
-  agents have unrelated staged buffers in `tx status`.
-- **Verify every edit**: pass `path@vN` from `find`/`peek` and `--start`,
-  `--end`, or `--match` text prefixes.
-- **Checksums are text, not line numbers**: `--start`, `--end`, and `--match`
-  match prefixes of the target lines.
-- **Blocks**: `indent:<line>`, `brace:<line>`, `bracket:<line>`,
-  `paren:<line>`, `para:<line>`.
-- **Multi-agent identity**: set `TX_AGENT=<name>` or pass `--agent <name>`
-  and a short `--intent "..."` on every edit.
-- **Exit code 2 (conflict/mismatch)**: `tx` prints the current viewport and
-  version. Re-read that output and retry with the new `@vN`.
-- **Exit code 4 (stale disk)**: an external tool changed the file on disk.
-  Inspect with `tx diff`, then run `tx reload <path>` or `tx commit <path>`.
-- **New files**: `tx` edits existing files only. Create an empty file first
-  (`: > path`), then populate it with `tx insert path@v1 before:1 --raw`.
-- **Undo**: run `tx undo [tx_id]` to revert a staged transaction in RAM.
+- **Trust the `OK` line**: it shows the new range and boundary lines. Do
+  not run `tx diff` or `tx peek` to confirm.
+- **Line numbers stay valid**: keep the `path@vN` and line numbers you
+  have. `tx` rebases them across later edits. Do not peek again. An
+  edit conflicts only if it overlaps lines changed after `@vN`. For those
+  lines, use the `@vN` and line numbers from the `OK` line.
+- **Anchors**: `--start`, `--end`, and `--match` give text that the line
+  contains. A missed anchor snaps to the only match within 2 lines
+  (`snapped start 3->2`).
+- **`sub`**: per-line regex substitution. Use it for renames and in-line
+  changes. No match or a wrong `--expect` total rejects all files.
+- **`find` text**: trimmed and clipped. Do not copy it as file content.
+- **Blocks**: `<kind>:<line>` with kind `indent`, `brace`, `bracket`,
+  `paren`, or `para`.
+- **Disk**: builds and tests read disk. Run `tx commit` first. Pass paths
+  if other agents have staged buffers.
+- **Identity**: set `TX_AGENT=<name>` or pass `--agent <name>`.
+- **Exit code 2**: the output shows current lines and `@vN`. Retry from
+  it.
+- **Exit code 4**: the file changed on disk. Run `tx reload <path>`. This
+  drops its staged edits. Then edit again.
+- **New files**: create an empty file (`: > path`), then run
+  `tx insert path@v1 before:1 --raw`.
+- **Undo**: `tx undo [tx_id]` reverts a staged transaction.
 
-## On-demand references
+## On demand
 
-- Run `tx <subcommand> --help` for full flags, examples, and `tx batch`
-  JSON format.
-- Read `.agents/skills/tx/references/hooks.md` when configuring opt-in
-  enforcement hooks for Claude Code, Cursor, OpenCode, Codex CLI,
-  Gemini CLI, or GitHub Copilot.
+- `tx <subcommand> --help`: flags, examples, `tx batch` JSON format.
+- `tx diff`, `tx status`: staged changes.
+- `.agents/skills/tx/references/hooks.md`: opt-in enforcement hooks.

@@ -9,14 +9,16 @@ use tx_domain::protocol::{EditOp, Request};
 
 const TOP_AFTER_HELP: &str = "\
 Workflow:
-  1. tx find 'pattern'                                      # locate path@vN:line hits
-  2. tx peek path 40..80                                    # read narrow span with version
+  1. tx find 'pattern'                 # path@vN header, then LINE:TEXT hits
+  2. tx peek path 40..80               # narrow span as LINE|TEXT
   3. tx replace path@v1 42..45 --start 'fn f' --end '}' <<'EOF'
      ...
-     EOF                                                    # stage edit in RAM (disk untouched)
-  4. tx diff                                                # inspect staged changes
-  5. tx commit                                              # write staged buffers to disk
+     EOF                               # stage in RAM; the OK line confirms the edit
+     tx sub 'old' 'new' a.rs b.rs      # regex substitution across files
+  4. tx commit                         # write staged buffers to disk
 
+Line numbers from path@vN stay valid after edits to other lines; tx rebases them.
+Review on demand: tx diff, tx status.
 Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>
 Exit codes: 0 ok, 2 conflict/mismatch (returns viewport), 3 bad args/I/O, 4 stale on disk";
 
@@ -56,6 +58,7 @@ Examples:
   tx move src/lib.rs@v1 --block brace:20 --to src/lib.rs@v1 --to-pos before:1 --to-match 'use '";
 
 const BATCH_AFTER_HELP: &str = r#"Reads JSON from stdin: {"ops": [<EditOp>, ...]}. All ops succeed or none apply.
+Ops can share one version; each op rebases across the earlier ops.
 
 EditOp variants (tagged by "op"):
   replace: {"op":"replace","path":"a.rs","version":1,"start":10,"end":12,"start_match":"fn f","end_match":"}","text":"..."}
@@ -72,7 +75,9 @@ const SUB_AFTER_HELP: &str = "\
 Replaces every match on each line in scope. Line counts never change.
 PATTERN uses the same regex engine as `tx find`. REPLACEMENT accepts $1 and ${name}.
 Use ${1}_suffix when text follows a group, and $$ for a literal dollar sign.
-All targets form one transaction. Zero matches in any target rejects all (exit 2).
+All targets form one transaction. These results reject it with exit 2: zero matches
+in a target (NO MATCH), a wrong --expect total (MISMATCH), no changed line (NO CHANGE).
+Without --span, sub scans the whole current file and ignores @vN.
 
 Examples:
   tx sub 'old_name' 'new_name' src/a.rs src/b.rs src/c.rs --expect 7
@@ -101,21 +106,21 @@ struct Cli {
 
 #[derive(clap::Args)]
 struct TargetArgs {
-    /// File path with optional buffer version: path or path@vN
+    /// File path with buffer version: path@vN (path alone means @v1)
     target: String,
     /// Line range (start..end) or single line (N); omit when using --block
     span: Option<String>,
-    /// Expected prefix of the start line (text checksum, not a line number)
+    /// Text the start line contains; snaps to a unique match within 2 lines
     #[arg(long)]
     start: Option<String>,
-    /// Expected prefix of the end line (text checksum, not a line number)
+    /// Text the end line contains; snaps like --start
     #[arg(long)]
     end: Option<String>,
     /// Structural block selector: indent:N, brace:N, bracket:N, paren:N, or para:N
     #[arg(long)]
     block: Option<String>,
-    /// Expected prefix of the block's anchor line (text checksum)
-    #[arg(long = "match", value_name = "PREFIX")]
+    /// Text the block's anchor line contains; snaps like --start
+    #[arg(long = "match", value_name = "TEXT")]
     block_match: Option<String>,
     /// Short human-readable reason recorded in the transaction log
     #[arg(long, default_value = "")]
@@ -127,7 +132,7 @@ struct TargetArgs {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Search files by regex; returns path@vN:line hits
+    /// Search files by regex; prints path@vN, then LINE:TEXT hits
     Find {
         /// Regular expression to search for
         pattern: String,
@@ -157,12 +162,12 @@ enum Cmd {
     /// Insert text from stdin before:<line> or after:<line> (auto-indents unless --raw)
     #[command(after_help = INSERT_AFTER_HELP)]
     Insert {
-        /// File path with optional buffer version: path or path@vN
+        /// File path with buffer version: path@vN (path alone means @v1)
         target: String,
         /// Insertion anchor: before:<line> or after:<line>
         pos: String,
-        /// Expected prefix of the anchor line (text checksum)
-        #[arg(long = "match", value_name = "PREFIX")]
+        /// Text the anchor line contains; snaps to a unique match within 2 lines
+        #[arg(long = "match", value_name = "TEXT")]
         anchor_match: Option<String>,
         /// Disable auto-indentation of inserted lines
         #[arg(long)]
@@ -185,13 +190,13 @@ enum Cmd {
     Move {
         #[command(flatten)]
         args: TargetArgs,
-        /// Destination file path with optional version: path or path@vN
+        /// Destination file with version: path@vN (path alone means @v1)
         #[arg(long)]
         to: String,
         /// Destination anchor: before:<line> or after:<line>
         #[arg(long)]
         to_pos: String,
-        /// Expected prefix of the destination anchor line (text checksum)
+        /// Text the destination anchor line contains; snaps like --start
         #[arg(long)]
         to_match: Option<String>,
     },
@@ -204,7 +209,7 @@ enum Cmd {
         /// Replacement text; $1 and ${name} insert capture groups
         #[arg(allow_hyphen_values = true)]
         replacement: String,
-        /// File targets with optional buffer version: path or path@vN
+        /// File targets: path or path@vN (@vN matters only with --span)
         #[arg(required = true)]
         targets: Vec<String>,
         /// Limit the scope to a line range (start..end) or line (N) in @vN coordinates; one target only
