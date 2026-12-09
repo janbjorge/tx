@@ -588,7 +588,9 @@ impl Buffer {
         let old_refs = as_str_slices(&old_lines);
         let new_refs = as_str_slices(&new_lines);
         let rel = self.rel_path.display().to_string();
-        TextDiff::from_slices(&old_refs, &new_refs)
+        TextDiff::configure()
+            .newline_terminated(true)
+            .diff_slices(&old_refs, &new_refs)
             .unified_diff()
             .context_radius(3)
             .header(&format!("a/{rel}"), &format!("b/{rel}"))
@@ -1107,6 +1109,20 @@ mod tests {
 
         buf.apply_splice(5, 1, Vec::new(), "alice", 2);
         assert_eq!(buf.changed_line_numbers(), vec![2, 3]);
+    }
+
+    #[test]
+    fn full_unified_diff_terminates_each_logical_line_once() {
+        let expected = concat!(
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n",
+            " first\n \n-last\n+LAST\n"
+        );
+        for content in ["first\n\nlast\n", "first\n\nlast", "first\r\n\r\nlast\r\n"] {
+            let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+            assert_eq!(buf.full_unified_diff(), "");
+            buf.apply_splice(3, 1, vec!["LAST".into()], "alice", 1);
+            assert_eq!(buf.full_unified_diff(), expected, "content: {content:?}");
+        }
     }
 
     #[test]

@@ -2914,7 +2914,11 @@ fn net_diff_aggregates_modified_files_actors_churn_and_actor_filter() {
     assert_eq!(files[0].tx_count, 2);
     assert_eq!(files[0].actors, vec!["alice", "bob"]);
     assert_eq!(files[0].churn, 2);
-    assert!(files[0].diff.contains("-l2\n+L2_SECOND\n"));
+    assert!(
+        files[0].diff.contains("-l2\n+L2_SECOND\n"),
+        "unexpected diff:\n{}",
+        files[0].diff
+    );
     assert!(!files[0].diff.contains("L2_FIRST"));
 
     let bob_resp = ws.net_diff(Some("bob"));
