@@ -1,5 +1,8 @@
 use anyhow::Result;
-use crossterm::event::{self, Event as CEvent, KeyCode};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event as CEvent, KeyCode, MouseButton,
+    MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -40,6 +43,8 @@ struct WatchState {
     search_mode: bool,
     search_query: String,
     search_match_idx: usize,
+    tx_area: Rect,
+    diff_area: Rect,
 }
 
 impl WatchState {
@@ -69,10 +74,25 @@ impl WatchState {
 
     fn scroll_diff_down(&mut self, amount: u16) {
         let max_scroll = self.max_diff_scroll();
+        if self.scroll >= max_scroll {
+            if self.selected + 1 < self.txs.len() {
+                self.follow = false;
+                self.select_tx(self.selected + 1);
+            }
+            return;
+        }
         self.scroll = self.scroll.saturating_add(amount).min(max_scroll);
     }
 
     fn scroll_diff_up(&mut self, amount: u16) {
+        if self.scroll == 0 {
+            if self.selected > 0 {
+                self.follow = false;
+                self.select_tx(self.selected - 1);
+                self.scroll = self.max_diff_scroll();
+            }
+            return;
+        }
         self.scroll = self.scroll.saturating_sub(amount);
     }
 
@@ -254,6 +274,8 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
         search_mode: false,
         search_query: String::new(),
         search_match_idx: 0,
+        tx_area: Rect::default(),
+        diff_area: Rect::default(),
     };
     if !state.txs.is_empty() {
         state.select_tx(0);
@@ -263,14 +285,18 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
     let res = watch_loop(&mut terminal, &root, &mut state, &mut ev_rx).await;
 
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        LeaveAlternateScreen,
+        DisableMouseCapture
+    )?;
     terminal.show_cursor()?;
     res
 }
@@ -328,16 +354,68 @@ async fn watch_loop(
         terminal.draw(|frame| render_ui(frame, state))?;
 
         while event::poll(Duration::from_millis(0))? {
-            if let CEvent::Key(key) = event::read()?
-                && handle_key(key.code, root, state).await
-            {
-                return Ok(());
+            match event::read()? {
+                CEvent::Key(key) if handle_key(key.code, root, state).await => return Ok(()),
+                CEvent::Mouse(mouse) => state.handle_mouse(mouse),
+                _ => {}
             }
         }
 
         tokio::select! {
             Some(ev) = ev_rx.recv() => apply_event(state, ev),
             () = tokio::time::sleep(Duration::from_millis(30)) => {}
+        }
+    }
+}
+
+fn rect_contains(area: Rect, col: u16, row: u16) -> bool {
+    col >= area.x
+        && col < area.x.saturating_add(area.width)
+        && row >= area.y
+        && row < area.y.saturating_add(area.height)
+}
+
+impl WatchState {
+    fn handle_mouse(&mut self, mouse: MouseEvent) {
+        let in_tx = rect_contains(self.tx_area, mouse.column, mouse.row);
+        let in_diff = rect_contains(self.diff_area, mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if in_tx {
+                    self.focus = FocusPane::Transactions;
+                    let inner_top = self.tx_area.y.saturating_add(1);
+                    let inner_bottom = self
+                        .tx_area
+                        .y
+                        .saturating_add(self.tx_area.height.saturating_sub(1));
+                    if mouse.row >= inner_top && mouse.row < inner_bottom {
+                        let row_idx = usize::from(mouse.row - inner_top);
+                        if row_idx < self.txs.len() {
+                            self.follow = false;
+                            self.select_tx(row_idx);
+                        }
+                    }
+                } else if in_diff {
+                    self.focus = FocusPane::Diff;
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if in_diff {
+                    self.scroll_diff_down(3);
+                } else if in_tx && self.selected + 1 < self.txs.len() {
+                    self.follow = false;
+                    self.select_tx(self.selected + 1);
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                if in_diff {
+                    self.scroll_diff_up(3);
+                } else if in_tx && self.selected > 0 {
+                    self.follow = false;
+                    self.select_tx(self.selected - 1);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -496,6 +574,8 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
         .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
         .split(outer[1]);
 
+    state.tx_area = body[0];
+    state.diff_area = body[1];
     state.diff_height = body[1].height.saturating_sub(2).max(1);
     render_tx_list(frame, body[0], state);
     render_diff_pane(frame, body[1], state);
@@ -688,7 +768,53 @@ mod tests {
             search_mode: false,
             search_query: String::new(),
             search_match_idx: 0,
+            tx_area: Rect::new(0, 1, 30, 12),
+            diff_area: Rect::new(30, 1, 70, 12),
         }
+    }
+
+    #[test]
+    fn mouse_click_and_wheel_navigate_panes_and_scroll() {
+        let mut state = sample_state(None, true);
+        let big_diff = (1..=30)
+            .map(|num| format!("+line {num}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut tx_one = sample_tx(1, "alice", "a.rs");
+        tx_one.diff = big_diff;
+        let tx_two = sample_tx(2, "bob", "b.rs");
+        state.txs = vec![tx_one, tx_two];
+        state.select_tx(0);
+
+        let click_second_tx = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row: 3,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        state.handle_mouse(click_second_tx);
+        assert_eq!(state.focus, FocusPane::Transactions);
+        assert_eq!(state.selected, 1);
+        assert!(!state.follow);
+
+        let click_diff = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 40,
+            row: 4,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        state.handle_mouse(click_diff);
+        assert_eq!(state.focus, FocusPane::Diff);
+
+        state.select_tx(0);
+        let wheel_down = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 40,
+            row: 4,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        state.handle_mouse(wheel_down);
+        assert_eq!(state.scroll, 3);
     }
 
     #[test]
@@ -768,6 +894,12 @@ mod tests {
         assert!(state.handle_nav_key(KeyCode::Char('G')));
         assert_eq!(state.scroll, 30);
         assert!(state.handle_nav_key(KeyCode::PageDown));
+        assert_eq!(state.selected, 1);
+        assert_eq!(state.scroll, 0);
+        assert!(!state.follow);
+
+        assert!(state.handle_nav_key(KeyCode::Char('k')));
+        assert_eq!(state.selected, 0);
         assert_eq!(state.scroll, 30);
         assert!(state.handle_nav_key(KeyCode::Char('g')));
         assert_eq!(state.scroll, 0);
