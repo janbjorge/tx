@@ -117,6 +117,12 @@ impl DiffBuffer {
 
 const MAX_WATCH_TXS: usize = 100;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionState {
+    Connected,
+    Disconnected,
+}
+
 struct WatchState {
     txs: Vec<TxSummary>,
     selected: usize,
@@ -141,7 +147,9 @@ struct WatchState {
     file_list_state: ListState,
     file_scroll: usize,
     staged_file: Option<StagedFile>,
+    staged_fetch_failed: Option<(String, u64)>,
     files_stale: bool,
+    connection: ConnectionState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -488,12 +496,60 @@ impl WatchState {
             file_list_state: ListState::default(),
             file_scroll: 0,
             staged_file: None,
+            staged_fetch_failed: None,
             files_stale: true,
+            connection: ConnectionState::Connected,
         };
         if !state.txs.is_empty() {
             state.select_tx(0);
         }
         state
+    }
+}
+
+struct TerminalGuard {
+    active: bool,
+}
+
+impl TerminalGuard {
+    fn enter() -> Result<Self> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(err.into());
+        }
+        Ok(Self { active: true })
+    }
+
+    fn restore(
+        &mut self,
+        terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
+    ) -> Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        self.active = false;
+        let raw_res = disable_raw_mode();
+        let screen_res = execute!(terminal.backend_mut(), LeaveAlternateScreen);
+        let cursor_res = terminal.show_cursor();
+        raw_res?;
+        screen_res?;
+        cursor_res?;
+        Ok(())
+    }
+}
+
+fn restore_terminal_to(out: &mut impl io::Write) -> io::Result<()> {
+    execute!(out, LeaveAlternateScreen, crossterm::cursor::Show)
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = disable_raw_mode();
+            let _ = restore_terminal_to(&mut io::stdout());
+        }
     }
 }
 
@@ -513,9 +569,8 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -
         Some((synced.reader, synced.next_expected_seq)),
     );
 
-    enable_raw_mode()?;
-    let mut stdout = BufWriter::with_capacity(64 * 1024, io::stdout());
-    execute!(stdout, EnterAlternateScreen)?;
+    let mut guard = TerminalGuard::enter()?;
+    let stdout = BufWriter::with_capacity(64 * 1024, io::stdout());
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -530,11 +585,13 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -
     )
     .await;
     input.stop();
-    saver.flush_now(&root, &state.to_session_state()).await;
+    let restore_res = guard.restore(&mut terminal);
 
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
+    if tx_daemon::socket_path_for_root(&root).is_ok_and(|path| path.exists()) {
+        saver.flush_now(&root, &state.to_session_state()).await;
+    }
+
+    restore_res?;
     res
 }
 
@@ -615,16 +672,22 @@ async fn handle_input_event(ev: CEvent, root: &Path, state: &mut WatchState) -> 
     }
 }
 
-fn apply_sync_message(state: &mut WatchState, msg: SyncMessage) {
+fn apply_sync_message(state: &mut WatchState, saver: &mut SessionSaver, msg: SyncMessage) {
     match msg {
         SyncMessage::Resynced {
             snapshot,
             buffered_events,
         } => {
+            state.connection = ConnectionState::Connected;
             state.apply_snapshot(*snapshot, buffered_events, false);
+            saver.resume_after_reconnect(&state.to_session_state());
         }
-        SyncMessage::LiveEvent(ev) => apply_event(state, ev),
+        SyncMessage::LiveEvent(ev) => {
+            state.connection = ConnectionState::Connected;
+            apply_event(state, ev);
+        }
         SyncMessage::Disconnected { reason } => {
+            state.connection = ConnectionState::Disconnected;
             state.status_msg = reason;
         }
     }
@@ -643,6 +706,7 @@ async fn drain_pending_events(
     state: &mut WatchState,
     sync_rx: &mut mpsc::Receiver<SyncMessage>,
     input: &mut InputReader,
+    saver: &mut SessionSaver,
     dirty: &mut bool,
 ) -> Result<bool> {
     // Drain coalesced events so rapid scroll ticks never build input backlog.
@@ -659,7 +723,7 @@ async fn drain_pending_events(
         }
     }
     while let Ok(msg) = sync_rx.try_recv() {
-        apply_sync_message(state, msg);
+        apply_sync_message(state, saver, msg);
         *dirty = true;
     }
     if state.view_mode == ViewMode::Files && state.files_stale {
@@ -708,11 +772,18 @@ async fn watch_loop(
                 }
             }
             Some(msg) = sync_rx.recv() => {
-                apply_sync_message(state, msg);
+                apply_sync_message(state, saver, msg);
                 dirty = true;
             }
             () = wait_for_save_deadline(save_deadline) => {
-                saver.flush_now(root, &state.to_session_state()).await;
+                let current = state.to_session_state();
+                if state.connection == ConnectionState::Connected
+                    && tx_daemon::socket_path_for_root(root).is_ok_and(|path| path.exists())
+                {
+                    saver.flush_now(root, &current).await;
+                } else {
+                    saver.pause_until_reconnect(&current);
+                }
             }
         }
 
@@ -722,7 +793,7 @@ async fn watch_loop(
             continue;
         }
 
-        if drain_pending_events(terminal, root, state, sync_rx, input, &mut dirty).await? {
+        if drain_pending_events(terminal, root, state, sync_rx, input, saver, &mut dirty).await? {
             return Ok(());
         }
         saver.mark_if_changed(&state.to_session_state());
@@ -852,7 +923,12 @@ async fn open_selected_in_editor(
             state,
         )?;
     } else {
-        match editor::spawn_detached(&invocation) {
+        let cleanup_paths = if spec.should_cleanup_temp() {
+            prepared.temp_paths.clone()
+        } else {
+            Vec::new()
+        };
+        match editor::spawn_detached_with_cleanup(&invocation, cleanup_paths) {
             Ok(()) => {
                 state.status_msg = format!("opened {} in {}", prepared.label, spec.display_name());
             }
@@ -865,6 +941,19 @@ async fn open_selected_in_editor(
     Ok(())
 }
 
+struct PreviewCleanupGuard<'a> {
+    paths: &'a [PathBuf],
+    enabled: bool,
+}
+
+impl Drop for PreviewCleanupGuard<'_> {
+    fn drop(&mut self) {
+        if self.enabled {
+            editor::cleanup_preview_files(self.paths);
+        }
+    }
+}
+
 fn run_terminal_editor(
     terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
     input: &mut InputReader,
@@ -874,15 +963,16 @@ fn run_terminal_editor(
     label: &str,
     state: &mut WatchState,
 ) -> Result<()> {
+    let _cleanup = PreviewCleanupGuard {
+        paths: temp_paths,
+        enabled: spec.should_cleanup_temp(),
+    };
     input.stop();
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
 
     let run_res = editor::run_blocking(invocation);
-    if spec.should_cleanup_temp() {
-        editor::cleanup_preview_files(temp_paths);
-    }
 
     enable_raw_mode()?;
     execute!(terminal.backend_mut(), EnterAlternateScreen)?;
@@ -905,11 +995,15 @@ fn advance_index(current: usize, len: usize, step: isize) -> usize {
         return 0;
     }
     if step == 0 {
-        return current % len;
+        return if current >= len { 0 } else { current };
     }
     if step > 0 {
-        (current + 1) % len
-    } else if current == 0 {
+        if current >= len {
+            0
+        } else {
+            (current + 1) % len
+        }
+    } else if current == 0 || current >= len {
         len - 1
     } else {
         current - 1
@@ -930,9 +1024,6 @@ async fn handle_key(
         return InputOutcome::Redraw;
     }
     if state.handle_nav_key(code, modifiers) {
-        if state.needs_staged_file_fetch().is_some() {
-            refresh_staged_file(root, state).await;
-        }
         return InputOutcome::Redraw;
     }
     if modifiers.contains(KeyModifiers::CONTROL) {
@@ -1007,6 +1098,12 @@ fn apply_event(state: &mut WatchState, ev: Event) {
         }
         Event::TxApplied { tx } => {
             if !matches_filter(state.filter.as_deref(), &tx.actor) {
+                for file in &state.files {
+                    if tx.files.contains(&file.path) {
+                        state.mark_files_stale();
+                        break;
+                    }
+                }
                 return;
             }
             state.focus_banner = format!(
@@ -1018,7 +1115,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 tx.files.join(",")
             );
             state.prepend_tx(tx);
-            state.files_stale = true;
+            state.mark_files_stale();
         }
         Event::TxReverted { tx_id, actor } => {
             for item in &mut state.txs {
@@ -1027,7 +1124,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 }
             }
             state.rebuild_diff_buffer();
-            state.files_stale = true;
+            state.mark_files_stale();
             state.status_msg = format!("tx#{tx_id} reverted by {actor}");
         }
         Event::Committed {
@@ -1041,7 +1138,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 }
             }
             state.rebuild_diff_buffer();
-            state.files_stale = true;
+            state.mark_files_stale();
             state.status_msg = format!("committed {} files ({actor})", files.len());
         }
         Event::Conflict {
@@ -1157,7 +1254,7 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
             render_diff_pane(frame, body[1], state);
         }
         ViewMode::Files => {
-            state.file_scroll = state.file_scroll.min(state.max_file_scroll());
+            state.clamp_file_scroll_if_ready();
             render_file_list(frame, body[0], state);
             render_file_right_pane(frame, body[1], state);
         }
@@ -1469,7 +1566,9 @@ mod tests {
             file_list_state: ListState::default(),
             file_scroll: 0,
             staged_file: None,
+            staged_fetch_failed: None,
             files_stale: false,
+            connection: ConnectionState::Connected,
         }
     }
 
@@ -2151,6 +2250,82 @@ mod tests {
         assert_eq!(
             state.diff_buffer.lines[state.scroll].as_search_text(),
             pinned_text
+        );
+    }
+
+    #[test]
+    fn reverse_search_handles_shrunk_match_list_without_panicking() {
+        assert_eq!(advance_index(8, 2, -1), 1);
+        assert_eq!(advance_index(8, 2, 1), 0);
+        assert_eq!(advance_index(8, 2, 0), 0);
+
+        let mut state = sample_state(None, true);
+        let mut tx_one = sample_tx(1, "alice", "a.rs");
+        tx_one.diff = (1..=10)
+            .map(|num| format!("+hit {num}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut tx_two = sample_tx(2, "bob", "b.rs");
+        tx_two.diff = "+hit 11\n".into();
+        state.txs = vec![tx_one, tx_two];
+        state.rebuild_diff_buffer();
+        state.focus = FocusPane::Diff;
+        state.search_query = "hit".into();
+        state.sync_search_matcher();
+        state.search_match_idx = 8;
+
+        // Switch to Transactions pane (only 2 matches) and press 'N'.
+        state.focus = FocusPane::Transactions;
+        state.handle_nav_key(KeyCode::Char('N'), KeyModifiers::NONE);
+        assert_eq!(state.search_match_idx, 1);
+        assert_eq!(state.selected, 1);
+    }
+
+    #[test]
+    fn apply_event_marks_files_stale_when_other_actor_edits_tracked_file() {
+        let mut state = sample_state(Some("alice".into()), true);
+        state.set_files(vec![FileSummary {
+            path: "a.rs".into(),
+            version: 2,
+            added: 1,
+            removed: 0,
+            tx_count: 1,
+            actors: vec!["alice".into()],
+            churn: 0,
+            diff: "+alice\n".into(),
+        }]);
+        assert!(!state.files_stale);
+
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(2, "bob", "unrelated.rs"),
+            },
+        );
+        assert!(!state.files_stale);
+        assert!(state.txs.is_empty());
+
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(3, "bob", "a.rs"),
+            },
+        );
+        assert!(
+            state.files_stale,
+            "cross-actor edit to a tracked file must invalidate files view"
+        );
+        assert!(state.txs.is_empty());
+    }
+
+    #[test]
+    fn terminal_guard_restore_writes_cursor_show_sequence() {
+        let mut buf = Vec::new();
+        restore_terminal_to(&mut buf).expect("restore terminal");
+        let output = String::from_utf8_lossy(&buf);
+        assert!(
+            output.contains("\x1b[?25h"),
+            "terminal cleanup must restore cursor visibility, got {output:?}"
         );
     }
 }

@@ -3,7 +3,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::net::unix::OwnedReadHalf;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -15,6 +15,7 @@ use crate::files_view::{FileRightMode, ViewMode};
 const INITIAL_BACKOFF_MS: u64 = 100;
 const MAX_BACKOFF_MS: u64 = 2_000;
 const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
+pub(crate) const MAX_STREAM_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TuiSessionState {
@@ -40,8 +41,68 @@ pub(crate) enum SyncMessage {
     },
 }
 
+pub(crate) struct FrameReader<Reader = OwnedReadHalf> {
+    reader: BufReader<Reader>,
+    buf: Vec<u8>,
+}
+
+impl<Reader: AsyncRead + Unpin> FrameReader<Reader> {
+    pub(crate) fn new(inner: Reader) -> Self {
+        Self {
+            reader: BufReader::new(inner),
+            buf: Vec::new(),
+        }
+    }
+
+    pub(crate) async fn next_frame(&mut self) -> Result<Option<StreamFrame>> {
+        self.next_frame_with_limit(MAX_STREAM_FRAME_BYTES).await
+    }
+
+    pub(crate) async fn next_frame_with_limit(
+        &mut self,
+        max_bytes: usize,
+    ) -> Result<Option<StreamFrame>> {
+        loop {
+            let chunk = self.reader.fill_buf().await?;
+            if chunk.is_empty() {
+                if self.buf.is_empty() {
+                    return Ok(None);
+                }
+                let raw = std::mem::take(&mut self.buf);
+                let frame: StreamFrame = serde_json::from_slice(&raw)?;
+                return Ok(Some(frame));
+            }
+            if let Some(newline_pos) = chunk.iter().position(|&byte| byte == b'\n') {
+                let take_len = newline_pos + 1;
+                if self.buf.len().saturating_add(take_len) > max_bytes {
+                    self.buf.clear();
+                    return Err(anyhow!("stream frame exceeds maximum size"));
+                }
+                self.buf.extend_from_slice(&chunk[..take_len]);
+                self.reader.consume(take_len);
+                let raw = std::mem::take(&mut self.buf);
+                let frame: StreamFrame = serde_json::from_slice(&raw)?;
+                return Ok(Some(frame));
+            }
+            let chunk_len = chunk.len();
+            if self.buf.len().saturating_add(chunk_len) > max_bytes {
+                self.buf.clear();
+                return Err(anyhow!("stream frame exceeds maximum size"));
+            }
+            self.buf.extend_from_slice(chunk);
+            self.reader.consume(chunk_len);
+        }
+    }
+}
+
+pub(crate) struct SyncReader {
+    frames: FrameReader<OwnedReadHalf>,
+    snapshot_seq: u64,
+    passed_snapshot: bool,
+}
+
 pub(crate) struct InitialSync {
-    pub reader: BufReader<OwnedReadHalf>,
+    pub reader: SyncReader,
     pub snapshot: WorkspaceView,
     pub buffered_events: Vec<Event>,
     pub next_expected_seq: u64,
@@ -50,6 +111,7 @@ pub(crate) struct InitialSync {
 pub(crate) struct SessionSaver {
     session: String,
     last_saved: Option<TuiSessionState>,
+    failed_state: Option<TuiSessionState>,
     deadline: Option<Instant>,
 }
 
@@ -58,12 +120,14 @@ impl SessionSaver {
         Self {
             session,
             last_saved: Some(initial),
+            failed_state: None,
             deadline: None,
         }
     }
 
     pub(crate) fn mark_if_changed(&mut self, current: &TuiSessionState) {
-        if self.last_saved.as_ref() == Some(current) {
+        if self.last_saved.as_ref() == Some(current) || self.failed_state.as_ref() == Some(current)
+        {
             return;
         }
         if self.deadline.is_none() {
@@ -78,11 +142,25 @@ impl SessionSaver {
     pub(crate) async fn flush_now(&mut self, root: &Path, current: &TuiSessionState) {
         self.deadline = None;
         if self.last_saved.as_ref() == Some(current) {
+            self.failed_state = None;
             return;
         }
         if save_client_state(root, &self.session, current).await {
             self.last_saved = Some(current.clone());
+            self.failed_state = None;
+        } else {
+            self.failed_state = Some(current.clone());
         }
+    }
+
+    pub(crate) fn pause_until_reconnect(&mut self, current: &TuiSessionState) {
+        self.deadline = None;
+        self.failed_state = Some(current.clone());
+    }
+
+    pub(crate) fn resume_after_reconnect(&mut self, current: &TuiSessionState) {
+        self.failed_state = None;
+        self.mark_if_changed(current);
     }
 }
 
@@ -107,14 +185,13 @@ pub(crate) fn reconcile_buffered(
     Ok((kept, expected))
 }
 
-async fn read_frame(reader: &mut BufReader<OwnedReadHalf>) -> Result<Option<StreamFrame>> {
-    let mut line = String::new();
-    let read_len = reader.read_line(&mut line).await?;
-    if read_len == 0 {
-        return Ok(None);
+fn validate_snapshot_seq(sub_seq: u64, snapshot_seq: u64) -> Result<()> {
+    if snapshot_seq < sub_seq {
+        return Err(anyhow!(
+            "snapshot state_seq ({snapshot_seq}) behind subscription seq ({sub_seq})"
+        ));
     }
-    let frame: StreamFrame = serde_json::from_str(&line)?;
-    Ok(Some(frame))
+    Ok(())
 }
 
 async fn request_snapshot(
@@ -145,7 +222,7 @@ async fn fetch_snapshot_while_buffering(
     root: &Path,
     session: &str,
     filter: Option<&str>,
-    reader: &mut BufReader<OwnedReadHalf>,
+    reader: &mut FrameReader<OwnedReadHalf>,
 ) -> Result<(WorkspaceView, Vec<(u64, Event)>)> {
     let mut buffered = Vec::new();
     let snapshot_fut = request_snapshot(root, session, filter);
@@ -156,7 +233,7 @@ async fn fetch_snapshot_while_buffering(
             snap_res = &mut snapshot_fut => {
                 break snap_res?;
             }
-            frame_res = read_frame(reader) => {
+            frame_res = reader.next_frame() => {
                 match frame_res? {
                     Some(StreamFrame::Event { seq, event }) => buffered.push((seq, event)),
                     Some(StreamFrame::EventsLost { missed }) => {
@@ -183,40 +260,58 @@ pub(crate) async fn connect_and_sync(
     write_half.write_all(&subscribe_bytes).await?;
     write_half.flush().await?;
 
-    let mut reader = BufReader::new(read_half);
-    let first = read_frame(&mut reader)
+    let mut reader = FrameReader::new(read_half);
+    let first = reader
+        .next_frame()
         .await?
         .ok_or_else(|| anyhow!("daemon closed stream before subscription_started"))?;
-    let StreamFrame::SubscriptionStarted { .. } = first else {
+    let StreamFrame::SubscriptionStarted { seq: sub_seq } = first else {
         return Err(anyhow!("unexpected initial stream frame: {first:?}"));
     };
 
     let (snapshot, buffered) =
         fetch_snapshot_while_buffering(root, session, filter, &mut reader).await?;
+    validate_snapshot_seq(sub_seq, snapshot.state_seq)?;
     let (buffered_events, next_expected_seq) =
         reconcile_buffered(snapshot.state_seq, buffered).map_err(|err| anyhow!(err))?;
+    let passed_snapshot = !buffered_events.is_empty();
 
     Ok(InitialSync {
-        reader,
+        reader: SyncReader {
+            frames: reader,
+            snapshot_seq: snapshot.state_seq,
+            passed_snapshot,
+        },
         snapshot,
         buffered_events,
         next_expected_seq,
     })
 }
 
-async fn pump_live_stream(
-    reader: &mut BufReader<OwnedReadHalf>,
+async fn pump_live_stream<Reader: AsyncRead + Unpin>(
+    reader: &mut FrameReader<Reader>,
+    snapshot_seq: u64,
     mut expected_seq: u64,
+    mut passed_snapshot: bool,
     sync_tx: &mpsc::Sender<SyncMessage>,
 ) -> Option<String> {
     loop {
-        match read_frame(reader).await {
+        let frame_res = tokio::select! {
+            biased;
+            () = sync_tx.closed() => return None,
+            res = reader.next_frame() => res,
+        };
+        match frame_res {
             Ok(Some(StreamFrame::Event { seq, event })) => {
+                if !passed_snapshot && seq <= snapshot_seq {
+                    continue;
+                }
                 if seq != expected_seq {
                     return Some(format!(
                         "sequence gap (expected {expected_seq}, got {seq}); resyncing..."
                     ));
                 }
+                passed_snapshot = true;
                 expected_seq = expected_seq.saturating_add(1);
                 if sync_tx.send(SyncMessage::LiveEvent(event)).await.is_err() {
                     return None;
@@ -236,7 +331,7 @@ pub(crate) fn spawn_sync_worker(
     root: PathBuf,
     session: String,
     filter: Option<String>,
-    initial: Option<(BufReader<OwnedReadHalf>, u64)>,
+    initial: Option<(SyncReader, u64)>,
 ) -> mpsc::Receiver<SyncMessage> {
     let (sync_tx, sync_rx) = mpsc::channel::<SyncMessage>(256);
     tokio::spawn(async move {
@@ -244,8 +339,15 @@ pub(crate) fn spawn_sync_worker(
         let mut backoff_ms = INITIAL_BACKOFF_MS;
 
         while !sync_tx.is_closed() {
-            if let Some((mut reader, expected_seq)) = live.take() {
-                let Some(reason) = pump_live_stream(&mut reader, expected_seq, &sync_tx).await
+            if let Some((mut sync_reader, expected_seq)) = live.take() {
+                let Some(reason) = pump_live_stream(
+                    &mut sync_reader.frames,
+                    sync_reader.snapshot_seq,
+                    expected_seq,
+                    sync_reader.passed_snapshot,
+                    &sync_tx,
+                )
+                .await
                 else {
                     return;
                 };
@@ -258,7 +360,12 @@ pub(crate) fn spawn_sync_worker(
                 }
             }
 
-            if let Ok(synced) = connect_and_sync(&root, &session, filter.as_deref()).await {
+            let connect_res = tokio::select! {
+                biased;
+                () = sync_tx.closed() => return,
+                res = connect_and_sync(&root, &session, filter.as_deref()) => res,
+            };
+            if let Ok(synced) = connect_res {
                 backoff_ms = INITIAL_BACKOFF_MS;
                 let msg = SyncMessage::Resynced {
                     snapshot: Box::new(synced.snapshot),
@@ -269,7 +376,11 @@ pub(crate) fn spawn_sync_worker(
                 }
                 live = Some((synced.reader, synced.next_expected_seq));
             } else {
-                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                tokio::select! {
+                    biased;
+                    () = sync_tx.closed() => return,
+                    () = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+                }
                 backoff_ms = (backoff_ms.saturating_mul(2)).min(MAX_BACKOFF_MS);
             }
         }
@@ -330,6 +441,42 @@ impl WatchState {
         }
     }
 
+    fn restore_stream_cursor(&mut self, saved: &TuiSessionState) {
+        if self.txs.is_empty() {
+            self.selected = 0;
+            self.scroll = 0;
+            return;
+        }
+        if self.follow {
+            self.select_tx(0);
+            return;
+        }
+        let Some(tx_id) = saved.selected_tx_id else {
+            self.select_tx(0);
+            return;
+        };
+        let mut found = None;
+        for (idx, tx) in self.txs.iter().enumerate() {
+            if tx.id == tx_id {
+                found = Some(idx);
+                break;
+            }
+        }
+        let Some(idx) = found else {
+            self.select_tx(0);
+            return;
+        };
+        self.selected = idx;
+        let clamped = saved.scroll.min(self.max_diff_scroll());
+        if self.diff_buffer.tx_index_at_line(clamped) == Some(idx) {
+            self.scroll = clamped;
+        } else if let Some(start) = self.diff_buffer.section_start(idx) {
+            self.scroll = start.min(self.max_diff_scroll());
+        } else {
+            self.scroll = clamped;
+        }
+    }
+
     pub(crate) fn apply_session_state(&mut self, saved: &TuiSessionState) {
         self.view_mode = saved.view_mode;
         self.file_right_mode = saved.file_right_mode;
@@ -338,33 +485,38 @@ impl WatchState {
         self.search_query.clone_from(&saved.search_query);
         self.sync_search_matcher();
 
-        if let Some(tx_id) = saved.selected_tx_id {
-            let mut found = None;
-            for (idx, tx) in self.txs.iter().enumerate() {
-                if tx.id == tx_id {
-                    found = Some(idx);
-                    break;
-                }
-            }
-            if let Some(idx) = found {
-                self.selected = idx;
-                self.scroll = saved.scroll.min(self.max_diff_scroll());
-            } else if !self.txs.is_empty() {
-                self.select_tx(0);
-            }
-        } else if !self.txs.is_empty() {
-            self.select_tx(0);
-        }
+        self.restore_stream_cursor(saved);
 
+        let mut matched_saved_file = false;
         if let Some(path) = saved.selected_file_path.as_deref() {
             for (idx, file) in self.files.iter().enumerate() {
                 if file.path == path {
                     self.selected_file = idx;
+                    matched_saved_file = true;
                     break;
                 }
             }
         }
-        self.file_scroll = saved.file_scroll.min(self.max_file_scroll());
+        if saved.selected_file_path.is_some() && !matched_saved_file {
+            self.selected_file = 0;
+            self.file_scroll = 0;
+            self.staged_fetch_failed = None;
+            if !self.staged_file_matches_selected() {
+                self.staged_file = None;
+            }
+            return;
+        }
+        if !self.staged_file_matches_selected() {
+            self.staged_file = None;
+        }
+        if self.files.is_empty() {
+            self.selected_file = 0;
+            self.file_scroll = 0;
+        } else if self.file_right_mode == FileRightMode::StagedFile && self.staged_file.is_none() {
+            self.file_scroll = saved.file_scroll;
+        } else {
+            self.file_scroll = saved.file_scroll.min(self.max_file_scroll());
+        }
     }
 
     pub(crate) fn apply_snapshot(
@@ -374,6 +526,7 @@ impl WatchState {
         restore_client_state: bool,
     ) {
         let live_cursor = self.to_session_state();
+        self.staged_fetch_failed = None;
         self.txs = snapshot.txs;
         self.rebuild_diff_buffer();
         self.set_files(snapshot.files);
@@ -644,5 +797,306 @@ mod tests {
             .expect("clean exit");
         let _ = fs::remove_file(sock_path);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_frame_survives_select_cancellation_mid_frame() {
+        let (client, mut server) = tokio::net::UnixStream::pair().expect("unix pair");
+        let (read_half, _write_half) = client.into_split();
+        let mut reader = FrameReader::new(read_half);
+
+        let frame = StreamFrame::Event {
+            seq: 1,
+            event: Event::TxReverted {
+                tx_id: 7,
+                actor: "alice".into(),
+            },
+        };
+        let mut raw = serde_json::to_vec(&frame).expect("encode frame");
+        raw.push(b'\n');
+        let (first_half, second_half) = raw.split_at(raw.len() / 2);
+
+        server.write_all(first_half).await.expect("write first");
+        server.flush().await.expect("flush first");
+
+        tokio::select! {
+            _ = reader.next_frame() => panic!("incomplete frame must not finish"),
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+
+        server.write_all(second_half).await.expect("write second");
+        server.flush().await.expect("flush second");
+
+        let decoded = reader
+            .next_frame()
+            .await
+            .expect("frame must survive cancellation")
+            .expect("frame must be Some");
+        assert!(matches!(
+            decoded,
+            StreamFrame::Event {
+                seq: 1,
+                event: Event::TxReverted { tx_id: 7, .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn validate_snapshot_seq_rejects_rollback_below_sub_seq() {
+        assert!(validate_snapshot_seq(10, 10).is_ok());
+        assert!(validate_snapshot_seq(10, 12).is_ok());
+        let err = validate_snapshot_seq(10, 9).expect_err("snapshot behind sub_seq must fail");
+        assert!(err.to_string().contains("behind subscription seq"));
+    }
+
+    async fn write_stream_frames(server: &mut tokio::net::UnixStream, seqs: &[(u64, u64)]) {
+        for &(seq, tx_id) in seqs {
+            let frame = StreamFrame::Event {
+                seq,
+                event: Event::TxReverted {
+                    tx_id,
+                    actor: "alice".into(),
+                },
+            };
+            let mut raw = serde_json::to_vec(&frame).expect("encode frame");
+            raw.push(b'\n');
+            server.write_all(&raw).await.expect("write frame");
+        }
+        server.flush().await.expect("flush frames");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pump_live_stream_skips_stale_inflight_frames_up_to_snapshot_seq() {
+        let (client, mut server) = tokio::net::UnixStream::pair().expect("unix pair");
+        let (read_half, _write_half) = client.into_split();
+        let mut reader = FrameReader::new(read_half);
+
+        write_stream_frames(&mut server, &[(10, 0), (11, 1), (12, 2)]).await;
+        drop(server);
+
+        let (sync_tx, mut sync_rx) = mpsc::channel(8);
+        let reason = pump_live_stream(&mut reader, 11, 12, false, &sync_tx).await;
+        assert_eq!(
+            reason.as_deref(),
+            Some("daemon disconnected; reconnecting..."),
+            "stale seq <= 11 must be skipped instead of triggering sequence gap"
+        );
+        let received = sync_rx.recv().await.expect("must deliver seq 12 event");
+        assert!(matches!(
+            received,
+            SyncMessage::LiveEvent(Event::TxReverted { tx_id: 2, .. })
+        ));
+
+        // Genuine gap after stale frame still triggers resync.
+        let (client_gap, mut server_gap) = tokio::net::UnixStream::pair().expect("unix pair");
+        let (read_gap, _write_gap) = client_gap.into_split();
+        let mut gap_reader = FrameReader::new(read_gap);
+        write_stream_frames(&mut server_gap, &[(11, 1), (13, 3)]).await;
+        drop(server_gap);
+        let gap_reason = pump_live_stream(&mut gap_reader, 11, 12, false, &sync_tx).await;
+        assert!(
+            gap_reason
+                .as_deref()
+                .is_some_and(|msg| msg.contains("expected 12, got 13")),
+            "genuine gap must trigger resync, got {gap_reason:?}"
+        );
+
+        // Out-of-order frame after passing snapshot_seq triggers resync.
+        let (client_ooo, mut server_ooo) = tokio::net::UnixStream::pair().expect("unix pair");
+        let (read_ooo, _write_ooo) = client_ooo.into_split();
+        let mut ooo_reader = FrameReader::new(read_ooo);
+        write_stream_frames(&mut server_ooo, &[(12, 2), (11, 1)]).await;
+        drop(server_ooo);
+        let ooo_reason = pump_live_stream(&mut ooo_reader, 11, 12, false, &sync_tx).await;
+        assert!(
+            ooo_reason
+                .as_deref()
+                .is_some_and(|msg| msg.contains("expected 13, got 11")),
+            "out-of-order after passing snapshot must trigger resync, got {ooo_reason:?}"
+        );
+    }
+
+    fn saved_stream_state(
+        follow: bool,
+        selected_tx_id: Option<u64>,
+        scroll: usize,
+    ) -> TuiSessionState {
+        TuiSessionState {
+            view_mode: ViewMode::Stream,
+            file_right_mode: FileRightMode::NetDiff,
+            focus: FocusPane::Transactions,
+            follow,
+            selected_tx_id,
+            selected_file_path: None,
+            scroll,
+            file_scroll: 0,
+            search_query: String::new(),
+        }
+    }
+
+    #[test]
+    fn apply_session_state_preserves_staged_file_scroll_and_syncs_stream_follow() {
+        let mut file_state = sample_state_for_tests();
+        file_state.files = vec![sample_file("a.rs")];
+        file_state.staged_file = None;
+        let saved_file = TuiSessionState {
+            view_mode: ViewMode::Files,
+            file_right_mode: FileRightMode::StagedFile,
+            focus: FocusPane::Diff,
+            follow: false,
+            selected_tx_id: None,
+            selected_file_path: Some("a.rs".into()),
+            scroll: 0,
+            file_scroll: 15,
+            search_query: String::new(),
+        };
+        file_state.apply_session_state(&saved_file);
+        assert_eq!(
+            file_state.file_scroll, 15,
+            "file_scroll must not be clobbered to 0 before staged_file loads"
+        );
+
+        let mut follow_state = sample_state_for_tests();
+        follow_state.diff_height = 2;
+        follow_state.txs = vec![sample_tx(2, "bob"), sample_tx(1, "alice")];
+        follow_state.rebuild_diff_buffer();
+        follow_state.apply_session_state(&saved_stream_state(true, Some(1), 0));
+        assert_eq!(
+            follow_state.selected, 0,
+            "follow mode must pin selection to newest tx"
+        );
+        assert_eq!(follow_state.scroll, 0);
+
+        let mut unfollow_state = sample_state_for_tests();
+        unfollow_state.diff_height = 2;
+        unfollow_state.txs = vec![sample_tx(2, "bob"), sample_tx(1, "alice")];
+        unfollow_state.rebuild_diff_buffer();
+        let section_one = unfollow_state
+            .diff_buffer
+            .section_start(1)
+            .expect("section 1 exists");
+        unfollow_state.apply_session_state(&saved_stream_state(false, Some(1), 0));
+        assert_eq!(unfollow_state.selected, 1);
+        assert_eq!(
+            unfollow_state.scroll, section_one,
+            "scroll must align with selected tx section"
+        );
+
+        // In-section scroll offset is preserved when already inside section 1.
+        unfollow_state.apply_session_state(&saved_stream_state(false, Some(1), section_one + 1));
+        assert_eq!(unfollow_state.selected, 1);
+        assert_eq!(unfollow_state.scroll, section_one + 1);
+
+        // Empty txs resets selection and scroll to 0.
+        let mut empty_state = sample_state_for_tests();
+        empty_state.selected = 3;
+        empty_state.scroll = 9;
+        empty_state.apply_session_state(&saved_stream_state(false, Some(1), 0));
+        assert_eq!(empty_state.selected, 0);
+        assert_eq!(empty_state.scroll, 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn spawn_sync_worker_exits_promptly_when_receiver_dropped() {
+        let (client, mut server) = tokio::net::UnixStream::pair().expect("unix pair");
+        let (read_half, write_half) = client.into_split();
+        drop(write_half);
+
+        let initial = SyncReader {
+            frames: FrameReader::new(read_half),
+            snapshot_seq: 0,
+            passed_snapshot: false,
+        };
+        let sync_rx = spawn_sync_worker(
+            PathBuf::from("/nonexistent"),
+            "default".into(),
+            None,
+            Some((initial, 1)),
+        );
+        tokio::task::yield_now().await;
+        drop(sync_rx);
+
+        let mut peer_closed = false;
+        for _ in 0..20 {
+            if server.write_all(b" ").await.is_err() {
+                peer_closed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            peer_closed,
+            "worker must drop read half and exit promptly after sync_rx drop"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn frame_reader_rejects_oversize_non_newline_stream() {
+        let (client, mut server) = tokio::net::UnixStream::pair().expect("unix pair");
+        let (read_half, _write_half) = client.into_split();
+        let mut reader = FrameReader::new(read_half);
+
+        server.write_all(&[b'x'; 128]).await.expect("write payload");
+        server.flush().await.expect("flush payload");
+
+        let res =
+            tokio::time::timeout(Duration::from_millis(200), reader.next_frame_with_limit(64))
+                .await
+                .expect("oversize frame must reject immediately without waiting for newline");
+        let err = res.expect_err("oversize stream must return Err");
+        assert!(
+            err.to_string().contains("exceeds maximum size"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_saver_pauses_retry_after_failed_flush_until_reconnect() {
+        let initial = saved_stream_state(true, None, 0);
+        let updated = saved_stream_state(false, Some(1), 5);
+        let mut saver = SessionSaver::new("default".into(), initial);
+
+        saver.mark_if_changed(&updated);
+        assert!(saver.next_deadline().is_some());
+
+        let missing_root = Path::new("/nonexistent/tx-tui-missing-workspace");
+        saver.flush_now(missing_root, &updated).await;
+        assert!(saver.next_deadline().is_none());
+
+        saver.mark_if_changed(&updated);
+        assert!(
+            saver.next_deadline().is_none(),
+            "failed flush must not immediately re-arm save timer for unchanged state"
+        );
+
+        saver.resume_after_reconnect(&updated);
+        assert!(
+            saver.next_deadline().is_some(),
+            "resume_after_reconnect must re-arm save timer for unsaved state"
+        );
+    }
+
+    #[test]
+    fn apply_session_state_resets_file_scroll_when_saved_file_missing() {
+        let mut state = sample_state_for_tests();
+        state.files = vec![sample_file("a.rs")];
+        state.selected_file = 0;
+        let saved = TuiSessionState {
+            view_mode: ViewMode::Files,
+            file_right_mode: FileRightMode::StagedFile,
+            focus: FocusPane::Diff,
+            follow: false,
+            selected_tx_id: None,
+            selected_file_path: Some("deleted.rs".into()),
+            scroll: 0,
+            file_scroll: 12,
+            search_query: String::new(),
+        };
+        state.apply_session_state(&saved);
+        assert_eq!(state.selected_file, 0);
+        assert_eq!(
+            state.file_scroll, 0,
+            "missing saved file must reset file_scroll instead of leaking it onto fallback file"
+        );
     }
 }

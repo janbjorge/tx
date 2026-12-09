@@ -192,15 +192,28 @@ vim.api.nvim_create_autocmd("BufReadCmd", {
   callback = function(args)
     local path = staged_path(args.file)
     if not load_buffer(args.buf, path) then
-      local alt_buf = vim.fn.bufnr("#")
-      local fallback_buf = nil
-      if alt_buf > 0 and alt_buf ~= args.buf and vim.api.nvim_buf_is_valid(alt_buf) then
-        fallback_buf = alt_buf
-      else
-        fallback_buf = vim.api.nvim_create_buf(false, true)
+      local wins = {}
+      for _, win in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_get_buf(win) == args.buf then
+          table.insert(wins, win)
+        end
       end
-      if vim.api.nvim_get_current_buf() == args.buf then
-        vim.api.nvim_win_set_buf(0, fallback_buf)
+      if #wins > 0 then
+        local alt_buf = vim.fn.bufnr("#")
+        local fallback_buf = nil
+        if
+          alt_buf > 0
+          and alt_buf ~= args.buf
+          and vim.api.nvim_buf_is_valid(alt_buf)
+          and vim.api.nvim_buf_is_loaded(alt_buf)
+        then
+          fallback_buf = alt_buf
+        else
+          fallback_buf = vim.api.nvim_create_buf(false, true)
+        end
+        for _, win in ipairs(wins) do
+          vim.api.nvim_win_set_buf(win, fallback_buf)
+        end
       end
       pcall(vim.api.nvim_buf_delete, args.buf, { force = true })
     end

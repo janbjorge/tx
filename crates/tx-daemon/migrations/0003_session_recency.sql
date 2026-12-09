@@ -1,0 +1,1 @@
+ALTER TABLE client_sessions ADD COLUMN updated_seq INTEGER NOT NULL DEFAULT 0;

@@ -62,6 +62,34 @@ class DocumentationChecks(unittest.TestCase):
         text = "````text\n```\n[Example](missing.md)\n```\n````\n"
         self.assertEqual(markdown_targets(text), [])
 
+    def test_inline_triple_backticks_and_fenced_info_string_do_not_corrupt_fences(
+        self,
+    ) -> None:
+        inline_text = "```code``` inline\n[Missing](missing.md)\n"
+        self.assertEqual(markdown_targets(inline_text), ["missing.md"])
+        nested_info = "````md\n````sh\n[Inside](missing.md)\n````\n"
+        self.assertEqual(markdown_targets(nested_info), [])
+
+    def test_whitespace_only_link_target_does_not_crash(self) -> None:
+        self.assertEqual(markdown_targets("[x]( )"), [])
+
+    def test_layout_counts_visible_link_label_length(self) -> None:
+        source = self.write(
+            "index.md",
+            "[" + "a" * 80 + "](https://example.com)\n",
+        )
+        self.assertEqual(len(check_layout(source, self.root)), 1)
+
+    def test_source_links_reject_absolute_and_escaping_paths(self) -> None:
+        outside = Path(self.root.parent, "outside.md")
+        outside.write_text("# Outside\n", encoding="utf-8")
+        self.addCleanup(outside.unlink, missing_ok=True)
+        source = self.write(
+            "index.md",
+            "[Host](/etc/hosts)\n[Escape](../outside.md)\n",
+        )
+        self.assertEqual(len(check_source_links(source, self.root)), 2)
+
     def test_layout_rejects_long_prose_and_em_dashes(self) -> None:
         source = self.write("index.md", "word " * 20 + "\nUse this\u2014now.\n")
         self.assertEqual(len(check_layout(source, self.root)), 2)

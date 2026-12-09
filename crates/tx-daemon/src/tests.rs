@@ -8,10 +8,9 @@ use crate::socket::{
     bind_daemon_listener, current_uid, db_path_for_root, ensure_private_dir, socket_base_dir,
     socket_path_for_root,
 };
-use crate::storage::{SqliteStore, StorageWriter};
+use crate::storage::{MAX_CLIENT_SESSIONS, SqliteStore, StorageWriter};
 use crate::{run_daemon, send_request, send_request_blocking};
 use anyhow::Result;
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader as StdBufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -45,7 +44,10 @@ impl TempWorkspace {
 impl Drop for TempWorkspace {
     fn drop(&mut self) {
         if let Ok(sock) = socket_path_for_root(&self.dir) {
+            let mut lock = sock.clone();
+            lock.set_extension("lock");
             let _ = fs::remove_file(sock);
+            let _ = fs::remove_file(lock);
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
@@ -813,10 +815,10 @@ async fn status_surfaces_persistence_error_in_text_and_json() {
 
     let writer = StorageWriter::spawn(sqlite);
     let store = OsFileStore::new(&workspace.dir).expect("os store");
-    let state = Arc::new(Mutex::new(DaemonState {
-        workspace: Workspace::new(store),
-        client_sessions: BTreeMap::new(),
-    }));
+    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
+        Workspace::new(store),
+        Vec::new(),
+    )));
     let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
 
     let (batch_resp, _) = dispatch(&state, &writer, &tx_events, upper_beta_batch()).await;
@@ -1051,4 +1053,442 @@ async fn lagged_subscriber_receives_events_lost_and_closes_without_affecting_oth
     });
     let next = fast_rx.recv().await.expect("fast receiver still live");
     assert!(matches!(next, StreamFrame::Event { seq: 7, .. }));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn put_client_state_evicts_oldest_sessions_from_ram_and_sqlite() {
+    let workspace = TempWorkspace::new("client-session-eviction");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+    let sqlite = SqliteStore::open(&db_path).expect("open sqlite");
+    let writer = StorageWriter::spawn(sqlite);
+    let store = OsFileStore::new(&workspace.dir).expect("os store");
+    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
+        Workspace::new(store),
+        Vec::new(),
+    )));
+    let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
+
+    let total = MAX_CLIENT_SESSIONS + 6;
+    for index in 0..total {
+        let req = Request::PutClientState {
+            session: format!("sess-{index:03}"),
+            state: serde_json::json!({"index": index}),
+        };
+        let (resp, _) = dispatch(&state, &writer, &tx_events, req).await;
+        assert_eq!(resp.exit_code, 0);
+    }
+    writer.flush();
+
+    let daemon = state.lock().await;
+    assert_eq!(daemon.client_sessions.len(), MAX_CLIENT_SESSIONS);
+    for index in 0..6 {
+        assert!(
+            !daemon
+                .client_sessions
+                .contains_key(&format!("sess-{index:03}"))
+        );
+    }
+    for index in 6..total {
+        assert!(
+            daemon
+                .client_sessions
+                .contains_key(&format!("sess-{index:03}"))
+        );
+    }
+    drop(daemon);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
+    let row_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM client_sessions", [], |row| row.get(0))
+        .expect("count client_sessions rows");
+    assert_eq!(
+        usize::try_from(row_count).expect("non-negative count"),
+        MAX_CLIENT_SESSIONS
+    );
+
+    // Touching the oldest surviving session (sess-006) keeps it alive and evicts sess-007.
+    let touch_req = Request::PutClientState {
+        session: "sess-006".into(),
+        state: serde_json::json!({"index": 6, "touched": true}),
+    };
+    let (touch_resp, _) = dispatch(&state, &writer, &tx_events, touch_req).await;
+    assert_eq!(touch_resp.exit_code, 0);
+    let extra_req = Request::PutClientState {
+        session: "sess-070".into(),
+        state: serde_json::json!({"index": 70}),
+    };
+    let (extra_resp, _) = dispatch(&state, &writer, &tx_events, extra_req).await;
+    assert_eq!(extra_resp.exit_code, 0);
+    writer.flush();
+
+    let daemon = state.lock().await;
+    assert!(daemon.client_sessions.contains_key("sess-006"));
+    assert!(!daemon.client_sessions.contains_key("sess-007"));
+    assert!(daemon.client_sessions.contains_key("sess-070"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn peek_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
+    let workspace = TempWorkspace::new("peek-stale-buffer");
+    let demo_path = workspace.dir.join("demo.txt");
+    fs::write(&demo_path, "alpha\nbeta\ngamma\n").expect("write demo");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+
+    let daemon_root = workspace.dir.clone();
+    let first_daemon = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    assert_eq!(
+        send_request(&workspace.dir, &upper_beta_batch())
+            .await
+            .expect("batch")
+            .exit_code,
+        0
+    );
+    let commit = Request::Commit {
+        paths: vec![],
+        actor: "bot-a".into(),
+        json: false,
+    };
+    assert_eq!(
+        send_request(&workspace.dir, &commit)
+            .await
+            .expect("commit")
+            .exit_code,
+        0
+    );
+
+    fs::write(&demo_path, "external-one\nexternal-two\n").expect("external overwrite");
+    let peek = Request::Peek {
+        path: "demo.txt".into(),
+        start: Some(1),
+        end: Some(2),
+        block: None,
+        actor: "bot-a".into(),
+    };
+    let peek_resp = send_request(&workspace.dir, &peek).await.expect("peek");
+    assert_eq!(peek_resp.exit_code, 0);
+    assert!(peek_resp.output.contains("external-one"));
+
+    let second_daemon = restart_daemon(&workspace.dir, &sock_path).await;
+    first_daemon
+        .await
+        .expect("join first")
+        .expect("first clean exit");
+
+    let snapshot = SqliteStore::open(&db_path)
+        .expect("open sqlite")
+        .load_snapshot()
+        .expect("load snapshot")
+        .expect("snapshot exists");
+    assert!(
+        snapshot.buffers.is_empty(),
+        "stale buffer must be deleted from SQLite, found: {:?}",
+        snapshot.buffers
+    );
+
+    let _ = send_request(&workspace.dir, &Request::Shutdown).await;
+    second_daemon
+        .await
+        .expect("join second")
+        .expect("second clean exit");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn find_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
+    let workspace = TempWorkspace::new("find-stale-buffer");
+    let demo_path = workspace.dir.join("demo.txt");
+    fs::write(&demo_path, "alpha\nbeta\ngamma\n").expect("write demo");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+
+    let daemon_root = workspace.dir.clone();
+    let first_daemon = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    assert_eq!(
+        send_request(&workspace.dir, &upper_beta_batch())
+            .await
+            .expect("batch")
+            .exit_code,
+        0
+    );
+    let commit = Request::Commit {
+        paths: vec![],
+        actor: "bot-a".into(),
+        json: false,
+    };
+    assert_eq!(
+        send_request(&workspace.dir, &commit)
+            .await
+            .expect("commit")
+            .exit_code,
+        0
+    );
+
+    fs::write(&demo_path, "external-needle\n").expect("external overwrite");
+    let find = Request::Find {
+        pattern: "external-needle".into(),
+        paths: vec![],
+        max: 10,
+        actor: "bot-a".into(),
+    };
+    let find_resp = send_request(&workspace.dir, &find).await.expect("find");
+    assert_eq!(find_resp.exit_code, 0);
+    assert!(find_resp.output.contains("external-needle"));
+
+    let second_daemon = restart_daemon(&workspace.dir, &sock_path).await;
+    first_daemon
+        .await
+        .expect("join first")
+        .expect("first clean exit");
+
+    let snapshot = SqliteStore::open(&db_path)
+        .expect("open sqlite")
+        .load_snapshot()
+        .expect("load snapshot")
+        .expect("snapshot exists");
+    assert!(
+        snapshot.buffers.is_empty(),
+        "stale buffer must be deleted from SQLite after find, found: {:?}",
+        snapshot.buffers
+    );
+
+    let _ = send_request(&workspace.dir, &Request::Shutdown).await;
+    second_daemon
+        .await
+        .expect("join second")
+        .expect("second clean exit");
+}
+
+#[test]
+fn concurrent_dispatch_preserves_memory_to_sqlite_consistency() {
+    let workspace = TempWorkspace::new("concurrent-dispatch");
+    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+    let sqlite = SqliteStore::open(&db_path).expect("open sqlite");
+    let writer = Arc::new(StorageWriter::spawn(sqlite));
+    let store = OsFileStore::new(&workspace.dir).expect("os store");
+    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
+        Workspace::new(store),
+        Vec::new(),
+    )));
+    let (tx_events, _) = broadcast::channel::<StreamFrame>(64);
+
+    let mut handles = Vec::new();
+    for worker in 0..8_usize {
+        let state = Arc::clone(&state);
+        let writer = Arc::clone(&writer);
+        let tx_events = tx_events.clone();
+        handles.push(std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build worker runtime");
+            runtime.block_on(async move {
+                for step in 0..50_usize {
+                    let put_req = Request::PutClientState {
+                        session: "shared".into(),
+                        state: serde_json::json!({"worker": worker, "step": step}),
+                    };
+                    let (put_resp, _) = dispatch(&state, &writer, &tx_events, put_req).await;
+                    assert_eq!(put_resp.exit_code, 0);
+
+                    let peek_req = Request::Peek {
+                        path: "demo.txt".into(),
+                        start: Some(1),
+                        end: Some(2),
+                        block: None,
+                        actor: format!("bot-{worker}"),
+                    };
+                    let (peek_resp, _) = dispatch(&state, &writer, &tx_events, peek_req).await;
+                    assert_eq!(peek_resp.exit_code, 0);
+                }
+            });
+        }));
+    }
+
+    for handle in handles {
+        handle.join().expect("join worker");
+    }
+    writer.flush();
+
+    let daemon = state.blocking_lock();
+    let memory_seq = daemon.workspace.state_seq();
+    let memory_sessions = daemon.client_sessions.clone();
+    drop(daemon);
+
+    let reopened = SqliteStore::open(&db_path).expect("reopen sqlite");
+    let snapshot = reopened
+        .load_snapshot()
+        .expect("load snapshot")
+        .expect("snapshot exists");
+    let persisted_sessions = reopened
+        .load_client_sessions()
+        .expect("load persisted sessions");
+    assert_eq!(snapshot.state_seq, memory_seq);
+    assert_eq!(persisted_sessions, memory_sessions);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn accepted_client_sending_batch_after_shutdown_is_rejected() {
+    let workspace = TempWorkspace::new("shutdown-race");
+    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    // Connect and stay idle so the daemon accepts the socket before shutdown starts.
+    let idle_stream = UnixStream::connect(&sock_path)
+        .await
+        .expect("connect idle client");
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    let shutdown_resp = send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("shutdown request");
+    assert_eq!(shutdown_resp.exit_code, 0);
+    daemon_task
+        .await
+        .expect("join daemon")
+        .expect("daemon clean exit");
+
+    match send_request_on_stream(idle_stream, &upper_beta_batch()).await {
+        Err(_) => {}
+        Ok(resp) => {
+            assert_eq!(
+                resp.exit_code, 3,
+                "post-shutdown request on already-accepted socket must fail with exit 3, got: {resp:?}"
+            );
+            assert!(
+                resp.output.contains("shutting down"),
+                "expected shutting down message, got: {:?}",
+                resp.output
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_batch_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
+    let workspace = TempWorkspace::new("batch-stale-buffer");
+    let demo_path = workspace.dir.join("demo.txt");
+    fs::write(&demo_path, "alpha\nbeta\ngamma\n").expect("write demo");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    assert_eq!(
+        send_request(&workspace.dir, &upper_beta_batch())
+            .await
+            .expect("batch")
+            .exit_code,
+        0
+    );
+    let commit = Request::Commit {
+        paths: vec![],
+        actor: "bot-a".into(),
+        json: false,
+    };
+    assert_eq!(
+        send_request(&workspace.dir, &commit)
+            .await
+            .expect("commit")
+            .exit_code,
+        0
+    );
+
+    fs::write(&demo_path, "external-v1\n").expect("external overwrite");
+    let stale_batch = Request::Batch {
+        ops: vec![EditOp::Replace {
+            path: "demo.txt".into(),
+            version: 2,
+            start: Some(1),
+            end: Some(1),
+            start_match: Some("alpha".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+            text: "ALPHA\n".into(),
+        }],
+        actor: "bot-a".into(),
+        intent: "stale version after external overwrite".into(),
+        diff: false,
+        expect_subs: None,
+    };
+    let batch_resp = send_request(&workspace.dir, &stale_batch)
+        .await
+        .expect("stale batch");
+    assert_ne!(batch_resp.exit_code, 0, "stale batch must fail");
+
+    let _ = send_request(&workspace.dir, &Request::Shutdown).await;
+    daemon_task
+        .await
+        .expect("join daemon")
+        .expect("daemon clean exit");
+
+    let snapshot = SqliteStore::open(&db_path)
+        .expect("open sqlite")
+        .load_snapshot()
+        .expect("load snapshot")
+        .expect("snapshot exists");
+    assert!(
+        snapshot.buffers.is_empty(),
+        "stale buffer must be deleted from SQLite after failed batch, found: {:?}",
+        snapshot.buffers
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bind_daemon_listener_enforces_mutual_exclusion_on_stale_socket() {
+    let workspace = TempWorkspace::new("bind-lock");
+    let local_sock = workspace.dir.join("daemon.sock");
+
+    // Create a stale socket file by binding and dropping a listener without unlinking.
+    let stale = std::os::unix::net::UnixListener::bind(&local_sock).expect("bind stale socket");
+    drop(stale);
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for _ in 0..8_usize {
+        let sock = local_sock.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(tokio::spawn(async move {
+            barrier.wait().await;
+            bind_daemon_listener(&sock).await.expect("bind attempt")
+        }));
+    }
+
+    let mut winners = Vec::new();
+    for handle in handles {
+        if let Some(bound) = handle.await.expect("join bind task") {
+            winners.push(bound);
+        }
+    }
+    assert_eq!(
+        winners.len(),
+        1,
+        "exactly one concurrent binder must win on a stale socket"
+    );
+    assert!(
+        UnixStream::connect(&local_sock).await.is_ok(),
+        "winning listener socket must remain reachable"
+    );
+
+    // Even if the socket file disappears while the lock is held, a second binder must not win.
+    fs::remove_file(&local_sock).expect("remove socket while lock held");
+    let second = bind_daemon_listener(&local_sock)
+        .await
+        .expect("second bind attempt");
+    assert!(
+        second.is_none(),
+        "second bind must return None while first daemon holds lock"
+    );
+    drop(winners);
 }

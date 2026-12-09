@@ -4,15 +4,73 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 use tx_app::{InverseSplice, TxRecord, TxStatus, WorkspaceSnapshot};
 use tx_domain::buffer::{Buffer, LineDelta};
 use tx_domain::metrics::{MetricsTotals, MetricsTracker};
 use tx_domain::protocol::{ConflictInfo, FocusInfo};
 
+pub(crate) const MAX_CLIENT_SESSIONS: usize = 64;
+
 const MIGRATIONS: &[(u32, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_sessions.sql")),
+    (3, include_str!("../migrations/0003_session_recency.sql")),
+    (
+        4,
+        include_str!("../migrations/0004_buffer_base_version.sql"),
+    ),
 ];
+
+/// Insertion-ordered map of client session states preserving recency across merges.
+#[derive(Debug, Default, Clone)]
+pub struct OrderedSessions(Vec<(String, serde_json::Value)>);
+
+impl OrderedSessions {
+    pub fn insert(&mut self, key: String, value: serde_json::Value) {
+        self.remove(&key);
+        self.0.push((key, value));
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<serde_json::Value> {
+        let index = self.0.iter().position(|(existing, _)| existing == key)?;
+        Some(self.0.remove(index).1)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.0.iter().any(|(existing, _)| existing == key)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, (String, serde_json::Value)> {
+        self.0.iter()
+    }
+}
+
+impl IntoIterator for OrderedSessions {
+    type Item = (String, serde_json::Value);
+    type IntoIter = std::vec::IntoIter<Self::Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a OrderedSessions {
+    type Item = &'a (String, serde_json::Value);
+    type IntoIter = std::slice::Iter<'a, (String, serde_json::Value)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
 
 /// Incremental persistence update applied to SQLite without rewriting untouched rows.
 #[derive(Debug, Default)]
@@ -26,7 +84,8 @@ pub struct PersistDelta {
     pub upsert_tx_log: BTreeMap<u64, TxRecord>,
     pub reset_metrics: bool,
     pub upsert_metrics: BTreeMap<String, (MetricsTotals, BTreeSet<String>)>,
-    pub upsert_client_sessions: BTreeMap<String, serde_json::Value>,
+    pub upsert_client_sessions: OrderedSessions,
+    pub delete_client_sessions: BTreeSet<String>,
 }
 
 impl PersistDelta {
@@ -41,6 +100,7 @@ impl PersistDelta {
             && !self.reset_metrics
             && self.upsert_metrics.is_empty()
             && self.upsert_client_sessions.is_empty()
+            && self.delete_client_sessions.is_empty()
     }
 
     pub fn merge(&mut self, other: Self) {
@@ -75,7 +135,12 @@ impl PersistDelta {
             self.upsert_metrics.insert(actor, entry);
         }
         for (session_id, state) in other.upsert_client_sessions {
+            self.delete_client_sessions.remove(&session_id);
             self.upsert_client_sessions.insert(session_id, state);
+        }
+        for session_id in other.delete_client_sessions {
+            self.upsert_client_sessions.remove(&session_id);
+            self.delete_client_sessions.insert(session_id);
         }
     }
 }
@@ -122,19 +187,34 @@ impl SqliteStore {
         }))
     }
 
+    #[cfg(test)]
     pub fn load_client_sessions(&self) -> Result<BTreeMap<String, serde_json::Value>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT session_id, state_json FROM client_sessions")?;
-        let mut rows = stmt.query([])?;
+        let ordered = self.load_client_sessions_ordered()?;
         let mut sessions = BTreeMap::new();
+        for (session_id, state) in ordered {
+            sessions.insert(session_id, state);
+        }
+        Ok(sessions)
+    }
+
+    pub fn load_client_sessions_ordered(&self) -> Result<Vec<(String, serde_json::Value)>> {
+        let limit = i64::try_from(MAX_CLIENT_SESSIONS).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT session_id, state_json
+             FROM client_sessions
+             ORDER BY updated_seq DESC, session_id DESC
+             LIMIT ?1",
+        )?;
+        let mut rows = stmt.query(params![limit])?;
+        let mut sessions = Vec::new();
         while let Some(row) = rows.next()? {
             let session_id: String = row.get(0)?;
             let state_json: String = row.get(1)?;
             if let Ok(state) = serde_json::from_str::<serde_json::Value>(&state_json) {
-                sessions.insert(session_id, state);
+                sessions.push((session_id, state));
             }
         }
+        sessions.reverse();
         Ok(sessions)
     }
 
@@ -202,6 +282,9 @@ impl SqliteStore {
         if !delta.upsert_metrics.is_empty() {
             upsert_metrics(&tx, &delta.upsert_metrics)?;
         }
+        if !delta.delete_client_sessions.is_empty() {
+            delete_client_sessions(&tx, &delta.delete_client_sessions)?;
+        }
         if !delta.upsert_client_sessions.is_empty() {
             upsert_client_sessions(&tx, &delta.upsert_client_sessions)?;
         }
@@ -211,34 +294,54 @@ impl SqliteStore {
 }
 
 fn configure_connection(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(Duration::from_millis(5000))
+        .context("failed to set sqlite busy_timeout")?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000;")
+        .context("failed to configure sqlite busy_timeout pragma")?;
+    enable_wal_mode(conn)?;
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
+        "PRAGMA synchronous = NORMAL;
          PRAGMA temp_store = MEMORY;
-         PRAGMA mmap_size = 268435456;
-         PRAGMA busy_timeout = 5000;",
+         PRAGMA mmap_size = 268435456;",
     )
     .context("failed to configure sqlite pragmas")
 }
 
-fn run_migrations(conn: &Connection) -> Result<()> {
-    let current_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    for &(version, sql) in MIGRATIONS {
-        if version <= current_version {
-            continue;
+fn enable_wal_mode(conn: &Connection) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_millis(5000);
+    loop {
+        match conn.execute_batch("PRAGMA journal_mode = WAL;") {
+            Ok(()) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::DatabaseBusy && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => {
+                return Err(err).context("failed to enable sqlite WAL journal mode");
+            }
         }
-        conn.execute_batch("BEGIN IMMEDIATE;")?;
-        let apply_result = (|| -> Result<()> {
+    }
+}
+
+fn run_migrations(conn: &Connection) -> Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let apply_result = (|| -> Result<()> {
+        let current_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        for &(version, sql) in MIGRATIONS {
+            if current_version >= version {
+                continue;
+            }
             conn.execute_batch(sql)
                 .with_context(|| format!("migration {version} failed"))?;
             conn.execute_batch(&format!("PRAGMA user_version = {version};"))?;
-            conn.execute_batch("COMMIT;")?;
-            Ok(())
-        })();
-        if let Err(err) = apply_result {
-            let _ = conn.execute_batch("ROLLBACK;");
-            return Err(err);
         }
+        conn.execute_batch("COMMIT;")?;
+        Ok(())
+    })();
+    if let Err(err) = apply_result {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return Err(err);
     }
     Ok(())
 }
@@ -284,7 +387,7 @@ fn load_recent_conflicts(conn: &Connection) -> Result<Vec<ConflictInfo>> {
 
 fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT rel_path, disk_hash, version, trailing_newline, crlf,
+        "SELECT rel_path, disk_hash, base_version, version, trailing_newline, crlf,
                 base_lines_json, lines_json, history_json
          FROM buffers",
     )?;
@@ -293,12 +396,13 @@ fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
     while let Some(row) = rows.next()? {
         let rel_path: String = row.get(0)?;
         let disk_hash: String = row.get(1)?;
-        let version_raw: i64 = row.get(2)?;
-        let trailing_newline: i64 = row.get(3)?;
-        let crlf: i64 = row.get(4)?;
-        let base_lines_json: String = row.get(5)?;
-        let lines_json: String = row.get(6)?;
-        let history_json: String = row.get(7)?;
+        let base_version_raw: i64 = row.get(2)?;
+        let version_raw: i64 = row.get(3)?;
+        let trailing_newline: i64 = row.get(4)?;
+        let crlf: i64 = row.get(5)?;
+        let base_lines_json: String = row.get(6)?;
+        let lines_json: String = row.get(7)?;
+        let history_json: String = row.get(8)?;
         let base_lines: Vec<String> = serde_json::from_str(&base_lines_json)?;
         let lines: Vec<String> = serde_json::from_str(&lines_json)?;
         let history: Vec<LineDelta> = serde_json::from_str(&history_json)?;
@@ -309,8 +413,7 @@ fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
             trailing_newline: trailing_newline != 0,
             crlf: crlf != 0,
             disk_hash,
-            // This schema predates base_version; match the serde compatibility default.
-            base_version: 1,
+            base_version: u64::try_from(base_version_raw).unwrap_or(1),
             version: u64::try_from(version_raw).unwrap_or(1),
             history,
         });
@@ -402,17 +505,31 @@ fn replace_recent_conflicts(conn: &Connection, conflicts: &[ConflictInfo]) -> Re
     Ok(())
 }
 
-fn upsert_client_sessions(
-    conn: &Connection,
-    sessions: &BTreeMap<String, serde_json::Value>,
-) -> Result<()> {
+fn delete_client_sessions(conn: &Connection, session_ids: &BTreeSet<String>) -> Result<()> {
+    let mut stmt = conn.prepare_cached("DELETE FROM client_sessions WHERE session_id = ?1")?;
+    for session_id in session_ids {
+        stmt.execute(params![session_id])?;
+    }
+    Ok(())
+}
+
+fn upsert_client_sessions(conn: &Connection, sessions: &OrderedSessions) -> Result<()> {
+    let mut next_seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(updated_seq), 0) FROM client_sessions",
+        [],
+        |row| row.get(0),
+    )?;
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO client_sessions (session_id, state_json) VALUES (?1, ?2)
-         ON CONFLICT(session_id) DO UPDATE SET state_json = excluded.state_json",
+        "INSERT INTO client_sessions (session_id, state_json, updated_seq)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(session_id) DO UPDATE SET
+            state_json = excluded.state_json,
+            updated_seq = excluded.updated_seq",
     )?;
     for (session_id, state) in sessions {
+        next_seq = next_seq.saturating_add(1);
         let state_json = serde_json::to_string(state)?;
-        stmt.execute(params![session_id, state_json])?;
+        stmt.execute(params![session_id, state_json, next_seq])?;
     }
     Ok(())
 }
@@ -432,11 +549,12 @@ where
 {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO buffers (
-            rel_path, disk_hash, version, trailing_newline, crlf,
+            rel_path, disk_hash, base_version, version, trailing_newline, crlf,
             base_lines_json, lines_json, history_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(rel_path) DO UPDATE SET
             disk_hash = excluded.disk_hash,
+            base_version = excluded.base_version,
             version = excluded.version,
             trailing_newline = excluded.trailing_newline,
             crlf = excluded.crlf,
@@ -446,6 +564,7 @@ where
     )?;
     for buf in buffers {
         let rel_path = buf.rel_path.to_string_lossy();
+        let base_version = i64::try_from(buf.base_version).unwrap_or(i64::MAX);
         let version = i64::try_from(buf.version).unwrap_or(i64::MAX);
         let trailing_newline = i64::from(buf.trailing_newline);
         let crlf = i64::from(buf.crlf);
@@ -455,6 +574,7 @@ where
         stmt.execute(params![
             rel_path,
             buf.disk_hash,
+            base_version,
             version,
             trailing_newline,
             crlf,
@@ -557,18 +677,22 @@ impl StorageWriter {
         let worker_shared = Arc::clone(&shared);
         let handle = thread::spawn(move || {
             loop {
-                let (delta, batch_gen) = {
+                let (taken, batch_gen) = {
                     let mut queue = worker_shared
                         .state
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
-                    while queue.pending.is_empty() && !queue.closed {
+                    while (queue.pending.is_empty() || queue.enqueued_gen == queue.flushed_gen)
+                        && !queue.closed
+                    {
                         queue = worker_shared
                             .work_available
                             .wait(queue)
                             .unwrap_or_else(PoisonError::into_inner);
                     }
-                    if queue.pending.is_empty() && queue.closed {
+                    if (queue.pending.is_empty() || queue.enqueued_gen == queue.flushed_gen)
+                        && queue.closed
+                    {
                         queue.worker_exited = true;
                         worker_shared.flush_complete.notify_all();
                         break;
@@ -578,7 +702,7 @@ impl StorageWriter {
                     (taken, batch_gen)
                 };
 
-                let apply_result = store.apply_delta(&delta);
+                let apply_result = store.apply_delta(&taken);
 
                 let mut queue = worker_shared
                     .state
@@ -586,7 +710,12 @@ impl StorageWriter {
                     .unwrap_or_else(PoisonError::into_inner);
                 match apply_result {
                     Ok(()) => queue.last_error = None,
-                    Err(err) => queue.last_error = Some(format!("{err:#}")),
+                    Err(err) => {
+                        let mut combined = taken;
+                        combined.merge(std::mem::take(&mut queue.pending));
+                        queue.pending = combined;
+                        queue.last_error = Some(format!("{err:#}"));
+                    }
                 }
                 queue.flushed_gen = batch_gen;
                 worker_shared.flush_complete.notify_all();
@@ -630,6 +759,10 @@ impl StorageWriter {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !queue.pending.is_empty() && queue.enqueued_gen == queue.flushed_gen && !queue.closed {
+            queue.enqueued_gen = queue.enqueued_gen.saturating_add(1);
+            self.shared.work_available.notify_one();
+        }
         let target_gen = queue.enqueued_gen;
         while queue.flushed_gen < target_gen && !queue.worker_exited {
             queue = self
@@ -717,7 +850,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version, 2);
+        assert_eq!(version, 4);
         drop(store);
 
         let reopened = SqliteStore::open(&path).expect("open second");
@@ -725,7 +858,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version_after, 2);
+        assert_eq!(version_after, 4);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1135,6 +1268,365 @@ mod tests {
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions["default"]["scroll"], 12);
         assert_eq!(sessions["side"]["view_mode"], "files");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn writer_preserves_and_retries_failed_delta_on_next_write() {
+        let path = temp_db_path("writer_retry_failed_delta");
+        let store = SqliteStore::open(&path).expect("open");
+        let sabotage = Connection::open(&path).expect("open sabotage conn");
+        sabotage
+            .execute_batch("DROP TABLE meta;")
+            .expect("drop meta table");
+
+        let mut writer = StorageWriter::spawn(store);
+
+        let rel_path = PathBuf::from("src/retry.rs");
+        let mut buf = Buffer::from_bytes(rel_path.clone(), b"before\n").expect("buf");
+        buf.lines[0] = "after".into();
+        buf.version = 2;
+
+        let mut first = PersistDelta {
+            next_tx_id: Some(7),
+            state_seq: Some(11),
+            ..PersistDelta::default()
+        };
+        first.upsert_buffers.insert(rel_path.clone(), buf);
+        first.upsert_tx_log.insert(
+            6,
+            TxRecord {
+                id: 6,
+                actor: "agent-1".into(),
+                intent: "retry edit".into(),
+                status: TxStatus::Staged,
+                files: vec![rel_path],
+                added: 1,
+                removed: 1,
+                diff: String::new(),
+                inverse_ops: Vec::new(),
+            },
+        );
+
+        writer.enqueue_delta(first);
+        writer.flush();
+        assert!(
+            writer.last_error().is_some(),
+            "failed write must record last_error"
+        );
+
+        sabotage
+            .execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+            .expect("recreate meta table");
+
+        let mut tracker = MetricsTracker::default();
+        tracker.record_peek("scout", "src/retry.rs", 120, 30);
+        let mut metrics_delta = PersistDelta::default();
+        metrics_delta.upsert_metrics.insert(
+            "scout".into(),
+            (
+                tracker.by_actor()["scout"].clone(),
+                tracker.peeked_paths()["scout"].clone(),
+            ),
+        );
+
+        writer.enqueue_delta(metrics_delta);
+        writer.flush();
+        assert!(
+            writer.last_error().is_none(),
+            "retry after restoring meta must succeed and clear last_error"
+        );
+
+        writer.finish();
+        let reopened = SqliteStore::open(&path).expect("reopen");
+        let loaded = reopened
+            .load_snapshot()
+            .expect("load")
+            .expect("snapshot exists");
+        assert_eq!(loaded.next_tx_id, 7);
+        assert_eq!(loaded.state_seq, 11);
+        assert_eq!(loaded.buffers.len(), 1);
+        assert_eq!(loaded.buffers[0].lines[0], "after");
+        assert_eq!(loaded.tx_log.len(), 1);
+        assert_eq!(loaded.tx_log[0].id, 6);
+        assert_eq!(loaded.metrics.summary(None).totals.peeks, 1);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn open_waits_for_busy_timeout_when_another_connection_holds_lock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let path = temp_db_path("open_busy_timeout");
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let holder_path = path.clone();
+
+        let holder = thread::spawn(move || {
+            let conn = Connection::open(&holder_path).expect("holder open");
+            conn.execute_batch("BEGIN IMMEDIATE;")
+                .expect("holder begin immediate");
+            locked_tx.send(()).expect("signal lock acquired");
+            thread::sleep(Duration::from_millis(150));
+            conn.execute_batch("COMMIT;").expect("holder commit");
+        });
+
+        locked_rx.recv().expect("wait for lock");
+        let open_result = SqliteStore::open(&path);
+        holder.join().expect("holder thread");
+
+        assert!(
+            open_result.is_ok(),
+            "SqliteStore::open should wait via busy_timeout instead of failing immediately: {:?}",
+            open_result.err()
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn writer_flush_retries_pending_delta_without_new_enqueue() {
+        let path = temp_db_path("writer_flush_retry");
+        let store = SqliteStore::open(&path).expect("open");
+        let sabotage = Connection::open(&path).expect("open sabotage conn");
+        sabotage
+            .execute_batch("DROP TABLE meta;")
+            .expect("drop meta table");
+
+        let mut writer = StorageWriter::spawn(store);
+        writer.enqueue_delta(PersistDelta {
+            next_tx_id: Some(9),
+            ..PersistDelta::default()
+        });
+        writer.flush();
+        assert!(writer.last_error().is_some());
+
+        sabotage
+            .execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+            .expect("recreate meta table");
+        writer.flush();
+        assert!(
+            writer.last_error().is_none(),
+            "flush after fixing db must retry preserved delta"
+        );
+
+        writer.finish();
+        let reopened = SqliteStore::open(&path).expect("reopen");
+        let loaded = reopened
+            .load_snapshot()
+            .expect("load")
+            .expect("snapshot exists");
+        assert_eq!(loaded.next_tx_id, 9);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn migration_v1_to_v2_to_v3_to_v4_preserves_sessions_and_defaults_base_version() {
+        let path = temp_db_path("migrate_v1_v2_v3_v4");
+        {
+            let conn = Connection::open(&path).expect("open raw");
+            conn.execute_batch(include_str!("../migrations/0001_init.sql"))
+                .expect("apply v1");
+            conn.execute_batch("PRAGMA user_version = 1;")
+                .expect("set v1");
+            conn.execute(
+                "INSERT INTO buffers (
+                    rel_path, disk_hash, version, trailing_newline, crlf,
+                    base_lines_json, lines_json, history_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params!["src/old.rs", "hash", 2, 1, 0, r#"["a"]"#, r#"["b"]"#, "[]"],
+            )
+            .expect("insert legacy buffer");
+            conn.execute_batch(include_str!("../migrations/0002_sessions.sql"))
+                .expect("apply v2");
+            conn.execute_batch("PRAGMA user_version = 2;")
+                .expect("set v2");
+            conn.execute(
+                "INSERT INTO client_sessions (session_id, state_json) VALUES (?1, ?2)",
+                params!["legacy", r#"{"scroll":4}"#],
+            )
+            .expect("insert legacy session");
+        }
+
+        let mut store = SqliteStore::open(&path).expect("migrate to v4");
+        let version: u32 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("query version");
+        assert_eq!(version, 4);
+
+        let loaded = store
+            .load_snapshot()
+            .expect("load snapshot")
+            .expect("snapshot exists");
+        assert_eq!(loaded.buffers.len(), 1);
+        assert_eq!(loaded.buffers[0].base_version, 1);
+        assert_eq!(loaded.buffers[0].version, 2);
+
+        let legacy_seq: i64 = store
+            .conn
+            .query_row(
+                "SELECT updated_seq FROM client_sessions WHERE session_id = 'legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query legacy updated_seq");
+        assert_eq!(legacy_seq, 0);
+
+        let mut delta = PersistDelta::default();
+        delta
+            .upsert_client_sessions
+            .insert("fresh".into(), serde_json::json!({"scroll": 9}));
+        store.apply_delta(&delta).expect("upsert fresh");
+
+        let ordered = store
+            .load_client_sessions_ordered()
+            .expect("load ordered sessions");
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered[0].0, "legacy");
+        assert_eq!(ordered[1].0, "fresh");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn delete_client_sessions_merges_and_deletes_from_sqlite() {
+        let path = temp_db_path("delete_client_sessions");
+        let mut store = SqliteStore::open(&path).expect("open");
+
+        let mut seed = PersistDelta::default();
+        seed.upsert_client_sessions
+            .insert("keep".into(), serde_json::json!({"scroll": 1}));
+        seed.upsert_client_sessions
+            .insert("drop_me".into(), serde_json::json!({"scroll": 2}));
+        seed.upsert_client_sessions
+            .insert("revive".into(), serde_json::json!({"scroll": 3}));
+        store.apply_delta(&seed).expect("seed sessions");
+
+        let mut delete_step = PersistDelta::default();
+        delete_step.delete_client_sessions.insert("drop_me".into());
+        delete_step.delete_client_sessions.insert("revive".into());
+
+        let mut revive_step = PersistDelta::default();
+        revive_step
+            .upsert_client_sessions
+            .insert("revive".into(), serde_json::json!({"scroll": 99}));
+
+        let mut merged = PersistDelta::default();
+        merged.merge(delete_step);
+        merged.merge(revive_step);
+        assert!(merged.delete_client_sessions.contains("drop_me"));
+        assert!(!merged.delete_client_sessions.contains("revive"));
+        assert!(merged.upsert_client_sessions.contains_key("revive"));
+
+        store.apply_delta(&merged).expect("apply delete and revive");
+        let sessions = store.load_client_sessions().expect("load sessions");
+        assert_eq!(sessions.len(), 2);
+        assert!(sessions.contains_key("keep"));
+        assert!(!sessions.contains_key("drop_me"));
+        assert_eq!(sessions["revive"]["scroll"], 99);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_client_sessions_caps_at_max_and_orders_by_recency() {
+        let path = temp_db_path("bounded_client_sessions");
+        let mut store = SqliteStore::open(&path).expect("open");
+
+        let total = MAX_CLIENT_SESSIONS + 10;
+        for index in 0..total {
+            let mut delta = PersistDelta::default();
+            delta.upsert_client_sessions.insert(
+                format!("sess-{index:03}"),
+                serde_json::json!({"index": index}),
+            );
+            store.apply_delta(&delta).expect("insert session");
+        }
+
+        // Touch the very first session so it becomes the most recent.
+        let mut touch = PersistDelta::default();
+        touch.upsert_client_sessions.insert(
+            "sess-000".into(),
+            serde_json::json!({"index": 0, "touched": true}),
+        );
+        store.apply_delta(&touch).expect("touch sess-000");
+
+        let ordered = store
+            .load_client_sessions_ordered()
+            .expect("load ordered sessions");
+        assert_eq!(ordered.len(), MAX_CLIENT_SESSIONS);
+        assert_eq!(ordered.first().expect("oldest").0, "sess-011");
+        assert_eq!(ordered.last().expect("newest").0, "sess-000");
+
+        let map = store.load_client_sessions().expect("load map sessions");
+        assert_eq!(map.len(), MAX_CLIENT_SESSIONS);
+        assert!(map.contains_key("sess-000"));
+        assert!(!map.contains_key("sess-001"));
+        assert!(!map.contains_key("sess-010"));
+        assert!(map.contains_key("sess-011"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn buffer_base_version_survives_sqlite_roundtrip() {
+        let path = temp_db_path("base_version_roundtrip");
+        let mut store = SqliteStore::open(&path).expect("open");
+
+        let mut buf =
+            Buffer::from_bytes(PathBuf::from("src/lib.rs"), b"alpha\nbeta\n").expect("buf");
+        buf.lines[0] = "ALPHA".into();
+        buf.base_version = 3;
+        buf.version = 4;
+
+        let snapshot = WorkspaceSnapshot {
+            next_tx_id: 2,
+            state_seq: 1,
+            buffers: vec![buf],
+            tx_log: Vec::new(),
+            metrics: MetricsTracker::default(),
+            last_focus: None,
+            recent_conflicts: Vec::new(),
+        };
+
+        store.save_snapshot(&snapshot).expect("save");
+        let loaded = store
+            .load_snapshot()
+            .expect("load")
+            .expect("snapshot exists");
+        assert_eq!(loaded.buffers.len(), 1);
+        assert_eq!(loaded.buffers[0].base_version, 3);
+        assert_eq!(loaded.buffers[0].version, 4);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn merged_client_session_deltas_preserve_recency_order() {
+        let path = temp_db_path("session_recency_merge");
+        let mut store = SqliteStore::open(&path).expect("open");
+
+        let mut first = PersistDelta::default();
+        first
+            .upsert_client_sessions
+            .insert("sess-z".into(), serde_json::json!({"scroll": 1}));
+
+        let mut second = PersistDelta::default();
+        second
+            .upsert_client_sessions
+            .insert("sess-a".into(), serde_json::json!({"scroll": 2}));
+
+        first.merge(second);
+        store.apply_delta(&first).expect("apply merged delta");
+
+        let ordered = store
+            .load_client_sessions_ordered()
+            .expect("load ordered sessions");
+        let ids: Vec<&str> = ordered.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["sess-z", "sess-a"]);
 
         let _ = std::fs::remove_file(&path);
     }

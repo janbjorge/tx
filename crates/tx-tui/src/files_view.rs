@@ -203,6 +203,15 @@ impl WatchState {
             .map(|item| item.path.as_str())
     }
 
+    pub(crate) fn staged_file_matches_selected(&self) -> bool {
+        let Some(file) = self.files.get(self.selected_file) else {
+            return false;
+        };
+        self.staged_file
+            .as_ref()
+            .is_some_and(|staged| staged.path == file.path && staged.version == file.version)
+    }
+
     pub(crate) fn set_files(&mut self, files: Vec<FileSummary>) {
         let prev_path = self.selected_file_path().map(str::to_string);
         self.files = files;
@@ -211,9 +220,10 @@ impl WatchState {
             self.selected_file = 0;
             self.file_scroll = 0;
             self.staged_file = None;
+            self.staged_fetch_failed = None;
             return;
         }
-        if let Some(prev) = prev_path {
+        if let Some(prev) = prev_path.as_deref() {
             let mut found = None;
             for (idx, item) in self.files.iter().enumerate() {
                 if item.path == prev {
@@ -226,11 +236,25 @@ impl WatchState {
         } else {
             self.selected_file = self.selected_file.min(self.files.len() - 1);
         }
-        self.file_scroll = self.file_scroll.min(self.max_file_scroll());
-        let keep_staged =
-            self.selected_file_path() == self.staged_file.as_ref().map(|item| item.path.as_str());
-        if !keep_staged {
+        if !self.staged_file_matches_selected() {
             self.staged_file = None;
+        }
+        if prev_path.is_some() && prev_path.as_deref() != self.selected_file_path() {
+            self.file_scroll = 0;
+            self.staged_fetch_failed = None;
+        } else {
+            self.clamp_file_scroll_if_ready();
+        }
+    }
+
+    pub(crate) fn mark_files_stale(&mut self) {
+        self.files_stale = true;
+        self.staged_fetch_failed = None;
+    }
+
+    pub(crate) fn clamp_file_scroll_if_ready(&mut self) {
+        if !(self.file_right_mode == FileRightMode::StagedFile && self.staged_file.is_none()) {
+            self.file_scroll = self.file_scroll.min(self.max_file_scroll());
         }
     }
 
@@ -238,6 +262,10 @@ impl WatchState {
         if idx < self.files.len() {
             self.selected_file = idx;
             self.file_scroll = 0;
+            self.staged_fetch_failed = None;
+            if !self.staged_file_matches_selected() {
+                self.staged_file = None;
+            }
         }
     }
 
@@ -273,13 +301,18 @@ impl WatchState {
         if self.view_mode != ViewMode::Files || self.file_right_mode != FileRightMode::StagedFile {
             return None;
         }
-        let path = self.selected_file_path()?;
-        let loaded = self.staged_file.as_ref().map(|item| item.path.as_str());
-        if loaded == Some(path) {
-            None
-        } else {
-            Some(path.to_string())
+        let file = self.files.get(self.selected_file)?;
+        if self.staged_file_matches_selected() {
+            return None;
         }
+        if self
+            .staged_fetch_failed
+            .as_ref()
+            .is_some_and(|(path, version)| path == &file.path && *version == file.version)
+        {
+            return None;
+        }
+        Some(file.path.clone())
     }
 
     pub(crate) fn file_list_match_indices(&self) -> Vec<usize> {
@@ -435,20 +468,27 @@ impl WatchState {
     }
 }
 
-pub(crate) async fn refresh_files(root: &Path, state: &mut WatchState) {
-    let Ok(resp) = send_request(
+pub(crate) async fn refresh_files(root: &Path, state: &mut WatchState) -> bool {
+    let resp = match send_request(
         root,
         &Request::NetDiff {
             by: state.filter.clone(),
+            path: None,
         },
     )
     .await
-    else {
-        return;
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            state.files_stale = false;
+            state.status_msg = format!("files refresh failed: {err}");
+            return false;
+        }
     };
     if resp.exit_code != 0 {
+        state.files_stale = false;
         state.status_msg = resp.output.trim().to_string();
-        return;
+        return false;
     }
     let files: Vec<FileSummary> = resp
         .data
@@ -456,25 +496,58 @@ pub(crate) async fn refresh_files(root: &Path, state: &mut WatchState) {
         .unwrap_or_default();
     state.set_files(files);
     if state.file_right_mode == FileRightMode::StagedFile {
-        refresh_staged_file(root, state).await;
+        return refresh_staged_file(root, state).await;
     }
+    true
 }
 
-pub(crate) async fn refresh_staged_file(root: &Path, state: &mut WatchState) {
-    let Some(path) = state.selected_file_path().map(str::to_string) else {
+pub(crate) async fn refresh_staged_file(root: &Path, state: &mut WatchState) -> bool {
+    let Some((path, expected_version)) = state
+        .files
+        .get(state.selected_file)
+        .map(|file| (file.path.clone(), file.version))
+    else {
         state.staged_file = None;
-        return;
+        state.staged_fetch_failed = None;
+        return true;
     };
-    let Ok(resp) = send_request(root, &Request::GetStagedFile { path }).await else {
-        return;
+    let resp = match send_request(root, &Request::GetStagedFile { path: path.clone() }).await {
+        Ok(resp) => resp,
+        Err(err) => {
+            if !state.staged_file_matches_selected() {
+                state.staged_file = None;
+            }
+            state.staged_fetch_failed = Some((path, expected_version));
+            state.status_msg = format!("staged file failed: {err}");
+            return false;
+        }
     };
     if resp.exit_code != 0 {
         state.staged_file = None;
+        state.staged_fetch_failed = Some((path, expected_version));
         state.status_msg = resp.output.trim().to_string();
-        return;
+        return false;
     }
-    state.staged_file = resp.data.and_then(|val| serde_json::from_value(val).ok());
+    let Some(staged): Option<tx_domain::protocol::StagedFile> =
+        resp.data.and_then(|val| serde_json::from_value(val).ok())
+    else {
+        state.staged_file = None;
+        state.staged_fetch_failed = Some((path, expected_version));
+        state.status_msg = "staged file failed: invalid response".into();
+        return false;
+    };
+    state.staged_fetch_failed = None;
+    if staged.version != expected_version {
+        if let Some(file) = state.files.get_mut(state.selected_file)
+            && file.path == staged.path
+        {
+            file.version = staged.version;
+        }
+        state.files_stale = true;
+    }
+    state.staged_file = Some(staged);
     state.file_scroll = state.file_scroll.min(state.max_file_scroll());
+    true
 }
 
 pub(crate) async fn toggle_view_mode(root: &Path, state: &mut WatchState) {
@@ -483,8 +556,9 @@ pub(crate) async fn toggle_view_mode(root: &Path, state: &mut WatchState) {
         ViewMode::Files => ViewMode::Stream,
     };
     if state.view_mode == ViewMode::Files {
-        refresh_files(root, state).await;
-        state.status_msg = "view: files".into();
+        if refresh_files(root, state).await {
+            state.status_msg = "view: files".into();
+        }
     } else {
         state.status_msg = "view: stream".into();
     }
@@ -496,9 +570,11 @@ pub(crate) async fn toggle_file_right_mode(root: &Path, state: &mut WatchState) 
         FileRightMode::StagedFile => FileRightMode::NetDiff,
     };
     state.file_scroll = 0;
+    state.staged_fetch_failed = None;
     if state.file_right_mode == FileRightMode::StagedFile {
-        refresh_staged_file(root, state).await;
-        state.status_msg = "pane: staged file".into();
+        if refresh_staged_file(root, state).await {
+            state.status_msg = "pane: staged file".into();
+        }
     } else {
         state.status_msg = "pane: net diff".into();
     }
@@ -581,6 +657,8 @@ mod tests {
                 "fn last() {}".into(),
             ],
             changed_lines: vec![2],
+            trailing_newline: true,
+            crlf: false,
         });
         assert_eq!(state.needs_staged_file_fetch(), None);
         assert_eq!(state.file_right_line_count(), 3);
@@ -618,6 +696,8 @@ mod tests {
             version: 2,
             lines: vec!["b".into()],
             changed_lines: vec![1],
+            trailing_newline: true,
+            crlf: false,
         });
         state.set_files(Vec::new());
         assert_eq!(state.selected_file, 0);
@@ -697,5 +777,184 @@ mod tests {
         let _ = daemon_task.await;
         let _ = fs::remove_file(sock_path);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn apply_snapshot_invalidates_staged_file_cache_when_version_changes() {
+        let mut state = sample_state_for_tests();
+        state.view_mode = ViewMode::Files;
+        state.file_right_mode = FileRightMode::StagedFile;
+        state.set_files(vec![sample_file("a.rs", &["alice"], "+v2\n")]);
+        state.staged_file = Some(StagedFile {
+            path: "a.rs".into(),
+            version: 2,
+            lines: vec!["v2".into()],
+            changed_lines: vec![1],
+            trailing_newline: true,
+            crlf: false,
+        });
+        assert_eq!(state.needs_staged_file_fetch(), None);
+
+        let mut updated = sample_file("a.rs", &["alice"], "+v3\n");
+        updated.version = 3;
+        let snapshot = tx_domain::protocol::WorkspaceView {
+            state_seq: 5,
+            txs: Vec::new(),
+            files: vec![updated],
+            stats: tx_domain::metrics::StatsSummary::default(),
+            last_focus: None,
+            recent_conflicts: Vec::new(),
+            client_state: None,
+        };
+        state.apply_snapshot(snapshot, Vec::new(), false);
+        assert_eq!(state.staged_file, None);
+        assert_eq!(state.needs_staged_file_fetch(), Some("a.rs".into()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn toggle_file_right_mode_error_preserves_error_and_clears_mismatched_staged_file() {
+        let mut state = sample_state_for_tests();
+        state.view_mode = ViewMode::Files;
+        state.file_right_mode = FileRightMode::NetDiff;
+        state.set_files(vec![
+            sample_file("a.rs", &["alice"], "+a\n"),
+            sample_file("b.rs", &["bob"], "+b\n"),
+        ]);
+        state.staged_file = Some(StagedFile {
+            path: "a.rs".into(),
+            version: 2,
+            lines: vec!["a".into()],
+            changed_lines: vec![1],
+            trailing_newline: true,
+            crlf: false,
+        });
+        state.select_file(1);
+        assert_eq!(state.selected_file_path(), Some("b.rs"));
+
+        let missing_root = Path::new("/nonexistent/tx-tui-missing-workspace");
+        toggle_file_right_mode(missing_root, &mut state).await;
+        assert_eq!(state.file_right_mode, FileRightMode::StagedFile);
+        assert_eq!(
+            state.staged_file, None,
+            "mismatched staged_file must not remain displayed after switching file"
+        );
+        assert_ne!(
+            state.status_msg, "pane: staged file",
+            "refresh error must not be overwritten with success status"
+        );
+        assert!(
+            !state.status_msg.is_empty(),
+            "transport failure must surface an error message"
+        );
+
+        state.files_stale = true;
+        refresh_files(missing_root, &mut state).await;
+        assert!(
+            !state.files_stale,
+            "failed refresh_files must clear files_stale to avoid tight retry loops"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn refresh_staged_file_suppresses_retry_on_error_and_handles_version_skew() {
+        // 1. Failure suppresses needs_staged_file_fetch for the same (path, version).
+        let mut failed_state = sample_state_for_tests();
+        failed_state.view_mode = ViewMode::Files;
+        failed_state.file_right_mode = FileRightMode::StagedFile;
+        failed_state.set_files(vec![sample_file("a.rs", &["alice"], "+a\n")]);
+        let missing_root = Path::new("/nonexistent/tx-tui-missing-workspace");
+        assert!(!refresh_staged_file(missing_root, &mut failed_state).await);
+        assert_eq!(
+            failed_state.needs_staged_file_fetch(),
+            None,
+            "failed staged file fetch must suppress immediate refetch for same file version"
+        );
+
+        // 2. Version skew: daemon returns newer staged.version than state.files[0].version.
+        let seq = FILES_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tx-tui-skew-{}-{seq}", std::process::id()));
+        fs::create_dir_all(&root).expect("create temp root");
+        fs::write(root.join("skew.rs"), "one\ntwo\n").expect("write skew.rs");
+
+        let daemon_root = root.clone();
+        let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+        let sock_path = socket_path_for_root(&root).expect("socket path");
+        for _ in 0..40 {
+            if sock_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let batch = Request::Batch {
+            ops: vec![EditOp::Replace {
+                path: "skew.rs".into(),
+                version: 1,
+                start: Some(2),
+                end: Some(2),
+                start_match: Some("two".into()),
+                end_match: None,
+                block: None,
+                r#match: None,
+                text: "TWO\n".into(),
+            }],
+            actor: "alice".into(),
+            intent: "bump version".into(),
+            diff: false,
+            expect_subs: None,
+        };
+        let resp = send_request(&root, &batch).await.expect("send batch");
+        assert_eq!(resp.exit_code, 0);
+
+        let mut skew_state = sample_state_for_tests();
+        skew_state.view_mode = ViewMode::Files;
+        skew_state.file_right_mode = FileRightMode::StagedFile;
+        let mut stale_summary = sample_file("skew.rs", &["alice"], "+TWO\n");
+        stale_summary.version = 1;
+        skew_state.set_files(vec![stale_summary]);
+
+        assert!(refresh_staged_file(&root, &mut skew_state).await);
+        assert_eq!(
+            skew_state.needs_staged_file_fetch(),
+            None,
+            "version skew must not leave needs_staged_file_fetch spinning"
+        );
+
+        let _ = send_request(&root, &Request::Shutdown).await;
+        let _ = daemon_task.await;
+        let _ = fs::remove_file(sock_path);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn set_files_preserves_deferred_scroll_and_resets_scroll_on_file_fallback() {
+        let mut state = sample_state_for_tests();
+        state.view_mode = ViewMode::Files;
+        state.file_right_mode = FileRightMode::StagedFile;
+        state.set_files(vec![
+            sample_file("a.rs", &["alice"], "+a\n"),
+            sample_file("b.rs", &["bob"], "+b\n"),
+        ]);
+        state.select_file(1);
+        state.staged_file = None;
+        state.file_scroll = 15;
+
+        // Same selected path with staged_file still unloaded must preserve deferred file_scroll.
+        state.set_files(vec![
+            sample_file("a.rs", &["alice"], "+a\n"),
+            sample_file("b.rs", &["bob"], "+b\n"),
+        ]);
+        assert_eq!(
+            state.file_scroll, 15,
+            "deferred file_scroll must not be wiped to 0 before staged_file loads"
+        );
+
+        // Selected file disappears and selection falls back to a.rs: scroll must reset to 0.
+        state.set_files(vec![sample_file("a.rs", &["alice"], "+a\n")]);
+        assert_eq!(state.selected_file_path(), Some("a.rs"));
+        assert_eq!(
+            state.file_scroll, 0,
+            "scroll from removed file must not leak onto fallback file"
+        );
     }
 }

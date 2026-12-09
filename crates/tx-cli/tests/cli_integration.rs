@@ -1293,10 +1293,11 @@ fn open_launches_neovim_diff_cleans_preview_and_keeps_disk_untouched() {
 
     let logged = fs::read_to_string(&args_log).expect("read args log");
     let lines: Vec<&str> = logged.lines().collect();
-    assert_eq!(lines.len(), 3, "expected -d, disk, preview: {lines:?}");
+    assert_eq!(lines.len(), 4, "expected -d, --, disk, preview: {lines:?}");
     assert_eq!(lines[0], "-d");
-    assert!(lines[1].ends_with("src/lib.rs"));
-    let preview = PathBuf::from(lines[2]);
+    assert_eq!(lines[1], "--");
+    assert!(lines[2].ends_with("src/lib.rs"));
+    let preview = PathBuf::from(lines[3]);
     assert!(preview.starts_with(std::env::temp_dir()));
     assert_eq!(preview.extension().and_then(|ext| ext.to_str()), Some("rs"));
     assert!(
@@ -1341,8 +1342,10 @@ fn open_launches_zed_with_line_no_diff_and_rejects_bad_inputs() {
     assert_eq!(stdout_str(&out), "OK opened src/app.ts@v2 (zed)\n");
 
     let logged = fs::read_to_string(&args_log).expect("read args log");
-    let target = logged.trim();
-    let preview_str = target.strip_suffix(":2").expect("zed :line suffix");
+    let lines: Vec<&str> = logged.lines().collect();
+    assert_eq!(lines.len(), 2, "expected --, preview:line: {lines:?}");
+    assert_eq!(lines[0], "--");
+    let preview_str = lines[1].strip_suffix(":2").expect("zed :line suffix");
     let preview = PathBuf::from(preview_str);
     assert!(preview.starts_with(std::env::temp_dir()));
     assert!(preview.exists(), "non-blocking zed preview remains on disk");
@@ -1486,4 +1489,61 @@ fn quickfix_status_and_diff_emit_sorted_hunks_and_respect_filters() {
     let only_b = repo.run(&["diff", "--qf", "src/b.rs"], None);
     assert_eq!(only_b.status.code(), Some(0));
     assert_eq!(stdout_str(&only_b).lines().count(), 2);
+}
+
+#[test]
+fn quickfix_diff_resolves_paths_rejects_escape_and_isolates_actor_hunks() {
+    let repo = TestRepo::new("quickfix-paths-actor");
+    repo.write(
+        "src/b.rs",
+        "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n",
+    );
+
+    let edit_alice = repo.run(
+        &[
+            "--agent",
+            "alice",
+            "replace",
+            "src/b.rs@v1",
+            "1..1",
+            "--start",
+            "line1",
+        ],
+        Some("line1_alice\n"),
+    );
+    assert_eq!(edit_alice.status.code(), Some(0));
+
+    let edit_bob = repo.run(
+        &[
+            "--agent",
+            "bob",
+            "replace",
+            "src/b.rs@v2",
+            "10..10",
+            "--start",
+            "line10",
+        ],
+        Some("line10_bob\n"),
+    );
+    assert_eq!(edit_bob.status.code(), Some(0));
+
+    let dot_rel = repo.run(&["diff", "--qf", "./src/b.rs"], None);
+    assert_eq!(dot_rel.status.code(), Some(0));
+    assert_eq!(stdout_str(&dot_rel).lines().count(), 2);
+
+    let abs_path = repo.dir.join("src/b.rs");
+    let abs_str = abs_path.to_str().expect("utf8 path");
+    let abs_out = repo.run(&["diff", "--qf", abs_str], None);
+    assert_eq!(abs_out.status.code(), Some(0));
+    assert_eq!(stdout_str(&abs_out).lines().count(), 2);
+
+    let escape_out = repo.run(&["diff", "--qf", "../outside.txt"], None);
+    assert_eq!(escape_out.status.code(), Some(3));
+
+    let by_alice = repo.run(&["diff", "--qf", "--by", "alice"], None);
+    assert_eq!(by_alice.status.code(), Some(0));
+    let by_alice_text = stdout_str(&by_alice);
+    let alice_lines: Vec<&str> = by_alice_text.lines().collect();
+    assert_eq!(alice_lines.len(), 1);
+    assert!(alice_lines[0].starts_with("src/b.rs:1:1: [+1 -1] (alice) "));
 }

@@ -1,5 +1,5 @@
-use crate::storage::{PersistDelta, StorageWriter};
-use std::collections::BTreeMap;
+use crate::storage::{MAX_CLIENT_SESSIONS, PersistDelta, StorageWriter};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, broadcast};
@@ -12,6 +12,29 @@ pub(crate) const MAX_CLIENT_STATE_BYTES: usize = 65_536;
 pub(crate) struct DaemonState {
     pub(crate) workspace: Workspace<OsFileStore>,
     pub(crate) client_sessions: BTreeMap<String, serde_json::Value>,
+    pub(crate) client_session_order: VecDeque<String>,
+    pub(crate) shutting_down: bool,
+}
+
+impl DaemonState {
+    pub(crate) fn from_ordered_sessions(
+        workspace: Workspace<OsFileStore>,
+        ordered_sessions: Vec<(String, serde_json::Value)>,
+    ) -> Self {
+        let mut client_sessions = BTreeMap::new();
+        let mut client_session_order = VecDeque::with_capacity(ordered_sessions.len());
+        for (session_id, state) in ordered_sessions {
+            if client_sessions.insert(session_id.clone(), state).is_none() {
+                client_session_order.push_back(session_id);
+            }
+        }
+        Self {
+            workspace,
+            client_sessions,
+            client_session_order,
+            shutting_down: false,
+        }
+    }
 }
 
 fn validate_session_id(session: &str) -> Result<(), String> {
@@ -119,17 +142,22 @@ fn commit_delta(ws: &Workspace<OsFileStore>, events: &[Event], actor: &str) -> P
     delta
 }
 
-fn reload_delta(
-    ws: &Workspace<OsFileStore>,
-    persisted_before: Vec<PathBuf>,
-    events: &[Event],
-    exit_code: i32,
-) -> PersistDelta {
-    if exit_code != 0 {
-        return PersistDelta::default();
+fn persisted_buffer_paths(ws: &Workspace<OsFileStore>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for (rel, buf) in &ws.buffers {
+        if buf.is_dirty() || !buf.history.is_empty() {
+            paths.push(rel.clone());
+        }
     }
-    let mut delta = PersistDelta::default();
-    for rel in persisted_before {
+    paths
+}
+
+fn record_cleared_buffers(
+    ws: &Workspace<OsFileStore>,
+    candidates: impl IntoIterator<Item = PathBuf>,
+    delta: &mut PersistDelta,
+) {
+    for rel in candidates {
         let should_delete = match ws.buffers.get(&rel) {
             None => true,
             Some(buf) => !buf.is_dirty() && buf.history.is_empty(),
@@ -138,6 +166,22 @@ fn reload_delta(
             delta.delete_buffers.insert(rel);
         }
     }
+}
+
+fn reload_delta(
+    ws: &Workspace<OsFileStore>,
+    mut candidates: BTreeSet<PathBuf>,
+    events: &[Event],
+    exit_code: i32,
+) -> PersistDelta {
+    if exit_code != 0 {
+        return PersistDelta::default();
+    }
+    for rel in ws.buffers.keys() {
+        candidates.insert(rel.clone());
+    }
+    let mut delta = PersistDelta::default();
+    record_cleared_buffers(ws, candidates, &mut delta);
     for event in events {
         let Event::TxReverted { tx_id, .. } = event else {
             continue;
@@ -160,12 +204,14 @@ fn apply_metrics_request(
             max,
             actor,
         } => {
+            let persisted_before = persisted_buffer_paths(ws);
             let (resp, events) = ws.find(&pattern, &paths, max, &actor);
-            let delta = if resp.exit_code == 0 {
+            let mut delta = if resp.exit_code == 0 {
                 actor_metrics_delta(ws, &actor)
             } else {
                 PersistDelta::default()
             };
+            record_cleared_buffers(ws, persisted_before, &mut delta);
             (resp, events, delta)
         }
         Request::Peek {
@@ -175,12 +221,14 @@ fn apply_metrics_request(
             block,
             actor,
         } => {
+            let persisted_before = persisted_buffer_paths(ws);
             let (resp, events) = ws.peek(&path, start, end, block, &actor);
-            let delta = if resp.exit_code == 0 {
+            let mut delta = if resp.exit_code == 0 {
                 actor_metrics_delta(ws, &actor)
             } else {
                 PersistDelta::default()
             };
+            record_cleared_buffers(ws, persisted_before, &mut delta);
             (resp, events, delta)
         }
         Request::Stats { json, by, reset } => {
@@ -214,8 +262,10 @@ fn apply_request(
             diff,
             expect_subs,
         } => {
+            let persisted_before = persisted_buffer_paths(ws);
             let (resp, events) = ws.apply_batch_expecting(&ops, &actor, &intent, diff, expect_subs);
-            let delta = batch_delta(ws, &actor, resp.exit_code);
+            let mut delta = batch_delta(ws, &actor, resp.exit_code);
+            record_cleared_buffers(ws, persisted_before, &mut delta);
             (resp, events, delta)
         }
         Request::Undo { tx_id, actor } => {
@@ -242,14 +292,12 @@ fn apply_reload(
     ws: &mut Workspace<OsFileStore>,
     paths: &[String],
 ) -> (Response, Vec<Event>, PersistDelta) {
-    let mut persisted_before = Vec::new();
-    for (rel, buf) in &ws.buffers {
-        if buf.is_dirty() || !buf.history.is_empty() {
-            persisted_before.push(rel.clone());
-        }
+    let mut candidates = BTreeSet::new();
+    for rel in ws.buffers.keys() {
+        candidates.insert(rel.clone());
     }
     let (resp, events) = ws.reload(paths);
-    let delta = reload_delta(ws, persisted_before, &events, resp.exit_code);
+    let delta = reload_delta(ws, candidates, &events, resp.exit_code);
     (resp, events, delta)
 }
 
@@ -264,7 +312,7 @@ fn apply_read_only_request(
         Request::Diff { path, tx_id, by } => ws.diff(path.as_deref(), tx_id, by.as_deref()),
         Request::ExportPatch { by } => ws.diff(None, None, by.as_deref()),
         Request::ExportTar { out_path, by } => ws.export_tar(&out_path, by.as_deref()),
-        Request::NetDiff { by } => ws.net_diff(by.as_deref()),
+        Request::NetDiff { by, path } => ws.net_diff(by.as_deref(), path.as_deref()),
         Request::GetStagedFile { path } => ws.get_staged_file(&path),
         Request::Shutdown => Response::ok("daemon stopped\n"),
         _ => unreachable!(),
@@ -328,11 +376,27 @@ fn apply_put_client_state(
             PersistDelta::default(),
         );
     }
+    if let Some(position) = daemon
+        .client_session_order
+        .iter()
+        .position(|existing| existing == &session)
+    {
+        daemon.client_session_order.remove(position);
+    }
+    daemon.client_session_order.push_back(session.clone());
     daemon
         .client_sessions
         .insert(session.clone(), state.clone());
     let mut delta = PersistDelta::default();
     delta.upsert_client_sessions.insert(session, state);
+    while daemon.client_sessions.len() > MAX_CLIENT_SESSIONS {
+        let Some(oldest) = daemon.client_session_order.pop_front() else {
+            break;
+        };
+        daemon.client_sessions.remove(&oldest);
+        delta.upsert_client_sessions.remove(&oldest);
+        delta.delete_client_sessions.insert(oldest);
+    }
     (Response::ok("client state saved\n"), delta)
 }
 
@@ -373,9 +437,12 @@ pub(crate) async fn dispatch(
         Request::Status { json } => Some(json),
         _ => None,
     };
-    let (mut resp, delta) = {
+    let mut resp = {
         let mut daemon = state.lock().await;
-        match req {
+        if daemon.shutting_down && !should_shutdown {
+            return (Response::err(3, "daemon is shutting down\n"), false);
+        }
+        let (resp, delta) = match req {
             Request::Snapshot { session, limit, by } => (
                 apply_snapshot(&daemon, session.as_deref(), limit, by.as_deref()),
                 PersistDelta::default(),
@@ -394,11 +461,13 @@ pub(crate) async fn dispatch(
                 }
                 (resp, delta)
             }
+        };
+        // Enqueue while holding the mutex so SQLite deltas follow exact mutation order.
+        if !delta.is_empty() {
+            writer.enqueue_delta(delta);
         }
+        resp
     };
-    if !delta.is_empty() {
-        writer.enqueue_delta(delta);
-    }
     if let Some(json) = status_json
         && let Some(err) = writer.last_error()
     {

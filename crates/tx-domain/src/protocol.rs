@@ -155,6 +155,8 @@ pub enum Request {
     NetDiff {
         #[serde(default)]
         by: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
     },
     GetStagedFile {
         path: String,
@@ -243,6 +245,10 @@ pub struct StagedFile {
     pub version: u64,
     pub lines: Vec<String>,
     pub changed_lines: Vec<usize>,
+    #[serde(default)]
+    pub trailing_newline: bool,
+    #[serde(default)]
+    pub crlf: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,15 +338,28 @@ mod tests {
     fn net_diff_and_get_staged_file_requests_roundtrip() {
         let net_diff = Request::NetDiff {
             by: Some("alice".into()),
+            path: Some("src/lib.rs".into()),
         };
         let encoded = serde_json::to_string(&net_diff).expect("encode net_diff");
         assert!(encoded.contains("\"type\":\"net_diff\""));
         let decoded: Request = serde_json::from_str(&encoded).expect("decode net_diff");
-        assert!(matches!(decoded, Request::NetDiff { by: Some(ref actor) } if actor == "alice"));
+        assert!(matches!(
+            decoded,
+            Request::NetDiff {
+                by: Some(ref actor),
+                path: Some(ref path),
+            } if actor == "alice" && path == "src/lib.rs"
+        ));
 
         let default_net: Request =
             serde_json::from_str(r#"{"type":"net_diff"}"#).expect("decode default net_diff");
-        assert!(matches!(default_net, Request::NetDiff { by: None }));
+        assert!(matches!(
+            default_net,
+            Request::NetDiff {
+                by: None,
+                path: None,
+            }
+        ));
 
         let staged = Request::GetStagedFile {
             path: "src/lib.rs".into(),
@@ -375,6 +394,8 @@ mod tests {
             version: 3,
             lines: vec!["fn main() {".into(), "}".into()],
             changed_lines: vec![1],
+            trailing_newline: true,
+            crlf: false,
         };
         let staged_json = serde_json::to_string(&staged).expect("encode staged");
         let staged_back: StagedFile = serde_json::from_str(&staged_json).expect("decode staged");

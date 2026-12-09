@@ -565,18 +565,87 @@ impl<S: FileStore> Workspace<S> {
         Response::ok(out)
     }
 
+    fn actor_diff_for_path(&self, rel: &Path, tx_ids: &BTreeSet<u64>) -> String {
+        let mut out = String::new();
+        for tx in &self.tx_log {
+            if tx.status != TxStatus::Staged || !tx_ids.contains(&tx.id) {
+                continue;
+            }
+            let filtered = filter_diff_for_path(&tx.diff, rel);
+            if !filtered.is_empty() {
+                out.push_str(&filtered);
+            }
+        }
+        out
+    }
+
+    fn without_actor_lines(
+        &self,
+        rel: &Path,
+        buf: &Buffer,
+        post_base_tx_ids: &BTreeSet<u64>,
+        actor: &str,
+    ) -> Option<Vec<String>> {
+        let mut lines = buf.lines.clone();
+        let mut kept_deltas: Vec<KeptDelta> = Vec::new();
+        for tx in self.tx_log.iter().rev() {
+            if tx.status != TxStatus::Staged || !post_base_tx_ids.contains(&tx.id) {
+                continue;
+            }
+            let is_target_actor = tx.actor == actor;
+            for inverse in tx.inverse_ops.iter().rev() {
+                if inverse.path != rel {
+                    continue;
+                }
+                if !is_target_actor {
+                    kept_deltas.push(KeptDelta {
+                        start: inverse.start,
+                        old_len: inverse.removed_lines.len(),
+                        new_len: inverse.inserted_len,
+                    });
+                    continue;
+                }
+                let rebased_start = rebase_unwind_across_kept(
+                    inverse.start,
+                    inverse.inserted_len,
+                    inverse.removed_lines.len(),
+                    &mut kept_deltas,
+                )?;
+                let idx = rebased_start.saturating_sub(1);
+                let end_idx = idx.saturating_add(inverse.inserted_len);
+                if end_idx > lines.len() {
+                    return None;
+                }
+                lines.splice(idx..end_idx, inverse.removed_lines.iter().cloned());
+            }
+        }
+        Some(lines)
+    }
+
     fn summarize_dirty_file(
         &self,
         rel: &Path,
         buf: &Buffer,
         by: Option<&str>,
     ) -> Option<FileSummary> {
+        let mut post_base_tx_ids = BTreeSet::new();
         let mut staged_tx_ids = BTreeSet::new();
         let mut actors = BTreeSet::new();
-        for tx in &self.tx_log {
-            if tx.status != TxStatus::Staged || !tx.files.iter().any(|file| file == rel) {
+        let mut all_actors = BTreeSet::new();
+        let mut gross_touched = 0usize;
+        for delta in &buf.history {
+            if delta.version <= buf.base_version {
                 continue;
             }
+            let Some(tx) = self
+                .tx_log
+                .iter()
+                .find(|entry| entry.id == delta.tx_id && entry.status == TxStatus::Staged)
+            else {
+                continue;
+            };
+            post_base_tx_ids.insert(tx.id);
+            all_actors.insert(tx.actor.as_str());
             if let Some(actor) = by
                 && tx.actor != actor
             {
@@ -584,19 +653,31 @@ impl<S: FileStore> Workspace<S> {
             }
             staged_tx_ids.insert(tx.id);
             actors.insert(tx.actor.clone());
+            gross_touched = gross_touched
+                .saturating_add(delta.old_len)
+                .saturating_add(delta.new_len);
         }
         if by.is_some() && staged_tx_ids.is_empty() {
             return None;
         }
-        let (added, removed) = buf.diff_line_counts();
-        let mut gross_touched = 0usize;
-        for delta in &buf.history {
-            if staged_tx_ids.contains(&delta.tx_id) {
-                gross_touched = gross_touched
-                    .saturating_add(delta.old_len)
-                    .saturating_add(delta.new_len);
-            }
-        }
+        let (added, removed, diff) = if let Some(actor) = by
+            && all_actors.len() > 1
+        {
+            let actor_diff = if let Some(without_actor) =
+                self.without_actor_lines(rel, buf, &post_base_tx_ids, actor)
+            {
+                let mut view = buf.clone();
+                view.base_lines = without_actor;
+                view.full_unified_diff()
+            } else {
+                self.actor_diff_for_path(rel, &staged_tx_ids)
+            };
+            let (actor_added, actor_removed) = count_diff_lines(&actor_diff);
+            (actor_added, actor_removed, actor_diff)
+        } else {
+            let (buf_added, buf_removed) = buf.diff_line_counts();
+            (buf_added, buf_removed, buf.full_unified_diff())
+        };
         let net_touched = usize::try_from(added.saturating_add(removed)).unwrap_or(usize::MAX);
         let churn = gross_touched.saturating_sub(net_touched);
         Some(FileSummary {
@@ -607,7 +688,7 @@ impl<S: FileStore> Workspace<S> {
             tx_count: staged_tx_ids.len(),
             actors: actors.into_iter().collect(),
             churn,
-            diff: buf.full_unified_diff(),
+            diff,
         })
     }
 
@@ -666,15 +747,26 @@ impl<S: FileStore> Workspace<S> {
             state_seq: self.state_seq,
             txs,
             files,
-            stats: self.metrics.summary(None),
+            stats: self.metrics.summary(by),
             last_focus,
             recent_conflicts,
             client_state: None,
         }
     }
 
-    pub fn net_diff(&self, by: Option<&str>) -> Response {
-        let summaries = self.collect_dirty_files(by);
+    pub fn net_diff(&self, by: Option<&str>, path: Option<&str>) -> Response {
+        let target_rel = match path {
+            Some(raw_path) => match self.store.resolve_rel_path(raw_path) {
+                Ok(rel) => Some(rel),
+                Err(err) => return Response::err(3, format!("{err}\n")),
+            },
+            None => None,
+        };
+        let mut summaries = self.collect_dirty_files(by);
+        if let Some(ref rel) = target_rel {
+            let rel_str = rel.display().to_string();
+            summaries.retain(|item| item.path == rel_str);
+        }
         let payload = serde_json::to_value(&summaries).unwrap_or(serde_json::Value::Null);
         if summaries.is_empty() {
             return Response::ok_with_data("no modified files\n", payload);
@@ -703,11 +795,16 @@ impl<S: FileStore> Workspace<S> {
         let Some(buf) = self.buffers.get(&rel) else {
             return Response::err(3, format!("{} is not staged in workspace\n", rel.display()));
         };
+        if !buf.is_dirty() {
+            return Response::err(3, format!("{} is not staged in workspace\n", rel.display()));
+        }
         let staged = StagedFile {
             path: rel.display().to_string(),
             version: buf.version,
             lines: buf.lines.clone(),
             changed_lines: buf.changed_line_numbers(),
+            trailing_newline: buf.trailing_newline,
+            crlf: buf.crlf,
         };
         let payload = serde_json::to_value(&staged).unwrap_or(serde_json::Value::Null);
         let text = buf.viewport(1, buf.lines.len().max(1), 0);
@@ -728,14 +825,25 @@ impl<S: FileStore> Workspace<S> {
         if !self.tx_log[target_idx].files.contains(&rel) {
             return Response::err(3, format!("tx#{tx_id} did not modify {}\n", rel.display()));
         }
-        let mut after_lines = if let Some(buf) = self.buffers.get(&rel) {
-            buf.lines.clone()
-        } else {
-            match self.ensure_loaded(&rel) {
-                Ok(buf) => buf.lines.clone(),
-                Err((code, msg)) => return Response::err(code, msg),
-            }
+        let Some(buf) = self.buffers.get(&rel) else {
+            return Response::err(
+                3,
+                format!(
+                    "tx#{tx_id} diff is no longer available for {} after reload\n",
+                    rel.display()
+                ),
+            );
         };
+        if !buf.history.iter().any(|delta| delta.tx_id == tx_id) {
+            return Response::err(
+                3,
+                format!(
+                    "tx#{tx_id} diff is no longer available for {} after reload\n",
+                    rel.display()
+                ),
+            );
+        }
+        let mut after_lines = buf.lines.clone();
         for tx in self.tx_log.iter().rev() {
             if tx.id <= tx_id || tx.status == TxStatus::Reverted {
                 continue;
@@ -871,6 +979,7 @@ impl<S: FileStore> Workspace<S> {
             }
             buf.disk_hash = sha256_hex(&bytes);
             buf.base_lines = buf.lines.clone();
+            buf.base_version = buf.version;
             let rel_str = rel.display().to_string();
             total_added = total_added.saturating_add(added);
             total_removed = total_removed.saturating_add(removed);
@@ -1094,6 +1203,89 @@ impl<S: FileStore> Workspace<S> {
         }
         (Response::ok_with_data(out, payload), vec![])
     }
+}
+
+struct KeptDelta {
+    start: usize,
+    old_len: usize,
+    new_len: usize,
+}
+
+fn rebase_unwind_across_kept(
+    unwind_start: usize,
+    unwind_old: usize,
+    unwind_new: usize,
+    kept_deltas: &mut [KeptDelta],
+) -> Option<usize> {
+    let mut pos = unwind_start;
+    for delta in kept_deltas.iter_mut().rev() {
+        let pos_end = pos.saturating_add(unwind_old);
+        let delta_end = delta.start.saturating_add(delta.old_len);
+        if pos_end <= delta.start {
+            delta.start = delta
+                .start
+                .saturating_add(unwind_new)
+                .saturating_sub(unwind_old);
+        } else if delta_end <= pos {
+            pos = pos
+                .saturating_add(delta.new_len)
+                .saturating_sub(delta.old_len);
+        } else {
+            return None;
+        }
+    }
+    Some(pos)
+}
+
+fn parse_hunk_span_len(token: &str, prefix: char) -> Option<usize> {
+    let body = token.strip_prefix(prefix)?;
+    match body.split_once(',') {
+        Some((_, len_str)) => len_str.parse::<usize>().ok(),
+        None => Some(1),
+    }
+}
+
+fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("@@ ")?;
+    let mut parts = rest.split(' ');
+    let old_token = parts.next()?;
+    let new_token = parts.next()?;
+    let old_len = parse_hunk_span_len(old_token, '-')?;
+    let new_len = parse_hunk_span_len(new_token, '+')?;
+    Some((old_len, new_len))
+}
+
+fn count_diff_lines(diff: &str) -> (u64, u64) {
+    let mut added = 0u64;
+    let mut removed = 0u64;
+    let mut old_remaining = 0usize;
+    let mut new_remaining = 0usize;
+    for line in diff.lines() {
+        if old_remaining == 0 && new_remaining == 0 {
+            if line.starts_with("--- a/") || line.starts_with("+++ b/") {
+                continue;
+            }
+            if let Some((old_len, new_len)) = parse_hunk_counts(line) {
+                old_remaining = old_len;
+                new_remaining = new_len;
+            }
+            continue;
+        }
+        if line.starts_with("\\ ") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added = added.saturating_add(1);
+            new_remaining = new_remaining.saturating_sub(1);
+        } else if line.starts_with('-') {
+            removed = removed.saturating_add(1);
+            old_remaining = old_remaining.saturating_sub(1);
+        } else if line.starts_with(' ') || line.is_empty() {
+            old_remaining = old_remaining.saturating_sub(1);
+            new_remaining = new_remaining.saturating_sub(1);
+        }
+    }
+    (added, removed)
 }
 
 fn apply_tx_inverses(lines: &mut Vec<String>, tx: &TxRecord, rel: &Path) {

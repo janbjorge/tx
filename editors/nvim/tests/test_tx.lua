@@ -44,6 +44,10 @@ shift || true
 
 case "$cmd" in
   peek)
+    if [ "${MOCK_TX_PEEK_FAIL:-0}" = "1" ]; then
+      echo "ERR: staged buffer reverted" >&2
+      exit 1
+    fi
     if [ "${1:-}" = "--" ]; then
       shift
     else
@@ -150,6 +154,7 @@ local function reset_state()
   vim.fn.writefile({}, log_file)
   vim.env.TX_ROOT = nil
   vim.env.MOCK_TX_STATUS_MODE = "colon"
+  vim.env.MOCK_TX_PEEK_FAIL = nil
   vim.fn.chdir(repo_dir)
   vim.cmd("silent! tabonly")
   vim.cmd("silent! only")
@@ -402,6 +407,19 @@ table.insert(tests, {
     local qf_name = vim.fn.resolve(vim.fn.fnamemodify(vim.api.nvim_buf_get_name(qf[1].bufnr), ":p"))
     local expected_name = vim.fn.resolve(vim.fn.fnamemodify(repo_dir .. "/sub/hello.txt", ":p"))
     assert_eq(qf_name, expected_name, "TxFiles did not resolve filename against TX_ROOT")
+  end,
+})
+
+table.insert(tests, {
+  name = "10. failed :edit! on tx:// buffer shown in two splits keeps both windows open",
+  fn = function()
+    vim.cmd("edit tx://sample.txt")
+    vim.cmd("vsplit")
+    assert_eq(#vim.api.nvim_list_wins(), 2, "precondition: 2 splits showing tx:// buffer")
+
+    vim.env.MOCK_TX_PEEK_FAIL = "1"
+    vim.cmd("edit!")
+    assert_eq(#vim.api.nvim_list_wins(), 2, "failed :edit! closed another split showing the same tx:// buffer")
   end,
 })
 

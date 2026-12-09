@@ -115,11 +115,43 @@ pub fn db_path_for_root(root: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(crate) async fn bind_daemon_listener(sock_path: &Path) -> Result<Option<UnixListener>> {
+pub(crate) struct BoundListener {
+    pub(crate) listener: UnixListener,
+    _lock: fs::File,
+}
+
+fn lock_path_for_socket(sock_path: &Path) -> PathBuf {
+    let mut path = sock_path.to_path_buf();
+    path.set_extension("lock");
+    path
+}
+
+pub(crate) async fn bind_daemon_listener(sock_path: &Path) -> Result<Option<BoundListener>> {
+    let lock_path = lock_path_for_socket(sock_path);
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(&lock_path)
+        .with_context(|| format!("failed to open daemon lock {}", lock_path.display()))?;
+    match lock_file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(fs::TryLockError::Error(err)) => {
+            return Err(err)
+                .with_context(|| format!("failed to lock daemon lock {}", lock_path.display()));
+        }
+    }
+
     match UnixListener::bind(sock_path) {
         Ok(listener) => {
             tighten_socket_permissions(sock_path)?;
-            Ok(Some(listener))
+            Ok(Some(BoundListener {
+                listener,
+                _lock: lock_file,
+            }))
         }
         Err(err) if err.kind() == ErrorKind::AddrInUse => {
             if UnixStream::connect(sock_path).await.is_ok() {
@@ -129,7 +161,10 @@ pub(crate) async fn bind_daemon_listener(sock_path: &Path) -> Result<Option<Unix
             match UnixListener::bind(sock_path) {
                 Ok(listener) => {
                     tighten_socket_permissions(sock_path)?;
-                    Ok(Some(listener))
+                    Ok(Some(BoundListener {
+                        listener,
+                        _lock: lock_file,
+                    }))
                 }
                 Err(retry_err) if retry_err.kind() == ErrorKind::AddrInUse => Ok(None),
                 Err(retry_err) => Err(retry_err)

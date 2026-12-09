@@ -85,6 +85,33 @@ fn resolve_path_with_symlinks(root: &Path, raw: &str) -> Result<PathBuf, String>
     Ok(resolved)
 }
 
+fn canonicalize_existing_prefix(path: &Path, raw: &str) -> Result<PathBuf, String> {
+    let mut existing = path.to_path_buf();
+    let mut missing_tail = Vec::new();
+    loop {
+        match fs::canonicalize(&existing) {
+            Ok(mut canonical) => {
+                for segment in missing_tail.into_iter().rev() {
+                    canonical.push(segment);
+                }
+                return Ok(canonical);
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                let Some(file_name) = existing.file_name() else {
+                    return Ok(path.to_path_buf());
+                };
+                missing_tail.push(file_name.to_os_string());
+                if !existing.pop() {
+                    return Ok(path.to_path_buf());
+                }
+            }
+            Err(err) => {
+                return Err(format!("cannot access {raw}: {err}"));
+            }
+        }
+    }
+}
+
 /// Port abstracting filesystem access so `Workspace` can be tested in memory.
 pub trait FileStore: Send {
     fn root_display(&self) -> String;
@@ -132,7 +159,8 @@ impl FileStore for OsFileStore {
         if raw.contains(['\n', '\r', '\0']) {
             return Err(format!("path {raw:?} contains invalid control character"));
         }
-        let checked = resolve_path_with_symlinks(&self.root, raw)?;
+        let resolved = resolve_path_with_symlinks(&self.root, raw)?;
+        let checked = canonicalize_existing_prefix(&resolved, raw)?;
         if !checked.starts_with(&self.root) {
             return Err(format!("path '{raw}' escapes workspace root"));
         }
@@ -541,6 +569,61 @@ mod tests {
                 .read_bytes_capped(Path::new("bin.dat"), 16, 8)
                 .expect("read binary"),
             None
+        );
+    }
+
+    fn is_case_insensitive_fs(dir: &Path) -> bool {
+        let probe = dir.join("CaseProbe.txt");
+        fs::write(&probe, b"probe").expect("write case probe");
+        let insensitive = dir.join("caseprobe.txt").exists();
+        let _ = fs::remove_file(&probe);
+        insensitive
+    }
+
+    #[test]
+    fn resolve_rel_path_canonicalizes_case_on_case_insensitive_fs() {
+        let dir = TempDir::new("case-canon");
+        if !is_case_insensitive_fs(dir.path()) {
+            return;
+        }
+        fs::create_dir_all(dir.path().join("SubDir")).expect("create subdir");
+        fs::write(dir.path().join("Demo.txt"), b"hello").expect("write demo");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        assert_eq!(
+            store.resolve_rel_path("Demo.txt").expect("exact case"),
+            PathBuf::from("Demo.txt")
+        );
+        assert_eq!(
+            store.resolve_rel_path("demo.txt").expect("different case"),
+            PathBuf::from("Demo.txt")
+        );
+        assert_eq!(
+            store
+                .resolve_rel_path("subdir/new.txt")
+                .expect("nonexistent child under differently-cased dir"),
+            PathBuf::from("SubDir/new.txt")
+        );
+    }
+
+    #[test]
+    fn resolve_rel_path_accepts_mismatched_case_absolute_root() {
+        let dir = TempDir::new("case-abs-root");
+        if !is_case_insensitive_fs(dir.path()) {
+            return;
+        }
+        let workspace = dir.path().join("MyWorkspace");
+        fs::create_dir_all(&workspace).expect("create workspace dir");
+        fs::write(workspace.join("Demo.txt"), b"hello").expect("write demo");
+        let store = OsFileStore::new(&workspace).expect("init store");
+
+        let mismatched_root = store.root_display().replace("MyWorkspace", "myworkspace");
+        let raw_abs = format!("{mismatched_root}/demo.txt");
+        assert_eq!(
+            store
+                .resolve_rel_path(&raw_abs)
+                .expect("mismatched root case should resolve"),
+            PathBuf::from("Demo.txt")
         );
     }
 }

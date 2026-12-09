@@ -472,18 +472,21 @@ fn run_quickfix(
     path_filter: Option<&str>,
     by: Option<String>,
 ) -> Result<()> {
-    let resp = tx_daemon::send_request_blocking(root, &Request::NetDiff { by })?;
+    let resp = tx_daemon::send_request_blocking(
+        root,
+        &Request::NetDiff {
+            by,
+            path: path_filter.map(str::to_string),
+        },
+    )?;
     if resp.exit_code != 0 {
         print!("{}", resp.output);
         process::exit(resp.exit_code);
     }
-    let mut files: Vec<FileSummary> = resp
+    let files: Vec<FileSummary> = resp
         .data
         .ok_or_else(|| anyhow!("daemon returned no net_diff payload"))
         .and_then(|val| Ok(serde_json::from_value(val)?))?;
-    if let Some(target_path) = path_filter {
-        files.retain(|item| item.path == target_path);
-    }
     let rendered = match mode {
         QuickfixMode::Status => format_status_quickfix(&files),
         QuickfixMode::Diff => format_diff_quickfix(&files),

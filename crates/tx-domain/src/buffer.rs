@@ -583,14 +583,10 @@ impl Buffer {
         if self.base_lines == self.lines {
             return String::new();
         }
-        let old_lines = terminate_lines(&self.base_lines);
-        let new_lines = terminate_lines(&self.lines);
-        let old_refs = as_str_slices(&old_lines);
-        let new_refs = as_str_slices(&new_lines);
+        let old_refs = as_str_slices(&self.base_lines);
+        let new_refs = as_str_slices(&self.lines);
         let rel = self.rel_path.display().to_string();
-        TextDiff::configure()
-            .newline_terminated(true)
-            .diff_slices(&old_refs, &new_refs)
+        TextDiff::from_slices(&old_refs, &new_refs)
             .unified_diff()
             .context_radius(3)
             .header(&format!("a/{rel}"), &format!("b/{rel}"))
@@ -623,17 +619,6 @@ fn as_str_slices(lines: &[String]) -> Vec<&str> {
         slices.push(line.as_str());
     }
     slices
-}
-
-fn terminate_lines(lines: &[String]) -> Vec<String> {
-    let mut terminated = Vec::with_capacity(lines.len());
-    for line in lines {
-        let mut entry = String::with_capacity(line.len() + 1);
-        entry.push_str(line);
-        entry.push('\n');
-        terminated.push(entry);
-    }
-    terminated
 }
 
 fn render_compact_diff(before: &str, after: &str, base_line_1based: usize) -> String {
@@ -1184,8 +1169,8 @@ mod tests {
         assert_eq!(buf.changed_line_numbers(), vec![2]);
         assert_eq!(buf.diff_line_counts(), (1, 1));
         let diff = buf.full_unified_diff();
-        assert!(diff.contains("-beta\n"), "diff was:\n{diff}");
-        assert!(diff.contains("+be\rta\n"), "diff was:\n{diff}");
+        assert!(diff.contains("-beta\n+be\rta\n"), "diff was:\n{diff}");
+        assert!(!diff.contains("-beta\n\n"), "diff was:\n{diff}");
     }
 
     #[test]
