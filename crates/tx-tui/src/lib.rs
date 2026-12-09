@@ -891,30 +891,30 @@ fn pane_border_style(active: bool) -> Style {
 }
 
 fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &mut WatchState) {
-    let items: Vec<ListItem> = state
-        .txs
-        .iter()
-        .map(|tx| {
-            let status_color = match tx.status.as_str() {
-                "staged" => Color::Yellow,
-                "committed" => Color::Green,
-                _ => Color::DarkGray,
-            };
-            let label = if tx.intent.is_empty() {
-                tx.files.join(",")
-            } else {
-                tx.intent.clone()
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("#{} ", tx.id), Style::default().fg(Color::Cyan)),
-                Span::styled(
-                    format!("[{}] ", tx.status),
-                    Style::default().fg(status_color),
-                ),
-                Span::raw(format!("{}: {label}", tx.actor)),
-            ]))
-        })
-        .collect();
+    let matcher = state.search_matcher.as_ref();
+    let mut items = Vec::with_capacity(state.txs.len());
+    for tx in &state.txs {
+        let status_color = match tx.status.as_str() {
+            "staged" => Color::Yellow,
+            "committed" => Color::Green,
+            _ => Color::DarkGray,
+        };
+        let label = if tx.intent.is_empty() {
+            tx.files.join(",")
+        } else {
+            tx.intent.clone()
+        };
+        let mut spans = vec![
+            Span::styled(format!("#{} ", tx.id), Style::default().fg(Color::Cyan)),
+            Span::styled(
+                format!("[{}] ", tx.status),
+                Style::default().fg(status_color),
+            ),
+        ];
+        let summary = format!("{}: {label}", tx.actor);
+        spans.extend(highlight_spans(&summary, Style::default(), matcher));
+        items.push(ListItem::new(Line::from(spans)));
+    }
     let list = List::new(items)
         .block(
             Block::default()
@@ -947,45 +947,106 @@ impl SearchMatcher {
             Self::Literal(needle) => text.to_lowercase().contains(needle),
         }
     }
+
+    fn find_ranges(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        match self {
+            Self::Regex(re) => {
+                let mut ranges = Vec::new();
+                for hit in re.find_iter(text) {
+                    if hit.start() < hit.end() {
+                        ranges.push(hit.start()..hit.end());
+                    }
+                }
+                ranges
+            }
+            Self::Literal(_) => Vec::new(),
+        }
+    }
 }
 
 fn compile_search(query: &str) -> Option<SearchMatcher> {
     if query.is_empty() {
         return None;
     }
-    match RegexBuilder::new(query).case_insensitive(true).build() {
-        Ok(re) => Some(SearchMatcher::Regex(re)),
-        Err(_) => Some(SearchMatcher::Literal(query.to_lowercase())),
+    if let Ok(re) = RegexBuilder::new(query).case_insensitive(true).build() {
+        return Some(SearchMatcher::Regex(re));
     }
+    if let Ok(re) = RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(true)
+        .build()
+    {
+        return Some(SearchMatcher::Regex(re));
+    }
+    Some(SearchMatcher::Literal(query.to_lowercase()))
 }
 
-fn style_diff_header(tx: &TxSummary, text: &str, active: bool, is_match: bool) -> Line<'static> {
+fn search_match_style() -> Style {
+    Style::default()
+        .fg(Color::Black)
+        .bg(Color::Yellow)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn highlight_spans(
+    text: &str,
+    base_style: Style,
+    matcher: Option<&SearchMatcher>,
+) -> Vec<Span<'static>> {
+    let Some(pat) = matcher else {
+        return vec![Span::styled(text.to_string(), base_style)];
+    };
+    let ranges = pat.find_ranges(text);
+    if ranges.is_empty() {
+        return vec![Span::styled(text.to_string(), base_style)];
+    }
+    let highlight = search_match_style();
+    let mut spans = Vec::with_capacity(ranges.len() * 2 + 1);
+    let mut cursor = 0;
+    for range in ranges {
+        if range.start > cursor {
+            spans.push(Span::styled(
+                text[cursor..range.start].to_string(),
+                base_style,
+            ));
+        }
+        spans.push(Span::styled(
+            text[range.start..range.end].to_string(),
+            highlight,
+        ));
+        cursor = range.end;
+    }
+    if cursor < text.len() {
+        spans.push(Span::styled(text[cursor..].to_string(), base_style));
+    }
+    spans
+}
+
+fn style_diff_header(
+    tx: &TxSummary,
+    text: &str,
+    active: bool,
+    matcher: Option<&SearchMatcher>,
+) -> Line<'static> {
     let status_color = match tx.status.as_str() {
         "staged" => Color::Yellow,
         "committed" => Color::Green,
         _ => Color::DarkGray,
     };
     let marker = if active { "▸ " } else { "  " };
-    let bg_color = if is_match || active {
-        Some(Color::DarkGray)
-    } else {
-        None
-    };
     let mut header_style = Style::default()
         .fg(if active { Color::White } else { Color::Cyan })
         .add_modifier(Modifier::BOLD);
     let mut marker_style = Style::default().fg(status_color);
-    if let Some(bg) = bg_color {
-        header_style = header_style.bg(bg);
-        marker_style = marker_style.bg(bg);
+    if active {
+        header_style = header_style.bg(Color::DarkGray);
+        marker_style = marker_style.bg(Color::DarkGray);
     }
-    Line::from(vec![
-        Span::styled(marker, marker_style),
-        Span::styled(text.to_string(), header_style),
-    ])
+    let mut spans = vec![Span::styled(marker, marker_style)];
+    spans.extend(highlight_spans(text, header_style, matcher));
+    Line::from(spans)
 }
 
-fn style_diff_line(line: &str, is_match: bool) -> Line<'static> {
+fn style_diff_line(line: &str, matcher: Option<&SearchMatcher>) -> Line<'static> {
     let base_style = if line.starts_with("+++") || line.starts_with("---") {
         Style::default()
             .fg(Color::Yellow)
@@ -999,12 +1060,7 @@ fn style_diff_line(line: &str, is_match: bool) -> Line<'static> {
     } else {
         Style::default()
     };
-    let style = if is_match {
-        base_style.bg(Color::DarkGray).add_modifier(Modifier::BOLD)
-    } else {
-        base_style
-    };
-    Line::from(Span::styled(line.to_string(), style))
+    Line::from(highlight_spans(line, base_style, matcher))
 }
 
 fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
@@ -1019,16 +1075,15 @@ fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) 
         let end = start.saturating_add(state.diff_height).min(total_lines);
         let mut out = Vec::with_capacity(end.saturating_sub(start));
         for buf_line in &state.diff_buffer.lines[start..end] {
-            let is_match = matcher.is_some_and(|pat| pat.is_match(buf_line.as_search_text()));
             let rendered = match buf_line {
                 DiffBufferLine::TxHeader { tx_idx, text } => {
                     let active = *tx_idx == state.selected;
                     match state.txs.get(*tx_idx) {
-                        Some(tx) => style_diff_header(tx, text, active, is_match),
+                        Some(tx) => style_diff_header(tx, text, active, matcher),
                         None => Line::from(text.clone()),
                     }
                 }
-                DiffBufferLine::DiffText(text) => style_diff_line(text, is_match),
+                DiffBufferLine::DiffText(text) => style_diff_line(text, matcher),
                 DiffBufferLine::Separator => Line::default(),
             };
             out.push(rendered);
@@ -1149,6 +1204,43 @@ mod tests {
         state.search_query = "target_one(".into();
         state.sync_search_matcher();
         assert_eq!(state.diff_match_lines(), vec![2]);
+    }
+
+    #[test]
+    fn highlight_spans_marks_regex_and_literal_matches() {
+        let base = Style::default().fg(Color::Green);
+        let matcher = compile_search("foo|bar").expect("regex compiles");
+        let spans = highlight_spans("+fn foo_and_BAR()", base, Some(&matcher));
+        let texts: Vec<&str> = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(texts, vec!["+fn ", "foo", "_and_", "BAR", "()"]);
+        assert_eq!(spans[0].style, base);
+        assert_eq!(spans[1].style, search_match_style());
+        assert_eq!(spans[2].style, base);
+        assert_eq!(spans[3].style, search_match_style());
+        assert_eq!(spans[4].style, base);
+
+        let literal_matcher = compile_search("foo(").expect("escaped literal compiles");
+        let literal_spans = highlight_spans("+fn FOO(x)", base, Some(&literal_matcher));
+        let literal_texts: Vec<&str> = literal_spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(literal_texts, vec!["+fn ", "FOO(", "x)"]);
+        assert_eq!(literal_spans[1].style, search_match_style());
+    }
+
+    #[test]
+    fn highlight_spans_leaves_unmatched_text_unchanged() {
+        let base = Style::default().fg(Color::Red);
+        let matcher = compile_search("missing").expect("regex compiles");
+        let no_hit = highlight_spans("-let value = 1;", base, Some(&matcher));
+        assert_eq!(no_hit.len(), 1);
+        assert_eq!(no_hit[0].content.as_ref(), "-let value = 1;");
+        assert_eq!(no_hit[0].style, base);
+
+        let no_matcher = highlight_spans("-let value = 1;", base, None);
+        assert_eq!(no_matcher.len(), 1);
+        assert_eq!(no_matcher[0].style, base);
     }
 
     #[test]
