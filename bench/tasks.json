@@ -1,0 +1,23 @@
+[
+  {
+    "id": "single_fn_edit",
+    "description": "Edit calculate_order_total in a ~300-line Python module without touching surrounding code.",
+    "fixture": "single_fn_edit",
+    "prompt": "Fix calculate_order_total in pricing.py so discount_pct is clamped to [0.0, 100.0] and applied to the subtotal before tax_rate, returning round(total, 2). Do not modify any other functions in pricing.py. Run the unit tests to verify.",
+    "verify_cmd": "python3 -m unittest discover -s tests -p 'test_*.py'"
+  },
+  {
+    "id": "multi_file_rename",
+    "description": "Rename normalize_slug to canonicalize_slug across normalize.py, catalog.py, and routes.py.",
+    "fixture": "multi_file_rename",
+    "prompt": "Rename the function normalize_slug to canonicalize_slug in normalize.py and update all imports and call sites in catalog.py and routes.py. Run the unit tests to verify.",
+    "verify_cmd": "python3 -m unittest discover -s tests -p 'test_*.py'"
+  },
+  {
+    "id": "block_move",
+    "description": "Move parse_kv_pairs from pipeline.py to parsers.py and update imports.",
+    "fixture": "block_move",
+    "prompt": "Move the parse_kv_pairs function from pipeline.py into parsers.py, and update pipeline.py to import parse_kv_pairs from parsers. Run the unit tests to verify.",
+    "verify_cmd": "python3 -m unittest discover -s tests -p 'test_*.py'"
+  }
+]

@@ -158,9 +158,9 @@ async fn dispatch(
             pattern,
             paths,
             max,
-            ..
+            actor,
         } => {
-            let (resp, events) = ws.find(&pattern, &paths, max);
+            let (resp, events) = ws.find(&pattern, &paths, max, &actor);
             (resp, events, false)
         }
         Request::Peek {
@@ -198,6 +198,10 @@ async fn dispatch(
             (ws.export_tar(&out_path, by.as_deref()), vec![], false)
         }
         Request::Reload { paths } => (ws.reload(&paths), vec![], false),
+        Request::Stats { json, by, reset } => {
+            let (resp, events) = ws.stats(json, by.as_deref(), reset);
+            (resp, events, false)
+        }
         Request::Shutdown => (Response::ok("daemon stopped\n"), vec![], true),
         Request::Subscribe => unreachable!(),
     }
@@ -357,6 +361,25 @@ mod tests {
         BufReader::new(sub_read)
     }
 
+    async fn read_events(
+        sub_reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+        count: usize,
+    ) -> Vec<Event> {
+        let mut received = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut line = String::new();
+            let read_len =
+                tokio::time::timeout(Duration::from_secs(2), sub_reader.read_line(&mut line))
+                    .await
+                    .expect("event timeout")
+                    .expect("read event line");
+            assert!(read_len > 0);
+            let event: Event = serde_json::from_str(&line).expect("parse event");
+            received.push(event);
+        }
+        received
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn daemon_streams_events_and_shuts_down_cleanly() {
         let workspace = TempWorkspace::new("events");
@@ -403,20 +426,27 @@ mod tests {
         .expect("send batch");
         assert_eq!(batch_resp.exit_code, 0);
 
-        let mut received = Vec::new();
-        for _ in 0..2 {
-            let mut line = String::new();
-            let read_len =
-                tokio::time::timeout(Duration::from_secs(2), sub_reader.read_line(&mut line))
-                    .await
-                    .expect("event timeout")
-                    .expect("read event line");
-            assert!(read_len > 0);
-            let event: Event = serde_json::from_str(&line).expect("parse event");
-            received.push(event);
-        }
+        let received = read_events(&mut sub_reader, 4).await;
         assert!(matches!(received[0], Event::Focus { .. }));
-        assert!(matches!(received[1], Event::TxApplied { .. }));
+        assert!(matches!(received[1], Event::StatsUpdated { .. }));
+        assert!(matches!(received[2], Event::TxApplied { .. }));
+        assert!(matches!(received[3], Event::StatsUpdated { .. }));
+
+        let stats_resp = send_request(
+            &workspace.dir,
+            &Request::Stats {
+                json: true,
+                by: None,
+                reset: false,
+            },
+        )
+        .await
+        .expect("send stats");
+        assert_eq!(stats_resp.exit_code, 0);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&stats_resp.output).expect("valid stats json");
+        assert_eq!(parsed["totals"]["peeks"], 1);
+        assert_eq!(parsed["totals"]["edits"], 1);
 
         let shutdown_resp = send_request(&workspace.dir, &Request::Shutdown)
             .await

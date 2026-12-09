@@ -91,6 +91,16 @@ impl Buffer {
         join_lines(&self.lines, self.trailing_newline, self.crlf).into_bytes()
     }
 
+    pub fn byte_len(&self) -> usize {
+        if self.lines.is_empty() {
+            return 0;
+        }
+        let sep_len = if self.crlf { 2 } else { 1 };
+        let content_len: usize = self.lines.iter().map(String::len).sum();
+        let newline_count = self.lines.len().saturating_sub(1) + usize::from(self.trailing_newline);
+        content_len + newline_count * sep_len
+    }
+
     /// Rebase a 1-based inclusive `(start, end)` span from `base_version` to `self.version`.
     pub fn rebase_span(
         &self,

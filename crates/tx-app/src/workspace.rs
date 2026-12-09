@@ -9,6 +9,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use tx_domain::block::{BlockKind, select_block};
 use tx_domain::buffer::{Buffer, ConflictError, sha256_hex};
+use tx_domain::metrics::MetricsTracker;
 use tx_domain::protocol::{EditOp, Event, Response, TxSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -67,6 +68,7 @@ pub struct Workspace<S: FileStore> {
     store: S,
     pub buffers: HashMap<PathBuf, Buffer>,
     pub tx_log: Vec<TxRecord>,
+    pub metrics: MetricsTracker,
     next_tx_id: u64,
 }
 
@@ -76,6 +78,7 @@ impl<S: FileStore> Workspace<S> {
             store,
             buffers: HashMap::new(),
             tx_log: Vec::new(),
+            metrics: MetricsTracker::default(),
             next_tx_id: 1,
         }
     }
@@ -113,7 +116,13 @@ impl<S: FileStore> Workspace<S> {
         Ok(self.buffers.get_mut(rel).expect("just inserted"))
     }
 
-    pub fn find(&self, pattern: &str, paths: &[String], max: usize) -> (Response, Vec<Event>) {
+    pub fn find(
+        &mut self,
+        pattern: &str,
+        paths: &[String],
+        max: usize,
+        actor: &str,
+    ) -> (Response, Vec<Event>) {
         let re = match Regex::new(pattern) {
             Ok(compiled) => compiled,
             Err(err) => {
@@ -153,8 +162,13 @@ impl<S: FileStore> Workspace<S> {
             }
         }
 
+        self.metrics.record_find(actor);
+        let stats_event = Event::StatsUpdated {
+            stats: self.metrics.summary(None),
+        };
+
         if hits.is_empty() {
-            return (Response::ok("0 matches\n"), vec![]);
+            return (Response::ok("0 matches\n"), vec![stats_event]);
         }
         let mut out = hits.join("");
         if total_matches > max {
@@ -164,7 +178,7 @@ impl<S: FileStore> Workspace<S> {
                 total_matches - max
             );
         }
-        (Response::ok(out), vec![])
+        (Response::ok(out), vec![stats_event])
     }
 
     fn read_lines_for_search(&self, rel: &Path) -> Option<(u64, Vec<String>)> {
@@ -213,15 +227,22 @@ impl<S: FileStore> Workspace<S> {
             (clamped_start, clamped_end)
         };
 
+        let full_file_bytes = buf.byte_len();
         let view = buf.viewport(view_start, view_end, 0);
-        let ev = Event::Focus {
+        let returned_bytes = view.len();
+        self.metrics
+            .record_peek(actor, full_file_bytes, returned_bytes);
+        let focus_ev = Event::Focus {
             actor: actor.to_string(),
             path: rel.display().to_string(),
             start: view_start,
             end: view_end,
             action: "peek".into(),
         };
-        (Response::ok(view), vec![ev])
+        let stats_ev = Event::StatsUpdated {
+            stats: self.metrics.summary(None),
+        };
+        (Response::ok(view), vec![focus_ev, stats_ev])
     }
 
     pub fn apply_batch(
@@ -245,37 +266,21 @@ impl<S: FileStore> Workspace<S> {
             .collect();
 
         let tx_id = self.next_tx_id;
-        let mut inverse_ops = Vec::new();
-        let mut total_added = 0usize;
-        let mut total_removed = 0usize;
-        let mut combined_diff = String::new();
-        let mut summary_lines = Vec::new();
-        let mut touched_files = BTreeSet::new();
-
-        for op in ops {
-            match self.apply_single_op_staged(&mut staged, op, actor, tx_id) {
-                Ok(applied) => {
-                    total_added += applied.added;
-                    total_removed += applied.removed;
-                    touched_files.extend(applied.paths);
-                    inverse_ops.extend(applied.inverses);
-                    summary_lines.push(applied.header);
-                    combined_diff.push_str(&applied.diff);
-                }
-                Err((code, msg, conflict_path)) => {
-                    let events = if code == 2 {
-                        vec![Event::Conflict {
-                            actor: actor.to_string(),
-                            path: conflict_path.unwrap_or_default(),
-                            reason: msg.lines().next().unwrap_or("conflict").to_string(),
-                        }]
-                    } else {
-                        vec![]
-                    };
-                    return (Response::err(code, msg), events);
-                }
+        let acc = match self.stage_ops(&mut staged, ops, actor, tx_id) {
+            Ok(acc) => acc,
+            Err((code, msg, conflict_path)) => {
+                let events = if code == 2 {
+                    vec![Event::Conflict {
+                        actor: actor.to_string(),
+                        path: conflict_path.unwrap_or_default(),
+                        reason: msg.lines().next().unwrap_or("conflict").to_string(),
+                    }]
+                } else {
+                    vec![]
+                };
+                return (Response::err(code, msg), events);
             }
-        }
+        };
 
         for (path, buf) in staged {
             self.buffers.insert(path, buf);
@@ -287,22 +292,54 @@ impl<S: FileStore> Workspace<S> {
             actor: actor.to_string(),
             intent: intent.to_string(),
             status: TxStatus::Staged,
-            files: touched_files.into_iter().collect(),
-            added: total_added,
-            removed: total_removed,
-            diff: combined_diff.clone(),
-            inverse_ops,
+            files: acc.touched_files.into_iter().collect(),
+            added: acc.added,
+            removed: acc.removed,
+            diff: acc.combined_diff.clone(),
+            inverse_ops: acc.inverse_ops,
         };
         let tx_summary = record.summary();
         self.tx_log.push(record);
+        self.metrics.record_edit(actor, acc.output_bytes_saved);
 
         let mut out = String::new();
-        for header in summary_lines {
+        for header in acc.summary_lines {
             let _ = writeln!(out, "OK tx#{tx_id} {header}");
         }
-        out.push_str(&combined_diff);
+        out.push_str(&acc.combined_diff);
 
-        (Response::ok(out), vec![Event::TxApplied { tx: tx_summary }])
+        (
+            Response::ok(out),
+            vec![
+                Event::TxApplied { tx: tx_summary },
+                Event::StatsUpdated {
+                    stats: self.metrics.summary(None),
+                },
+            ],
+        )
+    }
+
+    fn stage_ops(
+        &self,
+        staged: &mut HashMap<PathBuf, Buffer>,
+        ops: &[EditOp],
+        actor: &str,
+        tx_id: u64,
+    ) -> Result<BatchAccumulator, OpErr> {
+        let mut acc = BatchAccumulator::default();
+        for op in ops {
+            let applied = self.apply_single_op_staged(staged, op, actor, tx_id)?;
+            acc.added += applied.added;
+            acc.removed += applied.removed;
+            acc.output_bytes_saved = acc
+                .output_bytes_saved
+                .saturating_add(applied.output_bytes_saved);
+            acc.touched_files.extend(applied.paths);
+            acc.inverse_ops.extend(applied.inverses);
+            acc.summary_lines.push(applied.header);
+            acc.combined_diff.push_str(&applied.diff);
+        }
+        Ok(acc)
     }
 
     fn preload_batch_paths(&mut self, ops: &[EditOp]) -> Result<BTreeSet<PathBuf>, (i32, String)> {
@@ -396,12 +433,15 @@ impl<S: FileStore> Workspace<S> {
         let old_len = end - start + 1;
         let new_len = new_lines.len();
         let (removed_lines, diff) = buf.apply_splice(start, old_len, new_lines, actor, tx_id);
+        let removed_bytes = lines_byte_len(&removed_lines);
+        let output_bytes_saved = removed_bytes.saturating_sub(spec.anchor_bytes());
         let header = format!("{}@v{} (rebased {shift:+})", rel.display(), buf.version);
         let labeled_diff = format!("--- a/{}\n+++ b/{}\n{diff}", rel.display(), rel.display());
         Ok(AppliedOpOutput {
             paths: vec![rel.clone()],
             added: new_len,
             removed: old_len,
+            output_bytes_saved,
             header,
             diff: labeled_diff,
             inverses: vec![InverseSplice {
@@ -429,6 +469,8 @@ impl<S: FileStore> Workspace<S> {
         let (start, end, shift) = resolve_target_range(buf, spec)?;
         let old_len = end - start + 1;
         let (removed_lines, diff) = buf.apply_splice(start, old_len, Vec::new(), actor, tx_id);
+        let removed_bytes = lines_byte_len(&removed_lines);
+        let output_bytes_saved = removed_bytes.saturating_sub(spec.anchor_bytes());
         let header = format!(
             "{}@v{} (deleted {old_len} lines, rebased {shift:+})",
             rel.display(),
@@ -439,6 +481,7 @@ impl<S: FileStore> Workspace<S> {
             paths: vec![rel.clone()],
             added: 0,
             removed: old_len,
+            output_bytes_saved,
             header,
             diff: labeled_diff,
             inverses: vec![InverseSplice {
@@ -509,6 +552,7 @@ impl<S: FileStore> Workspace<S> {
             paths: vec![rel.clone()],
             added: new_len,
             removed: 0,
+            output_bytes_saved: 0,
             header,
             diff: labeled_diff,
             inverses: vec![InverseSplice {
@@ -567,22 +611,24 @@ impl<S: FileStore> Workspace<S> {
             (insert_at, diff, dst_buf.version)
         };
 
+        let moved_bytes = lines_byte_len(&moved_lines);
+        let dest_anchor_bytes = dest.anchor_match.map_or(0, str::len);
+        let output_bytes_saved = moved_bytes
+            .saturating_mul(2)
+            .saturating_sub(spec.anchor_bytes().saturating_add(dest_anchor_bytes));
+        let src_disp = src_rel.display();
+        let dst_disp = dst_rel.display();
         let header = format!(
-            "moved {src_len} lines {}@v{src_ver} -> {}@v{dst_ver}:{insert_at}",
-            src_rel.display(),
-            dst_rel.display()
+            "moved {src_len} lines {src_disp}@v{src_ver} -> {dst_disp}@v{dst_ver}:{insert_at}"
         );
         let labeled_diff = format!(
-            "--- a/{}\n+++ b/{}\n{src_diff}--- a/{}\n+++ b/{}\n{dst_diff}",
-            src_rel.display(),
-            src_rel.display(),
-            dst_rel.display(),
-            dst_rel.display()
+            "--- a/{src_disp}\n+++ b/{src_disp}\n{src_diff}--- a/{dst_disp}\n+++ b/{dst_disp}\n{dst_diff}"
         );
         Ok(AppliedOpOutput {
             paths: vec![src_rel.clone(), dst_rel.clone()],
             added: src_len,
             removed: src_len,
+            output_bytes_saved,
             header,
             diff: labeled_diff,
             inverses: vec![
@@ -982,6 +1028,54 @@ impl<S: FileStore> Workspace<S> {
         }
         Response::ok(format!("RELOADED {reloaded} buffers from disk\n"))
     }
+
+    pub fn stats(&mut self, json: bool, by: Option<&str>, reset: bool) -> (Response, Vec<Event>) {
+        if reset {
+            self.metrics.reset();
+            let summary = self.metrics.summary(by);
+            let payload = serde_json::to_value(&summary).unwrap_or(serde_json::Value::Null);
+            let events = vec![Event::StatsUpdated {
+                stats: self.metrics.summary(None),
+            }];
+            if json {
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default() + "\n";
+                return (Response::ok_with_data(text, payload), events);
+            }
+            return (Response::ok_with_data("stats reset\n", payload), events);
+        }
+
+        let summary = self.metrics.summary(by);
+        let payload = serde_json::to_value(&summary).unwrap_or(serde_json::Value::Null);
+        if json {
+            let text = serde_json::to_string_pretty(&payload).unwrap_or_default() + "\n";
+            return (Response::ok_with_data(text, payload), vec![]);
+        }
+
+        let mut out = format!(
+            "tokens saved (est. bytes/4): {} total ({} in, {} out)\nops: {} peeks, {} finds, {} edits\n",
+            summary.est_total_tokens_saved,
+            summary.est_input_tokens_saved,
+            summary.est_output_tokens_saved,
+            summary.totals.peeks,
+            summary.totals.finds,
+            summary.totals.edits,
+        );
+        if by.is_none() && !summary.by_actor.is_empty() {
+            for (actor, totals) in &summary.by_actor {
+                let _ = writeln!(
+                    out,
+                    "  {actor}  tokens:{} ({} in, {} out)  ops: {}p/{}f/{}e",
+                    totals.est_total_tokens_saved(),
+                    totals.est_input_tokens_saved(),
+                    totals.est_output_tokens_saved(),
+                    totals.peeks,
+                    totals.finds,
+                    totals.edits,
+                );
+            }
+        }
+        (Response::ok_with_data(out, payload), vec![])
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -995,10 +1089,22 @@ struct AgentStats {
 
 type OpErr = (i32, String, Option<String>);
 
+#[derive(Default)]
+struct BatchAccumulator {
+    added: usize,
+    removed: usize,
+    output_bytes_saved: usize,
+    touched_files: BTreeSet<PathBuf>,
+    inverse_ops: Vec<InverseSplice>,
+    summary_lines: Vec<String>,
+    combined_diff: String,
+}
+
 struct AppliedOpOutput {
     paths: Vec<PathBuf>,
     added: usize,
     removed: usize,
+    output_bytes_saved: usize,
     header: String,
     diff: String,
     inverses: Vec<InverseSplice>,
@@ -1059,6 +1165,16 @@ impl<'a> TargetSpec<'a> {
             EditOp::Insert { .. } => unreachable!("Insert does not use TargetSpec"),
         }
     }
+
+    fn anchor_bytes(&self) -> usize {
+        self.start_match.map_or(0, str::len)
+            + self.end_match.map_or(0, str::len)
+            + self.block_match.map_or(0, str::len)
+    }
+}
+
+fn lines_byte_len(lines: &[String]) -> usize {
+    lines.iter().map(|line| line.len() + 1).sum()
 }
 
 #[derive(Clone, Copy)]
@@ -1571,5 +1687,223 @@ mod tests {
             ws.buffers[Path::new("empty.txt")].lines,
             vec!["first line", "second line"]
         );
+    }
+
+    #[test]
+    fn stats_tracks_peek_and_find_savings() {
+        let content = (1..=50)
+            .map(|idx| format!("line_{idx:02} = 'some payload text for line {idx:02}'"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let (store, _) = MemFileStore::with_files(&[("big.py", &content)]);
+        let mut ws = Workspace::new(store);
+
+        let (find_resp, find_events) = ws.find("line_10", &[], 20, "agent-a");
+        assert_eq!(find_resp.exit_code, 0);
+        assert!(matches!(
+            find_events.as_slice(),
+            [Event::StatsUpdated { .. }]
+        ));
+
+        let (peek_resp, peek_events) = ws.peek("big.py", Some(10), Some(12), None, "agent-a");
+        assert_eq!(peek_resp.exit_code, 0);
+        assert!(matches!(
+            peek_events.as_slice(),
+            [Event::Focus { .. }, Event::StatsUpdated { .. }]
+        ));
+
+        let summary = ws.metrics.summary(None);
+        assert_eq!(summary.totals.finds, 1);
+        assert_eq!(summary.totals.peeks, 1);
+        assert_eq!(summary.totals.peek_full_file_bytes, content.len() as u64);
+        assert_eq!(
+            summary.totals.peek_bytes_returned,
+            peek_resp.output.len() as u64
+        );
+        assert_eq!(
+            summary.totals.input_bytes_saved,
+            (content.len() - peek_resp.output.len()) as u64
+        );
+        assert!(summary.est_input_tokens_saved > 0);
+    }
+
+    #[test]
+    fn stats_tracks_replace_and_delete_savings() {
+        let (store, _) = MemFileStore::with_files(&[(
+            "src.txt",
+            "alpha line with plenty of text\nbeta line with plenty of text\n",
+        )]);
+        let mut ws = Workspace::new(store);
+
+        // Replace line 1 (31 bytes including '\n') with 5-byte start_match -> saves 26 bytes.
+        let replace_op = EditOp::Replace {
+            path: "src.txt".into(),
+            version: 1,
+            start: Some(1),
+            end: Some(1),
+            start_match: Some("alpha".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+            text: "ALPHA".into(),
+        };
+        let (resp, events) = ws.apply_batch(&[replace_op], "agent-a", "replace");
+        assert_eq!(resp.exit_code, 0);
+        assert!(matches!(
+            events.as_slice(),
+            [Event::TxApplied { .. }, Event::StatsUpdated { .. }]
+        ));
+        assert_eq!(ws.metrics.summary(None).totals.output_bytes_saved, 26);
+
+        // Delete line 2 (30 bytes including '\n') with 4-byte start_match -> saves 26 bytes.
+        let delete_op = EditOp::Delete {
+            path: "src.txt".into(),
+            version: 2,
+            start: Some(2),
+            end: Some(2),
+            start_match: Some("beta".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+        };
+        assert_eq!(
+            ws.apply_batch(&[delete_op], "agent-a", "delete")
+                .0
+                .exit_code,
+            0
+        );
+        assert_eq!(ws.metrics.summary(None).totals.output_bytes_saved, 52);
+    }
+
+    #[test]
+    fn stats_tracks_move_and_insert_savings() {
+        let (store, _) = MemFileStore::with_files(&[
+            ("src.txt", "gamma line with plenty of text\n"),
+            ("dst.txt", "target anchor line\n"),
+        ]);
+        let mut ws = Workspace::new(store);
+
+        // Move line 1 ("gamma line with plenty of text\n", 31 bytes) with 5-byte src match
+        // and 6-byte dest match -> saves 31*2 - (5+6) = 51 bytes.
+        let move_op = EditOp::Move {
+            path: "src.txt".into(),
+            version: 1,
+            start: Some(1),
+            end: Some(1),
+            start_match: Some("gamma".into()),
+            end_match: None,
+            block: None,
+            r#match: None,
+            to_path: "dst.txt".into(),
+            to_version: 1,
+            to_pos: "after:1".into(),
+            to_match: Some("target".into()),
+        };
+        assert_eq!(ws.apply_batch(&[move_op], "agent-b", "move").0.exit_code, 0);
+        assert_eq!(
+            ws.metrics
+                .summary(Some("agent-b"))
+                .totals
+                .output_bytes_saved,
+            51
+        );
+
+        // Insert saves 0 bytes.
+        let insert_op = EditOp::Insert {
+            path: "dst.txt".into(),
+            version: 2,
+            pos: "after:1".into(),
+            r#match: Some("target".into()),
+            raw: false,
+            text: "inserted".into(),
+        };
+        assert_eq!(
+            ws.apply_batch(&[insert_op], "agent-b", "insert")
+                .0
+                .exit_code,
+            0
+        );
+        assert_eq!(
+            ws.metrics
+                .summary(Some("agent-b"))
+                .totals
+                .output_bytes_saved,
+            51
+        );
+        assert_eq!(ws.metrics.summary(Some("agent-b")).totals.edits, 2);
+    }
+
+    #[test]
+    fn failed_batch_does_not_mutate_metrics() {
+        let (store, _) =
+            MemFileStore::with_files(&[("a.txt", "one long line\n"), ("b.txt", "two long line\n")]);
+        let mut ws = Workspace::new(store);
+        let ops = vec![
+            EditOp::Replace {
+                path: "a.txt".into(),
+                version: 1,
+                start: Some(1),
+                end: Some(1),
+                start_match: Some("one".into()),
+                end_match: None,
+                block: None,
+                r#match: None,
+                text: "ONE".into(),
+            },
+            EditOp::Replace {
+                path: "b.txt".into(),
+                version: 1,
+                start: Some(1),
+                end: Some(1),
+                start_match: Some("MISMATCH".into()),
+                end_match: None,
+                block: None,
+                r#match: None,
+                text: "TWO".into(),
+            },
+        ];
+        let (resp, _) = ws.apply_batch(&ops, "agent-a", "should fail");
+        assert_eq!(resp.exit_code, 2);
+        let summary = ws.metrics.summary(None);
+        assert_eq!(summary.totals.edits, 0);
+        assert_eq!(summary.totals.output_bytes_saved, 0);
+        assert!(summary.by_actor.is_empty());
+    }
+
+    #[test]
+    fn stats_supports_by_actor_json_and_reset() {
+        let (store, _) =
+            MemFileStore::with_files(&[("file.txt", "first long line\nsecond long line\n")]);
+        let mut ws = Workspace::new(store);
+
+        let _ = ws.find("first", &[], 10, "agent-a");
+        let _ = ws.find("second", &[], 10, "agent-b");
+
+        let (human_resp, human_events) = ws.stats(false, None, false);
+        assert_eq!(human_resp.exit_code, 0);
+        assert!(human_events.is_empty());
+        assert!(human_resp.output.contains("est. bytes/4"));
+        assert!(human_resp.output.contains("agent-a"));
+        assert!(human_resp.output.contains("agent-b"));
+
+        let (by_a_resp, _) = ws.stats(false, Some("agent-a"), false);
+        assert_eq!(by_a_resp.exit_code, 0);
+        assert!(by_a_resp.output.contains("1 finds"));
+        assert!(!by_a_resp.output.contains("agent-b"));
+
+        let (json_resp, _) = ws.stats(true, Some("agent-a"), false);
+        assert_eq!(json_resp.exit_code, 0);
+        let parsed: serde_json::Value = serde_json::from_str(&json_resp.output).unwrap();
+        assert_eq!(parsed["totals"]["finds"], 1);
+
+        let (reset_resp, reset_events) = ws.stats(false, None, true);
+        assert_eq!(reset_resp.exit_code, 0);
+        assert_eq!(reset_resp.output, "stats reset\n");
+        assert!(matches!(
+            reset_events.as_slice(),
+            [Event::StatsUpdated { .. }]
+        ));
+        assert_eq!(ws.metrics.summary(None).totals.finds, 0);
     }
 }

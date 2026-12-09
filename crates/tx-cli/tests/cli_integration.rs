@@ -339,3 +339,88 @@ fn hook_guard_blocks_existing_files_only_when_enforced() {
     let allowed_new = repo.run_with_env(&["hook"], Some(&missing_payload), &[("TX_ENFORCE", "1")]);
     assert_eq!(allowed_new.status.code(), Some(0));
 }
+
+fn stats_json(repo: &TestRepo, args: &[&str]) -> tx_domain::metrics::StatsSummary {
+    let out = repo.run(args, None);
+    assert_eq!(out.status.code(), Some(0));
+    serde_json::from_str(&stdout_str(&out)).expect("valid stats json")
+}
+
+#[test]
+fn stats_tracks_token_savings_actor_filter_and_reset() {
+    let repo = TestRepo::new("stats");
+    let big = (1..=100).fold(String::new(), |mut acc, i| {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            acc,
+            "line_{i:03}: padding text so full file bytes exceed narrow peek and edit spans"
+        );
+        acc
+    });
+    repo.write("src/big.rs", &big);
+
+    let peek_alice = repo.run(&["--agent", "alice", "peek", "src/big.rs", "1..3"], None);
+    assert_eq!(peek_alice.status.code(), Some(0));
+
+    let rep_alice = repo.run(
+        &[
+            "--agent",
+            "alice",
+            "replace",
+            "src/big.rs@v1",
+            "2",
+            "--start",
+            "line_002",
+        ],
+        Some("line_002: updated\n"),
+    );
+    assert_eq!(rep_alice.status.code(), Some(0));
+
+    let peek_bob = repo.run(&["--agent", "bob", "peek", "src/big.rs", "50..52"], None);
+    assert_eq!(peek_bob.status.code(), Some(0));
+
+    let stats_text = repo.run(&["stats"], None);
+    assert_eq!(stats_text.status.code(), Some(0));
+    let text = stdout_str(&stats_text);
+    assert!(text.contains("tokens saved (est. bytes/4):"));
+    assert!(text.contains("ops: 2 peeks, 0 finds, 1 edits"));
+    assert!(text.contains("alice") && text.contains("bob"));
+
+    let all = stats_json(&repo, &["stats", "--json"]);
+    assert_eq!((all.totals.peeks, all.totals.edits), (2, 1));
+    assert!(all.est_input_tokens_saved > 0 && all.est_output_tokens_saved > 0);
+    assert_eq!(
+        all.est_total_tokens_saved,
+        all.est_input_tokens_saved + all.est_output_tokens_saved
+    );
+    assert!(all.by_actor.contains_key("alice") && all.by_actor.contains_key("bob"));
+
+    let alice_text = repo.run(&["stats", "--by", "alice"], None);
+    assert_eq!(alice_text.status.code(), Some(0));
+    assert!(stdout_str(&alice_text).contains("ops: 1 peeks, 0 finds, 1 edits"));
+
+    let alice = stats_json(&repo, &["stats", "--by", "alice", "--json"]);
+    assert_eq!((alice.totals.peeks, alice.totals.edits), (1, 1));
+    assert!(alice.est_input_tokens_saved > 0 && alice.est_output_tokens_saved > 0);
+    assert_eq!(alice.by_actor.len(), 1);
+    assert!(alice.by_actor.contains_key("alice") && !alice.by_actor.contains_key("bob"));
+
+    let reset_out = repo.run(&["stats", "--reset"], None);
+    assert_eq!(reset_out.status.code(), Some(0));
+    assert!(stdout_str(&reset_out).contains("stats reset"));
+
+    let zero = stats_json(&repo, &["stats", "--json"]);
+    assert_eq!(
+        (zero.totals.peeks, zero.totals.finds, zero.totals.edits),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        (
+            zero.est_input_tokens_saved,
+            zero.est_output_tokens_saved,
+            zero.est_total_tokens_saved
+        ),
+        (0, 0, 0)
+    );
+    assert!(zero.by_actor.is_empty());
+}

@@ -1,3 +1,4 @@
+use crate::metrics::StatsSummary;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +125,11 @@ pub enum Request {
     Reload {
         paths: Vec<String>,
     },
+    Stats {
+        json: bool,
+        by: Option<String>,
+        reset: bool,
+    },
     Subscribe,
     Shutdown,
 }
@@ -199,5 +205,8 @@ pub enum Event {
         actor: String,
         path: String,
         reason: String,
+    },
+    StatsUpdated {
+        stats: StatsSummary,
     },
 }

@@ -32,5 +32,13 @@ docs:
 test *args:
     cargo test --workspace {{args}}
 
+# Run the A/B token-savings benchmark harness.
+bench *args:
+    uv run python bench/run_ab.py {{args}}
+
+# Run benchmark harness unit and end-to-end tests.
+bench-test:
+    uv run python -m unittest discover -s bench -p 'test_*.py'
+
 # Run all local gates before committing.
 check: (fmt "--check") lint layers docs test
