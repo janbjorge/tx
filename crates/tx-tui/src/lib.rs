@@ -36,6 +36,9 @@ struct WatchState {
     status_msg: String,
     scroll: u16,
     diff_height: u16,
+    search_mode: bool,
+    search_query: String,
+    search_match_idx: usize,
 }
 
 impl WatchState {
@@ -72,8 +75,109 @@ impl WatchState {
         self.scroll = self.scroll.saturating_sub(amount);
     }
 
+    fn diff_match_lines(&self) -> Vec<u16> {
+        if self.search_query.is_empty() {
+            return Vec::new();
+        }
+        let needle = self.search_query.to_lowercase();
+        let mut matches = Vec::new();
+        for (idx, line) in self.viewport_text.lines().enumerate() {
+            if line.to_lowercase().contains(&needle) {
+                matches.push(u16::try_from(idx).unwrap_or(u16::MAX));
+            }
+        }
+        matches
+    }
+
+    fn tx_match_indices(&self) -> Vec<usize> {
+        if self.search_query.is_empty() {
+            return Vec::new();
+        }
+        let needle = self.search_query.to_lowercase();
+        let mut matches = Vec::new();
+        for (idx, tx) in self.txs.iter().enumerate() {
+            let hit = tx.actor.to_lowercase().contains(&needle)
+                || tx.intent.to_lowercase().contains(&needle)
+                || tx
+                    .files
+                    .iter()
+                    .any(|file| file.to_lowercase().contains(&needle))
+                || tx.diff.to_lowercase().contains(&needle);
+            if hit {
+                matches.push(idx);
+            }
+        }
+        matches
+    }
+
+    fn jump_to_match(&mut self, step: isize) {
+        if self.search_query.is_empty() {
+            return;
+        }
+        match self.focus {
+            FocusPane::Diff => {
+                let matches = self.diff_match_lines();
+                if matches.is_empty() {
+                    self.status_msg = format!("no match for '{}'", self.search_query);
+                    return;
+                }
+                let next = advance_index(self.search_match_idx, matches.len(), step);
+                self.search_match_idx = next;
+                self.scroll = matches[next].min(self.max_diff_scroll());
+                self.status_msg =
+                    format!("/{} [{}/{}]", self.search_query, next + 1, matches.len());
+            }
+            FocusPane::Transactions => {
+                let matches = self.tx_match_indices();
+                if matches.is_empty() {
+                    self.status_msg = format!("no tx match for '{}'", self.search_query);
+                    return;
+                }
+                let next = advance_index(self.search_match_idx, matches.len(), step);
+                self.search_match_idx = next;
+                self.follow = false;
+                self.select_tx(matches[next]);
+                self.status_msg =
+                    format!("/{} [{}/{}]", self.search_query, next + 1, matches.len());
+            }
+        }
+    }
+
+    fn handle_search_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => {
+                self.search_mode = false;
+                self.search_query.clear();
+                self.status_msg.clear();
+            }
+            KeyCode::Enter => {
+                self.search_mode = false;
+                self.search_match_idx = 0;
+                self.jump_to_match(0);
+            }
+            KeyCode::Backspace => {
+                self.search_query.pop();
+            }
+            KeyCode::Char(ch) => {
+                self.search_query.push(ch);
+            }
+            _ => {}
+        }
+    }
+
     fn handle_nav_key(&mut self, code: KeyCode) -> bool {
         match code {
+            KeyCode::Char('/') => {
+                self.search_mode = true;
+                self.search_query.clear();
+                self.search_match_idx = 0;
+            }
+            KeyCode::Esc => {
+                self.search_query.clear();
+                self.status_msg.clear();
+            }
+            KeyCode::Char('n') => self.jump_to_match(1),
+            KeyCode::Char('N') => self.jump_to_match(-1),
             KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = match self.focus {
                     FocusPane::Transactions => FocusPane::Diff,
@@ -151,6 +255,9 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
         status_msg: String::new(),
         scroll: 0,
         diff_height: 20,
+        search_mode: false,
+        search_query: String::new(),
+        search_match_idx: 0,
     };
     if !state.txs.is_empty() {
         state.select_tx(0);
@@ -239,7 +346,27 @@ async fn watch_loop(
     }
 }
 
+fn advance_index(current: usize, len: usize, step: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if step == 0 {
+        return current % len;
+    }
+    if step > 0 {
+        (current + 1) % len
+    } else if current == 0 {
+        len - 1
+    } else {
+        current - 1
+    }
+}
+
 async fn handle_key(code: KeyCode, root: &Path, state: &mut WatchState) -> bool {
+    if state.search_mode {
+        state.handle_search_key(code);
+        return false;
+    }
     if state.handle_nav_key(code) {
         return false;
     }
@@ -382,20 +509,37 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
     } else {
         "FOLLOW:OFF"
     };
-    let footer = Paragraph::new(Line::from(vec![
-        Span::styled(
-            format!(" {follow_badge} "),
-            Style::default().fg(Color::Black).bg(if state.follow {
-                Color::Green
-            } else {
-                Color::Yellow
-            }),
-        ),
-        Span::raw(
-            "  [Tab/h/l] pane  [j/k/g/G/PgDn] scroll  [f] follow  [u] undo  [c] commit  [q] quit   ",
-        ),
-        Span::styled(&state.status_msg, Style::default().fg(Color::Magenta)),
-    ]));
+    let footer = if state.search_mode {
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                " SEARCH ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!(" /{}_", state.search_query)),
+            Span::styled(
+                "   [Enter] find  [Esc] cancel",
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]))
+    } else {
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!(" {follow_badge} "),
+                Style::default().fg(Color::Black).bg(if state.follow {
+                    Color::Green
+                } else {
+                    Color::Yellow
+                }),
+            ),
+            Span::raw(
+                "  [Tab/h/l] pane  [j/k/g/G] scroll  [/] search  [n/N] match  [f] follow  [u] undo  [c] commit  [q] quit   ",
+            ),
+            Span::styled(&state.status_msg, Style::default().fg(Color::Magenta)),
+        ]))
+    };
     frame.render_widget(footer, outer[2]);
 }
 
@@ -454,19 +598,26 @@ fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
 }
 
 fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
+    let needle = state.search_query.to_lowercase();
     let diff_lines: Vec<Line> = state
         .viewport_text
         .lines()
         .map(|line| {
-            if line.starts_with('+') && !line.starts_with("+++") {
-                Line::from(Span::styled(line, Style::default().fg(Color::Green)))
+            let base_style = if line.starts_with('+') && !line.starts_with("+++") {
+                Style::default().fg(Color::Green)
             } else if line.starts_with('-') && !line.starts_with("---") {
-                Line::from(Span::styled(line, Style::default().fg(Color::Red)))
+                Style::default().fg(Color::Red)
             } else if line.starts_with("@@") {
-                Line::from(Span::styled(line, Style::default().fg(Color::Cyan)))
+                Style::default().fg(Color::Cyan)
             } else {
-                Line::from(line)
-            }
+                Style::default()
+            };
+            let style = if !needle.is_empty() && line.to_lowercase().contains(&needle) {
+                base_style.bg(Color::DarkGray).add_modifier(Modifier::BOLD)
+            } else {
+                base_style
+            };
+            Line::from(Span::styled(line, style))
         })
         .collect();
     let total_lines = state.diff_line_count();
@@ -514,7 +665,46 @@ mod tests {
             status_msg: String::new(),
             scroll: 0,
             diff_height: 10,
+            search_mode: false,
+            search_query: String::new(),
+            search_match_idx: 0,
         }
+    }
+
+    #[test]
+    fn search_finds_matches_in_diff_and_transactions() {
+        let mut state = sample_state(None, true);
+        let mut tx_one = sample_tx(1, "alice", "a.rs");
+        tx_one.diff = "line 0\n+fn target_one()\nline 2\nline 3\n+fn target_two()\n".into();
+        let mut tx_two = sample_tx(2, "bob", "b.rs");
+        tx_two.intent = "fix timeout".into();
+        state.txs = vec![tx_one, tx_two];
+        state.select_tx(0);
+        state.diff_height = 2;
+
+        state.handle_nav_key(KeyCode::Char('l'));
+        state.handle_nav_key(KeyCode::Char('/'));
+        assert!(state.search_mode);
+        for ch in "target".chars() {
+            state.handle_search_key(KeyCode::Char(ch));
+        }
+        state.handle_search_key(KeyCode::Enter);
+        assert!(!state.search_mode);
+        assert_eq!(state.scroll, 1);
+        assert!(state.status_msg.contains("[1/2]"));
+
+        state.handle_nav_key(KeyCode::Char('n'));
+        assert_eq!(state.scroll, 3);
+        assert!(state.status_msg.contains("[2/2]"));
+
+        state.handle_nav_key(KeyCode::Char('h'));
+        state.handle_nav_key(KeyCode::Char('/'));
+        for ch in "timeout".chars() {
+            state.handle_search_key(KeyCode::Char(ch));
+        }
+        state.handle_search_key(KeyCode::Enter);
+        assert_eq!(state.selected, 1);
+        assert!(!state.follow);
     }
 
     #[test]
