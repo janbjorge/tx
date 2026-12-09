@@ -1,10 +1,89 @@
 use ignore::WalkBuilder;
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fs;
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+const MAX_SYMLINK_DEPTH: usize = 40;
+
+enum OwnedComponent {
+    Prefix(OsString),
+    RootDir,
+    ParentDir,
+    Normal(OsString),
+}
+
+fn push_components_front(pending: &mut VecDeque<OwnedComponent>, path: &Path) {
+    let mut items = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                items.push(OwnedComponent::Prefix(prefix.as_os_str().to_os_string()));
+            }
+            Component::RootDir => items.push(OwnedComponent::RootDir),
+            Component::CurDir => {}
+            Component::ParentDir => items.push(OwnedComponent::ParentDir),
+            Component::Normal(segment) => {
+                items.push(OwnedComponent::Normal(segment.to_os_string()));
+            }
+        }
+    }
+    for item in items.into_iter().rev() {
+        pending.push_front(item);
+    }
+}
+
+fn resolve_path_with_symlinks(root: &Path, raw: &str) -> Result<PathBuf, String> {
+    let input = Path::new(raw);
+    let mut resolved = if input.is_absolute() {
+        PathBuf::new()
+    } else {
+        root.to_path_buf()
+    };
+    let mut pending = VecDeque::new();
+    push_components_front(&mut pending, input);
+
+    let mut symlink_hops = 0usize;
+    while let Some(component) = pending.pop_front() {
+        match component {
+            OwnedComponent::Prefix(prefix) => resolved.push(prefix),
+            OwnedComponent::RootDir => resolved.push(Component::RootDir.as_os_str()),
+            OwnedComponent::ParentDir => {
+                resolved.pop();
+            }
+            OwnedComponent::Normal(segment) => {
+                let candidate = resolved.join(&segment);
+                match fs::symlink_metadata(&candidate) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        symlink_hops += 1;
+                        if symlink_hops > MAX_SYMLINK_DEPTH {
+                            return Err(format!(
+                                "cannot access {raw}: too many levels of symbolic links"
+                            ));
+                        }
+                        let target = fs::read_link(&candidate)
+                            .map_err(|err| format!("cannot access {raw}: {err}"))?;
+                        if target.is_absolute() {
+                            resolved.clear();
+                        }
+                        push_components_front(&mut pending, &target);
+                    }
+                    Ok(_) => resolved = candidate,
+                    Err(err) if err.kind() == ErrorKind::NotFound => {
+                        resolved = candidate;
+                    }
+                    Err(err) => {
+                        return Err(format!("cannot access {raw}: {err}"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
 
 /// Port abstracting filesystem access so `Workspace` can be tested in memory.
 pub trait FileStore: Send {
@@ -50,33 +129,10 @@ impl FileStore for OsFileStore {
     }
 
     fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String> {
-        let input = Path::new(raw);
-        let joined = if input.is_absolute() {
-            input.to_path_buf()
-        } else {
-            self.root.join(input)
-        };
-        let mut norm = PathBuf::new();
-        for comp in joined.components() {
-            match comp {
-                Component::ParentDir => {
-                    norm.pop();
-                }
-                Component::CurDir => {}
-                other => norm.push(other),
-            }
+        if raw.contains(['\n', '\r', '\0']) {
+            return Err(format!("path {raw:?} contains invalid control character"));
         }
-        let checked = if norm.exists() {
-            fs::canonicalize(&norm).map_err(|err| format!("cannot access {raw}: {err}"))?
-        } else if let (Some(parent), Some(file_name)) = (norm.parent(), norm.file_name())
-            && parent.exists()
-        {
-            fs::canonicalize(parent)
-                .map_err(|err| format!("cannot access {raw}: {err}"))?
-                .join(file_name)
-        } else {
-            norm
-        };
+        let checked = resolve_path_with_symlinks(&self.root, raw)?;
         if !checked.starts_with(&self.root) {
             return Err(format!("path '{raw}' escapes workspace root"));
         }
@@ -275,6 +331,118 @@ mod tests {
             .expect_err("escaping symlink should be rejected");
         assert!(
             err.contains("escapes workspace root"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rel_path_rejects_nested_nonexistent_under_escaping_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let root_dir = TempDir::new("nested-symlink-root");
+        let outside_dir = TempDir::new("nested-symlink-outside");
+
+        let link_path = root_dir.path().join("link");
+        symlink(outside_dir.path(), &link_path).expect("create symlink");
+
+        let store = OsFileStore::new(root_dir.path()).expect("init store");
+        let err = store
+            .resolve_rel_path("link/missing/file.txt")
+            .expect_err("nested path under escaping symlink should be rejected");
+        assert!(
+            err.contains("escapes workspace root"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rel_path_rejects_dangling_escaping_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let root_dir = TempDir::new("dangling-symlink-root");
+        let outside_dir = TempDir::new("dangling-symlink-outside");
+        let outside_target = outside_dir.path().join("nonexistent");
+
+        let link_path = root_dir.path().join("dangling");
+        symlink(&outside_target, &link_path).expect("create dangling symlink");
+
+        let store = OsFileStore::new(root_dir.path()).expect("init store");
+        let err = store
+            .resolve_rel_path("dangling")
+            .expect_err("dangling escaping symlink should be rejected");
+        assert!(
+            err.contains("escapes workspace root"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn resolve_rel_path_rejects_control_characters() {
+        let dir = TempDir::new("control-chars");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        for bad in ["bad\npath.txt", "bad\rpath.txt", "bad\0path.txt"] {
+            let err = store
+                .resolve_rel_path(bad)
+                .expect_err("control character in path should be rejected");
+            assert!(
+                err.contains("control character") || err.contains("invalid"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rel_path_accepts_in_root_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root_dir = TempDir::new("in-root-symlink");
+        fs::create_dir_all(root_dir.path().join("sub")).expect("create sub dir");
+        fs::write(root_dir.path().join("sub/existing.txt"), b"ok").expect("write file");
+
+        symlink("sub", root_dir.path().join("dir_link")).expect("create dir symlink");
+        symlink("sub/future.txt", root_dir.path().join("dangling_in"))
+            .expect("create in-root dangling symlink");
+
+        let store = OsFileStore::new(root_dir.path()).expect("init store");
+        assert_eq!(
+            store
+                .resolve_rel_path("dir_link/existing.txt")
+                .expect("existing target via in-root symlink"),
+            PathBuf::from("sub/existing.txt")
+        );
+        assert_eq!(
+            store
+                .resolve_rel_path("dir_link/missing/file.txt")
+                .expect("nested nonexistent via in-root symlink"),
+            PathBuf::from("sub/missing/file.txt")
+        );
+        assert_eq!(
+            store
+                .resolve_rel_path("dangling_in")
+                .expect("dangling symlink inside root"),
+            PathBuf::from("sub/future.txt")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rel_path_rejects_symlink_loop() {
+        use std::os::unix::fs::symlink;
+
+        let root_dir = TempDir::new("symlink-loop");
+        symlink("loop_b", root_dir.path().join("loop_a")).expect("create loop_a");
+        symlink("loop_a", root_dir.path().join("loop_b")).expect("create loop_b");
+
+        let store = OsFileStore::new(root_dir.path()).expect("init store");
+        let err = store
+            .resolve_rel_path("loop_a")
+            .expect_err("symlink loop should be rejected");
+        assert!(
+            err.contains("too many levels of symbolic links"),
             "unexpected error: {err}"
         );
     }

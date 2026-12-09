@@ -30,3 +30,6 @@ rustc-ice-*.txt
 # Local agent settings
 .claude/settings.json
 .cursor/
+
+# Generated documentation site
+/book/

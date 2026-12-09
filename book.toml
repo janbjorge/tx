@@ -1,0 +1,23 @@
+[book]
+title = "tx"
+description = "Stage file edits. Review the changes. Commit when ready."
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+smart-punctuation = false
+additional-css = ["docs/theme/tx.css"]
+git-repository-url = "https://github.com/janbjorge/tx"
+edit-url-template = "https://github.com/janbjorge/tx/edit/main/docs/{path}"
+site-url = "/tx/"
+no-section-label = true
+
+[output.html.fold]
+enable = true
+level = 1

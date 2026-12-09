@@ -1,8 +1,8 @@
 # tx
 
-> File-agnostic transactional file editor for coding agents and humans,
-> written in Rust. Edits stage in daemon RAM and leave disk untouched until
-> `tx commit` or `tx export`.
+> A transactional text file editor for coding agents and humans.
+> Edits stage in daemon RAM. Source files stay unchanged until `tx commit`.
+> Export produces patches without replacing source files.
 
 Run `tx --help` for the live workflow, subcommand list, block selectors, and
 exit codes. Run `tx <subcommand> --help` for exact flags, examples, and the
@@ -16,11 +16,20 @@ exit codes. Run `tx <subcommand> --help` for exact flags, examples, and the
   `tx hook` (`TX_ENFORCE=1`) configs for Claude Code, Cursor, Codex CLI,
   Gemini CLI, GitHub Copilot CLI, and OpenCode.
 
+## Guides
+
+- [First edit](docs/getting-started.md): Installation and a complete example.
+- [Agent coordination](docs/agents.md): Shared roots, versions, and commits.
+- [Recovery](docs/recovery.md): Conflicts, stale files, and persistence.
+- [Buffer model](docs/concepts.md): Versions, anchors, and transactions.
+- [Limits](docs/limits.md): Disk guarantees and unsupported behavior.
+
 ## Architecture and contributing
 
 - [Architecture Decision Records](docs/adr/README.md): Settled design
   decisions for `tx`.
 - [Repository guidelines](AGENTS.md): Hexagonal crate boundaries, code style,
   documentation rules, and verification commands.
-- [Overview](README.md): Human introduction, installation, and `tx watch`
-  supervision guide.
+- [Overview](README.md): Project purpose and documentation entry point.
+- [Documentation site](https://janbjorge.github.io/tx/): Human guides,
+  command reference, and architecture.

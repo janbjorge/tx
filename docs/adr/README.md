@@ -14,3 +14,4 @@ are never reused, so a dropped record leaves a gap.
 | [0007](0007-code-reads-plainly-and-clippy-holds-it-there.md) | Plain Rust style, zero `unsafe`, clippy enforcement |
 | [0008](0008-prose-follows-asd-ste100-simplified-technical-english.md) | Prose in ASD-STE100 Simplified Technical English |
 | [0009](0009-client-reconnect-recovers-state-from-sequenced-snapshots.md) | Client reconnect, sequenced snapshots, and session state |
+| [0010](0010-documentation-uses-mdbook-and-github-pages.md) | Why-first documentation with mdBook and GitHub Pages |

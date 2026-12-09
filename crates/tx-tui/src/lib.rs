@@ -30,7 +30,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tx_daemon::send_request;
 use tx_domain::metrics::StatsSummary;
-use tx_domain::protocol::{Event, FileSummary, Request, StagedFile, TxSummary};
+use tx_domain::protocol::{Event, FileSummary, Request, StagedFile, TxFileDiff, TxSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,19 +144,28 @@ struct WatchState {
     files_stale: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OpenTarget {
+    StagedFile(String),
+    TxDiff { tx_id: u64, path: String },
+}
+
 impl WatchState {
     fn sync_search_matcher(&mut self) {
         self.search_matcher = compile_search(&self.search_query);
     }
 
-    fn selected_open_target(&self) -> Option<String> {
+    fn selected_open_target(&self) -> Option<OpenTarget> {
         match self.view_mode {
-            ViewMode::Files => self.selected_file_path().map(str::to_string),
-            ViewMode::Stream => self
-                .txs
-                .get(self.selected)
-                .and_then(|tx| tx.files.first())
-                .cloned(),
+            ViewMode::Files => self
+                .selected_file_path()
+                .map(|path| OpenTarget::StagedFile(path.to_string())),
+            ViewMode::Stream => self.txs.get(self.selected).and_then(|tx| {
+                tx.files.first().map(|path| OpenTarget::TxDiff {
+                    tx_id: tx.id,
+                    path: path.clone(),
+                })
+            }),
         }
     }
 
@@ -732,22 +741,73 @@ async fn fetch_staged_file(root: &Path, path: String) -> std::result::Result<Sta
         .ok_or_else(|| "open failed: invalid staged file response".into())
 }
 
+async fn fetch_tx_file_diff(
+    root: &Path,
+    tx_id: u64,
+    path: String,
+) -> std::result::Result<TxFileDiff, String> {
+    let resp = send_request(root, &Request::GetTxFileDiff { tx_id, path })
+        .await
+        .map_err(|err| format!("open failed: {err}"))?;
+    if resp.exit_code != 0 {
+        return Err(resp.output.trim().to_string());
+    }
+    resp.data
+        .and_then(|val| serde_json::from_value::<TxFileDiff>(val).ok())
+        .ok_or_else(|| "open failed: invalid tx diff response".into())
+}
+
+struct PreparedEditorOpen {
+    left_path: PathBuf,
+    right_path: PathBuf,
+    left_exists: bool,
+    temp_paths: Vec<PathBuf>,
+    label: String,
+}
+
+async fn prepare_editor_open(
+    root: &Path,
+    target: OpenTarget,
+) -> std::result::Result<PreparedEditorOpen, String> {
+    match target {
+        OpenTarget::StagedFile(path) => {
+            let staged = fetch_staged_file(root, path).await?;
+            let preview_path =
+                editor::write_preview_file(&staged).map_err(|err| format!("open failed: {err}"))?;
+            let workspace_file = root.join(&staged.path);
+            let left_exists = workspace_file.exists();
+            Ok(PreparedEditorOpen {
+                left_path: workspace_file,
+                right_path: preview_path.clone(),
+                left_exists,
+                temp_paths: vec![preview_path],
+                label: staged.path,
+            })
+        }
+        OpenTarget::TxDiff { tx_id, path } => {
+            let diff = fetch_tx_file_diff(root, tx_id, path).await?;
+            let (before_path, after_path) =
+                editor::write_tx_diff_files(&diff).map_err(|err| format!("open failed: {err}"))?;
+            Ok(PreparedEditorOpen {
+                left_path: before_path.clone(),
+                right_path: after_path.clone(),
+                left_exists: true,
+                temp_paths: vec![before_path, after_path],
+                label: format!("tx#{tx_id} {}", diff.path),
+            })
+        }
+    }
+}
+
 async fn open_selected_in_editor(
     terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
     input: &mut InputReader,
     root: &Path,
     state: &mut WatchState,
 ) -> Result<()> {
-    let Some(path) = state.selected_open_target() else {
+    let Some(target) = state.selected_open_target() else {
         state.status_msg = "no file selected".into();
         return Ok(());
-    };
-    let staged = match fetch_staged_file(root, path).await {
-        Ok(staged) => staged,
-        Err(msg) => {
-            state.status_msg = msg;
-            return Ok(());
-        }
     };
     let spec = match editor::EditorSpec::resolve(None) {
         Ok(spec) => spec,
@@ -756,28 +816,27 @@ async fn open_selected_in_editor(
             return Ok(());
         }
     };
-    let preview_path = match editor::write_preview_file(&staged) {
-        Ok(path) => path,
-        Err(err) => {
-            state.status_msg = format!("open failed: {err}");
+    let prepared = match prepare_editor_open(root, target).await {
+        Ok(prepared) => prepared,
+        Err(msg) => {
+            state.status_msg = msg;
             return Ok(());
         }
     };
-    let workspace_file = root.join(&staged.path);
     let opts = editor::OpenOptions {
         diff: true,
         line: None,
     };
     let invocation = match editor::build_invocation(
         &spec,
-        &workspace_file,
-        &preview_path,
-        workspace_file.exists(),
+        &prepared.left_path,
+        &prepared.right_path,
+        prepared.left_exists,
         opts,
     ) {
         Ok(inv) => inv,
         Err(err) => {
-            editor::cleanup_preview_file(&preview_path);
+            editor::cleanup_preview_files(&prepared.temp_paths);
             state.status_msg = err.to_string();
             return Ok(());
         }
@@ -788,17 +847,17 @@ async fn open_selected_in_editor(
             input,
             &spec,
             &invocation,
-            &preview_path,
-            &staged,
+            &prepared.temp_paths,
+            &prepared.label,
             state,
         )?;
     } else {
         match editor::spawn_detached(&invocation) {
             Ok(()) => {
-                state.status_msg = format!("opened {} in {}", staged.path, spec.display_name());
+                state.status_msg = format!("opened {} in {}", prepared.label, spec.display_name());
             }
             Err(err) => {
-                editor::cleanup_preview_file(&preview_path);
+                editor::cleanup_preview_files(&prepared.temp_paths);
                 state.status_msg = err.to_string();
             }
         }
@@ -811,8 +870,8 @@ fn run_terminal_editor(
     input: &mut InputReader,
     spec: &editor::EditorSpec,
     invocation: &editor::EditorInvocation,
-    preview_path: &Path,
-    staged: &StagedFile,
+    temp_paths: &[PathBuf],
+    label: &str,
     state: &mut WatchState,
 ) -> Result<()> {
     input.stop();
@@ -822,7 +881,7 @@ fn run_terminal_editor(
 
     let run_res = editor::run_blocking(invocation);
     if spec.should_cleanup_temp() {
-        editor::cleanup_preview_file(preview_path);
+        editor::cleanup_preview_files(temp_paths);
     }
 
     enable_raw_mode()?;
@@ -832,7 +891,7 @@ fn run_terminal_editor(
 
     match run_res {
         Ok(()) => {
-            state.status_msg = format!("opened {} in {}", staged.path, spec.display_name());
+            state.status_msg = format!("opened {label} in {}", spec.display_name());
         }
         Err(err) => {
             state.status_msg = err.to_string();
@@ -1643,7 +1702,13 @@ mod tests {
 
         state.txs = vec![sample_tx(1, "alice", "src/stream.rs")];
         state.rebuild_diff_buffer();
-        assert_eq!(state.selected_open_target(), Some("src/stream.rs".into()));
+        assert_eq!(
+            state.selected_open_target(),
+            Some(OpenTarget::TxDiff {
+                tx_id: 1,
+                path: "src/stream.rs".into(),
+            })
+        );
         assert_eq!(
             handle_key(KeyCode::Char('o'), KeyModifiers::NONE, root, &mut state).await,
             InputOutcome::OpenEditor
@@ -1660,7 +1725,10 @@ mod tests {
             churn: 0,
             diff: "+line\n".into(),
         }]);
-        assert_eq!(state.selected_open_target(), Some("src/files.rs".into()));
+        assert_eq!(
+            state.selected_open_target(),
+            Some(OpenTarget::StagedFile("src/files.rs".into()))
+        );
         assert_eq!(
             handle_key(KeyCode::Char('o'), KeyModifiers::NONE, root, &mut state).await,
             InputOutcome::OpenEditor

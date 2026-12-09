@@ -8,7 +8,8 @@ use tx_domain::block::{BlockKind, select_block};
 use tx_domain::buffer::{Buffer, sha256_hex};
 use tx_domain::metrics::MetricsTracker;
 use tx_domain::protocol::{
-    ConflictInfo, Event, FileSummary, FocusInfo, Response, StagedFile, TxSummary, WorkspaceView,
+    ConflictInfo, Event, FileSummary, FocusInfo, Response, StagedFile, TxFileDiff, TxSummary,
+    WorkspaceView,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -713,6 +714,46 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(text, payload)
     }
 
+    pub fn get_tx_file_diff(&mut self, tx_id: u64, path: &str) -> Response {
+        let rel = match self.store.resolve_rel_path(path) {
+            Ok(resolved) => resolved,
+            Err(err) => return Response::err(3, format!("{err}\n")),
+        };
+        let Some(target_idx) = self.tx_log.iter().position(|tx| tx.id == tx_id) else {
+            return Response::err(3, format!("tx#{tx_id} not found\n"));
+        };
+        if self.tx_log[target_idx].status == TxStatus::Reverted {
+            return Response::err(3, format!("tx#{tx_id} was reverted\n"));
+        }
+        if !self.tx_log[target_idx].files.contains(&rel) {
+            return Response::err(3, format!("tx#{tx_id} did not modify {}\n", rel.display()));
+        }
+        let mut after_lines = if let Some(buf) = self.buffers.get(&rel) {
+            buf.lines.clone()
+        } else {
+            match self.ensure_loaded(&rel) {
+                Ok(buf) => buf.lines.clone(),
+                Err((code, msg)) => return Response::err(code, msg),
+            }
+        };
+        for tx in self.tx_log.iter().rev() {
+            if tx.id <= tx_id || tx.status == TxStatus::Reverted {
+                continue;
+            }
+            apply_tx_inverses(&mut after_lines, tx, &rel);
+        }
+        let mut before_lines = after_lines.clone();
+        apply_tx_inverses(&mut before_lines, &self.tx_log[target_idx], &rel);
+        let diff = TxFileDiff {
+            tx_id,
+            path: rel.display().to_string(),
+            before_lines,
+            after_lines,
+        };
+        let payload = serde_json::to_value(&diff).unwrap_or(serde_json::Value::Null);
+        Response::ok_with_data(String::new(), payload)
+    }
+
     fn check_targets_fresh(&self, targets: &[PathBuf]) -> Result<(), Response> {
         for rel in targets {
             let Some(buf) = self.buffers.get(rel) else {
@@ -1052,6 +1093,16 @@ impl<S: FileStore> Workspace<S> {
             }
         }
         (Response::ok_with_data(out, payload), vec![])
+    }
+}
+
+fn apply_tx_inverses(lines: &mut Vec<String>, tx: &TxRecord, rel: &Path) {
+    for inv in tx.inverse_ops.iter().rev() {
+        if inv.path == rel {
+            let idx = inv.start.saturating_sub(1).min(lines.len());
+            let end_idx = idx.saturating_add(inv.inserted_len).min(lines.len());
+            lines.splice(idx..end_idx, inv.removed_lines.iter().cloned());
+        }
     }
 }
 

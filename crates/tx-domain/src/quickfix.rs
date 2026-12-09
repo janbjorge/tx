@@ -12,6 +12,9 @@ pub struct DiffHunk {
 pub fn parse_diff_hunks(diff: &str) -> Vec<DiffHunk> {
     let mut hunks = Vec::new();
     for raw_line in diff.lines() {
+        if raw_line.starts_with("--- ") || raw_line.starts_with("+++ ") {
+            continue;
+        }
         let Some(hunk) = parse_hunk_header(raw_line) else {
             continue;
         };
@@ -23,26 +26,61 @@ pub fn parse_diff_hunks(diff: &str) -> Vec<DiffHunk> {
 fn parse_hunk_header(raw_line: &str) -> Option<DiffHunk> {
     let rest = raw_line.strip_prefix("@@ ")?;
     let (range_part, trailing) = rest.split_once(" @@")?;
-    let mut new_start: Option<usize> = None;
-    for token in range_part.split_whitespace() {
-        if let Some(after_plus) = token.strip_prefix('+') {
-            let line_str = match after_plus.split_once(',') {
-                Some((start_str, _)) => start_str,
-                None => after_plus,
-            };
-            new_start = line_str.parse::<usize>().ok();
-            break;
-        }
+    if !trailing.is_empty() && !trailing.starts_with([' ', '\t']) {
+        return None;
     }
-    let parsed_line = new_start?;
+
+    let mut tokens = range_part.split_whitespace();
+    let old_token = tokens.next()?;
+    let new_token = tokens.next()?;
+    if tokens.next().is_some() {
+        return None;
+    }
+
+    let old_range = old_token.strip_prefix('-')?;
+    let new_range = new_token.strip_prefix('+')?;
+    parse_hunk_range(old_range)?;
+    let parsed_line = parse_hunk_range(new_range)?;
+
     let line = parsed_line.max(1);
     let context = trailing.trim();
-    let label = if context.is_empty() {
-        raw_line.trim().to_string()
+    let raw_label = if context.is_empty() {
+        raw_line.trim()
     } else {
-        context.to_string()
+        context
     };
+    let label = sanitize_single_line(raw_label);
     Some(DiffHunk { line, label })
+}
+
+fn parse_hunk_range(range: &str) -> Option<usize> {
+    match range.split_once(',') {
+        Some((start_str, count_str)) => {
+            let start = parse_strict_usize(start_str)?;
+            parse_strict_usize(count_str)?;
+            Some(start)
+        }
+        None => parse_strict_usize(range),
+    }
+}
+
+fn parse_strict_usize(text: &str) -> Option<usize> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<usize>().ok()
+}
+
+fn sanitize_single_line(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character == '\n' || character == '\r' {
+            cleaned.push(' ');
+        } else {
+            cleaned.push(character);
+        }
+    }
+    cleaned
 }
 
 /// Formats `tx diff --qf` quickfix lines: one entry per hunk, sorted by
@@ -57,22 +95,24 @@ pub fn format_diff_quickfix(files: &[FileSummary]) -> String {
 
     let mut out = String::new();
     for file in sorted {
+        let path = sanitize_single_line(&file.path);
         let actors = format_actors(&file.actors);
         let mut hunks = parse_diff_hunks(&file.diff);
         if hunks.is_empty() {
             let _ = writeln!(
                 out,
                 "{}:1:1: [+{} -{}] ({}) modified",
-                file.path, file.added, file.removed, actors
+                path, file.added, file.removed, actors
             );
             continue;
         }
         hunks.sort_by_key(|hunk| hunk.line);
         for hunk in hunks {
+            let label = sanitize_single_line(&hunk.label);
             let _ = writeln!(
                 out,
                 "{}:{}:1: [+{} -{}] ({}) {}",
-                file.path, hunk.line, file.added, file.removed, actors, hunk.label
+                path, hunk.line, file.added, file.removed, actors, label
             );
         }
     }
@@ -91,6 +131,7 @@ pub fn format_status_quickfix(files: &[FileSummary]) -> String {
 
     let mut out = String::new();
     for file in sorted {
+        let path = sanitize_single_line(&file.path);
         let hunks = parse_diff_hunks(&file.diff);
         let first_line = match hunks.first() {
             Some(hunk) => hunk.line,
@@ -100,7 +141,7 @@ pub fn format_status_quickfix(files: &[FileSummary]) -> String {
         let _ = writeln!(
             out,
             "{}:{}:1: +{} -{} ({} tx, {})",
-            file.path, first_line, file.added, file.removed, file.tx_count, actors
+            path, first_line, file.added, file.removed, file.tx_count, actors
         );
     }
     out
@@ -110,7 +151,7 @@ fn format_actors(actors: &[String]) -> String {
     if actors.is_empty() {
         return "-".to_string();
     }
-    actors.join(",")
+    sanitize_single_line(&actors.join(","))
 }
 
 #[cfg(test)]
@@ -225,5 +266,42 @@ src/b.rs:12:1: +2 -1 (1 tx, alice)
             format_status_quickfix(&[file]),
             "src/no_hunks.rs:1:1: +0 -0 (1 tx, -)\n"
         );
+    }
+
+    #[test]
+    fn rejects_malformed_hunk_ranges_and_trailing_delimiters() {
+        let malformed = [
+            "@@ +5,oops @@",
+            "@@ garbage +5 @@",
+            "@@ -1,2 +5,3 @@@",
+            "@@ -1,oops +5,3 @@",
+            "@@ -1,2 +5,3 @@extra",
+            "@@ -1,2 +5,3 extra @@",
+        ];
+        for header in malformed {
+            assert_eq!(
+                parse_hunk_header(header),
+                None,
+                "expected None for malformed header: {header}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitizes_newlines_and_carriage_returns_in_quickfix_output() {
+        let file = sample_file(
+            "src/evil\npath\r.rs",
+            1,
+            0,
+            "@@ -1,1 +1,1 @@ fn ctx\rwith_cr\n",
+        );
+
+        let diff_qf = format_diff_quickfix(std::slice::from_ref(&file));
+        assert_eq!(diff_qf.lines().count(), 1);
+        assert!(!diff_qf.contains('\r'));
+
+        let status_qf = format_status_quickfix(&[file]);
+        assert_eq!(status_qf.lines().count(), 1);
+        assert!(!status_qf.contains('\r'));
     }
 }

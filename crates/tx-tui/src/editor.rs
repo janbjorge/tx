@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tx_domain::protocol::StagedFile;
+use tx_domain::protocol::{StagedFile, TxFileDiff};
 
 static PREVIEW_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -181,7 +181,7 @@ fn sanitize_stem(raw: &str) -> String {
     }
 }
 
-pub fn preview_filename(rel_path: &str, version: u64, pid: u32, seq: usize) -> String {
+fn split_stem_and_ext(rel_path: &str) -> (String, Option<&str>) {
     let path = Path::new(rel_path);
     let ext = path
         .extension()
@@ -193,11 +193,32 @@ pub fn preview_filename(rel_path: &str, version: u64, pid: u32, seq: usize) -> S
             .unwrap_or(rel_path),
         None => rel_path,
     };
-    let stem = sanitize_stem(stem_raw);
+    (sanitize_stem(stem_raw), ext)
+}
+
+pub fn preview_filename(rel_path: &str, version: u64, pid: u32, seq: usize) -> String {
+    let (stem, ext) = split_stem_and_ext(rel_path);
     match ext {
         Some(ext_str) => format!("tx-preview-{stem}-v{version}-{pid}-{seq}.{ext_str}"),
         None => format!("tx-preview-{stem}-v{version}-{pid}-{seq}"),
     }
+}
+
+pub fn tx_diff_filename(tx_id: u64, side: &str, rel_path: &str, pid: u32, seq: usize) -> String {
+    let (stem, ext) = split_stem_and_ext(rel_path);
+    match ext {
+        Some(ext_str) => format!("tx{tx_id}-{side}-{stem}-{pid}-{seq}.{ext_str}"),
+        None => format!("tx{tx_id}-{side}-{stem}-{pid}-{seq}"),
+    }
+}
+
+fn write_lines_file(path: &Path, lines: &[String]) -> Result<()> {
+    let mut content = lines.join("\n");
+    if !lines.is_empty() {
+        content.push('\n');
+    }
+    fs::write(path, content)?;
+    Ok(())
 }
 
 pub fn write_preview_file(staged: &StagedFile) -> Result<PathBuf> {
@@ -208,16 +229,35 @@ pub(crate) fn write_preview_file_in(dir: &Path, staged: &StagedFile) -> Result<P
     let seq = PREVIEW_COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = preview_filename(&staged.path, staged.version, std::process::id(), seq);
     let preview_path = dir.join(name);
-    let mut content = staged.lines.join("\n");
-    if !staged.lines.is_empty() {
-        content.push('\n');
-    }
-    fs::write(&preview_path, content)?;
+    write_lines_file(&preview_path, &staged.lines)?;
     Ok(preview_path)
+}
+
+pub fn write_tx_diff_files(diff: &TxFileDiff) -> Result<(PathBuf, PathBuf)> {
+    write_tx_diff_files_in(&std::env::temp_dir(), diff)
+}
+
+pub(crate) fn write_tx_diff_files_in(dir: &Path, diff: &TxFileDiff) -> Result<(PathBuf, PathBuf)> {
+    let seq = PREVIEW_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let before_path = dir.join(tx_diff_filename(diff.tx_id, "before", &diff.path, pid, seq));
+    let after_path = dir.join(tx_diff_filename(diff.tx_id, "after", &diff.path, pid, seq));
+    write_lines_file(&before_path, &diff.before_lines)?;
+    if let Err(err) = write_lines_file(&after_path, &diff.after_lines) {
+        cleanup_preview_file(&before_path);
+        return Err(err);
+    }
+    Ok((before_path, after_path))
 }
 
 pub fn cleanup_preview_file(path: &Path) {
     let _ = fs::remove_file(path);
+}
+
+pub fn cleanup_preview_files(paths: &[PathBuf]) {
+    for path in paths {
+        cleanup_preview_file(path);
+    }
 }
 
 pub fn run_blocking(invocation: &EditorInvocation) -> Result<()> {
@@ -506,5 +546,51 @@ mod tests {
         );
         cleanup_preview_file(&written);
         assert!(!written.exists());
+    }
+
+    #[test]
+    fn tx_diff_filenames_preserve_extension_and_cleanup_removes_both() {
+        assert_eq!(
+            tx_diff_filename(12, "before", "src/lib.rs", 99, 2),
+            "tx12-before-src_lib-99-2.rs"
+        );
+        assert_eq!(
+            tx_diff_filename(12, "after", "src/lib.rs", 99, 2),
+            "tx12-after-src_lib-99-2.rs"
+        );
+        assert_eq!(
+            tx_diff_filename(3, "before", "Makefile", 99, 4),
+            "tx3-before-Makefile-99-4"
+        );
+
+        let diff = TxFileDiff {
+            tx_id: 12,
+            path: "src/demo.rs".into(),
+            before_lines: vec!["fn old() {}".into()],
+            after_lines: vec!["fn new() {}".into(), "fn extra() {}".into()],
+        };
+        let (before_path, after_path) = write_tx_diff_files(&diff).expect("write tx diff files");
+        assert!(before_path.starts_with(std::env::temp_dir()));
+        assert!(after_path.starts_with(std::env::temp_dir()));
+        assert_eq!(
+            before_path.extension().and_then(|ext| ext.to_str()),
+            Some("rs")
+        );
+        assert_eq!(
+            after_path.extension().and_then(|ext| ext.to_str()),
+            Some("rs")
+        );
+        assert_eq!(
+            fs::read_to_string(&before_path).expect("read before"),
+            "fn old() {}\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&after_path).expect("read after"),
+            "fn new() {}\nfn extra() {}\n"
+        );
+
+        cleanup_preview_files(&[before_path.clone(), after_path.clone()]);
+        assert!(!before_path.exists());
+        assert!(!after_path.exists());
     }
 }

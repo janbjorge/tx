@@ -36,10 +36,10 @@ Clients render their own UI and recover state through sequenced snapshots.
 5. `Request::PutClientState` stores an opaque JSON blob per session key in
    daemon memory and SQLite. `tx-domain` and `tx-app` remain free of UI
    types (ADR-0006).
-6. A client recovers in strict order: subscribe first, wait for
-   `SubscriptionStarted`, request `Snapshot` while buffering incoming
-   frames, replace its local cache, drop buffered frames with
-   `seq <= state_seq`, and apply newer consecutive frames. On `EventsLost`,
+6. A client recovers in strict order. First, it subscribes, waits for
+   `SubscriptionStarted`, and requests `Snapshot` while buffering incoming
+   frames. Next, it replaces its local cache, drops buffered frames with
+   `seq <= state_seq`, and applies newer consecutive frames. On `EventsLost`,
    a sequence gap, or EOF, the client restarts this loop with bounded
    backoff.
 7. The daemon ignores `SIGHUP` so closing a launching shell does not stop
@@ -53,7 +53,7 @@ Rejected alternatives:
   also lets multiple panes watch one repository at different terminal sizes
   and filters.
 - Typed TUI state in `tx-domain` or `tx-app`: leaks presentation details
-  into the core domain and forces core changes whenever a client adds a
+  into the core domain. It also forces core changes whenever a client adds a
   view mode or scroll offset.
 - Replaying missed events from durable event logs: adds unbounded storage
   for transient stream history when current state snapshots are small and

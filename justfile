@@ -24,9 +24,23 @@ lint:
 layers:
     uv run --script scripts/check_layers.py
 
-# Verify agent skill sync and doc links.
+# Verify skill sync, documentation sources, and checker tests.
 docs:
     uv run --script scripts/check_docs.py
+    uv run --python 3.11 python -m unittest discover -s scripts -p 'test_docs.py'
+
+# Build the static site and verify rendered links.
+docs-build: docs
+    mdbook build
+    uv run --script scripts/check_book.py
+
+# Run the tutorial against a built or explicitly supplied tx binary.
+docs-examples binary="target/debug/tx":
+    TX_DOCS_BINARY="{{binary}}" uv run --python 3.11 python -m unittest discover -s scripts -p 'test_docs.py'
+
+# Preview the documentation at http://localhost:3000.
+docs-serve:
+    mdbook serve --hostname 127.0.0.1
 
 # Run all workspace tests.
 test *args:
@@ -39,6 +53,26 @@ bench *args:
 # Run benchmark harness unit and end-to-end tests.
 bench-test:
     uv run --script bench/test_harness.py
+
+# Validate the release version and packaging plan.
+release-plan tag="":
+    dist plan ${1:+--tag="$1"}
+
+# Build one platform archive.
+release-build target tag="":
+    mkdir -p target
+    dist build --artifacts=local --target "$1" ${2:+--tag="$2"} --output-format=json > target/release-manifest.json
+    cp target/release-manifest.json "target/distrib/$1-dist-manifest.json"
+
+# Build the universal installer from all platform archives.
+release-package tag="":
+    mkdir -p target
+    dist build --artifacts=global ${1:+--tag="$1"} --output-format=json > target/release-manifest.json
+    cp target/release-manifest.json target/distrib/dist-manifest.json
+
+# Test installation and the first-edit workflow in temporary directories.
+release-smoke target directory="target/distrib":
+    uv run --script scripts/test_release.py "$1" "$2"
 
 # Run all local gates before committing.
 check: (fmt "--check") lint layers docs test

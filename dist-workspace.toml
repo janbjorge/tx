@@ -1,0 +1,18 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+hosting = ["github"]
+installers = ["shell"]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+]
+install-path = "~/.local/bin"
+install-success-msg = "Run tx --help to start. See https://github.com/janbjorge/tx/blob/main/docs/getting-started.md for a demo."
+unix-archive = ".tar.gz"
+checksum = "sha256"
+include = [".agents/skills/tx/SKILL.md", ".agents/skills/tx/references", "editors/nvim"]

@@ -3,71 +3,130 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Verify agent skill sync and relative doc links."""
+"""Verify skill sync, documentation links, book coverage, and prose layout."""
 
 from __future__ import annotations
 
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 CANONICAL_SKILL = ROOT / ".agents/skills/tx/SKILL.md"
 MIRROR_SKILLS: tuple[Path, ...] = (ROOT / ".claude/skills/tx/SKILL.md",)
-LINK_CHECK_FILES: tuple[Path, ...] = (
-    ROOT / "README.md",
-    ROOT / "llms.txt",
-    CANONICAL_SKILL,
-)
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+MD_REFERENCE_RE = re.compile(r"^\s{0,3}\[[^\]]+\]:\s+(\S+)")
+
+
+def prose_lines(text: str) -> list[tuple[int, str]]:
+    lines: list[tuple[int, str]] = []
+    fence = ""
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.lstrip()
+        marker = re.match(r"(`{3,}|~{3,})", stripped)
+        if marker:
+            token = marker.group(1)
+            if not fence:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence):
+                fence = ""
+            continue
+        if not fence:
+            lines.append((number, line))
+    return lines
+
+
+def markdown_targets(text: str) -> list[str]:
+    targets: list[str] = []
+    for _, line in prose_lines(text):
+        line = re.sub(r"`+[^`]*`+", "", line)
+        for match in MD_LINK_RE.finditer(line):
+            targets.append(match.group(1).strip().split()[0].strip("<>"))
+        if match := MD_REFERENCE_RE.match(line):
+            targets.append(match.group(1).strip("<>"))
+    return targets
+
+
+def check_source_links(doc: Path, root: Path) -> list[str]:
+    errors: list[str] = []
+    if not doc.is_file():
+        return [f"missing doc file: {doc.relative_to(root)}"]
+    for target in markdown_targets(doc.read_text(encoding="utf-8")):
+        parsed = urlsplit(target)
+        if parsed.scheme or parsed.netloc or not parsed.path:
+            continue
+        resolved = (doc.parent / unquote(parsed.path)).resolve()
+        if not resolved.exists():
+            errors.append(f"broken link in '{doc.relative_to(root)}': '{target}'")
+    return errors
+
+
+def check_layout(doc: Path, root: Path) -> list[str]:
+    errors: list[str] = []
+    for number, line in prose_lines(doc.read_text(encoding="utf-8")):
+        if MD_REFERENCE_RE.match(line):
+            continue
+        visible = re.sub(r"`+[^`]*`+", "CODE", line)
+        if "\u2014" in visible:
+            errors.append(f"{doc.relative_to(root)}:{number}: em dash in prose")
+        if line.lstrip().startswith(("|", "#")):
+            continue
+        # Link destinations do not determine the width of rendered prose.
+        visible = MD_LINK_RE.sub("LINK", line)
+        if len(visible) > 78:
+            errors.append(f"{doc.relative_to(root)}:{number}: prose exceeds 78 columns")
+    return errors
+
+
+def check_summary(docs: Path) -> list[str]:
+    summary = docs / "SUMMARY.md"
+    if not summary.is_file():
+        return ["missing docs/SUMMARY.md"]
+    listed: set[Path] = set()
+    for target in markdown_targets(summary.read_text(encoding="utf-8")):
+        parsed = urlsplit(target)
+        if not parsed.scheme and not parsed.netloc:
+            listed.add((docs / unquote(parsed.path)).resolve())
+    errors: list[str] = []
+    for doc in sorted(docs.rglob("*.md")):
+        if doc != summary and doc.resolve() not in listed:
+            errors.append(f"page missing from SUMMARY.md: {doc.relative_to(docs)}")
+    return errors
 
 
 def check_skills(errors: list[str]) -> None:
     if not CANONICAL_SKILL.is_file():
         errors.append(f"missing canonical skill: {CANONICAL_SKILL.relative_to(ROOT)}")
         return
-
     canonical = CANONICAL_SKILL.read_bytes()
     for mirror in MIRROR_SKILLS:
-        rel = mirror.relative_to(ROOT)
+        relative = mirror.relative_to(ROOT)
         if not mirror.exists():
-            errors.append(f"missing mirror skill: {rel}")
+            errors.append(f"missing mirror skill: {relative}")
             continue
         if mirror.read_bytes() != canonical:
             errors.append(
-                f"skill drift: '{rel}' differs from '{CANONICAL_SKILL.relative_to(ROOT)}'"
+                f"skill drift: '{relative}' differs from '{CANONICAL_SKILL.relative_to(ROOT)}'"
             )
-
-
-def check_links(errors: list[str]) -> None:
-    for doc in LINK_CHECK_FILES:
-        rel_doc = doc.relative_to(ROOT)
-        if not doc.is_file():
-            errors.append(f"missing doc file: {rel_doc}")
-            continue
-
-        text = doc.read_text(encoding="utf-8")
-        for match in MD_LINK_RE.finditer(text):
-            target = match.group(1).strip()
-            if target.startswith(("http://", "https://", "mailto:", "#")):
-                continue
-            path_part = target.split("#", 1)[0]
-            resolved = (doc.parent / path_part).resolve()
-            if not resolved.exists():
-                errors.append(f"broken link in '{rel_doc}': '{target}'")
 
 
 def main() -> int:
     errors: list[str] = []
     check_skills(errors)
-    check_links(errors)
-
+    sources = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "llms.txt"]
+    sources.extend(sorted((ROOT / "docs").rglob("*.md")))
+    sources.extend(sorted((ROOT / ".agents/skills/tx").rglob("*.md")))
+    for doc in sources:
+        errors.extend(check_source_links(doc, ROOT))
+        if doc.is_file():
+            errors.extend(check_layout(doc, ROOT))
+    errors.extend(check_summary(ROOT / "docs"))
+    for error in errors:
+        print(f"ERROR: {error}", file=sys.stderr)
     if errors:
-        for err in errors:
-            print(f"ERROR: {err}", file=sys.stderr)
         return 1
-
-    print("OK: agent skills are synced and doc links resolve")
+    print("OK: skills, source links, book coverage, and prose layout")
     return 0
 
 

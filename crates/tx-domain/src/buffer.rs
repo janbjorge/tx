@@ -31,8 +31,14 @@ pub struct Buffer {
     pub trailing_newline: bool,
     pub crlf: bool,
     pub disk_hash: String,
+    #[serde(default = "default_base_version")]
+    pub base_version: u64,
     pub version: u64,
     pub history: Vec<LineDelta>,
+}
+
+const fn default_base_version() -> u64 {
+    1
 }
 
 /// Largest distance, in lines, that a mismatched anchor can snap.
@@ -86,6 +92,7 @@ impl Buffer {
             trailing_newline,
             crlf,
             disk_hash: sha256_hex(bytes),
+            base_version: 1,
             version: 1,
             history: Vec::new(),
         })
@@ -555,14 +562,14 @@ impl Buffer {
     }
 
     pub fn diff_line_counts(&self) -> (u64, u64) {
-        let old = join_lines(&self.base_lines, self.trailing_newline, false);
-        let new = join_lines(&self.lines, self.trailing_newline, false);
-        if old == new {
+        if self.base_lines == self.lines {
             return (0, 0);
         }
+        let old_refs = as_str_slices(&self.base_lines);
+        let new_refs = as_str_slices(&self.lines);
         let mut added = 0u64;
         let mut removed = 0u64;
-        for change in TextDiff::from_lines(&old, &new).iter_all_changes() {
+        for change in TextDiff::from_slices(&old_refs, &new_refs).iter_all_changes() {
             match change.tag() {
                 similar::ChangeTag::Insert => added = added.saturating_add(1),
                 similar::ChangeTag::Delete => removed = removed.saturating_add(1),
@@ -573,13 +580,15 @@ impl Buffer {
     }
 
     pub fn full_unified_diff(&self) -> String {
-        let old = join_lines(&self.base_lines, self.trailing_newline, false);
-        let new = join_lines(&self.lines, self.trailing_newline, false);
-        if old == new {
+        if self.base_lines == self.lines {
             return String::new();
         }
+        let old_lines = terminate_lines(&self.base_lines);
+        let new_lines = terminate_lines(&self.lines);
+        let old_refs = as_str_slices(&old_lines);
+        let new_refs = as_str_slices(&new_lines);
         let rel = self.rel_path.display().to_string();
-        TextDiff::from_lines(&old, &new)
+        TextDiff::from_slices(&old_refs, &new_refs)
             .unified_diff()
             .context_radius(3)
             .header(&format!("a/{rel}"), &format!("b/{rel}"))
@@ -589,13 +598,13 @@ impl Buffer {
     /// Return sorted 1-based line numbers in `self.lines` that were added or
     /// modified relative to `self.base_lines`.
     pub fn changed_line_numbers(&self) -> Vec<usize> {
-        let old = join_lines(&self.base_lines, self.trailing_newline, false);
-        let new = join_lines(&self.lines, self.trailing_newline, false);
-        if old == new {
+        if self.base_lines == self.lines {
             return Vec::new();
         }
+        let old_refs = as_str_slices(&self.base_lines);
+        let new_refs = as_str_slices(&self.lines);
         let mut changed = Vec::new();
-        for change in TextDiff::from_lines(&old, &new).iter_all_changes() {
+        for change in TextDiff::from_slices(&old_refs, &new_refs).iter_all_changes() {
             if change.tag() == similar::ChangeTag::Insert
                 && let Some(new_idx) = change.new_index()
             {
@@ -604,6 +613,25 @@ impl Buffer {
         }
         changed
     }
+}
+
+fn as_str_slices(lines: &[String]) -> Vec<&str> {
+    let mut slices = Vec::with_capacity(lines.len());
+    for line in lines {
+        slices.push(line.as_str());
+    }
+    slices
+}
+
+fn terminate_lines(lines: &[String]) -> Vec<String> {
+    let mut terminated = Vec::with_capacity(lines.len());
+    for line in lines {
+        let mut entry = String::with_capacity(line.len() + 1);
+        entry.push_str(line);
+        entry.push('\n');
+        terminated.push(entry);
+    }
+    terminated
 }
 
 fn render_compact_diff(before: &str, after: &str, base_line_1based: usize) -> String {
@@ -1079,5 +1107,79 @@ mod tests {
 
         buf.apply_splice(5, 1, Vec::new(), "alice", 2);
         assert_eq!(buf.changed_line_numbers(), vec![2, 3]);
+    }
+
+    #[test]
+    fn diff_no_trailing_newline_append_does_not_mark_previous_line() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
+        assert!(!buf.trailing_newline);
+        buf.apply_splice(3, 0, vec!["c".into()], "alice", 1);
+
+        assert_eq!(buf.changed_line_numbers(), vec![3]);
+        assert_eq!(buf.diff_line_counts(), (1, 0));
+        let diff = buf.full_unified_diff();
+        assert!(diff.contains("+c\n"), "diff was:\n{diff}");
+        assert!(!diff.contains("-b\n"), "diff was:\n{diff}");
+    }
+
+    #[test]
+    fn diff_no_trailing_newline_delete_last_line_does_not_mark_previous_line() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
+        buf.apply_splice(2, 1, Vec::new(), "alice", 1);
+
+        assert_eq!(buf.changed_line_numbers(), Vec::<usize>::new());
+        assert_eq!(buf.diff_line_counts(), (0, 1));
+        let diff = buf.full_unified_diff();
+        assert!(diff.contains("-b\n"), "diff was:\n{diff}");
+        assert!(!diff.contains("-a\n"), "diff was:\n{diff}");
+    }
+
+    #[test]
+    fn diff_no_trailing_newline_replace_last_line_with_empty_does_not_collapse() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
+        buf.apply_splice(2, 1, vec![String::new()], "alice", 1);
+
+        assert_eq!(buf.changed_line_numbers(), vec![2]);
+        assert_eq!(buf.diff_line_counts(), (1, 1));
+        let diff = buf.full_unified_diff();
+        assert!(diff.contains("-b\n"), "diff was:\n{diff}");
+        assert!(diff.contains("+\n"), "diff was:\n{diff}");
+    }
+
+    #[test]
+    fn diff_empty_file_edited_to_blank_line_is_non_empty() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"").unwrap();
+        buf.apply_splice(1, 0, vec!["a".into()], "alice", 1);
+        buf.apply_splice(1, 1, vec![String::new()], "alice", 2);
+
+        assert!(buf.is_dirty());
+        assert_eq!(buf.changed_line_numbers(), vec![1]);
+        assert_eq!(buf.diff_line_counts(), (1, 0));
+        let diff = buf.full_unified_diff();
+        assert_ne!(diff, "");
+        assert!(diff.contains("+\n"), "diff was:\n{diff}");
+    }
+
+    #[test]
+    fn diff_bare_carriage_return_inside_line_stays_single_line() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"alpha\nbeta\n").unwrap();
+        buf.apply_splice(2, 1, vec!["be\rta".into()], "alice", 1);
+
+        assert_eq!(buf.changed_line_numbers(), vec![2]);
+        assert_eq!(buf.diff_line_counts(), (1, 1));
+        let diff = buf.full_unified_diff();
+        assert!(diff.contains("-beta\n"), "diff was:\n{diff}");
+        assert!(diff.contains("+be\rta\n"), "diff was:\n{diff}");
+    }
+
+    #[test]
+    fn base_version_defaults_to_one_on_new_and_legacy_deserialization() {
+        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"hello\n").unwrap();
+        assert_eq!(buf.base_version, 1);
+
+        let mut value = serde_json::to_value(&buf).unwrap();
+        value.as_object_mut().unwrap().remove("base_version");
+        let deserialized: Buffer = serde_json::from_value(value).unwrap();
+        assert_eq!(deserialized.base_version, 1);
     }
 }

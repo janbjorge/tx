@@ -159,6 +159,10 @@ pub enum Request {
     GetStagedFile {
         path: String,
     },
+    GetTxFileDiff {
+        tx_id: u64,
+        path: String,
+    },
     Snapshot {
         #[serde(default)]
         session: Option<String>,
@@ -239,6 +243,14 @@ pub struct StagedFile {
     pub version: u64,
     pub lines: Vec<String>,
     pub changed_lines: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TxFileDiff {
+    pub tx_id: u64,
+    pub path: String,
+    pub before_lines: Vec<String>,
+    pub after_lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,6 +379,31 @@ mod tests {
         let staged_json = serde_json::to_string(&staged).expect("encode staged");
         let staged_back: StagedFile = serde_json::from_str(&staged_json).expect("decode staged");
         assert_eq!(staged_back, staged);
+    }
+
+    #[test]
+    fn get_tx_file_diff_request_and_payload_roundtrip() {
+        let req = Request::GetTxFileDiff {
+            tx_id: 7,
+            path: "src/lib.rs".into(),
+        };
+        let encoded = serde_json::to_string(&req).expect("encode get_tx_file_diff");
+        assert!(encoded.contains("\"type\":\"get_tx_file_diff\""));
+        let decoded: Request = serde_json::from_str(&encoded).expect("decode get_tx_file_diff");
+        assert!(matches!(
+            decoded,
+            Request::GetTxFileDiff { tx_id: 7, ref path } if path == "src/lib.rs"
+        ));
+
+        let diff = TxFileDiff {
+            tx_id: 7,
+            path: "src/lib.rs".into(),
+            before_lines: vec!["fn old() {}".into()],
+            after_lines: vec!["fn new() {}".into(), "fn extra() {}".into()],
+        };
+        let diff_json = serde_json::to_string(&diff).expect("encode tx_file_diff");
+        let diff_back: TxFileDiff = serde_json::from_str(&diff_json).expect("decode tx_file_diff");
+        assert_eq!(diff_back, diff);
     }
 
     #[test]

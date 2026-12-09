@@ -3,6 +3,8 @@ name = "tx-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "A transactional file editor for coding agents and humans"
 
 [[bin]]
 name = "tx"

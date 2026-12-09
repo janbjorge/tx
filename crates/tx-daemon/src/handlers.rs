@@ -229,6 +229,11 @@ fn apply_request(
             (resp, events, delta)
         }
         Request::Reload { paths } => apply_reload(ws, &paths),
+        Request::GetTxFileDiff { tx_id, path } => (
+            ws.get_tx_file_diff(tx_id, &path),
+            vec![],
+            PersistDelta::default(),
+        ),
         other => apply_read_only_request(ws, other),
     }
 }

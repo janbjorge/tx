@@ -3462,3 +3462,157 @@ fn recent_conflicts_are_bounded_to_cap() {
         format!("bot-{}", MAX_RECENT_CONFLICTS + 4)
     );
 }
+
+#[test]
+fn get_tx_file_diff_reconstructs_staged_and_committed_txs() {
+    let mut ws = workspace_with_files(&[("demo.rs", "line 1\nline 2\nline 3\n")]);
+    let op = EditOp::Replace {
+        path: "demo.rs".into(),
+        version: 1,
+        start: Some(2),
+        end: Some(2),
+        start_match: Some("line 2".into()),
+        end_match: None,
+        block: None,
+        r#match: None,
+        text: "line 2 edited\nline 2 extra".into(),
+    };
+    let (batch_resp, _) = ws.apply_batch(&[op], "alice", "edit line 2", false);
+    assert_eq!(batch_resp.exit_code, 0);
+
+    // Staged transaction diff.
+    let staged_resp = ws.get_tx_file_diff(1, "demo.rs");
+    assert_eq!(staged_resp.exit_code, 0);
+    let staged_diff: TxFileDiff =
+        serde_json::from_value(staged_resp.data.expect("staged diff payload")).expect("decode");
+    assert_eq!(staged_diff.tx_id, 1);
+    assert_eq!(staged_diff.path, "demo.rs");
+    assert_eq!(staged_diff.before_lines, vec!["line 1", "line 2", "line 3"]);
+    assert_eq!(
+        staged_diff.after_lines,
+        vec!["line 1", "line 2 edited", "line 2 extra", "line 3"]
+    );
+
+    // Commit so disk == RAM, then verify diff still reconstructs before/after.
+    let (commit_resp, _) = ws.commit(&[], "human", false);
+    assert_eq!(commit_resp.exit_code, 0);
+    let committed_resp = ws.get_tx_file_diff(1, "demo.rs");
+    assert_eq!(committed_resp.exit_code, 0);
+    let committed_diff: TxFileDiff =
+        serde_json::from_value(committed_resp.data.expect("committed diff payload"))
+            .expect("decode");
+    assert_eq!(committed_diff, staged_diff);
+
+    // Also works when buffer is not cached in RAM and must be loaded from disk.
+    ws.buffers.remove(Path::new("demo.rs"));
+    let reloaded_resp = ws.get_tx_file_diff(1, "demo.rs");
+    assert_eq!(reloaded_resp.exit_code, 0);
+    let reloaded_diff: TxFileDiff =
+        serde_json::from_value(reloaded_resp.data.expect("reloaded diff payload")).expect("decode");
+    assert_eq!(reloaded_diff, staged_diff);
+}
+
+fn decode_tx_diff(resp: Response) -> TxFileDiff {
+    assert_eq!(resp.exit_code, 0, "unexpected error: {}", resp.output);
+    serde_json::from_value(resp.data.expect("tx diff payload")).expect("decode tx diff")
+}
+
+#[test]
+fn get_tx_file_diff_reconstructs_earlier_tx_across_later_edits() {
+    let mut ws = workspace_with_files(&[("notes.txt", "alpha\nbeta\ngamma\ndelta\n")]);
+    let tx1_op = EditOp::Insert {
+        path: "notes.txt".into(),
+        version: 1,
+        pos: "after:1".into(),
+        r#match: Some("alpha".into()),
+        raw: true,
+        text: "inserted_1\ninserted_2".into(),
+    };
+    let tx2_op = EditOp::Replace {
+        path: "notes.txt".into(),
+        version: 2,
+        start: Some(5),
+        end: Some(6),
+        start_match: Some("gamma".into()),
+        end_match: Some("delta".into()),
+        block: None,
+        r#match: None,
+        text: "GAMMA_DELTA".into(),
+    };
+    let tx3_op = EditOp::Delete {
+        path: "notes.txt".into(),
+        version: 3,
+        start: Some(1),
+        end: Some(1),
+        start_match: Some("alpha".into()),
+        end_match: None,
+        block: None,
+        r#match: None,
+    };
+    assert_eq!(
+        ws.apply_batch(&[tx1_op], "alice", "tx1", false).0.exit_code,
+        0
+    );
+    assert_eq!(
+        ws.apply_batch(&[tx2_op], "bob", "tx2", false).0.exit_code,
+        0
+    );
+    assert_eq!(
+        ws.apply_batch(&[tx3_op], "carol", "tx3", false).0.exit_code,
+        0
+    );
+    // Revert tx3 so a reverted later tx is skipped during reverse-splice walk.
+    assert_eq!(ws.undo(Some(3), "human").0.exit_code, 0);
+
+    let after_tx1 = [
+        "alpha",
+        "inserted_1",
+        "inserted_2",
+        "beta",
+        "gamma",
+        "delta",
+    ];
+    let diff1 = decode_tx_diff(ws.get_tx_file_diff(1, "notes.txt"));
+    assert_eq!(diff1.before_lines, ["alpha", "beta", "gamma", "delta"]);
+    assert_eq!(diff1.after_lines, after_tx1);
+
+    let diff2 = decode_tx_diff(ws.get_tx_file_diff(2, "notes.txt"));
+    assert_eq!(diff2.before_lines, after_tx1);
+    assert_eq!(
+        diff2.after_lines,
+        ["alpha", "inserted_1", "inserted_2", "beta", "GAMMA_DELTA"]
+    );
+}
+
+#[test]
+fn get_tx_file_diff_rejects_unknown_reverted_and_unmodified_files() {
+    let mut ws = workspace_with_files(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    let op = EditOp::Replace {
+        path: "a.txt".into(),
+        version: 1,
+        start: Some(1),
+        end: Some(1),
+        start_match: Some("one".into()),
+        end_match: None,
+        block: None,
+        r#match: None,
+        text: "ONE".into(),
+    };
+    assert_eq!(
+        ws.apply_batch(&[op], "alice", "edit a", false).0.exit_code,
+        0
+    );
+
+    let missing = ws.get_tx_file_diff(99, "a.txt");
+    assert_eq!(missing.exit_code, 3);
+    assert!(missing.output.contains("not found"));
+
+    let wrong_file = ws.get_tx_file_diff(1, "b.txt");
+    assert_eq!(wrong_file.exit_code, 3);
+    assert!(wrong_file.output.contains("did not modify"));
+
+    assert_eq!(ws.undo(Some(1), "human").0.exit_code, 0);
+    let reverted = ws.get_tx_file_diff(1, "a.txt");
+    assert_eq!(reverted.exit_code, 3);
+    assert!(reverted.output.contains("reverted"));
+}

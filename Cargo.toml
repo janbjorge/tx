@@ -6,6 +6,11 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/janbjorge/tx"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
 
 # ADR-0007. Every crate opts in with `[lints] workspace = true`.
 [workspace.lints.rust]

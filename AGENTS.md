@@ -60,6 +60,9 @@ not use em dashes.
 A change is complete only when every document that describes it is
 correct again. Fix documents in the same commit as the code.
 
+- `docs/`: mdBook source for GitHub Pages (ADR-0010). Start with why,
+  then explain how. Follow `docs/writing.md` and list every page in
+  `docs/SUMMARY.md`. Keep the README as a short entry point.
 - `docs/adr/`: if a change alters a settled decision, edit that record
   and update its revised date (ADR-0001). Record new architectural
   forks in a new numbered ADR and list it in `docs/adr/README.md`.
@@ -77,10 +80,13 @@ silence a warning without an explicit reason.
 just fmt --check   # rustfmt across workspace
 just lint          # cargo clippy --workspace --all-targets -- -D warnings
 just layers        # hexagonal crate boundary check
-just docs          # agent skill sync and doc link check
+just docs          # skill sync, doc sources, and checker tests
 just test          # cargo test --workspace
 just check         # runs all five gates above
 ```
+
+For site changes, also run `just docs-build` with mdBook `0.5.4`.
+Use `just docs-serve` to preview the site at `http://localhost:3000`.
 
 ## Commit conventions
 
