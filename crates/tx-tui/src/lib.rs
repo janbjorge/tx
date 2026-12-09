@@ -1,25 +1,26 @@
 use anyhow::Result;
-use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event as CEvent, KeyCode, MouseButton,
-    MouseEvent, MouseEventKind,
-};
-use crossterm::execute;
+use crossterm::event::{self, Event as CEvent, KeyCode, KeyEventKind};
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode,
 };
+use crossterm::{execute, queue};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use regex::{Regex, RegexBuilder};
-use std::io;
+use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tx_daemon::{connect_or_spawn, send_request};
+use tx_domain::metrics::StatsSummary;
 use tx_domain::protocol::{Event, Request, TxSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,82 +29,191 @@ enum FocusPane {
     Diff,
 }
 
-struct WatchState {
-    txs: Vec<TxSummary>,
-    selected: usize,
-    focus: FocusPane,
-    follow: bool,
-    filter: Option<String>,
-    focus_banner: String,
-    viewport_title: String,
-    viewport_text: String,
-    status_msg: String,
-    scroll: u16,
-    diff_height: u16,
-    search_mode: bool,
-    search_query: String,
-    search_match_idx: usize,
-    tx_area: Rect,
-    diff_area: Rect,
+#[derive(Debug, Clone)]
+enum DiffBufferLine {
+    TxHeader { tx_idx: usize, text: String },
+    DiffText(String),
+    Separator,
 }
 
-impl WatchState {
-    fn select_tx(&mut self, idx: usize) {
-        if let Some(tx) = self.txs.get(idx) {
-            self.selected = idx;
+impl DiffBufferLine {
+    fn as_search_text(&self) -> &str {
+        match self {
+            Self::TxHeader { text, .. } | Self::DiffText(text) => text.as_str(),
+            Self::Separator => "",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DiffSection {
+    tx_idx: usize,
+    start_line: usize,
+}
+
+#[derive(Debug, Default)]
+struct DiffBuffer {
+    lines: Vec<DiffBufferLine>,
+    sections: Vec<DiffSection>,
+}
+
+impl DiffBuffer {
+    fn from_txs(txs: &[TxSummary]) -> Self {
+        let mut lines = Vec::new();
+        let mut sections = Vec::with_capacity(txs.len());
+        for (tx_idx, tx) in txs.iter().enumerate() {
+            let start_line = lines.len();
             let detail = if tx.intent.is_empty() {
                 tx.files.join(", ")
             } else {
                 tx.intent.clone()
             };
-            self.viewport_title = format!("tx#{} [{}] {} - {detail}", tx.id, tx.status, tx.actor);
-            self.viewport_text.clone_from(&tx.diff);
+            let header_text = format!(
+                "tx#{} [{}] {} (+{} -{}) - {detail}",
+                tx.id, tx.status, tx.actor, tx.added, tx.removed
+            );
+            lines.push(DiffBufferLine::TxHeader {
+                tx_idx,
+                text: header_text,
+            });
+            for diff_line in tx.diff.lines() {
+                lines.push(DiffBufferLine::DiffText(diff_line.to_string()));
+            }
+            sections.push(DiffSection { tx_idx, start_line });
+            if tx_idx + 1 < txs.len() {
+                lines.push(DiffBufferLine::Separator);
+            }
+        }
+        Self { lines, sections }
+    }
+
+    fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn section_start(&self, tx_idx: usize) -> Option<usize> {
+        self.sections.get(tx_idx).map(|sec| sec.start_line)
+    }
+
+    fn tx_index_at_line(&self, line: usize) -> Option<usize> {
+        if self.sections.is_empty() {
+            return None;
+        }
+        let pos = self.sections.partition_point(|sec| sec.start_line <= line);
+        let idx = pos.saturating_sub(1);
+        self.sections.get(idx).map(|sec| sec.tx_idx)
+    }
+}
+
+struct WatchState {
+    txs: Vec<TxSummary>,
+    selected: usize,
+    tx_list_state: ListState,
+    focus: FocusPane,
+    follow: bool,
+    filter: Option<String>,
+    focus_banner: String,
+    diff_buffer: DiffBuffer,
+    status_msg: String,
+    scroll: usize,
+    diff_height: usize,
+    search_mode: bool,
+    search_query: String,
+    search_match_idx: usize,
+    stats: StatsSummary,
+}
+
+impl WatchState {
+    fn rebuild_diff_buffer(&mut self) {
+        self.diff_buffer = DiffBuffer::from_txs(&self.txs);
+        self.scroll = self.scroll.min(self.max_diff_scroll());
+    }
+
+    fn prepend_tx(&mut self, tx: TxSummary) {
+        let was_empty = self.txs.is_empty();
+        let old_len = self.diff_buffer.line_count();
+        self.txs.insert(0, tx);
+        self.diff_buffer = DiffBuffer::from_txs(&self.txs);
+        let new_len = self.diff_buffer.line_count();
+        if self.follow || was_empty {
+            self.selected = 0;
             self.scroll = 0;
+        } else {
+            self.selected += 1;
+            // Keep the current diff lines pinned in view when new edits prepend above.
+            let inserted_lines = new_len.saturating_sub(old_len);
+            self.scroll = self
+                .scroll
+                .saturating_add(inserted_lines)
+                .min(self.max_diff_scroll());
         }
     }
 
-    fn diff_line_count(&self) -> u16 {
-        u16::try_from(self.viewport_text.lines().count()).unwrap_or(u16::MAX)
+    fn viewport_title(&self) -> String {
+        let Some(tx) = self.txs.get(self.selected) else {
+            return "Live Viewport".into();
+        };
+        let detail = if tx.intent.is_empty() {
+            tx.files.join(", ")
+        } else {
+            tx.intent.clone()
+        };
+        format!("tx#{} [{}] {} - {detail}", tx.id, tx.status, tx.actor)
     }
 
-    fn max_diff_scroll(&self) -> u16 {
+    fn select_tx(&mut self, idx: usize) {
+        if idx < self.txs.len() {
+            self.selected = idx;
+            if let Some(start) = self.diff_buffer.section_start(idx) {
+                self.scroll = start.min(self.max_diff_scroll());
+            }
+        }
+    }
+
+    fn sync_selected_from_scroll(&mut self) {
+        if let Some(tx_idx) = self.diff_buffer.tx_index_at_line(self.scroll) {
+            self.selected = tx_idx;
+        }
+    }
+
+    fn diff_line_count(&self) -> usize {
+        self.diff_buffer.line_count()
+    }
+
+    fn max_diff_scroll(&self) -> usize {
         let total = self.diff_line_count();
         let visible = self.diff_height.max(1);
         total.saturating_sub(visible)
     }
 
-    fn scroll_diff_down(&mut self, amount: u16) {
+    fn scroll_diff_down(&mut self, amount: usize) {
         let max_scroll = self.max_diff_scroll();
-        if self.scroll >= max_scroll {
-            if self.selected + 1 < self.txs.len() {
+        let next = self.scroll.saturating_add(amount).min(max_scroll);
+        if next != self.scroll {
+            self.scroll = next;
+            if self.scroll > 0 {
                 self.follow = false;
-                self.select_tx(self.selected + 1);
             }
-            return;
+            self.sync_selected_from_scroll();
         }
-        self.scroll = self.scroll.saturating_add(amount).min(max_scroll);
     }
 
-    fn scroll_diff_up(&mut self, amount: u16) {
-        if self.scroll == 0 {
-            if self.selected > 0 {
-                self.follow = false;
-                self.select_tx(self.selected - 1);
-                self.scroll = self.max_diff_scroll();
-            }
-            return;
+    fn scroll_diff_up(&mut self, amount: usize) {
+        let next = self.scroll.saturating_sub(amount);
+        if next != self.scroll {
+            self.scroll = next;
+            self.sync_selected_from_scroll();
         }
-        self.scroll = self.scroll.saturating_sub(amount);
     }
 
-    fn diff_match_lines(&self) -> Vec<u16> {
+    fn diff_match_lines(&self) -> Vec<usize> {
         let Some(matcher) = compile_search(&self.search_query) else {
             return Vec::new();
         };
         let mut hits = Vec::new();
-        for (idx, line) in self.viewport_text.lines().enumerate() {
-            if matcher.is_match(line) {
-                hits.push(u16::try_from(idx).unwrap_or(u16::MAX));
+        for (idx, line) in self.diff_buffer.lines.iter().enumerate() {
+            if matcher.is_match(line.as_search_text()) {
+                hits.push(idx);
             }
         }
         hits
@@ -140,6 +250,10 @@ impl WatchState {
                 let next = advance_index(self.search_match_idx, matches.len(), step);
                 self.search_match_idx = next;
                 self.scroll = matches[next].min(self.max_diff_scroll());
+                if self.scroll > 0 {
+                    self.follow = false;
+                }
+                self.sync_selected_from_scroll();
                 self.status_msg =
                     format!("/{} [{}/{}]", self.search_query, next + 1, matches.len());
             }
@@ -227,7 +341,10 @@ impl WatchState {
                     self.follow = false;
                     self.select_tx(0);
                 }
-                FocusPane::Diff => self.scroll = 0,
+                FocusPane::Diff => {
+                    self.scroll = 0;
+                    self.sync_selected_from_scroll();
+                }
             },
             KeyCode::Char('G') | KeyCode::End => match self.focus {
                 FocusPane::Transactions => {
@@ -236,7 +353,13 @@ impl WatchState {
                         self.select_tx(self.txs.len() - 1);
                     }
                 }
-                FocusPane::Diff => self.scroll = self.max_diff_scroll(),
+                FocusPane::Diff => {
+                    self.scroll = self.max_diff_scroll();
+                    if self.scroll > 0 {
+                        self.follow = false;
+                    }
+                    self.sync_selected_from_scroll();
+                }
             },
             _ => return false,
         }
@@ -259,23 +382,36 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
         .and_then(|val| serde_json::from_value(val).ok())
         .unwrap_or_default();
 
+    let initial_stats: StatsSummary = send_request(
+        &root,
+        &Request::Stats {
+            json: true,
+            by: None,
+            reset: false,
+        },
+    )
+    .await
+    .ok()
+    .and_then(|resp| resp.data)
+    .and_then(|val| serde_json::from_value(val).ok())
+    .unwrap_or_default();
+
     let mut state = WatchState {
+        diff_buffer: DiffBuffer::from_txs(&initial_txs),
         txs: initial_txs,
         selected: 0,
+        tx_list_state: ListState::default(),
         focus: FocusPane::Transactions,
         follow: true,
         filter,
         focus_banner: "waiting for agent activity...".into(),
-        viewport_title: "Live Viewport".into(),
-        viewport_text: "No edits yet. Run `tx peek` or `tx replace` in another terminal.\n".into(),
         status_msg: String::new(),
         scroll: 0,
         diff_height: 20,
         search_mode: false,
         search_query: String::new(),
         search_match_idx: 0,
-        tx_area: Rect::default(),
-        diff_area: Rect::default(),
+        stats: initial_stats,
     };
     if !state.txs.is_empty() {
         state.select_tx(0);
@@ -284,21 +420,46 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
     let mut ev_rx = spawn_event_subscriber(root.clone());
 
     enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    let mut stdout = BufWriter::with_capacity(64 * 1024, io::stdout());
+    execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = watch_loop(&mut terminal, &root, &mut state, &mut ev_rx).await;
+    let stop_input = Arc::new(AtomicBool::new(false));
+    let (mut input_rx, input_thread) = spawn_input_reader(Arc::clone(&stop_input));
+    let res = watch_loop(&mut terminal, &root, &mut state, &mut ev_rx, &mut input_rx).await;
+
+    stop_input.store(true, Ordering::Relaxed);
+    drop(input_rx);
+    let _ = input_thread.join();
 
     disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     res
+}
+
+fn spawn_input_reader(
+    stop: Arc<AtomicBool>,
+) -> (mpsc::UnboundedReceiver<CEvent>, std::thread::JoinHandle<()>) {
+    let (input_tx, input_rx) = mpsc::unbounded_channel();
+    let handle = std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            match event::poll(Duration::from_millis(50)) {
+                Ok(true) => match event::read() {
+                    Ok(ev) => {
+                        if input_tx.send(ev).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                },
+                Ok(false) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    (input_rx, handle)
 }
 
 fn spawn_event_subscriber(root: PathBuf) -> mpsc::Receiver<Event> {
@@ -340,82 +501,74 @@ fn spawn_event_subscriber(root: PathBuf) -> mpsc::Receiver<Event> {
     ev_rx
 }
 
-async fn watch_loop(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
-    root: &Path,
-    state: &mut WatchState,
-    ev_rx: &mut mpsc::Receiver<Event>,
-) -> Result<()> {
-    loop {
-        while let Ok(ev) = ev_rx.try_recv() {
-            apply_event(state, ev);
-        }
+enum InputOutcome {
+    Ignored,
+    Redraw,
+    Quit,
+}
 
-        terminal.draw(|frame| render_ui(frame, state))?;
-
-        while event::poll(Duration::from_millis(0))? {
-            match event::read()? {
-                CEvent::Key(key) if handle_key(key.code, root, state).await => return Ok(()),
-                CEvent::Mouse(mouse) => state.handle_mouse(mouse),
-                _ => {}
+async fn handle_input_event(ev: CEvent, root: &Path, state: &mut WatchState) -> InputOutcome {
+    match ev {
+        CEvent::Key(key) if key.kind != KeyEventKind::Release => {
+            if handle_key(key.code, root, state).await {
+                InputOutcome::Quit
+            } else {
+                InputOutcome::Redraw
             }
         }
-
-        tokio::select! {
-            Some(ev) = ev_rx.recv() => apply_event(state, ev),
-            () = tokio::time::sleep(Duration::from_millis(30)) => {}
-        }
+        CEvent::Resize(_, _) => InputOutcome::Redraw,
+        _ => InputOutcome::Ignored,
     }
 }
 
-fn rect_contains(area: Rect, col: u16, row: u16) -> bool {
-    col >= area.x
-        && col < area.x.saturating_add(area.width)
-        && row >= area.y
-        && row < area.y.saturating_add(area.height)
-}
+async fn watch_loop(
+    terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
+    root: &Path,
+    state: &mut WatchState,
+    ev_rx: &mut mpsc::Receiver<Event>,
+    input_rx: &mut mpsc::UnboundedReceiver<CEvent>,
+) -> Result<()> {
+    let mut dirty = true;
+    loop {
+        if dirty {
+            // Synchronized updates batch the frame atomically in terminals that support DEC 2026.
+            queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
+            let draw_res = terminal.draw(|frame| render_ui(frame, state)).map(|_| ());
+            let end_res = execute!(terminal.backend_mut(), EndSynchronizedUpdate);
+            draw_res?;
+            end_res?;
+            dirty = false;
+        }
 
-impl WatchState {
-    fn handle_mouse(&mut self, mouse: MouseEvent) {
-        let in_tx = rect_contains(self.tx_area, mouse.column, mouse.row);
-        let in_diff = rect_contains(self.diff_area, mouse.column, mouse.row);
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                if in_tx {
-                    self.focus = FocusPane::Transactions;
-                    let inner_top = self.tx_area.y.saturating_add(1);
-                    let inner_bottom = self
-                        .tx_area
-                        .y
-                        .saturating_add(self.tx_area.height.saturating_sub(1));
-                    if mouse.row >= inner_top && mouse.row < inner_bottom {
-                        let row_idx = usize::from(mouse.row - inner_top);
-                        if row_idx < self.txs.len() {
-                            self.follow = false;
-                            self.select_tx(row_idx);
-                        }
-                    }
-                } else if in_diff {
-                    self.focus = FocusPane::Diff;
+        tokio::select! {
+            biased;
+            maybe_input = input_rx.recv() => {
+                let Some(first) = maybe_input else {
+                    return Ok(());
+                };
+                match handle_input_event(first, root, state).await {
+                    InputOutcome::Quit => return Ok(()),
+                    InputOutcome::Redraw => dirty = true,
+                    InputOutcome::Ignored => {}
                 }
             }
-            MouseEventKind::ScrollDown => {
-                if in_diff {
-                    self.scroll_diff_down(3);
-                } else if in_tx && self.selected + 1 < self.txs.len() {
-                    self.follow = false;
-                    self.select_tx(self.selected + 1);
-                }
+            Some(ev) = ev_rx.recv() => {
+                apply_event(state, ev);
+                dirty = true;
             }
-            MouseEventKind::ScrollUp => {
-                if in_diff {
-                    self.scroll_diff_up(3);
-                } else if in_tx && self.selected > 0 {
-                    self.follow = false;
-                    self.select_tx(self.selected - 1);
-                }
+        }
+
+        // Drain coalesced events so rapid scroll ticks never build input backlog.
+        while let Ok(ev) = input_rx.try_recv() {
+            match handle_input_event(ev, root, state).await {
+                InputOutcome::Quit => return Ok(()),
+                InputOutcome::Redraw => dirty = true,
+                InputOutcome::Ignored => {}
             }
-            _ => {}
+        }
+        while let Ok(ev) = ev_rx.try_recv() {
+            apply_event(state, ev);
+            dirty = true;
         }
     }
 }
@@ -513,12 +666,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 tx.removed,
                 tx.files.join(",")
             );
-            state.txs.insert(0, tx);
-            if state.follow {
-                state.select_tx(0);
-            } else {
-                state.selected += 1;
-            }
+            state.prepend_tx(tx);
         }
         Event::TxReverted { tx_id, actor } => {
             for item in &mut state.txs {
@@ -526,6 +674,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                     item.status = "reverted".into();
                 }
             }
+            state.rebuild_diff_buffer();
             state.status_msg = format!("tx#{tx_id} reverted by {actor}");
         }
         Event::Committed { files, actor } => {
@@ -534,6 +683,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                     item.status = "committed".into();
                 }
             }
+            state.rebuild_diff_buffer();
             state.status_msg = format!("committed {} files ({actor})", files.len());
         }
         Event::Conflict {
@@ -543,7 +693,73 @@ fn apply_event(state: &mut WatchState, ev: Event) {
         } => {
             state.status_msg = format!("CONFLICT [{actor}] {path}: {reason}");
         }
+        Event::StatsUpdated { stats } => {
+            state.stats = stats;
+        }
     }
+}
+
+fn format_tok_count(count: u64) -> String {
+    if count < 1_000 {
+        format!("{count}")
+    } else if count < 1_000_000 {
+        let tenths = count / 100;
+        format!("{}.{}k", tenths / 10, tenths % 10)
+    } else {
+        let tenths = count / 100_000;
+        format!("{}.{}M", tenths / 10, tenths % 10)
+    }
+}
+
+fn format_stats_badge(stats: &StatsSummary, filter: Option<&str>) -> String {
+    let (total, input, output) = match filter {
+        Some(actor) => stats.by_actor.get(actor).map_or((0, 0, 0), |metrics| {
+            (
+                metrics.est_total_tokens_saved(),
+                metrics.est_input_tokens_saved(),
+                metrics.est_output_tokens_saved(),
+            )
+        }),
+        None => (
+            stats.est_total_tokens_saved,
+            stats.est_input_tokens_saved,
+            stats.est_output_tokens_saved,
+        ),
+    };
+    if total == 0 {
+        "~0 tok saved".into()
+    } else {
+        format!(
+            "~{} tok saved (in:{} out:{})",
+            format_tok_count(total),
+            format_tok_count(input),
+            format_tok_count(output),
+        )
+    }
+}
+
+fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
+    let stats_badge = format_stats_badge(&state.stats, state.filter.as_deref());
+    let header = Paragraph::new(Line::from(vec![
+        Span::styled(
+            " tx watch ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            format!(" {stats_badge} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(&state.focus_banner, Style::default().fg(Color::Yellow)),
+    ]));
+    frame.render_widget(header, area);
 }
 
 fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
@@ -556,27 +772,15 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
         ])
         .split(frame.area());
 
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(
-            " tx watch ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("  "),
-        Span::styled(&state.focus_banner, Style::default().fg(Color::Yellow)),
-    ]));
-    frame.render_widget(header, outer[0]);
+    render_header(frame, outer[0], state);
 
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
         .split(outer[1]);
 
-    state.tx_area = body[0];
-    state.diff_area = body[1];
-    state.diff_height = body[1].height.saturating_sub(2).max(1);
+    state.diff_height = usize::from(body[1].height.saturating_sub(2).max(1));
+    state.scroll = state.scroll.min(state.max_diff_scroll());
     render_tx_list(frame, body[0], state);
     render_diff_pane(frame, body[1], state);
 
@@ -629,7 +833,7 @@ fn pane_border_style(active: bool) -> Style {
     }
 }
 
-fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
+fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &mut WatchState) {
     let items: Vec<ListItem> = state
         .txs
         .iter()
@@ -666,11 +870,12 @@ fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
                 .bg(Color::DarkGray)
                 .add_modifier(Modifier::BOLD),
         );
-    let mut list_state = ListState::default();
-    if !state.txs.is_empty() {
-        list_state.select(Some(state.selected));
+    if state.txs.is_empty() {
+        state.tx_list_state.select(None);
+    } else {
+        state.tx_list_state.select(Some(state.selected));
     }
-    frame.render_stateful_widget(list, area, &mut list_state);
+    frame.render_stateful_widget(list, area, &mut state.tx_list_state);
 }
 
 enum SearchMatcher {
@@ -697,49 +902,99 @@ fn compile_search(query: &str) -> Option<SearchMatcher> {
     }
 }
 
+fn style_diff_header(tx: &TxSummary, text: &str, active: bool, is_match: bool) -> Line<'static> {
+    let status_color = match tx.status.as_str() {
+        "staged" => Color::Yellow,
+        "committed" => Color::Green,
+        _ => Color::DarkGray,
+    };
+    let marker = if active { "▸ " } else { "  " };
+    let bg_color = if is_match || active {
+        Some(Color::DarkGray)
+    } else {
+        None
+    };
+    let mut header_style = Style::default()
+        .fg(if active { Color::White } else { Color::Cyan })
+        .add_modifier(Modifier::BOLD);
+    let mut marker_style = Style::default().fg(status_color);
+    if let Some(bg) = bg_color {
+        header_style = header_style.bg(bg);
+        marker_style = marker_style.bg(bg);
+    }
+    Line::from(vec![
+        Span::styled(marker, marker_style),
+        Span::styled(text.to_string(), header_style),
+    ])
+}
+
+fn style_diff_line(line: &str, is_match: bool) -> Line<'static> {
+    let base_style = if line.starts_with("+++") || line.starts_with("---") {
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
+    } else if line.starts_with('+') {
+        Style::default().fg(Color::Green)
+    } else if line.starts_with('-') {
+        Style::default().fg(Color::Red)
+    } else if line.starts_with("@@") {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default()
+    };
+    let style = if is_match {
+        base_style.bg(Color::DarkGray).add_modifier(Modifier::BOLD)
+    } else {
+        base_style
+    };
+    Line::from(Span::styled(line.to_string(), style))
+}
+
 fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
     let matcher = compile_search(&state.search_query);
-    let diff_lines: Vec<Line> = state
-        .viewport_text
-        .lines()
-        .map(|line| {
-            let base_style = if line.starts_with('+') && !line.starts_with("+++") {
-                Style::default().fg(Color::Green)
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                Style::default().fg(Color::Red)
-            } else if line.starts_with("@@") {
-                Style::default().fg(Color::Cyan)
-            } else {
-                Style::default()
-            };
-            let style = if matcher.as_ref().is_some_and(|pat| pat.is_match(line)) {
-                base_style.bg(Color::DarkGray).add_modifier(Modifier::BOLD)
-            } else {
-                base_style
-            };
-            Line::from(Span::styled(line, style))
-        })
-        .collect();
     let total_lines = state.diff_line_count();
+    let visible_lines: Vec<Line<'static>> = if total_lines == 0 {
+        vec![Line::from(
+            "No edits yet. Run `tx peek` or `tx replace` in another terminal.",
+        )]
+    } else {
+        let start = state.scroll.min(total_lines);
+        let end = start.saturating_add(state.diff_height).min(total_lines);
+        let mut out = Vec::with_capacity(end.saturating_sub(start));
+        for buf_line in &state.diff_buffer.lines[start..end] {
+            let is_match = matcher
+                .as_ref()
+                .is_some_and(|pat| pat.is_match(buf_line.as_search_text()));
+            let rendered = match buf_line {
+                DiffBufferLine::TxHeader { tx_idx, text } => {
+                    let active = *tx_idx == state.selected;
+                    match state.txs.get(*tx_idx) {
+                        Some(tx) => style_diff_header(tx, text, active, is_match),
+                        None => Line::from(text.clone()),
+                    }
+                }
+                DiffBufferLine::DiffText(text) => style_diff_line(text, is_match),
+                DiffBufferLine::Separator => Line::default(),
+            };
+            out.push(rendered);
+        }
+        out
+    };
+    let viewport_title = state.viewport_title();
     let title = if total_lines > state.diff_height {
         format!(
-            " {} (L{}/{}) ",
-            state.viewport_title,
+            " {viewport_title} (L{}/{total_lines}) ",
             state.scroll.saturating_add(1),
-            total_lines
         )
     } else {
-        format!(" {} ", state.viewport_title)
+        format!(" {viewport_title} ")
     };
-    let diff_view = Paragraph::new(diff_lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(pane_border_style(state.focus == FocusPane::Diff))
-                .title(title),
-        )
-        .wrap(Wrap { trim: false })
-        .scroll((state.scroll, 0));
+    let diff_view = Paragraph::new(visible_lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(pane_border_style(state.focus == FocusPane::Diff))
+            .title(title),
+    );
     frame.render_widget(diff_view, area);
 }
 
@@ -747,7 +1002,7 @@ fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) 
 mod tests {
     use super::*;
     use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use tx_daemon::{run_daemon, socket_path_for_root};
 
     static TUI_TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -756,65 +1011,20 @@ mod tests {
         WatchState {
             txs: vec![],
             selected: 0,
+            tx_list_state: ListState::default(),
             focus: FocusPane::Transactions,
             follow,
             filter,
             focus_banner: String::new(),
-            viewport_title: String::new(),
-            viewport_text: String::new(),
+            diff_buffer: DiffBuffer::default(),
             status_msg: String::new(),
             scroll: 0,
             diff_height: 10,
             search_mode: false,
             search_query: String::new(),
             search_match_idx: 0,
-            tx_area: Rect::new(0, 1, 30, 12),
-            diff_area: Rect::new(30, 1, 70, 12),
+            stats: StatsSummary::default(),
         }
-    }
-
-    #[test]
-    fn mouse_click_and_wheel_navigate_panes_and_scroll() {
-        let mut state = sample_state(None, true);
-        let big_diff = (1..=30)
-            .map(|num| format!("+line {num}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let mut tx_one = sample_tx(1, "alice", "a.rs");
-        tx_one.diff = big_diff;
-        let tx_two = sample_tx(2, "bob", "b.rs");
-        state.txs = vec![tx_one, tx_two];
-        state.select_tx(0);
-
-        let click_second_tx = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 5,
-            row: 3,
-            modifiers: crossterm::event::KeyModifiers::NONE,
-        };
-        state.handle_mouse(click_second_tx);
-        assert_eq!(state.focus, FocusPane::Transactions);
-        assert_eq!(state.selected, 1);
-        assert!(!state.follow);
-
-        let click_diff = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 40,
-            row: 4,
-            modifiers: crossterm::event::KeyModifiers::NONE,
-        };
-        state.handle_mouse(click_diff);
-        assert_eq!(state.focus, FocusPane::Diff);
-
-        state.select_tx(0);
-        let wheel_down = MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: 40,
-            row: 4,
-            modifiers: crossterm::event::KeyModifiers::NONE,
-        };
-        state.handle_mouse(wheel_down);
-        assert_eq!(state.scroll, 3);
     }
 
     #[test]
@@ -824,10 +1034,14 @@ mod tests {
         tx_one.diff = "line 0\n+fn target_one()\nline 2\nline 3\n+fn target_two()\n".into();
         let mut tx_two = sample_tx(2, "bob", "b.rs");
         tx_two.intent = "fix timeout".into();
+        tx_two.diff = "+fn target_three()\n".into();
         state.txs = vec![tx_one, tx_two];
+        state.rebuild_diff_buffer();
         state.select_tx(0);
         state.diff_height = 2;
 
+        // tx_one: header(0), line 0(1), target_one(2), line 2(3), line 3(4), target_two(5), sep(6)
+        // tx_two: header(7), target_three(8)
         state.handle_nav_key(KeyCode::Char('l'));
         state.handle_nav_key(KeyCode::Char('/'));
         assert!(state.search_mode);
@@ -836,12 +1050,19 @@ mod tests {
         }
         state.handle_search_key(KeyCode::Enter);
         assert!(!state.search_mode);
-        assert_eq!(state.scroll, 1);
-        assert!(state.status_msg.contains("[1/2]"));
+        assert_eq!(state.scroll, 2);
+        assert_eq!(state.selected, 0);
+        assert!(state.status_msg.contains("[1/3]"));
 
         state.handle_nav_key(KeyCode::Char('n'));
-        assert_eq!(state.scroll, 3);
-        assert!(state.status_msg.contains("[2/2]"));
+        assert_eq!(state.scroll, 5);
+        assert_eq!(state.selected, 0);
+        assert!(state.status_msg.contains("[2/3]"));
+
+        state.handle_nav_key(KeyCode::Char('n'));
+        assert_eq!(state.scroll, 7);
+        assert_eq!(state.selected, 1);
+        assert!(state.status_msg.contains("[3/3]"));
 
         state.handle_nav_key(KeyCode::Char('h'));
         state.handle_nav_key(KeyCode::Char('/'));
@@ -859,29 +1080,44 @@ mod tests {
         let mut tx_one = sample_tx(1, "alice", "a.rs");
         tx_one.diff = "line 0\n+fn target_one(x)\nline 2\n+fn target_two()\n".into();
         state.txs = vec![tx_one];
+        state.rebuild_diff_buffer();
         state.select_tx(0);
         state.diff_height = 2;
         state.focus = FocusPane::Diff;
 
+        // header is line 0, diff lines start at line 1
         state.search_query = "target_(one|two)".into();
-        assert_eq!(state.diff_match_lines(), vec![1, 3]);
+        assert_eq!(state.diff_match_lines(), vec![2, 4]);
 
         state.search_query = "target_one(".into();
-        assert_eq!(state.diff_match_lines(), vec![1]);
+        assert_eq!(state.diff_match_lines(), vec![2]);
     }
 
     #[test]
-    fn column_navigation_and_diff_scrolling_clamp_cleanly() {
+    fn continuous_buffer_scrolls_smoothly_across_transactions_and_syncs_selection() {
         let mut state = sample_state(None, true);
-        let big_diff = (1..=40)
+        let big_diff = (1..=20)
             .map(|num| format!("+line {num}"))
             .collect::<Vec<_>>()
             .join("\n");
         let mut tx_one = sample_tx(1, "alice", "a.rs");
         tx_one.diff = big_diff;
-        let tx_two = sample_tx(2, "bob", "b.rs");
+        let second_diff = (1..=15)
+            .map(|num| format!("+second {num}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut tx_two = sample_tx(2, "bob", "b.rs");
+        tx_two.diff = second_diff;
         state.txs = vec![tx_one, tx_two];
+        state.rebuild_diff_buffer();
         state.select_tx(0);
+
+        // tx_one: header(0) + 20 lines(1..=20) + separator(21) => tx_two starts at line 22.
+        // tx_two: header(22) + 15 lines(23..=37) => total 38 lines, max_scroll = 28.
+        assert_eq!(state.diff_buffer.section_start(0), Some(0));
+        assert_eq!(state.diff_buffer.section_start(1), Some(22));
+        assert_eq!(state.diff_line_count(), 38);
+        assert_eq!(state.max_diff_scroll(), 28);
 
         assert_eq!(state.focus, FocusPane::Transactions);
         assert!(state.handle_nav_key(KeyCode::Char('l')));
@@ -889,26 +1125,77 @@ mod tests {
 
         assert!(state.handle_nav_key(KeyCode::Char('j')));
         assert_eq!(state.scroll, 1);
-        assert!(state.handle_nav_key(KeyCode::PageDown));
-        assert_eq!(state.scroll, 16);
-        assert!(state.handle_nav_key(KeyCode::Char('G')));
-        assert_eq!(state.scroll, 30);
-        assert!(state.handle_nav_key(KeyCode::PageDown));
-        assert_eq!(state.selected, 1);
-        assert_eq!(state.scroll, 0);
+        assert_eq!(state.selected, 0);
         assert!(!state.follow);
 
-        assert!(state.handle_nav_key(KeyCode::Char('k')));
+        assert!(state.handle_nav_key(KeyCode::PageDown));
+        assert_eq!(state.scroll, 16);
         assert_eq!(state.selected, 0);
-        assert_eq!(state.scroll, 30);
+
+        // Scroll seamlessly across the boundary into tx_two without resetting scroll to 0.
+        assert!(state.handle_nav_key(KeyCode::PageDown));
+        assert_eq!(state.scroll, 28);
+        assert_eq!(state.selected, 1);
+
+        // Scroll back up across the boundary into tx_one.
+        assert!(state.handle_nav_key(KeyCode::PageUp));
+        assert_eq!(state.scroll, 13);
+        assert_eq!(state.selected, 0);
+
+        assert!(state.handle_nav_key(KeyCode::Char('G')));
+        assert_eq!(state.scroll, 28);
+        assert_eq!(state.selected, 1);
+
         assert!(state.handle_nav_key(KeyCode::Char('g')));
         assert_eq!(state.scroll, 0);
+        assert_eq!(state.selected, 0);
 
+        // Selecting tx_two from Transactions pane jumps directly to its section offset.
         assert!(state.handle_nav_key(KeyCode::Tab));
         assert_eq!(state.focus, FocusPane::Transactions);
         assert!(state.handle_nav_key(KeyCode::Char('j')));
         assert_eq!(state.selected, 1);
+        assert_eq!(state.scroll, 22);
+    }
+
+    #[test]
+    fn incoming_tx_while_unfollowed_keeps_viewport_pinned() {
+        let mut state = sample_state(None, false);
+        let mut tx_old = sample_tx(1, "alice", "a.rs");
+        tx_old.diff = (1..=20)
+            .map(|num| format!("+old {num}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.txs = vec![tx_old];
+        state.rebuild_diff_buffer();
+        state.scroll = 5;
+
+        let mut tx_new = sample_tx(2, "bob", "b.rs");
+        tx_new.diff = "+new 1\n+new 2\n+new 3\n".into();
+        apply_event(&mut state, Event::TxApplied { tx: tx_new });
+
+        // Prepended section: 1 header + 3 diff lines + 1 separator = 5 lines.
+        assert_eq!(state.selected, 1);
+        assert_eq!(state.scroll, 10);
+        assert_eq!(
+            state.diff_buffer.lines[state.scroll].as_search_text(),
+            "+old 5"
+        );
+    }
+
+    #[test]
+    fn empty_diff_buffer_handles_navigation_and_lookup_safely() {
+        let mut state = sample_state(None, true);
+        assert_eq!(state.diff_line_count(), 0);
+        assert_eq!(state.max_diff_scroll(), 0);
+        assert_eq!(state.diff_buffer.tx_index_at_line(0), None);
+        assert_eq!(state.viewport_title(), "Live Viewport");
+
+        state.scroll_diff_down(10);
+        state.scroll_diff_up(10);
+        state.select_tx(5);
         assert_eq!(state.scroll, 0);
+        assert_eq!(state.selected, 0);
     }
 
     fn sample_tx(id: u64, actor: &str, file: &str) -> TxSummary {
@@ -944,7 +1231,7 @@ mod tests {
         );
         assert_eq!(state.txs.len(), 1);
         assert_eq!(state.selected, 0);
-        assert!(state.viewport_title.contains("tx#2"));
+        assert!(state.viewport_title().contains("tx#2"));
 
         state.follow = false;
         apply_event(
@@ -1030,5 +1317,74 @@ mod tests {
         let _ = daemon_task.await;
         let _ = fs::remove_file(sock_path);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn format_tok_count_scales_units() {
+        assert_eq!(format_tok_count(0), "0");
+        assert_eq!(format_tok_count(420), "420");
+        assert_eq!(format_tok_count(999), "999");
+        assert_eq!(format_tok_count(1_000), "1.0k");
+        assert_eq!(format_tok_count(1_200), "1.2k");
+        assert_eq!(format_tok_count(999_999), "999.9k");
+        assert_eq!(format_tok_count(1_000_000), "1.0M");
+        assert_eq!(format_tok_count(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn format_stats_badge_handles_zero_totals_and_actor_filter() {
+        let empty = StatsSummary::default();
+        assert_eq!(format_stats_badge(&empty, None), "~0 tok saved");
+        assert_eq!(format_stats_badge(&empty, Some("alice")), "~0 tok saved");
+
+        let mut tracker = tx_domain::metrics::MetricsTracker::default();
+        // alice: input 3920 bytes (980 tok), output 960 bytes (240 tok) => total 1220 tok
+        tracker.record_peek("alice", 4000, 80);
+        tracker.record_edit("alice", 960);
+        // bob: input 400 bytes (100 tok), output 200 bytes (50 tok) => total 150 tok
+        tracker.record_peek("bob", 500, 100);
+        tracker.record_edit("bob", 200);
+
+        let summary = tracker.summary(None);
+        assert_eq!(
+            format_stats_badge(&summary, None),
+            "~1.3k tok saved (in:1.0k out:290)"
+        );
+        assert_eq!(
+            format_stats_badge(&summary, Some("alice")),
+            "~1.2k tok saved (in:980 out:240)"
+        );
+        assert_eq!(
+            format_stats_badge(&summary, Some("bob")),
+            "~150 tok saved (in:100 out:50)"
+        );
+        assert_eq!(
+            format_stats_badge(&summary, Some("unknown")),
+            "~0 tok saved"
+        );
+    }
+
+    #[test]
+    fn apply_event_updates_stats_and_respects_filter_on_render() {
+        let mut tracker = tx_domain::metrics::MetricsTracker::default();
+        tracker.record_peek("alice", 4000, 80);
+        tracker.record_edit("alice", 960);
+        tracker.record_peek("bob", 500, 100);
+        let summary = tracker.summary(None);
+
+        let mut state = sample_state(Some("alice".into()), true);
+        assert_eq!(state.stats, StatsSummary::default());
+
+        apply_event(
+            &mut state,
+            Event::StatsUpdated {
+                stats: summary.clone(),
+            },
+        );
+        assert_eq!(state.stats, summary);
+        assert_eq!(
+            format_stats_badge(&state.stats, state.filter.as_deref()),
+            "~1.2k tok saved (in:980 out:240)"
+        );
     }
 }
