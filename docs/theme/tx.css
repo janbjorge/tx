@@ -1,6 +1,6 @@
 :root {
-    --content-max-width: 760px;
-    --sidebar-width: 272px;
+    --content-max-width: 70ch;
+    --sidebar-target-width: 272px;
     --tx-space-small: 8px;
     --tx-space-medium: 16px;
     --tx-space-large: 32px;
@@ -19,6 +19,7 @@
     --sidebar-fg: #405453;
     --sidebar-active: #006c67;
     --sidebar-spacer: #d3ded7;
+    --sidebar-header-border-color: var(--sidebar-active);
     --links: #006c67;
     --inline-code-color: #37504b;
     --theme-popup-bg: #fafbf9;
@@ -38,6 +39,7 @@
     --sidebar-fg: #b9ccc5;
     --sidebar-active: #8edbc7;
     --sidebar-spacer: #33494b;
+    --sidebar-header-border-color: var(--sidebar-active);
     --links: #8edbc7;
     --inline-code-color: #b4e2d5;
     --theme-popup-bg: #1d3033;
@@ -113,6 +115,15 @@ code {
 
 .content pre {
     padding: var(--tx-space-medium);
+}
+
+.content img[src$=".svg"] {
+    display: block;
+    width: 400px;
+    max-width: 100%;
+    height: auto;
+    margin: var(--tx-space-large) auto;
+    color-scheme: var(--color-scheme, light);
 }
 
 .sidebar .chapter {

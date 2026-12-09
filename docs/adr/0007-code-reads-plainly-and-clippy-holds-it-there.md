@@ -1,41 +1,44 @@
 # ADR-0007: Code reads plainly, and clippy holds it there
 
-Status: Accepted 2026-12-09
+Status: Accepted 2026-12-09; revised 2026-12-09
 
 ## Context
 
-Agents write much of `tx`, and people read it. Without automated lints,
-agent-written Rust drifts toward one-letter variable names, long
-functions, nested closure chains, and unnecessary `unsafe` blocks.
-Written rules alone do not hold across sessions.
+People need to read and maintain the Rust that agents write.
+Automated lints help prevent short names, long functions, nested closure
+chains, and unnecessary `unsafe` blocks. Written rules alone do not
+provide consistent checks across sessions.
 
 ## Decision
 
-Every workspace crate opts into `[workspace.lints]` with `clippy`
-enforced via `-D warnings` in CI (`just lint`):
+Every workspace crate opts into `[workspace.lints]`. CI runs `clippy`
+with `-D warnings` through `just lint`.
 
-- `unsafe_code = "forbid"` across the entire workspace. `tx` uses pure
-  Rust with zero C FFI, so no `unsafe` block is permitted anywhere.
-- `clippy::pedantic` and `clippy::min_ident_chars` enforce whole-word
-  identifiers and idiomatic Rust.
-- `clippy.toml` caps functions at 70 lines (`too-many-lines-threshold`).
-- Plain `for` loops and `let ... else` early returns are preferred over
-  long iterator or `Option` closure chains, so the `manual_*` loop
-  lints stay off.
-- Comments explain why or invariants, not what; `missing_errors_doc`,
-  `missing_panics_doc`, and `must_use_candidate` stay off.
-- Silencing any lint requires `#[expect(..., reason = "...")]`.
+- Set `unsafe_code = "forbid"` across the workspace. Workspace code uses
+  safe Rust without direct C FFI. This rule forbids `unsafe` blocks in
+  workspace code; it does not describe dependency internals.
+- Use whole-word identifiers. `clippy::pedantic` and
+  `clippy::min_ident_chars` check Rust style and short names.
+- Keep functions under 70 lines. `clippy.toml` sets
+  `too-many-lines-threshold` to 70.
+- Prefer plain `for` loops and `let ... else` early returns over long
+  iterator or `Option` closure chains. The selected `manual_*` loop
+  lints stay off to permit this style.
+- Use comments to explain reasons or invariants, not obvious operations.
+  `missing_errors_doc`, `missing_panics_doc`, and `must_use_candidate`
+  stay off.
+- Use `#[expect(..., reason = "...")]` to silence a lint.
 
 Rejected alternatives:
 
-- Style guide in `AGENTS.md` without clippy enforcement: rules drift as
-  soon as an agent forgets them.
-- Permitting `unsafe` for micro-optimizations: `tx` is bound by IPC and
-  LLM latency, not raw pointer throughput.
+- A style guide in `AGENTS.md` without clippy checks depends on each
+  agent remembering every rule.
+- Permitting `unsafe` for micro-optimizations weakens the safety boundary.
+  The expected benefit is small beside IPC and LLM latency.
 
 ## Consequences
 
-- Agents that introduce `unsafe`, one-letter names, or 70+ line
-  functions fail `just lint` immediately.
-- Code is slightly more verbose because whole words and plain loops
-  take more lines than one-letter closures.
+- Unsafe workspace code and lint violations fail `just lint`.
+- Review still checks whether names use whole words and code reads
+  clearly. Lints cannot enforce all parts of that judgment.
+- Whole words and plain loops can need more lines than short closures.

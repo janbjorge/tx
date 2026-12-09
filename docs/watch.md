@@ -39,7 +39,7 @@ Closing the view does not discard staged changes.
 The daemon saves the view mode, selection, scroll position, and search.
 After a disconnect, the client restores state from a sequenced snapshot.
 
-See [client recovery][reconnect] for the protocol.
+See [client recovery](architecture.md#recover-a-live-client) for the protocol.
 
 ## Open an editor preview
 
@@ -100,5 +100,3 @@ The plugin adds these commands:
 
 The `tx://` buffer cannot write staged content to disk.
 Use `tx commit` when the reviewed change is ready.
-
-[reconnect]: adr/0009-client-reconnect-recovers-state-from-sequenced-snapshots.md

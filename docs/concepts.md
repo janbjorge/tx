@@ -34,6 +34,8 @@ Another agent inserts two lines above them.
 The first agent can still submit `10..12` with `@v1`.
 `tx` maps that range to `12..14`.
 
+![Two inserted lines move the same target from 10..12 to 12..14.][rebasing]
+
 If the other agent changed line `11`, the first edit conflicts.
 `tx` cannot decide which code the agents intend.
 
@@ -64,7 +66,6 @@ Block selectors use delimiters, indentation, or paragraph boundaries:
 
 These selectors do not use an abstract syntax tree.
 They do not understand names, types, or language semantics.
-See the [addressing decision][addressing] for this tradeoff.
 
 ## A transaction groups changes
 
@@ -89,4 +90,4 @@ A selected file can contain changes from several transactions.
 Atomic staging does not imply an atomic multi-file disk commit.
 See [limits and guarantees](limits.md).
 
-[addressing]: adr/0002-edits-target-verified-spans-and-universal-blocks-with-no-ast.md
+[rebasing]: images/line-rebasing.svg

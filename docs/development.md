@@ -32,7 +32,7 @@ This command runs five checks:
 | `just fmt --check` | Rust formatting. |
 | `just lint` | Clippy with warnings denied. |
 | `just layers` | Crate dependency boundaries. |
-| `just docs` | Skill sync, source links, book coverage, and doc tests. |
+| `just docs` | Skill sync, source links, book navigation, and doc tests. |
 | `just test` | Rust workspace tests. |
 
 Use the individual commands while you work.

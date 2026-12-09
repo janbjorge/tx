@@ -1,6 +1,6 @@
 # ADR-0010: Documentation uses mdBook and GitHub Pages
 
-Status: Accepted 2026-12-09
+Status: Accepted 2026-12-09; revised 2026-12-09
 
 ## Context
 
@@ -21,11 +21,12 @@ Publish the generated site through GitHub Pages with an Actions workflow.
 Start with why `tx` exists.
 Follow with a complete first edit, task guides, reference material, and
 architecture.
-Include the existing ADR files without copying them.
+Keep contributor guidance and ADRs in the repository, outside the book.
+Use SVG diagrams that each explain one idea.
 Keep the README as a short repository entry point.
 
 Apply ADR-0008 to all documentation.
-Use automated checks for links, page coverage, and prose layout.
+Use automated checks for links, navigation, and prose layout.
 Use human review for full ASD-STE100 compliance.
 
 Pin the mdBook version in the workflow and installation instructions.

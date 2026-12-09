@@ -1,53 +1,61 @@
 # ADR-0003: A local daemon owns buffers and rebases concurrent edits
 
-Status: Accepted 2026-12-09 (revised 2026-12-09)
+Status: Accepted 2026-12-09; revised 2026-12-09
 
 ## Context
 
-When multiple agents edit files on disk directly, they race on writes,
-clobber each other's changes, and invalidate each other's line numbers.
-Spinning up one Git worktree per subagent wastes disk space and
-duplicates build artifacts. Full CRDT databases (such as Zed's DeltaDB)
-solve distributed collaboration, but add heavy storage and sync
-complexity that a local CLI tool does not need.
+Concurrent agents need a shared view of staged edits. Direct disk writes
+can overwrite another agent's changes and invalidate its line numbers.
+A separate Git worktree for each agent needs more disk space and can
+duplicate build artifacts. Full CRDT databases, such as Zed's DeltaDB,
+add storage and synchronization complexity for distributed collaboration.
+A local CLI does not need that distributed model.
 
 ## Decision
 
-One resident local daemon per repository owns all open file buffers in
-RAM over a Unix domain socket (`~/.cache/tx/<repo-hash>.sock`). The CLI
-auto-spawns the daemon on the first command.
+One local daemon owns the open buffers in RAM for each canonical
+workspace root. The root defaults to the current directory; `--root`
+selects another directory. `tx` does not automatically find a Git root.
+The CLI starts the daemon when a command first needs it.
 
-Each buffer tracks a monotonic `version` and an append-only list of
-`LineDelta` records (`version`, `start`, `old_len`, `new_len`, `actor`,
-`tx_id`). When an edit arrives referencing an older `base_version`, the
-daemon walks later deltas:
+Clients use a Unix domain socket, normally
+`~/.cache/tx/<root-hash>.sock`. The hash identifies the canonical root.
+Each buffer tracks a monotonic `version` and an append-only history of
+`LineDelta` records. Each record contains `version`, `start`, `old_len`,
+`new_len`, `actor`, and `tx_id`.
+
+For an edit with an older `base_version`, the daemon checks later deltas:
 
 - Deltas strictly above the target shift `start` and `end`.
-- Deltas strictly below cause no shift.
-- Overlapping deltas reject the edit with exit code 2 (`CONFLICT`) and
-  return the current viewport and conflicting `tx_id`.
+- Deltas strictly below the target cause no shift.
+- Overlapping deltas reject the edit with exit code 2 (`CONFLICT`).
+  The response includes the current viewport and conflicting `tx_id`.
 
-Multi-file `batch` calls execute against a staged clone of affected
-buffers and commit to RAM atomically, so partial failures leave every
-buffer unchanged. The daemon broadcasts every focus (`peek`), applied
-transaction, revert, and conflict on an in-memory event bus.
+A multi-file `batch` runs against a staged clone of the affected buffers.
+It applies all changes to RAM atomically. A failed operation leaves every
+buffer unchanged. The daemon broadcasts focus (`peek`), applied
+transactions, reverts, and conflicts through an in-memory event bus.
+
+The daemon persists state asynchronously to a SQLite WAL database,
+normally `~/.cache/tx/<root-hash>.db`. This state includes staged edits,
+logs, and metrics. Normal shutdown flushes pending writes. An abrupt
+crash can lose unflushed changes.
 
 Rejected alternatives:
 
-- Direct disk edits with file locks: no line rebasing, no staged undo,
-  and no live focus visibility.
-- Git worktree per agent: heavy disk and build-cache overhead.
-- CRDT DAG (Eg-walker / DeltaDB): unnecessary for single-host local
-  agents; `LineDelta` rebasing covers non-overlapping concurrency in
-  under 100 lines of code.
+- Direct disk edits with file locks provide no line rebasing, staged
+  undo, or live focus visibility.
+- A Git worktree for each agent increases disk and build-cache use.
+- A CRDT DAG (Eg-walker / DeltaDB) adds distributed collaboration
+  complexity. `LineDelta` rebasing handles non-overlapping local edits.
 
 ## Consequences
 
-- 100 subagents can edit the same repository and the same file in
-  parallel without silent overwrites.
-- Non-overlapping concurrent edits succeed with zero retries.
-- Undo of staged transactions is O(1) in RAM.
-- State stays in daemon RAM for fast reads and edits, and persists
-  asynchronously to a per-repo SQLite WAL database
-  (`~/.cache/tx/<repo-hash>.db`) so staged edits, logs, and metrics
-  survive daemon restarts without touching the working tree.
+- Concurrent agents can share a workspace and file. Overlapping stale
+  edits cause conflicts instead of silently overwriting staged changes.
+- Non-overlapping edits can rebase without a retry for shifted lines.
+  Anchor checks and other validation still apply.
+- `tx undo` reverts only the latest staged transaction.
+  It applies inverse edits in RAM; it is not a constant-time operation.
+- A daemon restart restores persisted state without replacing source
+  files. Unflushed changes do not have this guarantee.

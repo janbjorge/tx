@@ -19,27 +19,19 @@ Outer adapters connect that behavior to the operating system.
 | `tx-tui` | The live `tx watch` view and editor handoff. |
 | `tx-cli` | Argument parsing and application assembly. |
 
-The dependency direction is inward:
+## Dependencies point toward the domain
 
-```text
-tx-cli
-  +-- tx-tui
-  |     +-- tx-daemon
-  |     +-- tx-domain
-  +-- tx-daemon
-  |     +-- tx-app
-  |     |     +-- tx-domain
-  |     +-- tx-domain
-  +-- tx-domain
-```
+![Outer layers depend on the domain, never the reverse.][dependencies]
+
+The arrows show the main inward direction, not every crate dependency.
+Outer layers can also use domain types directly.
 
 `tx-domain` has no filesystem, network, or Tokio dependency.
 `tx-app` remains synchronous and accesses files through `FileStore`.
 The outer layer supplies `OsFileStore` for normal operation.
 Tests can supply an in-memory implementation.
 
-The [crate boundary decision][layers] defines the allowed dependencies.
-`just layers` checks them in CI.
+`just layers` checks the allowed crate dependencies in CI.
 
 ## Follow an edit request
 
@@ -67,8 +59,6 @@ Export writes a separate patch artifact.
 Editor handoff writes a temporary preview.
 Persistence writes a cache database.
 These writes do not replace the staged source files.
-
-See the [commit and export decision][disk].
 
 ## Persist state outside the workspace
 
@@ -104,7 +94,6 @@ Named sessions also restore saved view state.
 
 The daemon stores session data as opaque JSON.
 It does not depend on TUI-specific types.
-See the [client recovery decision][reconnect].
 
 ## Explore the source
 
@@ -114,9 +103,7 @@ See the [client recovery decision][reconnect].
 - [Terminal interface][tui]
 - [CLI entry point][cli]
 
-[layers]: adr/0006-crates-depend-inward-around-a-synchronous-domain.md
-[disk]: adr/0005-disk-stays-untouched-until-commit-or-patch-export.md
-[reconnect]: adr/0009-client-reconnect-recovers-state-from-sequenced-snapshots.md
+[dependencies]: images/dependency-direction.svg
 [domain]: https://github.com/janbjorge/tx/tree/main/crates/tx-domain/src
 [app]: https://github.com/janbjorge/tx/tree/main/crates/tx-app/src
 [daemon]: https://github.com/janbjorge/tx/tree/main/crates/tx-daemon/src

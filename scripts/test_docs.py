@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from xml.etree import ElementTree
 
 from check_book import check_book
 from check_docs import (
@@ -75,12 +76,21 @@ class DocumentationChecks(unittest.TestCase):
         )
         self.assertEqual(check_layout(source, self.root), [])
 
-    def test_summary_requires_all_markdown_pages(self) -> None:
+    def test_summary_allows_repository_only_documents(self) -> None:
         self.write("SUMMARY.md", "[Home](index.md)\n")
         self.write("index.md", "# Home\n")
+        self.write("adr/0001.md", "# Internal decision\n")
+        self.write("writing.md", "# Writing guidance\n")
         self.assertEqual(check_summary(self.root), [])
-        self.write("forgotten.md", "# Forgotten\n")
-        self.assertIn("forgotten.md", check_summary(self.root)[0])
+
+    def test_summary_rejects_missing_chapters(self) -> None:
+        self.write("SUMMARY.md", "[Missing](missing.md)\n")
+        self.assertIn("missing", check_summary(self.root)[0])
+
+    def test_summary_rejects_duplicate_chapters(self) -> None:
+        self.write("SUMMARY.md", "[Home](index.md)\n[Again](index.md)\n")
+        self.write("index.md", "# Home\n")
+        self.assertIn("duplicate", check_summary(self.root)[0])
 
     def test_missing_summary_and_built_index_fail(self) -> None:
         self.assertTrue(check_summary(self.root))
@@ -124,21 +134,52 @@ class DocumentationChecks(unittest.TestCase):
         self.assertEqual(check_book(self.root, "/tx/"), [])
 
 
+class PublishedSources(unittest.TestCase):
+    def test_navigation_excludes_contributor_documents(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        text = (root / "docs/SUMMARY.md").read_text(encoding="utf-8")
+        self.assertNotIn("# Contribute", text)
+        for target in markdown_targets(text):
+            self.assertFalse(target.startswith("adr/"), target)
+            self.assertNotIn(target, ("development.md", "releasing.md", "writing.md"))
+
+    def test_svg_diagrams_have_accessible_descriptions(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        diagrams = sorted((root / "docs/images").glob("*.svg"))
+        self.assertTrue(diagrams)
+        namespace = {"svg": "http://www.w3.org/2000/svg"}
+        for path in diagrams:
+            with self.subTest(path=path.name):
+                document = ElementTree.parse(path).getroot()
+                self.assertEqual(document.attrib.get("role"), "img")
+                self.assertIn("viewBox", document.attrib)
+                identifiers = document.attrib.get("aria-labelledby", "").split()
+                for name in ("title", "desc"):
+                    element = document.find(f"svg:{name}", namespace)
+                    self.assertIsNotNone(element)
+                    self.assertTrue("".join(element.itertext()).strip())
+                    self.assertIn(element.attrib.get("id"), identifiers)
+
+
 @unittest.skipUnless(os.environ.get("TX_DOCS_BINARY"), "set TX_DOCS_BINARY")
 class TutorialExample(unittest.TestCase):
     def test_first_edit_uses_the_published_commands(self) -> None:
         root = Path(__file__).resolve().parent.parent
         binary = Path(os.environ["TX_DOCS_BINARY"]).resolve()
+        self.assertTrue(binary.is_file(), f"missing tx binary: {binary}")
         text = (root / "docs/getting-started.md").read_text(encoding="utf-8")
         example = text.split("## Create a small workspace\n", 1)[1]
         blocks = re.findall(r"```sh\n(.*?)\n```", example, re.DOTALL)
         self.assertEqual(len(blocks), 5)
         with tempfile.TemporaryDirectory() as temporary:
+            executables = Path(temporary, "bin")
+            executables.mkdir()
+            (executables / "tx").symlink_to(binary)
             environment = dict(os.environ)
             for name in ("TX_ROOT", "TX_AGENT", "XDG_RUNTIME_DIR"):
                 environment.pop(name, None)
             environment["HOME"] = temporary
-            environment["PATH"] = f"{binary.parent}:{environment['PATH']}"
+            environment["PATH"] = f"{executables}:{environment['PATH']}"
             cleanup = "trap 'status=$?; if [ $status -ne 0 ]; then tx shutdown; fi' EXIT"
             script = blocks[0] + "\n" + cleanup + "\n" + "\n".join(blocks[1:])
             result = subprocess.run(

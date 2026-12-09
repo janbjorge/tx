@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="576"
+     viewBox="0 0 400 576" role="img" aria-labelledby="title description">
+  <title id="title">Dependencies point toward the domain</title>
+  <desc id="description">
+    The CLI and TUI use the daemon. The daemon uses the application layer.
+    The application layer uses the domain. The domain has no I/O.
+    This diagram shows the main layer direction, not every dependency.
+  </desc>
+  <style>
+    svg {
+      --paper: #fafbf9;
+      --panel: #eff3f0;
+      --ink: #263b3b;
+      --muted: #405453;
+      --border: #6b8882;
+      --accent: #006c67;
+      --highlight: #e1efea;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #142326;
+        --panel: #1d3033;
+        --ink: #dbe7e2;
+        --muted: #b9ccc5;
+        --border: #7a9c92;
+        --accent: #8edbc7;
+        --highlight: #233e3b;
+      }
+    }
+    .panel { fill: var(--panel); stroke: var(--border); stroke-width: 1.5; }
+    .name { fill: var(--ink); font-size: 24px; font-weight: 650; }
+    .detail { fill: var(--muted); font-size: 20px; }
+    .arrow { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 8 5 L 1 9" class="arrow"/>
+    </marker>
+  </defs>
+  <rect width="400" height="576" rx="8" fill="var(--paper)"/>
+
+  <rect class="panel" x="24" y="16" width="352" height="100" rx="6"/>
+  <text class="detail" x="44" y="48">Interfaces</text>
+  <text class="name" x="44" y="88">tx-cli</text>
+  <text class="name" x="228" y="88">tx-tui</text>
+  <path class="arrow" d="M 200 116 V 168" marker-end="url(#arrow)"/>
+
+  <rect class="panel" x="24" y="180" width="352" height="92" rx="6"/>
+  <text class="name" x="44" y="217">tx-daemon</text>
+  <text class="detail" x="44" y="247">Transport and persistence</text>
+  <path class="arrow" d="M 200 272 V 312" marker-end="url(#arrow)"/>
+
+  <rect class="panel" x="24" y="324" width="352" height="92" rx="6"/>
+  <text class="name" x="44" y="361">tx-app</text>
+  <text class="detail" x="44" y="391">Workspace operations</text>
+  <path class="arrow" d="M 200 416 V 456" marker-end="url(#arrow)"/>
+
+  <rect x="24" y="468" width="352" height="92" rx="6"
+        fill="var(--highlight)" stroke="var(--accent)" stroke-width="2"/>
+  <text class="name" x="44" y="505">tx-domain</text>
+  <text class="detail" x="44" y="535">Text and edit checks. No I/O.</text>
+</svg>

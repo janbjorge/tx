@@ -67,9 +67,9 @@ Use "atomic per file" when you describe disk commits.
 ## Keep one source
 
 Edit pages in `docs/`.
-List each published page in `docs/SUMMARY.md`.
-The book uses the existing ADR files directly.
-Do not copy an ADR into a second page.
+List only public guide pages in `docs/SUMMARY.md`.
+Keep development, release, writing guidance, and ADRs in the repository.
+Do not add these documents to the book navigation or search index.
 
 Keep the repository README short.
 Link to the detailed guide instead of copying it.
@@ -80,6 +80,14 @@ Update the relevant page when code behavior changes.
 Run examples against the implementation.
 Mark assumptions about versions, files, and prior steps.
 
+## Draw one idea at a time
+
+Use SVG diagrams instead of ASCII diagrams.
+Give each diagram one message and a clear reading direction.
+Label the shapes directly. Avoid crossed connectors and small legends.
+Keep text readable on mobile screens and provide descriptive alternative text.
+Explain important limits in the nearby prose.
+
 ## Verify the result
 
 ```sh
@@ -87,7 +95,7 @@ just docs
 just docs-build
 ```
 
-The checks cover source links, book coverage, prose layout, and built
+The checks cover source links, book navigation, prose layout, and built
 local links. They also test the documentation checker.
 They do not certify compliance with the complete ASD-STE100 dictionary.
 

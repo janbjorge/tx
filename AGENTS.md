@@ -61,8 +61,9 @@ A change is complete only when every document that describes it is
 correct again. Fix documents in the same commit as the code.
 
 - `docs/`: mdBook source for GitHub Pages (ADR-0010). Start with why,
-  then explain how. Follow `docs/writing.md` and list every page in
-  `docs/SUMMARY.md`. Keep the README as a short entry point.
+  then explain how. Follow `docs/writing.md`. List only public guide
+  pages in `docs/SUMMARY.md`. Keep contributor guidance and ADRs in
+  the repository, outside the book navigation.
 - `docs/adr/`: if a change alters a settled decision, edit that record
   and update its revised date (ADR-0001). Record new architectural
   forks in a new numbered ADR and list it in `docs/adr/README.md`.

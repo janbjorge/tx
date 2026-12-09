@@ -36,7 +36,7 @@ docs-build: docs
 
 # Run the tutorial against a built or explicitly supplied tx binary.
 docs-examples binary="target/debug/tx":
-    TX_DOCS_BINARY="{{binary}}" uv run --python 3.11 python -m unittest discover -s scripts -p 'test_docs.py'
+    TX_DOCS_BINARY="$1" uv run --python 3.11 python -m unittest discover -s scripts -p 'test_docs.py'
 
 # Preview the documentation at http://localhost:3000.
 docs-serve:

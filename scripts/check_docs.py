@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Verify skill sync, documentation links, book coverage, and prose layout."""
+"""Verify skill sync, documentation links, book navigation, and prose layout."""
 
 from __future__ import annotations
 
@@ -83,15 +83,18 @@ def check_summary(docs: Path) -> list[str]:
     summary = docs / "SUMMARY.md"
     if not summary.is_file():
         return ["missing docs/SUMMARY.md"]
+    errors: list[str] = []
     listed: set[Path] = set()
     for target in markdown_targets(summary.read_text(encoding="utf-8")):
         parsed = urlsplit(target)
-        if not parsed.scheme and not parsed.netloc:
-            listed.add((docs / unquote(parsed.path)).resolve())
-    errors: list[str] = []
-    for doc in sorted(docs.rglob("*.md")):
-        if doc != summary and doc.resolve() not in listed:
-            errors.append(f"page missing from SUMMARY.md: {doc.relative_to(docs)}")
+        if parsed.scheme or parsed.netloc:
+            continue
+        chapter = (docs / unquote(parsed.path)).resolve()
+        if not chapter.is_file():
+            errors.append(f"missing chapter in SUMMARY.md: {target}")
+        if chapter in listed:
+            errors.append(f"duplicate chapter in SUMMARY.md: {target}")
+        listed.add(chapter)
     return errors
 
 
@@ -126,7 +129,7 @@ def main() -> int:
         print(f"ERROR: {error}", file=sys.stderr)
     if errors:
         return 1
-    print("OK: skills, source links, book coverage, and prose layout")
+    print("OK: skills, source links, book navigation, and prose layout")
     return 0
 
 

@@ -1,46 +1,49 @@
 # ADR-0006: Crates depend inward around a synchronous domain
 
-Status: Accepted 2026-12-09
+Status: Accepted 2026-12-09; revised 2026-12-09
 
 ## Context
 
-Putting buffer math, filesystem I/O, Unix socket handling, and TUI
-rendering into one crate lets domain logic reach the filesystem or
-async runtime directly. That makes concurrency rebasing and undo hard
-to test without temp directories or live sockets.
+Rebasing and undo need tests that do not require files or live sockets.
+A single crate can mix buffer calculations, filesystem I/O, socket
+handling, and TUI rendering. That structure lets domain logic depend
+directly on the filesystem or async runtime.
 
 ## Decision
 
-`tx` is a Cargo workspace with hexagonal crate layers that depend
-inward only:
+`tx` uses a Cargo workspace with hexagonal crate layers. Business logic
+depends inward on domain types and ports, not on transport or rendering.
+The crates have these responsibilities:
 
-- `tx-domain`: pure, synchronous, zero-I/O domain (`Buffer`,
-  `LineDelta`, `BlockKind`, verified span rebasing, checksum matching,
-  protocol types). Never imports `std::fs`, `std::net`, or `tokio`.
-- `tx-app`: synchronous workspace use cases (`Workspace`, atomic
-  `batch`, `undo`, `commit`, `export`) depending only on `tx-domain`
-  and a `FileStore` port trait (`OsFileStore` for production, in-memory
-  fake for unit tests).
-- `tx-daemon`: async Unix socket server, broadcast event bus, and
-  client transport. Only crate that owns `tokio` networking.
-- `tx-tui`: `ratatui` live watch TUI depending on `tx-domain` and
-  `tx-daemon`.
-- `tx-cli`: thin `tx` binary composition root wiring CLI args to
-  `tx-daemon` and `tx-tui`.
+- `tx-domain` contains the pure, synchronous domain with no I/O.
+  It owns `Buffer`, `LineDelta`, `BlockKind`, verified span rebasing,
+  checksum matching, and protocol types. It never imports `std::fs`,
+  `std::net`, or `tokio`.
+- `tx-app` provides synchronous workspace use cases: `Workspace`, atomic
+  `batch`, `undo`, `commit`, and `export`. Its business logic depends on
+  `tx-domain` and the `FileStore` port. `OsFileStore` implements the port
+  for production. An in-memory fake supports unit tests.
+- `tx-daemon` provides the async Unix socket server, broadcast event bus,
+  and client transport. It alone owns `tokio` networking.
+- `tx-tui` provides the `ratatui` live watch TUI. It depends on
+  `tx-domain` and `tx-daemon`.
+- `tx-cli` provides the thin `tx` binary composition root. It connects
+  CLI arguments to `tx-daemon` and `tx-tui`.
 
-`scripts/check_layers.py` enforces this dependency graph in CI via
+`scripts/check_layers.py` checks this dependency graph in CI through
 `just layers`.
 
 Rejected alternatives:
 
-- Single crate with modules: Rust visibility does not prevent internal
-  modules from pulling in `tokio` or `std::fs`, so boundaries erode.
+- A single crate with modules does not enforce dependency boundaries.
+  Rust visibility alone cannot prevent internal modules from importing
+  `tokio` or `std::fs`.
 
 ## Consequences
 
-- `tx-domain` and `tx-app` run unit and concurrency tests fast in
-  memory with no sockets or temp files required.
-- Adding an optional MCP adapter later adds one crate depending on
-  `tx-daemon` without touching domain or use cases.
-- Changing a shared type requires keeping `tx-domain` clean and free of
-  transport concerns.
+- Domain and application behavior can use in-memory unit and concurrency
+  tests without sockets or temporary files.
+- A future MCP adapter can depend on `tx-daemon` without changing the
+  domain or workspace use cases.
+- Shared types must keep `tx-domain` free of transport implementation
+  details.

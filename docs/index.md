@@ -9,6 +9,8 @@ daemon. You inspect the changes, undo mistakes, and commit when ready.
 `tx` is a transactional file editor for coding agents and humans.
 It uses the same commands for source code, configuration, and text.
 
+![Only tx commit writes staged changes to source files.][commit-boundary]
+
 ## What changes with tx
 
 - **Stage first.** Edit buffers in memory without changing source files.
@@ -34,9 +36,8 @@ If you already use `tx`, choose a task:
 ## Understand the design
 
 The [buffer model](concepts.md) explains versions, anchors, and rebasing.
-The [architecture guide](architecture.md) follows a request through the
-five Rust crates. The [decision records](adr/) explain the
-alternatives and tradeoffs.
+The [architecture guide](architecture.md) explains the five Rust crates
+and follows an edit request through them.
 
 ## Know the boundary
 
@@ -51,3 +52,5 @@ platform support, and file handling.
 
 These pages describe the `main` branch.
 Use `tx <command> --help` for the flags in your installed version.
+
+[commit-boundary]: images/commit-boundary.svg

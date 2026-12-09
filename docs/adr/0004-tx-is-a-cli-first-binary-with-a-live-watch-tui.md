@@ -4,65 +4,70 @@ Status: Accepted 2026-12-09; revised 2026-12-09
 
 ## Context
 
-MCP servers inject tool schemas into every prompt even when unused,
-require per-client configuration, and break composability with standard
-Unix tools. At the same time, raw CLI edits from background agents are
-opaque to humans supervising them in a terminal. Input tokens dominate
-agent cost: about 88% of total tokens in one benchmark
-(`research/EDIT_INTERFACES.md`). An agent reads every byte that `tx`
-prints.
+Agents need compact output, and humans need visibility into staged edits.
+MCP servers require client integration. Some clients include tool schemas
+in prompts even when unused. A CLI works with standard Unix tools
+without MCP-specific configuration.
+
+Background CLI edits can be difficult to supervise from a terminal.
+In one [benchmark][research], input tokens were about 88% of all tokens.
+Tool output becomes input when the agent reads it.
 
 ## Decision
 
-`tx` ships as a single CLI binary. Agents invoke subcommands (`find`,
-`peek`, `replace`, `insert`, `delete`, `move`, `sub`, `batch`, `undo`,
-`commit`, `export`) directly over stdin/stdout with predictable exit
-codes (`0` applied, `2` conflict, `3` usage error, `4` stale disk).
+`tx` ships as a single CLI binary. Agents invoke `find`, `peek`,
+`replace`, `insert`, `delete`, `move`, `sub`, `batch`, `undo`, `commit`,
+and `export` through stdin/stdout. Exit codes include `0` for success
+and `2` for edit conflicts or verification failures. Code `3` covers
+request, input, and I/O errors; code `4` reports stale disk content.
+The argument parser can also return `2` for invalid command syntax.
 Non-TTY output stays compact, deterministic, and free of ANSI codes.
 
-Output is terse by default:
+Output is short by default:
 
-- A successful edit prints one `OK tx#N` line for each op. The line
-  gives the new version, the new line range, and the `+added -removed`
-  counts. A short boundary view follows: one context line on each side
-  and the first and last new line. `tx sub` prints the `OK` line only.
-- `--diff` on an edit command prints the full diff instead. `tx diff`
-  prints the full staged diff.
+- A successful edit prints one `OK tx#N` line for each operation.
+  The line gives the new version, line range, and `+added -removed`
+  counts. A boundary view shows one context line on each side and the
+  first and last new line. `tx sub` prints only the `OK` line.
+- `--diff` on a span edit prints the full diff instead.
+  For `sub`, `--diff` adds the full diff after the `OK` lines.
+  `tx diff` prints the full staged diff.
 - `tx find` prints one `path@vN` header for each file, then `LINE:TEXT`
-  hits. It trims indentation and clips text at 200 characters.
-- `tx peek` and conflict viewports use the bare gutter `LINE|TEXT`.
-- A conflict on a span of more than 12 lines shows only its head and
-  tail.
+  matches. It trims indentation and clips text at 200 characters.
+- `tx peek` and conflict views use the bare gutter `LINE|TEXT`.
+- A conflict on a span longer than 12 lines shows only the first and
+  last parts of the span.
 
-New file content passes through stdin heredocs or JSON `batch` payloads
-so models never fight shell escaping. Flag names use plain English
-words already common in model pretraining data rather than a novel DSL.
+New file content passes through stdin heredocs or JSON `batch` payloads.
+Quoted heredoc delimiters prevent shell expansion of their content.
+Flag names use familiar English words instead of a new DSL.
 
-Humans run `tx watch` in an adjacent terminal pane. It subscribes to
-the daemon event bus and displays a live transaction log, focus banner,
-colored diff viewport, follow toggle, and one-key undo (`u`) or commit
-(`c`).
+Humans run `tx watch` in an adjacent terminal pane. It subscribes to the
+same daemon event bus. It shows a transaction log, focus banner, colored
+diff view, and follow toggle. The `u` key requests undo; the `c` key
+requests commit.
 
 Rejected alternatives:
 
-- MCP-first server: adds permanent context schema tax and limits use to
-  MCP-capable clients. A thin MCP wrapper can sit on top of the same
-  socket protocol later if sandboxed clients require it.
-- Separate read-only sidecar viewer (`sideye`/`teep` style): only sees
-  files after disk write, so it cannot show staged intent, agent focus,
-  or pre-disk undo.
-- Full diff after each edit: the agent reads its own new text again as
-  input tokens. The boundary view confirms the seam at a fixed size.
-- Padded gutter and `path@vN:LINE:` on each `find` hit: the padding and
-  the repeated path add input tokens and no information.
+- An MCP-first server requires MCP-capable clients and can add prompt
+  schema overhead. An optional wrapper could use the same socket protocol
+  if sandboxed clients need it.
+- A disk-only sidecar viewer (`sideye`/`teep` style) sees files only after
+  writes. It cannot show staged intent, agent focus, or pre-commit undo.
+- A full diff after each edit repeats the agent's new text as input
+  tokens. The boundary view confirms the edit boundaries with less text.
+- A padded gutter and `path@vN:LINE:` on each `find` match add input
+  tokens. The repeated path adds no information after the file header.
 
 ## Consequences
 
-- Works immediately with any coding agent, shell script, or CI job.
-- Zero prompt token overhead when `tx` is not in use.
-- An agent does not need `tx diff` or a second `tx peek` to confirm an
-  edit.
-- Humans can observe agent focus and revert bad edits before files
-  touch disk.
-- Agents that lack shell access cannot call `tx` directly until an
-  optional MCP adapter is added.
+- Agents, scripts, and CI jobs can use `tx` where shell access and the
+  supported runtime are available.
+- `tx` does not require prompt tool schemas when unused.
+- The edit response confirms the change without another `tx diff` or
+  `tx peek` call.
+- Humans can observe focus and undo the latest staged transaction before
+  commit, subject to undo checks.
+- Agents without shell access need an integration such as an MCP adapter.
+
+[research]: https://github.com/janbjorge/tx/blob/main/research/EDIT_INTERFACES.md

@@ -34,8 +34,6 @@ If no release is available yet, install from source with Rust `1.100.1`:
 cargo install --locked --git https://github.com/janbjorge/tx tx-cli
 ```
 
-For a source checkout, use the [development guide](development.md).
-
 ### Upgrade or pin a version
 
 Running daemons continue to use the old executable after an upgrade.

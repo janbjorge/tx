@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="416"
+     viewBox="0 0 400 416" role="img" aria-labelledby="title description">
+  <title id="title">Rebasing keeps the same target after an insertion</title>
+  <desc id="description">
+    An agent reads target lines 10 through 12 at version 1.
+    Another agent inserts two lines above them.
+    The same target is now at lines 12 through 14 in version 2.
+    The first agent can still submit its original version 1 coordinates.
+  </desc>
+  <style>
+    svg {
+      --paper: #fafbf9;
+      --panel: #eff3f0;
+      --ink: #263b3b;
+      --muted: #405453;
+      --border: #6b8882;
+      --accent: #006c67;
+      --highlight: #e1efea;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #142326;
+        --panel: #1d3033;
+        --ink: #dbe7e2;
+        --muted: #b9ccc5;
+        --border: #7a9c92;
+        --accent: #8edbc7;
+        --highlight: #233e3b;
+      }
+    }
+    .label { fill: var(--ink); font-size: 22px; font-weight: 650; }
+    .detail { fill: var(--muted); font-size: 20px; }
+    .range {
+      fill: var(--accent);
+      font-size: 32px;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+    }
+    .arrow { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 8 5 L 1 9" class="arrow"/>
+    </marker>
+  </defs>
+  <rect width="400" height="416" rx="8" fill="var(--paper)"/>
+
+  <rect x="24" y="16" width="352" height="132" rx="6"
+        fill="var(--panel)" stroke="var(--border)" stroke-width="1.5"/>
+  <text class="label" x="44" y="53">Read at v1</text>
+  <rect x="40" y="70" width="320" height="58" rx="4"
+        fill="var(--highlight)"/>
+  <text class="range" x="56" y="110">10..12</text>
+  <text class="detail" x="216" y="106">Target lines</text>
+
+  <path class="arrow" d="M 200 148 V 256" marker-end="url(#arrow)"/>
+  <rect x="66" y="180" width="268" height="44" fill="var(--paper)"/>
+  <text class="detail" x="200" y="208" text-anchor="middle">
+    Insert 2 lines above
+  </text>
+
+  <rect x="24" y="268" width="352" height="132" rx="6"
+        fill="var(--panel)" stroke="var(--border)" stroke-width="1.5"/>
+  <text class="label" x="44" y="305">Now at v2</text>
+  <rect x="40" y="322" width="320" height="58" rx="4"
+        fill="var(--highlight)"/>
+  <text class="range" x="56" y="362">12..14</text>
+  <text class="detail" x="216" y="358">Same target</text>
+</svg>
