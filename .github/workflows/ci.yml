@@ -57,6 +57,7 @@ jobs:
         with:
           tool: just,uv
       - run: just layers
+      - run: just docs
 
   audit:
     runs-on: ubuntu-latest

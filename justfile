@@ -24,9 +24,13 @@ lint:
 layers:
     uv run python scripts/check_layers.py
 
+# Verify agent skill sync and doc links.
+docs:
+    uv run python scripts/check_docs.py
+
 # Run all workspace tests.
 test *args:
     cargo test --workspace {{args}}
 
 # Run all local gates before committing.
-check: (fmt "--check") lint layers test
+check: (fmt "--check") lint layers docs test

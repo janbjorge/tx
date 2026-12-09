@@ -1,0 +1,26 @@
+# tx
+
+> File-agnostic transactional file editor for coding agents and humans,
+> written in Rust. Edits stage in daemon RAM and leave disk untouched until
+> `tx commit` or `tx export`.
+
+Run `tx --help` for the live workflow, subcommand list, block selectors, and
+exit codes. Run `tx <subcommand> --help` for exact flags, examples, and the
+`tx batch` JSON schema.
+
+## Agent usage
+
+- [Agent skill](.agents/skills/tx/SKILL.md): Core workflow, verification
+  rules, multi-agent identity, and recovery steps.
+- [Enforcement hooks](.agents/skills/tx/references/hooks.md): Opt-in
+  `tx hook` (`TX_ENFORCE=1`) configs for Claude Code, Cursor, Codex CLI,
+  Gemini CLI, GitHub Copilot CLI, and OpenCode.
+
+## Architecture and contributing
+
+- [Architecture Decision Records](docs/adr/README.md): Settled design
+  decisions for `tx`.
+- [Repository guidelines](AGENTS.md): Hexagonal crate boundaries, code style,
+  documentation rules, and verification commands.
+- [Overview](README.md): Human introduction, installation, and `tx watch`
+  supervision guide.

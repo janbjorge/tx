@@ -77,8 +77,9 @@ silence a warning without an explicit reason.
 just fmt --check   # rustfmt across workspace
 just lint          # cargo clippy --workspace --all-targets -- -D warnings
 just layers        # hexagonal crate boundary check
+just docs          # agent skill sync and doc link check
 just test          # cargo test --workspace
-just check         # runs all four gates above
+just check         # runs all five gates above
 ```
 
 ## Commit conventions
