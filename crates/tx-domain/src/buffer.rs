@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use similar::TextDiff;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -772,16 +771,12 @@ fn lines_with_endings(lines: &[String], trailing_newline: bool, crlf: bool) -> V
     out
 }
 
-fn diff_config() -> similar::TextDiffConfig {
-    let mut config = TextDiff::configure();
-    config.timeout(DIFF_TIMEOUT);
-    config
-}
-
 fn render_compact_diff(before: &str, after: &str, base_line_1based: usize) -> String {
-    let diff = diff_config().diff_lines(before, after);
+    let old_lines: Vec<&str> = before.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = after.split_inclusive('\n').collect();
+    let ops = line_diff_ops(&old_lines, &new_lines, diff_deadline());
     let mut out = String::new();
-    for group in diff.grouped_ops(2) {
+    for group in similar::group_diff_ops(ops, 2) {
         if let (Some(first), Some(last)) = (group.first(), group.last()) {
             let old_s = first.old_range().start + base_line_1based;
             let old_l = last.old_range().end - first.old_range().start;
@@ -790,7 +785,7 @@ fn render_compact_diff(before: &str, after: &str, base_line_1based: usize) -> St
             let _ = writeln!(out, "@@ -{old_s},{old_l} +{new_s},{new_l} @@");
         }
         for op in group {
-            for change in diff.iter_changes(&op) {
+            for change in op.iter_changes(&old_lines, &new_lines) {
                 let sign = match change.tag() {
                     similar::ChangeTag::Delete => '-',
                     similar::ChangeTag::Insert => '+',
@@ -1295,7 +1290,7 @@ mod tests {
             }
             let old_ended = lines_with_endings(&before, trailing_newline, crlf);
             let new_ended = lines_with_endings(&after, trailing_newline, crlf);
-            let expected = diff_config()
+            let expected = similar::TextDiff::configure()
                 .newline_terminated(true)
                 .diff_slices(&as_str_slices(&old_ended), &as_str_slices(&new_ended))
                 .unified_diff()
@@ -1317,7 +1312,7 @@ mod tests {
             let new_refs = as_str_slices(&after);
             let mut counts = (0, 0);
             let mut changed = Vec::new();
-            for change in diff_config()
+            for change in similar::TextDiff::configure()
                 .diff_slices(&old_refs, &new_refs)
                 .iter_all_changes()
             {
