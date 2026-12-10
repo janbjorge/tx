@@ -19,9 +19,10 @@ The crates have these responsibilities:
   It owns `Buffer`, `LineDelta`, `BlockKind`, verified span rebasing,
   checksum matching, and protocol types. It never imports `std::fs`,
   `std::net`, or `tokio`.
-- `tx-lang` contains the syntax tree, parser, and canonical printer for
-  the `tx exec` notation (ADR-0011). It is pure and synchronous, with no
-  I/O and no dependencies, not even on other workspace crates.
+- `tx-lang` contains the syntax tree, parser, canonical printer, and
+  reference text for the `tx exec` notation (ADR-0011). It is pure and
+  synchronous, with no I/O and no dependencies, not even on other
+  workspace crates.
 - `tx-app` provides synchronous workspace use cases: `Workspace`, atomic
   `batch`, `exec`, `undo`, `commit`, and `export`. Its business logic
   depends on `tx-domain`, `tx-lang`, and the `FileStore` port.
@@ -32,7 +33,8 @@ The crates have these responsibilities:
 - `tx-tui` provides the `ratatui` live watch TUI. It depends on
   `tx-domain` and `tx-daemon`.
 - `tx-cli` provides the thin `tx` binary composition root. It connects
-  CLI arguments to `tx-daemon` and `tx-tui`.
+  CLI arguments to `tx-daemon` and `tx-tui`. It takes the help text of
+  `tx exec` from `tx-app`.
 
 `scripts/check_layers.py` checks this dependency graph in CI through
 `just layers`.

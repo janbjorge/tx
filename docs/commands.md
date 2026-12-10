@@ -52,6 +52,7 @@ tx exec [--intent TEXT] [--diff] < program
 Quote the heredoc delimiter, as in `tx exec <<'TX'`.
 `--intent` explains why the change is necessary.
 `--diff` adds the full diff after the report lines.
+`tx exec --help` prints the notation.
 An `OK` response confirms acceptance, but does not check code correctness.
 One `tx undo` reverts the whole program.
 
@@ -63,6 +64,8 @@ For example, a `where|` line located zero or several lines.
 Exit code `3` means the program did not parse, a pattern is not valid, or
 a file is missing.
 Exit code `4` means a staged file changed on disk.
+If several statements fail, the reply has one error for each of them.
+The exit code is the code of the first error.
 The [edit program guide](exec.md) gives the notation, examples, and errors.
 
 ## Apply a batch

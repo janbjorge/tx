@@ -23,7 +23,7 @@ The remaining crates connect the core to clients, storage, and the terminal.
 | Crate | Responsibility |
 | --- | --- |
 | `tx-domain` | Buffers, line deltas, blocks, verification, protocol types. |
-| `tx-lang` | Parser and canonical printer for the `tx exec` notation. |
+| `tx-lang` | Parser, canonical printer, and reference text for `tx exec`. |
 | `tx-app` | Workspace use cases and the `FileStore` port. |
 | `tx-daemon` | Unix sockets, persistence, client transport, event delivery. |
 | `tx-tui` | The live `tx watch` view and editor handoff. |

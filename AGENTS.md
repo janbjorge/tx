@@ -21,9 +21,9 @@ Under `crates/`:
 - `tx-domain`: pure, synchronous, zero-I/O domain (`Buffer`,
   `BlockKind`, `LineDelta` rebasing, checksum verification, protocol
   types). Must not depend on `std::fs`, `std::net`, or `tokio`.
-- `tx-lang`: pure, synchronous parser and canonical printer for the
-  `tx exec` notation. It has no I/O and no dependencies. Only `tx-app`
-  uses it.
+- `tx-lang`: pure, synchronous parser, canonical printer, and reference
+  text for the `tx exec` notation. It has no I/O and no dependencies.
+  Only `tx-app` uses it. `tx-app` exports the reference text to the CLI.
 - `tx-app`: synchronous workspace use cases (`Workspace`, atomic
   `batch`, `exec`, `undo`, `commit`, `export`) and the `FileStore` port
   trait. It depends on `tx-domain` and `tx-lang`.

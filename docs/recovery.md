@@ -43,7 +43,9 @@ A missing or ambiguous match rejects the full program.
 A numbered span never snaps to a nearby line.
 
 The error names the program line and says what to write.
-An anchor mismatch also shows the lines as they read now.
+The reply has one error for each statement that fails.
+A `where|` error lists the lines that the text located.
+An anchor mismatch shows the lines as they read now.
 Use those lines to choose text that identifies the intended target.
 Then submit the corrected program with the current version and coordinates.
 
@@ -53,6 +55,9 @@ A substitution can match fewer lines than you expect or change no text.
 A `sub` statement rejects the full program when a check fails.
 The `expect` line states the exact number of substitutions.
 The error reports the count that `tx` found in each file.
+It also lists the lines that have a match.
+A pattern can match nothing while its characters occur as literal text.
+The error then gives the escaped pattern.
 A replacement that changes no line also fails.
 
 Check the pattern, target files, and expected count before another attempt.
