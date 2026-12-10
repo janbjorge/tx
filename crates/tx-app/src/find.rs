@@ -119,7 +119,7 @@ impl<S: FileStore> Workspace<S> {
 
 /// Append the hits of one file to `out` below a single `header` line.
 /// Return `true` when a hit exists beyond the `remaining` budget, and the
-/// line numbers of the hits.
+/// line ranges of the hits.
 fn scan_lines<Lines>(
     header: &str,
     lines: Lines,
@@ -148,7 +148,10 @@ where
         let match_start = found.start().saturating_sub(indent);
         let text = clip_hit_text(line.trim(), match_start);
         let _ = writeln!(out, "{}:{text}", idx + 1);
-        hits.push((idx + 1, idx + 1));
+        match hits.last_mut() {
+            Some((_, end)) if *end == idx => *end = idx + 1,
+            _ => hits.push((idx + 1, idx + 1)),
+        }
     }
     (false, hits)
 }
