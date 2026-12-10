@@ -37,6 +37,7 @@ enum RequestLineOutcome {
     Eof,
     Line(String),
     TooLarge,
+    InvalidUtf8,
     TimedOut,
 }
 
@@ -103,8 +104,10 @@ where
     if raw_bytes.len() > max_bytes {
         return Ok(RequestLineOutcome::TooLarge);
     }
-    let line = String::from_utf8(raw_bytes)
-        .map_err(|err| anyhow!("invalid utf-8 in request frame: {err}"))?;
+    // A reply, not an error: a dropped connection leaves the client with no cause.
+    let Ok(line) = String::from_utf8(raw_bytes) else {
+        return Ok(RequestLineOutcome::InvalidUtf8);
+    };
     Ok(RequestLineOutcome::Line(line))
 }
 
@@ -285,6 +288,11 @@ async fn handle_client_with_limits(
         .await?
     {
         RequestLineOutcome::Eof | RequestLineOutcome::TimedOut => return Ok(()),
+        RequestLineOutcome::InvalidUtf8 => {
+            let resp = Response::err(3, "invalid utf-8 in request\n");
+            write_response_with_timeout(&mut write_half, &resp, limits.write_timeout).await?;
+            return Ok(());
+        }
         RequestLineOutcome::TooLarge => {
             let resp = Response::err(3, "request frame exceeds maximum size\n");
             let _ = write_response_with_timeout(&mut write_half, &resp, limits.write_timeout).await;

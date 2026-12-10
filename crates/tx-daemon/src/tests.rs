@@ -1959,3 +1959,39 @@ async fn tx_dropped_by_the_log_cap_does_not_stay_staged_in_sqlite() {
         .count();
     assert_eq!(staged, 0, "a committed tx must not restore as staged");
 }
+
+async fn raw_reply(sock_path: &Path, bytes: &[u8]) -> Response {
+    let mut stream = UnixStream::connect(sock_path)
+        .await
+        .expect("connect raw client");
+    stream.write_all(bytes).await.expect("write raw request");
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .await
+        .expect("read reply");
+    decode_response(&line).expect("daemon must reply, not close")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn invalid_utf8_request_gets_exit_3_reply_and_daemon_keeps_serving() {
+    let workspace = TempWorkspace::new("bad-utf8");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    let bad = raw_reply(&sock_path, b"\xff\xfe\n").await;
+    assert_eq!(bad.exit_code, 3);
+    assert!(
+        bad.output.contains("invalid utf-8"),
+        "got: {:?}",
+        bad.output
+    );
+
+    let good = send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("valid request after bad one");
+    assert_eq!(good.exit_code, 0);
+    daemon_task.await.expect("join daemon").expect("clean exit");
+}
