@@ -157,6 +157,8 @@ A multi-file staged transaction requires all its files in the reload request.
 Reapply the required change against the new buffer version.
 
 `tx undo [tx_id]` reverses only the latest staged transaction.
+A bare `tx undo` refuses when another actor staged that transaction.
+Pass its ID only when you mean to undo that actor's work.
 Undo newer staged transactions first, even for separate files.
 Undo cannot reverse committed writes.
 Reloads or newer committed changes to the same file can also block undo.

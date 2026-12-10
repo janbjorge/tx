@@ -371,6 +371,14 @@ impl<S: FileStore> Workspace<S> {
         let Some(idx) = idx else {
             return (Response::err(3, "no staged transaction to undo\n"), vec![]);
         };
+        let latest = &self.tx_log[idx];
+        if tx_id.is_none() && latest.actor != actor {
+            let reason = format!(
+                "latest staged tx#{} is by {}; pass its id to undo it\n",
+                latest.id, latest.actor
+            );
+            return (Response::err(3, reason), vec![]);
+        }
 
         let latest_staged = self
             .tx_log

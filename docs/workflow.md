@@ -54,6 +54,8 @@ tx undo 12
 ```
 
 The ID must identify the latest staged transaction.
+A bare `tx undo` refuses when another actor staged that transaction.
+Pass its ID to undo it.
 Undo newer staged transactions before older ones, even for separate files.
 To correct an earlier change without undoing later work, prepare a new edit.
 You can ask the agent to make that correction through `tx`.

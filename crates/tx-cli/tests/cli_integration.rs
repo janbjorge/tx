@@ -131,7 +131,7 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
     assert_eq!(agents_out.status.code(), Some(0));
     assert!(stdout_str(&agents_out).contains("alice"));
 
-    let undo_out = repo.run(&["undo"], None);
+    let undo_out = repo.run(&["--agent", "alice", "undo"], None);
     assert_eq!(undo_out.status.code(), Some(0));
     assert!(stdout_str(&undo_out).contains("REVERTED tx#1"));
 

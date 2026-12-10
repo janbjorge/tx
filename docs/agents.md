@@ -59,6 +59,7 @@ export TX_AGENT=worker-b
 
 The `--agent <name>` option also sets the actor for a command.
 An agent name labels transactions; it does not reserve a file.
+A bare `tx undo` refuses to revert another agent's transaction.
 
 ## Let agents handle coordinates
 

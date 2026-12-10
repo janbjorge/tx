@@ -113,6 +113,8 @@ This is useful when a code change and its documentation belong together.
 ## Why undo and commit have different boundaries
 
 Undo reverses the latest staged transaction.
+A bare `tx undo` refuses a transaction that another actor staged.
+Pass its ID to undo it.
 Newer staged transactions must be undone first, even if they affect
 separate files.
 Reloads and newer committed changes to the same file can also prevent undo.

@@ -141,6 +141,9 @@ tx shutdown
 ```
 
 Undo reverses only the latest staged transaction, even when you supply an ID.
+A bare `tx undo` refuses when another actor staged the latest transaction.
+The error names that transaction and its actor.
+Pass its ID to undo it.
 Undo refuses a transaction when a commit already wrote one of its files.
 Commit writes all staged edits in each selected file, regardless of actor.
 Without paths, it writes all dirty buffers.

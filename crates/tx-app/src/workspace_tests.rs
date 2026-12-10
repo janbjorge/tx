@@ -182,7 +182,7 @@ fn undo_and_commit_preserve_disk_boundary() {
         b"def f():\n    return 1\n"
     );
 
-    let (undo_resp, _) = ws.undo(None, "human");
+    let (undo_resp, _) = ws.undo(None, "agent-1");
     assert_eq!(undo_resp.exit_code, 0);
     assert_eq!(ws.buffers[Path::new("app.py")].lines[1], "    return 1");
 }
@@ -428,7 +428,7 @@ fn undo_rejects_when_newer_committed_tx_modified_shared_file() {
     assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
     assert_eq!(ws.tx_log[1].status, TxStatus::Committed);
 
-    let (undo_resp, undo_events) = ws.undo(None, "human");
+    let (undo_resp, undo_events) = ws.undo(None, "agent-b");
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["FINAL", "two"]);
     assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["B"]);
     assert_eq!(undo_resp.exit_code, 3);
@@ -463,7 +463,7 @@ fn partial_reload_rejects_multi_file_staged_tx_and_prevents_undo_corruption() {
     assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["B"]);
 
     let (reload_resp, reload_events) = ws.reload(&["b.txt".into()]);
-    let (first_undo, _) = ws.undo(None, "human");
+    let (first_undo, _) = ws.undo(None, "agent-b");
     assert_eq!(
         ws.buffers[Path::new("a.txt")].lines,
         vec!["ONE", "EXTRA", "two"]
@@ -474,7 +474,7 @@ fn partial_reload_rejects_multi_file_staged_tx_and_prevents_undo_corruption() {
     assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["b"]);
     assert_eq!(ws.tx_log[1].status, TxStatus::Reverted);
 
-    let (second_undo, _) = ws.undo(None, "human");
+    let (second_undo, _) = ws.undo(None, "agent-a");
     assert_eq!(second_undo.exit_code, 0);
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["one", "two"]);
     assert_eq!(ws.tx_log[0].status, TxStatus::Reverted);
@@ -775,7 +775,7 @@ fn undo_succeeds_after_newer_committed_tx_on_unrelated_file() {
     assert_eq!(ws.commit(&["b.txt".into()], "human", false).0.exit_code, 0);
     assert_eq!(ws.tx_log[1].status, TxStatus::Committed);
 
-    let (undo_resp, _) = ws.undo(None, "human");
+    let (undo_resp, _) = ws.undo(None, "agent-a");
     assert_eq!(undo_resp.exit_code, 0);
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["one", "two"]);
     assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["B"]);
@@ -811,7 +811,7 @@ fn undo_rejects_after_clean_committed_file_reloaded_externally() {
     );
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["EXTERNAL"]);
 
-    let (undo_resp, undo_events) = ws.undo(None, "human");
+    let (undo_resp, undo_events) = ws.undo(None, "agent-a");
     assert_eq!(undo_resp.exit_code, 3);
     assert!(undo_events.is_empty());
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["EXTERNAL"]);
@@ -1590,7 +1590,7 @@ fn same_file_move_and_undo_restores_original_buffer() {
         vec!["two", "three", "one", "four"]
     );
 
-    let (undo_resp, _) = ws.undo(None, "human");
+    let (undo_resp, _) = ws.undo(None, "agent-a");
     assert_eq!(undo_resp.exit_code, 0);
     assert_eq!(
         ws.buffers[Path::new("list.txt")].lines,
@@ -4097,7 +4097,7 @@ fn undo_refuses_when_one_tx_file_was_committed() {
     assert_eq!(ws.commit(&["a.txt".into()], "human", false).0.exit_code, 0);
     assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
 
-    let (resp, events) = ws.undo(None, "human");
+    let (resp, events) = ws.undo(None, "agent");
     assert_eq!(resp.exit_code, 3);
     assert!(
         resp.output.contains("a.txt is already on disk"),
@@ -4124,7 +4124,7 @@ fn undo_reverts_multi_file_tx_when_nothing_was_committed() {
     ];
     assert_eq!(ws.apply_batch(&ops, "agent", "both", false).0.exit_code, 0);
 
-    let (resp, _) = ws.undo(None, "human");
+    let (resp, _) = ws.undo(None, "agent");
     assert_eq!(resp.exit_code, 0);
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["a"]);
     assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["b"]);
@@ -4284,4 +4284,42 @@ fn commit_without_symlink_swap_still_writes() {
 
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
     assert_eq!(inner, b"y\n");
+}
+
+fn two_actor_workspace() -> Workspace<MemFileStore> {
+    let (store, _) = MemFileStore::with_files(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let mut ws = Workspace::new(store);
+    let alice = replace_lines_op("a.txt", 1, 1, 1, "a", "A");
+    let bob = replace_lines_op("b.txt", 1, 1, 1, "b", "B");
+    assert_eq!(ws.apply_batch(&[alice], "alice", "a", false).0.exit_code, 0);
+    assert_eq!(ws.apply_batch(&[bob], "bob", "b", false).0.exit_code, 0);
+    ws
+}
+
+#[test]
+fn bare_undo_refuses_latest_tx_of_another_actor() {
+    let mut ws = two_actor_workspace();
+    let (resp, events) = ws.undo(None, "alice");
+    assert_eq!(resp.exit_code, 3);
+    let want = "latest staged tx#2 is by bob; pass its id to undo it";
+    assert!(resp.output.contains(want), "{}", resp.output);
+    assert!(events.is_empty());
+    assert_eq!(ws.tx_log[1].status, TxStatus::Staged);
+    assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["B"]);
+}
+
+#[test]
+fn bare_undo_reverts_latest_tx_of_the_same_actor() {
+    let mut ws = two_actor_workspace();
+    let (resp, _) = ws.undo(None, "bob");
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(ws.tx_log[1].status, TxStatus::Reverted);
+}
+
+#[test]
+fn undo_with_id_reverts_tx_of_another_actor() {
+    let mut ws = two_actor_workspace();
+    let (resp, _) = ws.undo(Some(2), "alice");
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(ws.tx_log[1].status, TxStatus::Reverted);
 }

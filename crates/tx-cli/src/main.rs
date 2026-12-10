@@ -159,6 +159,9 @@ enum Cmd {
         qf: bool,
     },
     /// Undo latest (or specified) staged transaction in RAM
+    ///
+    /// A bare undo refuses when another agent staged the latest transaction.
+    /// Pass its id to undo it.
     Undo { tx_id: Option<u64> },
     /// Write staged buffers to disk, each file atomically
     Commit {
