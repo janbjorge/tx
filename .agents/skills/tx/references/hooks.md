@@ -19,6 +19,7 @@ The hook also allows a file that `tx` refuses to edit.
 This includes a file outside the workspace root.
 It also includes a file that `tx` cannot load.
 The workspace root is `--root`, `TX_ROOT`, or the `cwd` in the host payload.
+For the `cwd`, it uses the nearest parent directory with a running daemon.
 The hook reads `notebook_path` as well as the other path fields.
 These hooks do not block every possible disk write, including shell writes.
 Give the agent the editing instructions as well as the hook configuration.
@@ -42,7 +43,8 @@ If the host sets `stop_hook_active`, the agent already continued once.
 The hook then allows the stop, so a failing commit cannot loop forever.
 Otherwise, it reports the files that the session modified.
 The hook finds the workspace from `--root` or `TX_ROOT`.
-If neither is set, it uses the `cwd` in the host payload.
+If neither is set, it uses the `cwd` in the host payload, or the nearest
+parent directory of the `cwd` that has a running daemon.
 
 A stop hook therefore conflicts with a handoff that intentionally leaves
 changes staged for human review.

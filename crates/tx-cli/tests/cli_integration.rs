@@ -1101,6 +1101,59 @@ fn hook_stop_blocks_only_on_the_stopping_actors_staged_edits() {
     );
 }
 
+fn run_hook_without_root(cwd: &std::path::Path, payload: &str, envs: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tx"));
+    cmd.arg("hook").env_remove("TX_ROOT").current_dir(cwd);
+    for (key, val) in envs {
+        cmd.env(key, val);
+    }
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn tx binary");
+    child
+        .stdin
+        .take()
+        .expect("child stdin")
+        .write_all(payload.as_bytes())
+        .expect("write stdin to tx");
+    child.wait_with_output().expect("wait for tx")
+}
+
+#[test]
+fn hook_from_subdirectory_finds_workspace_with_running_daemon() {
+    let repo = TestRepo::new("hook-subdir");
+    repo.write("top.txt", "one\ntwo\nthree\n");
+    repo.write("sub/inner.txt", "x\n");
+    let sub = repo.dir.join("sub");
+    assert_eq!(
+        repo.run(&["peek", "top.txt", "1..3"], None).status.code(),
+        Some(0)
+    );
+
+    let edit_payload = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Edit",
+        "tool_input": { "file_path": repo.dir.join("top.txt").display().to_string() },
+        "cwd": sub.display().to_string(),
+    })
+    .to_string();
+    let blocked = run_hook_without_root(&sub, &edit_payload, &[("TX_ENFORCE", "1")]);
+    assert_eq!(blocked.status.code(), Some(2), "{}", stdout_str(&blocked));
+
+    let edit = repo.run(
+        &["exec"],
+        Some(&replace_line_program("top.txt@v1", 2, "two", &["TWO"])),
+    );
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+    let stop = run_hook_without_root(&sub, &stop_hook_payload("Stop", &sub), &[]);
+    assert!(
+        stdout_str(&stop).contains("top.txt"),
+        "{}",
+        stdout_str(&stop)
+    );
+}
+
 #[test]
 fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_restart() {
     let repo = TestRepo::new("reload-deleted");

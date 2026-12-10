@@ -147,13 +147,18 @@ fn hook_root(explicit: Option<PathBuf>, payload: &Value, fallback_cwd: &Path) ->
     explicit.unwrap_or_else(|| resolve_hook_cwd(payload, fallback_cwd))
 }
 
+// The payload cwd may be a subdirectory, so use the nearest ancestor that has a daemon socket.
 fn resolve_hook_cwd(payload: &Value, fallback_cwd: &Path) -> PathBuf {
-    if let Some(hook_cwd) = payload.get("cwd").and_then(Value::as_str)
-        && !hook_cwd.is_empty()
-    {
-        return PathBuf::from(hook_cwd);
+    let cwd = match payload.get("cwd").and_then(Value::as_str) {
+        Some(hook_cwd) if !hook_cwd.is_empty() => PathBuf::from(hook_cwd),
+        _ => fallback_cwd.to_path_buf(),
+    };
+    for dir in cwd.ancestors() {
+        if tx_daemon::socket_path_for_root(dir).is_ok_and(|sock| sock.exists()) {
+            return dir.to_path_buf();
+        }
     }
-    fallback_cwd.to_path_buf()
+    cwd
 }
 
 fn query_stop_snapshot(root: &Path, actor: Option<&str>) -> Option<StopSnapshot> {
