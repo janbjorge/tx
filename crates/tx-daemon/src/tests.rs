@@ -2163,3 +2163,26 @@ fn client_returns_an_error_and_sends_no_shutdown_to_an_old_daemon() {
     );
     assert!(seen[0].contains("hello"), "got: {seen:?}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn version_switch_reports_a_failed_final_flush_to_the_client() {
+    let workspace = TempWorkspace::new("hello-flush-fails");
+    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+    rusqlite::Connection::open(&db_path)
+        .expect("open sabotage conn")
+        .execute_batch("DROP TABLE meta;")
+        .expect("drop meta");
+    send_request(&workspace.dir, &upper_beta_batch())
+        .await
+        .expect("send batch");
+
+    let resp = raw_reply(&sock_path, &hello_bytes("0.0.0-other")).await;
+    let err = judge_hello(Ok(resp)).expect_err("a lost flush is an error");
+    assert!(err.to_string().contains("persistence failed"), "got: {err}");
+    assert!(daemon_task.await.expect("join daemon").is_err());
+}

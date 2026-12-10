@@ -148,6 +148,8 @@ tx watch --session review
 
 A persistence warning in `tx status` means that saving state failed.
 An edit, undo, or commit reply shows the same warning.
+A shutdown reply shows it too, also when an upgrade stops the daemon.
+Then saved state is incomplete, so compare the disk files and redo edits.
 If the final save fails, `tx shutdown` shows the warning and exits with
 code `3`.
 The daemon then exits with an error.
