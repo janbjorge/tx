@@ -258,9 +258,10 @@ fn query_stop_snapshot(root: &Path, actor: &str, mark: Option<u64>) -> Option<St
     .ok()?;
 
     let log_data = log_resp.as_ref().and_then(|resp| resp.data.as_ref());
-    let mut snapshot = parse_stop_snapshot(log_data, mark);
-    snapshot.dirty_files = parse_actor_dirty_files(net_resp.data.as_ref());
-    Some(snapshot)
+    Some(StopSnapshot {
+        dirty_files: parse_actor_dirty_files(net_resp.data.as_ref()),
+        ..parse_stop_snapshot(log_data, mark)
+    })
 }
 
 // NetDiff with `by` lists only the files where this actor has staged edits.
