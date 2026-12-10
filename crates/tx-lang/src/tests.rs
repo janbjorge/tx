@@ -2542,6 +2542,21 @@ fn rejects_a_to_file_line_with_no_path() {
     assert!(first_text(source).ends_with("help: write\n  to file PATH"));
 }
 
+#[test]
+fn rejects_a_path_named_twice() {
+    for second in ["b.txt", "b.txt@v1"] {
+        let source = format!(
+            "sub {{\n  file b.txt {second}\n  all lines\n  find|b\n  with|c\n  expect 2\n}}\n"
+        );
+        let error = &failure_of(&source).errors[0];
+        assert_eq!(error.headline, "path named twice");
+        assert_eq!(error.line, 2);
+        assert_eq!(error.span, Some((13, second.chars().count())));
+    }
+    let sub = "sub {\n  file a.txt b.txt\n  all lines\n  find|b\n  with|c\n  expect 2\n}\n";
+    assert!(parse(sub).is_ok());
+}
+
 // The renderer.
 
 fn rendered(diagnostic: Diagnostic, source: &str) -> String {

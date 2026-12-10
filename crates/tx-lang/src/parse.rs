@@ -309,9 +309,18 @@ impl Parser<'_> {
             return Err(self.unexpected(line, "`file PATH`"));
         }
         check_path_words(line, self.verb)?;
-        let mut files = Vec::new();
-        for word in &line.words()[1..] {
-            files.push(file_ref(line.number, word)?);
+        let mut files: Vec<FileRef> = Vec::new();
+        for (index, word) in line.words()[1..].iter().enumerate() {
+            let file = file_ref(line.number, word)?;
+            if files.iter().any(|seen| seen.path == file.path) {
+                let mut error =
+                    Diagnostic::new(line.number, "path named twice").help("write each path once");
+                if let Some((start, _)) = line.words_span(index + 1) {
+                    error = error.span(start, word.chars().count());
+                }
+                return Err(error);
+            }
+            files.push(file);
         }
         if files.is_empty() {
             return Err(Diagnostic::new(line.number, "a file line has no path")
