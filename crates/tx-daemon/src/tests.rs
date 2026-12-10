@@ -1,5 +1,6 @@
 use crate::client::{
-    MAX_CONNECT_ATTEMPTS, retry_delay_ms, send_request_on_blocking_stream, send_request_on_stream,
+    MAX_CONNECT_ATTEMPTS, respawn_due, retry_delay_ms, send_request_on_blocking_stream,
+    send_request_on_stream,
 };
 use crate::framing::{FramePayload, decode_response, encode_frame};
 use crate::handlers::{DaemonState, MAX_CLIENT_STATE_BYTES, dispatch};
@@ -2029,4 +2030,15 @@ async fn oversized_request_gets_size_error_reply_on_both_clients() {
         .await
         .expect("shutdown");
     daemon_task.await.expect("join daemon").expect("clean exit");
+}
+
+#[test]
+fn lost_spawn_is_retried_a_bounded_number_of_times() {
+    assert!(!respawn_due(0), "the first spawn already happened");
+    assert!(!respawn_due(1));
+    assert!(respawn_due(10), "a later retry must spawn again");
+    let spawns = (0..MAX_CONNECT_ATTEMPTS)
+        .filter(|&attempt| respawn_due(attempt))
+        .count();
+    assert!((1..=5).contains(&spawns), "got {spawns} respawns");
 }

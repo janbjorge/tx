@@ -23,6 +23,14 @@ pub(crate) fn retry_delay_ms(attempt: usize) -> u64 {
     }
 }
 
+const RESPAWN_EVERY_ATTEMPTS: usize = 10;
+
+// A daemon that is shutting down keeps its lock after it removes the socket.
+// A daemon spawned in that window sees the lock and exits, so spawn another.
+pub(crate) fn respawn_due(attempt: usize) -> bool {
+    attempt > 0 && attempt.is_multiple_of(RESPAWN_EVERY_ATTEMPTS)
+}
+
 fn log_path_for_socket(sock_path: &Path) -> PathBuf {
     sock_path.with_extension("log")
 }
@@ -67,6 +75,9 @@ pub fn connect_or_spawn_blocking(root: &Path) -> Result<StdUnixStream> {
     spawn_daemon(root, &sock_path)?;
 
     for attempt in 0..MAX_CONNECT_ATTEMPTS {
+        if respawn_due(attempt) {
+            spawn_daemon(root, &sock_path)?;
+        }
         std::thread::sleep(Duration::from_millis(retry_delay_ms(attempt)));
         if let Ok(stream) = StdUnixStream::connect(&sock_path) {
             return Ok(stream);
@@ -114,6 +125,9 @@ pub async fn connect_or_spawn(root: &Path) -> Result<UnixStream> {
     spawn_daemon(root, &sock_path)?;
 
     for attempt in 0..MAX_CONNECT_ATTEMPTS {
+        if respawn_due(attempt) {
+            spawn_daemon(root, &sock_path)?;
+        }
         tokio::time::sleep(Duration::from_millis(retry_delay_ms(attempt))).await;
         if let Ok(stream) = UnixStream::connect(&sock_path).await {
             return Ok(stream);
