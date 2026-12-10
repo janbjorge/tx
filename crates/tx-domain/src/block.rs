@@ -559,4 +559,56 @@ mod tests {
             .collect();
         assert_eq!(select_block(&lines, 1, BlockKind::Brace).unwrap(), (1, 3));
     }
+
+    #[test]
+    fn indent_block_at_every_depth_of_deep_nesting() {
+        const DEPTH: usize = 30;
+        let mut lines = Vec::new();
+        let mut heads = Vec::new();
+        for depth in 0..DEPTH {
+            heads.push(lines.len() + 1);
+            lines.push(format!("{}def f{depth}():", "    ".repeat(depth)));
+        }
+        lines.push(format!("{}pass", "    ".repeat(DEPTH)));
+        let mut ends = vec![0; DEPTH];
+        for depth in (0..DEPTH).rev() {
+            lines.push(format!("{}y{depth} = 1", "    ".repeat(depth + 1)));
+            ends[depth] = lines.len();
+            lines.push(String::new());
+        }
+        lines.push("tail = 1".to_string());
+        for (depth, (head, end)) in heads.iter().zip(&ends).enumerate() {
+            assert_eq!(
+                select_block(&lines, *head, BlockKind::Indent).unwrap(),
+                (*head, *end),
+                "depth {depth}"
+            );
+        }
+    }
+
+    #[test]
+    fn brace_block_at_every_depth_of_deep_nesting() {
+        const DEPTH: usize = 30;
+        let mut lines = Vec::new();
+        let mut heads = Vec::new();
+        for depth in 0..DEPTH {
+            heads.push(lines.len() + 1);
+            lines.push(format!("{}fn f{depth}() {{", "    ".repeat(depth)));
+        }
+        lines.push(format!("{}x;", "    ".repeat(DEPTH)));
+        let mut ends = vec![0; DEPTH];
+        for depth in (0..DEPTH).rev() {
+            lines.push(format!("{}if z {{ w(\"}}\"); }}", "    ".repeat(depth + 1)));
+            lines.push(format!("{}}}", "    ".repeat(depth)));
+            ends[depth] = lines.len();
+        }
+        lines.push("fn after() {}".to_string());
+        for (depth, (head, end)) in heads.iter().zip(&ends).enumerate() {
+            assert_eq!(
+                select_block(&lines, *head, BlockKind::Brace).unwrap(),
+                (*head, *end),
+                "depth {depth}"
+            );
+        }
+    }
 }
