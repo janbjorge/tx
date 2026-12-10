@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 use similar::TextDiff;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LineDelta {
@@ -48,6 +49,10 @@ pub const ANCHOR_SNAP_RADIUS: usize = 2;
 const CONFLICT_SPAN_CAP: usize = 12;
 const CONFLICT_CONTEXT: usize = 4;
 const CONFLICT_INNER_CONTEXT: usize = 2;
+
+/// Longest time one line diff may run. A timed-out diff is still valid,
+/// only less minimal, and it keeps the single-threaded daemon responsive.
+const DIFF_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -614,7 +619,8 @@ impl Buffer {
         let new_refs = as_str_slices(&self.lines);
         let mut added = 0u64;
         let mut removed = 0u64;
-        for change in TextDiff::from_slices(&old_refs, &new_refs).iter_all_changes() {
+        let text_diff = diff_config().diff_slices(&old_refs, &new_refs);
+        for change in text_diff.iter_all_changes() {
             match change.tag() {
                 similar::ChangeTag::Insert => added = added.saturating_add(1),
                 similar::ChangeTag::Delete => removed = removed.saturating_add(1),
@@ -643,7 +649,8 @@ impl Buffer {
         let old_refs = as_str_slices(&self.base_lines);
         let new_refs = as_str_slices(&self.lines);
         let mut changed = Vec::new();
-        for change in TextDiff::from_slices(&old_refs, &new_refs).iter_all_changes() {
+        let text_diff = diff_config().diff_slices(&old_refs, &new_refs);
+        for change in text_diff.iter_all_changes() {
             if change.tag() == similar::ChangeTag::Insert
                 && let Some(new_idx) = change.new_index()
             {
@@ -680,7 +687,7 @@ pub fn unified_line_diff(
     let old_refs = as_str_slices(&old_lines);
     let new_refs = as_str_slices(&new_lines);
     let rel = rel.display().to_string();
-    TextDiff::configure()
+    diff_config()
         .newline_terminated(true)
         .diff_slices(&old_refs, &new_refs)
         .unified_diff()
@@ -704,8 +711,14 @@ fn lines_with_endings(lines: &[String], trailing_newline: bool, crlf: bool) -> V
     out
 }
 
+fn diff_config() -> similar::TextDiffConfig {
+    let mut config = TextDiff::configure();
+    config.timeout(DIFF_TIMEOUT);
+    config
+}
+
 fn render_compact_diff(before: &str, after: &str, base_line_1based: usize) -> String {
-    let diff = TextDiff::from_lines(before, after);
+    let diff = diff_config().diff_lines(before, after);
     let mut out = String::new();
     for group in diff.grouped_ops(2) {
         if let (Some(first), Some(last)) = (group.first(), group.last()) {
@@ -1303,6 +1316,36 @@ mod tests {
         let diff = buf.full_unified_diff();
         assert!(diff.contains("-beta\n+be\rta\n"), "diff was:\n{diff}");
         assert!(!diff.contains("-beta\n\n"), "diff was:\n{diff}");
+    }
+
+    #[test]
+    fn unified_diff_of_unrelated_large_files_is_bounded_and_still_applies() {
+        let before: Vec<String> = (0..20_000).map(|n| format!("old {n}")).collect();
+        let after: Vec<String> = (0..20_000).map(|n| format!("new {n}")).collect();
+        let started = std::time::Instant::now();
+        let diff = unified_line_diff(Path::new("a.txt"), &before, &after, true, false);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "diff took {elapsed:?}"
+        );
+
+        let mut old_side = Vec::new();
+        let mut new_side = Vec::new();
+        for line in diff.lines().skip(2) {
+            if line.starts_with("@@") {
+                continue;
+            }
+            let (sign, text) = line.split_at(1);
+            if sign != "+" {
+                old_side.push(text);
+            }
+            if sign != "-" {
+                new_side.push(text);
+            }
+        }
+        assert_eq!(old_side, before);
+        assert_eq!(new_side, after);
     }
 
     #[test]
