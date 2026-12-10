@@ -221,10 +221,14 @@ async fn read_events(
 }
 
 fn upper_beta_batch() -> Request {
+    upper_beta_batch_at(1)
+}
+
+fn upper_beta_batch_at(version: u64) -> Request {
     Request::Batch {
         ops: vec![EditOp::Replace {
             path: "demo.txt".into(),
-            version: 1,
+            version,
             start: Some(2),
             end: Some(2),
             start_match: Some("beta".into()),
@@ -707,6 +711,23 @@ fn conflict_beta_batch() -> Request {
     }
 }
 
+// A search reads the live version without touching the peek counters.
+async fn current_demo_version(root: &Path) -> u64 {
+    let request = Request::Find {
+        pattern: "beta".into(),
+        paths: vec![],
+        max: 1,
+        actor: "bot-a".into(),
+    };
+    let resp = send_request(root, &request).await.expect("version lookup");
+    let (_, tail) = resp
+        .output
+        .split_once("demo.txt@v")
+        .expect("version in output");
+    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().expect("numeric version")
+}
+
 async fn run_lifecycle_mutations(root: &Path) {
     let peek = Request::Peek {
         path: "demo.txt".into(),
@@ -751,8 +772,9 @@ async fn run_lifecycle_mutations(root: &Path) {
         send_request(root, &reload).await.expect("reload").exit_code,
         0
     );
+    let version = current_demo_version(root).await;
     assert_eq!(
-        send_request(root, &upper_beta_batch())
+        send_request(root, &upper_beta_batch_at(version))
             .await
             .expect("second batch")
             .exit_code,
