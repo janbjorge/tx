@@ -50,6 +50,7 @@ escapes. A statement cannot contain a statement.
 Every statement sees the content before the program. Statements that
 change the same line, or insert at the same place, reject the program. The
 order of statements has no meaning.
+An empty file has two places, so one insert can go before the other.
 
 Targets use literal text. A `where|` line locates exactly one line, and a
 block starts at that line. Zero or several lines reject the program. This
