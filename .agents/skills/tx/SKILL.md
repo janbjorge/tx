@@ -19,69 +19,111 @@ Keep edits staged when the person asks to review them before disk writes.
 Commit the required files when the task includes implementation and testing.
 Do not add an approval step that the request does not require.
 
+The working sequence is `tx find`, `tx peek`, `tx exec`, `tx commit`.
 Use a short `--intent` to explain why each change is needed.
-Group related operations with `tx batch` when they must succeed together.
-The batch is atomic in memory, not across disk files at commit.
+Scripts can send JSON ops to `tx batch` instead.
+A program or a batch is atomic in memory, not across disk files at commit.
 
-## Read and edit the intended text
+## Locate and read the target
 
 Use `tx find '<regex>' [path...]` to locate the target.
 Its output includes `path@vN` and matching line numbers.
 Use `tx peek <path> <start..end>` to read the exact lines.
 Search output is trimmed and clipped; do not copy it as file content.
+Keep the version with the line numbers from that read.
 
-Keep the version together with the coordinates from that read.
-Submit the edit with that version and suitable text anchors.
-For example, this replacement assumes the target came from version `1`.
+## Edit with tx exec
 
-```sh
-tx replace path@v1 10..15 --start 'fn run' --end '}' \
-  --intent "simplify the run function" <<'EOF'
-fn run() {}
-EOF
+`tx exec` reads an edit program on stdin.
+It stages every statement as one transaction, or it stages nothing.
+One `tx undo` reverts the whole program.
+A line of text can locate a target, so a read is often unnecessary.
+See the [guide][exec].
+
+Syntax: `replace`, `delete`, `insert`, `move`, and `sub` open `verb {`.
+Lines follow in this order: `file PATH`, a selection, then a payload.
+A selection is `lines N..N` with `first|` and `last|`, or `line` or
+`block KIND` with `where|TEXT`. A place is `before` or `after` a target.
+Block kinds are `indent`, `brace`, `bracket`, `paren`, and `para`.
+The payload is `with|TEXT`. `move` ends with `to file PATH` and `to PLACE`.
+`sub` takes `all lines` or a target, `find|PATTERN`, `with|TEXT`, `expect N`.
+
+Move a function and fix an import, with no read:
+
+```text
+tx exec --intent "move parse_kv_pairs" <<'TX'
+move {
+  file pipeline.py
+  block indent
+  where|def parse_kv_pairs(
+  to file parsers.py
+  to after last line
+}
+
+sub {
+  file pipeline.py
+  all lines
+  find|^(from parsers import .*)$
+  with|$1, parse_kv_pairs
+  expect 1
+}
+TX
 ```
 
-The `OK` response confirms acceptance and reports the new range and version.
-Do not read again only to confirm that the edit succeeded.
-Use `tx diff` when you need to review the resulting change.
+Replace a numbered span after a read:
+
+```text
+tx exec <<'TX'
+replace {
+  file pricing.py@v1
+  lines 147..149
+  first|taxed =
+  last|return discounted
+  with|    return round(total, 2)
+}
+TX
+```
+
+Rules that models get wrong:
+
+- Write text after `|` raw, with no quotes and no escapes.
+- Start each line inside braces with two spaces.
+- Put one empty line between statements, and nowhere else.
+- Write words in lowercase. Quote the heredoc delimiter: `<<'TX'`.
+- `tx` adds no indentation. Write the exact indentation in `with|`.
+- A `sub` statement always needs `expect N`.
+- A numbered span needs `@vN` from a read and never snaps to a nearby line.
+- A `where|` line must locate exactly one line.
+
+`tx exec --help` prints the notation.
+A rejected program stages nothing.
+The reply lists each error with its program line and what to write.
+Correct those lines and send the program again. Do not read the file first.
+A layout error returns the corrected program. Send that program.
+The `OK` response confirms acceptance and reports the new version.
+Do not read again only to confirm success.
+Use `tx diff` to review the result.
 Acceptance does not prove code correctness.
 
-Unrelated edits can move the target without invalidating the saved
-coordinates.
-`tx` rebases those coordinates across later changes.
+Unrelated edits can move a numbered span without invalidating it.
+`tx` rebases the span across later changes.
 Overlapping versioned edits conflict instead.
-Use the new version and coordinates for text that you already changed.
 
-## Choose the operation that fits
-
-Use `replace`, `insert`, `delete`, or `move` for spans and structural blocks.
-Block kinds are `indent`, `brace`, `bracket`, `paren`, and `para`.
-The selector format is `<kind>:<line>`.
-These selectors use text structure, not programming-language semantics.
-
-Anchors use text that the target line contains.
-`--start` and `--end` check span boundaries; `--match` checks a block or
-insertion anchor.
-A missed anchor adjusts only to a unique match within two lines.
-That adjustment cannot bypass an overlapping change.
-
-Use `tx sub` for per-line regular-expression substitution.
-Set `--expect` when you know the required total across the target files.
-A missing match or an incorrect total rejects the transaction.
-Without `--span`, substitution uses current content and ignores `@vN`.
-Use a versioned target with `--span` for version-based range checks.
-
-New files need an initial disk entry before `tx` can edit them.
+New files need an initial disk entry.
 Create an empty file only at a new path; never truncate an existing file.
-Then use `tx insert path@v1 before:1 --raw` for its initial staged content.
+Then stage the content with an `insert` statement.
+Use `before first line` or `after last line` as its place.
 This setup step changes disk outside `tx`.
+
+[exec]: https://janbjorge.github.io/tx/exec.html
 
 ## Preserve work during recovery
 
 For an edit conflict, read the returned current lines and buffer version.
-Check the other transaction's intent before preparing a new edit.
+Check the other transaction's intent before preparing a new program.
 Ask the person only if the intended result remains unclear.
-Exit code `2` can also mean invalid CLI syntax, so read the error text.
+Exit code `2` can also mean a failed check or invalid CLI syntax.
+Read the error text.
 
 Exit code `4` means the disk file changed externally.
 Inspect and preserve needed staged work before running `tx reload <path>`.
@@ -95,7 +137,7 @@ Undo cannot reverse committed writes.
 Reloads or newer committed changes to the same file can also block undo.
 
 Undo advances the buffer version but does not print that version.
-Run `tx peek` before editing the restored text again.
+Run `tx peek` before a numbered edit of the restored text.
 Use the new coordinates and version from that read.
 
 ## Share the workspace and finish clearly
@@ -119,6 +161,8 @@ A `tx commit` is not a Git commit.
 ## Get details when needed
 
 Run `tx <command> --help` for flags, examples, and the batch JSON schema.
+`tx batch` takes JSON ops for scripts. It keeps anchor snapping, automatic
+indentation on insert, and a substitution without an expected count.
 Use `tx status`, `tx diff`, or `tx open <path>` for review.
 Add `--qf` to status or diff for editor quickfix output.
 Read [enforcement hooks](references/hooks.md) for optional host integration.

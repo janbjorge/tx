@@ -38,6 +38,11 @@ explosion or CRDT complexity. `docs/adr/` holds the settled decisions.
   agent editors, structural CLIs, live watch TUIs, and multi-agent
   version control (`mina`, `djinnvim`, `ast-grep`, `serena`, `sideye`,
   `teep`, `hunk`, Zed `DeltaDB`). Gives findings and makes no decision.
+- [Edit API benchmark](API_BENCHMARK_2026-12-10.md): verified CLI
+  transcript costs for existing workflows and projected API changes.
+- [AGENT_NOTATIONS.md](AGENT_NOTATIONS.md): findings on how language
+  models write a new notation: teaching cost, compact formats, strict
+  checks, code for composition, and edit tools that address text.
 
 ## Tags
 

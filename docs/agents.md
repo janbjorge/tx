@@ -65,7 +65,8 @@ An agent name labels transactions; it does not reserve a file.
 You should not need to track line numbers for the agent.
 The agent locates the target with `tx find` and reads it with `tx peek`.
 It keeps the returned `path@vN` together with those line numbers.
-It then submits an edit with text anchors and a short `--intent`.
+The agent writes a `tx exec` program with text anchors and a short
+`--intent`.
 
 For example, an intent such as "use the configured timeout" explains the
 reason for a change.
@@ -82,29 +83,37 @@ The [buffer model](concepts.md) explains the checks behind this behavior.
 
 `tx` edits existing files.
 For a new file, the agent must first create an empty disk entry.
+It then stages the content with an `insert` statement.
 The [file limits](limits.md#new-files-need-an-initial-disk-entry) explain
 that setup step.
 
 ## Keep related changes together
 
 A configuration change and its documentation often belong in one review.
-The agent can use `tx batch` to group their edit operations.
-All operations succeed together in staged buffers, or none apply.
+The agent writes one `tx exec` program with a statement for each change.
+All statements succeed together in staged buffers, or none apply.
 This does not make the later disk commit atomic across files.
+A script can send the same group as JSON with `tx batch`.
 
-For a repeated text change, `tx sub` can update several files together.
+For a repeated text change, a `sub` statement can update several files.
 This example requires four substitutions across the two named files.
 
 ```sh
-tx sub 'old_name' 'new_name' src/main.rs src/lib.rs --expect 4 \
-  --intent "use the new name"
+tx exec --intent "use the new name" <<'TX'
+sub {
+  file src/main.rs src/lib.rs
+  all lines
+  find|old_name
+  with|new_name
+  expect 4
+}
+TX
 ```
 
-A missing match in either file rejects the transaction.
+A wrong count in either file rejects the program.
 The substitution is textual; it does not resolve programming-language
 symbols.
-Without `--span`, `sub` searches current buffer content and ignores `@vN`.
-Use a versioned target with `--span` when version-based checks are needed.
+The `expect` line is always necessary.
 
 ## Review shared work and choose the commit step
 

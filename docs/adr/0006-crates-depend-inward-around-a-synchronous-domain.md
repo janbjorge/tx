@@ -1,6 +1,6 @@
 # ADR-0006: Crates depend inward around a synchronous domain
 
-Status: Accepted 2026-12-09; revised 2026-12-09
+Status: Accepted 2026-12-09; revised 2026-12-10
 
 ## Context
 
@@ -19,10 +19,14 @@ The crates have these responsibilities:
   It owns `Buffer`, `LineDelta`, `BlockKind`, verified span rebasing,
   checksum matching, and protocol types. It never imports `std::fs`,
   `std::net`, or `tokio`.
+- `tx-lang` contains the syntax tree, parser, and canonical printer for
+  the `tx exec` notation (ADR-0011). It is pure and synchronous, with no
+  I/O and no dependencies, not even on other workspace crates.
 - `tx-app` provides synchronous workspace use cases: `Workspace`, atomic
-  `batch`, `undo`, `commit`, and `export`. Its business logic depends on
-  `tx-domain` and the `FileStore` port. `OsFileStore` implements the port
-  for production. An in-memory fake supports unit tests.
+  `batch`, `exec`, `undo`, `commit`, and `export`. Its business logic
+  depends on `tx-domain`, `tx-lang`, and the `FileStore` port.
+  `OsFileStore` implements the port for production. An in-memory fake
+  supports unit tests.
 - `tx-daemon` provides the async Unix socket server, broadcast event bus,
   and client transport. It alone owns `tokio` networking.
 - `tx-tui` provides the `ratatui` live watch TUI. It depends on

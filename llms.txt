@@ -35,6 +35,8 @@ The [limits](docs/limits.md) describe disk guarantees and unsupported
 behavior.
 Use the [command reference](docs/commands.md) for syntax by task.
 Run `tx <command> --help` for installed flags and the `tx batch` JSON schema.
+Use the [edit program guide](docs/exec.md) for `tx exec`, the edit command.
+It stages one change or several changes as one transaction.
 
 ## Change tx itself
 

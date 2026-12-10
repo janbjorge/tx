@@ -18,7 +18,8 @@ const EDIT_TOOLS: &[&str] = &[
 
 const PATH_KEYS: &[&str] = &["file_path", "path", "target_file", "filePath"];
 
-const BLOCK_REASON: &str = "Blocked by TX_ENFORCE=1: use tx (tx peek, tx replace, tx insert, tx commit) to edit existing files.";
+const BLOCK_REASON: &str =
+    "Blocked by TX_ENFORCE=1: use tx (tx peek, tx exec, tx commit) to edit existing files.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum HookDecision {

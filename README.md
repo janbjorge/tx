@@ -64,6 +64,8 @@ For agent work, read [work with coding agents](docs/agents.md).
 Give your agent the [bundled skill](.agents/skills/tx/SKILL.md) or
 [agent index](llms.txt).
 Agents use the CLI directly and do not need an MCP server.
+An agent edits with `tx exec` and an [edit program](docs/exec.md).
+One program can hold several edits that must succeed together.
 Optional [enforcement hooks](.agents/skills/tx/references/hooks.md) can
 redirect supported edit tools to `tx`.
 

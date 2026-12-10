@@ -13,9 +13,9 @@ This design lets tests exercise rebasing, undo, and batches in memory.
 It also lets people and agents use the same editing behavior through
 different interfaces.
 
-## Five crates, separate responsibilities
+## Six crates, separate responsibilities
 
-The Rust workspace divides these responsibilities across five crates.
+The Rust workspace divides these responsibilities across six crates.
 The domain handles text and edit rules.
 The application layer combines those rules into workspace operations.
 The remaining crates connect the core to clients, storage, and the terminal.
@@ -23,6 +23,7 @@ The remaining crates connect the core to clients, storage, and the terminal.
 | Crate | Responsibility |
 | --- | --- |
 | `tx-domain` | Buffers, line deltas, blocks, verification, protocol types. |
+| `tx-lang` | Parser and canonical printer for the `tx exec` notation. |
 | `tx-app` | Workspace use cases and the `FileStore` port. |
 | `tx-daemon` | Unix sockets, persistence, client transport, event delivery. |
 | `tx-tui` | The live `tx watch` view and editor handoff. |
@@ -59,7 +60,7 @@ tx peek src/main.rs 1..40
 ```
 
 The response gives the agent text, line numbers, and a buffer version.
-The agent uses that version when it submits a `tx replace` request.
+The agent uses that version when it submits a `tx exec` request.
 `tx-cli` parses the arguments and creates the protocol request.
 The client transport connects to the workspace's Unix socket and starts
 the daemon if needed.
@@ -68,6 +69,11 @@ The daemon locks the workspace before dispatching the request.
 `tx-app` loads the required buffers through `FileStore`.
 `tx-domain` rebases the target coordinates and verifies the intended text.
 An overlapping later edit causes a conflict instead of an overwrite.
+
+The CLI sends the program as plain text.
+`tx-app` parses it with `tx-lang` before it selects any line.
+`tx-app` then stages all statements through the atomic batch.
+A script that uses `tx batch` sends JSON ops to the same batch.
 
 If the checks pass, `tx-app` accepts the transaction and updates workspace
 state.

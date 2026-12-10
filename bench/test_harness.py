@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -21,6 +22,9 @@ from unittest import mock
 BENCH_DIR = Path(__file__).resolve().parent
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
+
+# Point TX_BIN at a tx binary to test against it; default is the newest build.
+TX_BIN = os.environ.get("TX_BIN")
 
 import fixtures  # noqa: E402
 import run_ab  # noqa: E402
@@ -430,7 +434,7 @@ class FixtureSizeTests(unittest.TestCase):
 
 class EndToEndMockBenchmarkTests(unittest.TestCase):
     def test_mock_runner_end_to_end_against_real_tx_binary(self) -> None:
-        tx_bin = run_ab.resolve_tx_bin()
+        tx_bin = run_ab.resolve_tx_bin(TX_BIN)
         report = run_ab.run_benchmark(runner="mock", tx_bin=tx_bin)
 
         self.assertEqual(len(report.tasks), 3)
@@ -480,7 +484,11 @@ class EndToEndMockBenchmarkTests(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 exit_code = run_ab.main(
-                    ["--runner", "mock", "--tasks", "single_fn_edit", "--out", str(out_file)]
+                    [
+                        "--runner", "mock", "--tasks", "single_fn_edit",
+                        "--out", str(out_file),
+                        *(["--tx-bin", TX_BIN] if TX_BIN else []),
+                    ]
                 )
             self.assertEqual(exit_code, 0)
             self.assertIn("| `single_fn_edit` |", buf.getvalue())
@@ -490,6 +498,92 @@ class EndToEndMockBenchmarkTests(unittest.TestCase):
             self.assertEqual(len(payload["tasks"]), 1)
             self.assertEqual(payload["tasks"][0]["task_id"], "single_fn_edit")
             self.assertTrue(payload["tasks"][0]["tx"]["passed"])
+
+
+class MockTxWorkflowTests(unittest.TestCase):
+    """Check which commands each mock tx workflow sends, and what it stages."""
+
+    EXPECTED_COMMANDS = {
+        "single_fn_edit": ["find", "peek", "exec", "commit"],
+        "multi_file_rename": ["find", "exec", "commit"],
+        "block_move": ["exec", "commit"],
+    }
+    REMOVED_COMMANDS = {"replace", "insert", "delete", "move", "sub"}
+
+    def _run(self, task_id: str) -> tuple[list[list[str]], list[str | None], bool]:
+        tx_bin = run_ab.resolve_tx_bin(TX_BIN)
+        original = run_ab._run_tx_cli
+        calls: list[list[str]] = []
+        stdins: list[str | None] = []
+
+        def recording(tx_bin, args, workdir, env, stdin_text=None):
+            calls.append(list(args))
+            stdins.append(stdin_text)
+            return original(tx_bin, args, workdir, env, stdin_text)
+
+        with tempfile.TemporaryDirectory(prefix="tx-bench-mock-") as tmp:
+            workdir = Path(tmp).resolve()
+            fixtures.materialize_fixture(task_id, workdir)
+            env = run_ab._build_arm_env("tx", workdir, tx_bin)
+            try:
+                with mock.patch.object(run_ab, "_run_tx_cli", side_effect=recording):
+                    run_ab._run_mock_arm(task_id, "tx", workdir, tx_bin, env)
+                task = run_ab.load_tasks(task_filter=[task_id])[0]
+                passed, _, output = run_ab.run_verify(task["verify_cmd"], workdir)
+            finally:
+                run_ab._shutdown_tx_daemon(tx_bin, workdir, env)
+        self.assertTrue(passed, output)
+        return calls, stdins, passed
+
+    def test_workflows_use_find_peek_exec_commit_only(self) -> None:
+        for task_id, expected in self.EXPECTED_COMMANDS.items():
+            with self.subTest(task=task_id):
+                calls, _, _ = self._run(task_id)
+                commands = [args[0] for args in calls]
+                self.assertEqual(commands, expected)
+                self.assertFalse(self.REMOVED_COMMANDS & set(commands))
+
+    def test_exec_programs_have_the_planned_shape(self) -> None:
+        calls, stdins, _ = self._run("single_fn_edit")
+        program = stdins[calls.index(["exec"])] or ""
+        self.assertTrue(program.startswith("replace {\n  file pricing.py@v"))
+        self.assertIn("\n  first|taxed =\n  last|return discounted\n", program)
+        self.assertEqual(program.count("replace {"), 1)
+
+        calls, stdins, _ = self._run("multi_file_rename")
+        self.assertEqual(
+            calls[0],
+            ["find", r"\bnormalize_slug\b", "normalize.py", "catalog.py", "routes.py"],
+        )
+        program = stdins[calls.index(["exec"])] or ""
+        self.assertIn("  file normalize.py catalog.py routes.py\n  all lines\n", program)
+        self.assertIn("  expect 7\n}\n", program)
+
+        calls, stdins, _ = self._run("block_move")
+        program = stdins[calls.index(["exec"])] or ""
+        self.assertIn("move {\n  file pipeline.py\n  block indent\n", program)
+        self.assertIn("  where|def parse_kv_pairs(\n", program)
+        self.assertIn("  to file parsers.py\n  to after last line\n}\n\nsub {", program)
+        self.assertTrue(program.endswith("  expect 1\n}\n"))
+
+    def test_bad_program_is_rejected_and_nothing_stages(self) -> None:
+        tx_bin = run_ab.resolve_tx_bin(TX_BIN)
+        with tempfile.TemporaryDirectory(prefix="tx-bench-mock-") as tmp:
+            workdir = Path(tmp).resolve()
+            fixtures.materialize_fixture("block_move", workdir)
+            env = run_ab._build_arm_env("tx", workdir, tx_bin)
+            before = (workdir / "pipeline.py").read_bytes()
+            try:
+                program = "move {\n  file pipeline.py\n  block indent\n  where|def nope(\n"
+                program += "  to file parsers.py\n  to after last line\n}\n"
+                proc, _, _ = run_ab._run_tx_cli(
+                    tx_bin, ["exec"], workdir, env, stdin_text=program
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                run_ab._run_tx_cli(tx_bin, ["commit"], workdir, env)
+            finally:
+                run_ab._shutdown_tx_daemon(tx_bin, workdir, env)
+            self.assertEqual((workdir / "pipeline.py").read_bytes(), before)
 
 
 if __name__ == "__main__":

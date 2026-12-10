@@ -1,6 +1,6 @@
 # ADR-0004: tx is a CLI-first binary with a live watch TUI
 
-Status: Accepted 2026-12-09; revised 2026-12-09
+Status: Accepted 2026-12-09; revised 2026-12-10
 
 ## Context
 
@@ -15,11 +15,11 @@ Tool output becomes input when the agent reads it.
 
 ## Decision
 
-`tx` ships as a single CLI binary. Agents invoke `find`, `peek`,
-`replace`, `insert`, `delete`, `move`, `sub`, `batch`, `undo`, `commit`,
-and `export` through stdin/stdout. Exit codes include `0` for success
-and `2` for edit conflicts or verification failures. Code `3` covers
-request, input, and I/O errors; code `4` reports stale disk content.
+`tx` ships as a single CLI binary. Agents invoke `find`, `peek`, `exec`,
+`batch`, `undo`, `commit`, and `export` through stdin/stdout. Exit codes
+include `0` for success and `2` for edit conflicts or verification
+failures. Code `3` covers request, input, and I/O errors; code `4`
+reports stale disk content.
 The argument parser can also return `2` for invalid command syntax.
 Non-TTY output stays compact, deterministic, and free of ANSI codes.
 
@@ -28,9 +28,8 @@ Output is short by default:
 - A successful edit prints one `OK tx#N` line for each operation.
   The line gives the new version, line range, and `+added -removed`
   counts. A boundary view shows one context line on each side and the
-  first and last new line. `tx sub` prints only the `OK` line.
-- `--diff` on a span edit prints the full diff instead.
-  For `sub`, `--diff` adds the full diff after the `OK` lines.
+  first and last new line. A `sub` statement prints only the `OK` line.
+- `--diff` adds the full diff after the `OK` lines.
   `tx diff` prints the full staged diff.
 - `tx find` prints one `path@vN` header for each file, then `LINE:TEXT`
   matches. It trims indentation and clips text at 200 characters.
@@ -40,7 +39,9 @@ Output is short by default:
 
 New file content passes through stdin heredocs or JSON `batch` payloads.
 Quoted heredoc delimiters prevent shell expansion of their content.
-Flag names use familiar English words instead of a new DSL.
+Programs for `tx exec` use the notation of ADR-0011.
+The owner removed the single-edit commands on 2026-12-10, so `exec` and
+`batch` are the edit commands.
 
 Humans run `tx watch` in an adjacent terminal pane. It subscribes to the
 same daemon event bus. It shows a transaction log, focus banner, colored

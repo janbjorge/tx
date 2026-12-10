@@ -631,35 +631,28 @@ def _mock_tx_single_fn_edit(
     peek_out = _must_tx(
         tx_bin, ["peek", path, "--block", f"indent:{line_no}"], workdir, env, counters
     )
-    _, version, _, _, _, _ = _parse_peek_output(peek_out)
+    _, version, _, _, _, block_lines = _parse_peek_output(peek_out)
+    first = next(
+        (n for n, text in block_lines if text.strip().startswith("taxed =")), None
+    )
+    last = next((n for n, text in block_lines if text.strip() == "return discounted"), None)
+    if first is None or last is None:
+        raise RuntimeError(f"could not find the statements to replace in: {peek_out}")
 
-    new_fn = "\n".join(
-        [
-            "def calculate_order_total(items: list[LineItem], tax_rate: float = 0.0, discount_pct: float = 0.0) -> float:",
-            '    """Return the final order total for a list of line items."""',
-            "    subtotal = sum(item.unit_price * item.quantity for item in items)",
-            "    clamped_discount = min(max(discount_pct, 0.0), 100.0)",
-            "    discounted = subtotal * (1.0 - clamped_discount / 100.0)",
-            "    total = discounted * (1.0 + tax_rate)",
-            "    return round(total, 2)",
-            "",
-        ]
+    # Replace only the changed statements; the two anchors check the span.
+    program = (
+        "replace {\n"
+        f"  file {path}@v{version}\n"
+        f"  lines {first}..{last}\n"
+        "  first|taxed =\n"
+        "  last|return discounted\n"
+        "  with|    clamped_discount = min(max(discount_pct, 0.0), 100.0)\n"
+        "  with|    discounted = subtotal * (1.0 - clamped_discount / 100.0)\n"
+        "  with|    total = discounted * (1.0 + tax_rate)\n"
+        "  with|    return round(total, 2)\n"
+        "}\n"
     )
-    _must_tx(
-        tx_bin,
-        [
-            "replace",
-            f"{path}@v{version}",
-            "--block",
-            f"indent:{line_no}",
-            "--match",
-            "def calculate_order_total",
-        ],
-        workdir,
-        env,
-        counters,
-        stdin_text=new_fn,
-    )
+    _must_tx(tx_bin, ["exec"], workdir, env, counters, stdin_text=program)
     _must_tx(tx_bin, ["commit"], workdir, env, counters)
     return UsageMetrics(
         input_tokens=counters[0] // 4,
@@ -672,37 +665,26 @@ def _mock_tx_multi_file_rename(
     tx_bin: str, workdir: Path, env: dict[str, str]
 ) -> UsageMetrics:
     counters = [0, 0, 0]
-    find_out = _must_tx(tx_bin, ["find", "normalize_slug"], workdir, env, counters)
-    by_file: dict[str, list[int]] = {}
-    for path, _, line_no, _ in _parse_find_hits(find_out):
-        if path.startswith("tests/"):
-            continue
-        by_file.setdefault(path, []).append(line_no)
+    pattern = r"\bnormalize_slug\b"
+    files = ["normalize.py", "catalog.py", "routes.py"]
+    find_out = _must_tx(tx_bin, ["find", pattern, *files], workdir, env, counters)
+    # `expect` needs the match count, and one line can hold several matches.
+    count = 0
+    for _, _, _, text in _parse_find_hits(find_out):
+        count += len(re.findall(pattern, text))
+    if count == 0:
+        raise RuntimeError(f"could not locate normalize_slug in: {find_out}")
 
-    for path in sorted(by_file):
-        hit_lines = sorted(set(by_file[path]))
-        span_start = hit_lines[0]
-        span_end = hit_lines[-1]
-        peek_out = _must_tx(
-            tx_bin, ["peek", path, f"{span_start}..{span_end}"], workdir, env, counters
-        )
-        _, version, start_l, end_l, _, content_lines = _parse_peek_output(peek_out)
-        new_body = (
-            "\n".join(
-                text.replace("normalize_slug", "canonicalize_slug")
-                for _, text in content_lines
-            )
-            + "\n"
-        )
-        _must_tx(
-            tx_bin,
-            ["replace", f"{path}@v{version}", f"{start_l}..{end_l}"],
-            workdir,
-            env,
-            counters,
-            stdin_text=new_body,
-        )
-
+    program = (
+        "sub {\n"
+        f"  file {' '.join(files)}\n"
+        "  all lines\n"
+        f"  find|{pattern}\n"
+        "  with|canonicalize_slug\n"
+        f"  expect {count}\n"
+        "}\n"
+    )
+    _must_tx(tx_bin, ["exec"], workdir, env, counters, stdin_text=program)
     _must_tx(tx_bin, ["commit"], workdir, env, counters)
     return UsageMetrics(
         input_tokens=counters[0] // 4,
@@ -715,76 +697,25 @@ def _mock_tx_block_move(
     tx_bin: str, workdir: Path, env: dict[str, str]
 ) -> UsageMetrics:
     counters = [0, 0, 0]
-    find_fn = _must_tx(tx_bin, ["find", "def parse_kv_pairs"], workdir, env, counters)
-    fn_hits = [h for h in _parse_find_hits(find_fn) if h[0] == "pipeline.py"]
-    if not fn_hits:
-        raise RuntimeError(f"could not locate parse_kv_pairs in: {find_fn}")
-    fn_line = fn_hits[0][2]
-
-    peek_fn = _must_tx(
-        tx_bin,
-        ["peek", "pipeline.py", "--block", f"indent:{fn_line}"],
-        workdir,
-        env,
-        counters,
+    # Text locates the function and the import line, so no read comes first.
+    program = (
+        "move {\n"
+        "  file pipeline.py\n"
+        "  block indent\n"
+        "  where|def parse_kv_pairs(\n"
+        "  to file parsers.py\n"
+        "  to after last line\n"
+        "}\n"
+        "\n"
+        "sub {\n"
+        "  file pipeline.py\n"
+        "  all lines\n"
+        "  find|^(from parsers import .*)$\n"
+        "  with|$1, parse_kv_pairs\n"
+        "  expect 1\n"
+        "}\n"
     )
-    _, pipe_ver, _, _, _, _ = _parse_peek_output(peek_fn)
-
-    peek_import = _must_tx(
-        tx_bin, ["peek", "pipeline.py", "1..8"], workdir, env, counters
-    )
-    _, _, _, _, _, import_lines = _parse_peek_output(peek_import)
-    import_line = next(
-        ln for ln, text in import_lines if text.startswith("from parsers import ")
-    )
-
-    peek_parsers = _must_tx(
-        tx_bin, ["peek", "parsers.py", "1..5"], workdir, env, counters
-    )
-    _, parsers_ver, _, _, parsers_total_lines, _ = _parse_peek_output(peek_parsers)
-
-    _must_tx(
-        tx_bin,
-        [
-            "move",
-            f"pipeline.py@v{pipe_ver}",
-            "--block",
-            f"indent:{fn_line}",
-            "--match",
-            "def parse_kv_pairs",
-            "--to",
-            f"parsers.py@v{parsers_ver}",
-            "--to-pos",
-            f"after:{parsers_total_lines}",
-        ],
-        workdir,
-        env,
-        counters,
-    )
-
-    # Re-peek the import line to get the updated buffer version after move.
-    peek_import_after = _must_tx(
-        tx_bin,
-        ["peek", "pipeline.py", f"{import_line}..{import_line}"],
-        workdir,
-        env,
-        counters,
-    )
-    _, pipe_ver2, _, _, _, _ = _parse_peek_output(peek_import_after)
-    _must_tx(
-        tx_bin,
-        [
-            "replace",
-            f"pipeline.py@v{pipe_ver2}",
-            f"{import_line}..{import_line}",
-            "--start",
-            "from parsers import ",
-        ],
-        workdir,
-        env,
-        counters,
-        stdin_text="from parsers import parse_bool, parse_csv_line, parse_kv_pairs\n",
-    )
+    _must_tx(tx_bin, ["exec"], workdir, env, counters, stdin_text=program)
     _must_tx(tx_bin, ["commit"], workdir, env, counters)
     return UsageMetrics(
         input_tokens=counters[0] // 4,

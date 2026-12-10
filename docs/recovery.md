@@ -24,7 +24,7 @@ tx log
 
 The log gives you the actor and intent behind the other change.
 Check whether your intended result still needs an edit.
-Submit a new edit with the current version and anchors if it does.
+Submit a new program with the current version and anchors if it does.
 Do not retry the same stale edit without checking its target.
 The [buffer model](concepts.md) explains how `tx` detects overlaps.
 
@@ -34,31 +34,31 @@ Explain the competing changes to the human if their intended combination
 remains unclear.
 A newer version number alone does not resolve that question.
 
-## An anchor does not match
+## A check does not match
 
-An anchor checks text on a target line.
-For example, it can check a function name before replacing that function.
-`tx` can adjust a missed anchor to a unique match within two lines.
-The `OK` response reports this adjustment.
+A program checks text on each target line.
+A `where|` line must locate exactly one line.
+The `first|` and `last|` lines must match the ends of a numbered span.
+A missing or ambiguous match rejects the full program.
+A numbered span never snaps to a nearby line.
 
-A missing or ambiguous match rejects the edit.
-Use the returned lines to choose text that identifies the intended target.
-Then submit the corrected edit with its current version and coordinates.
-An anchor adjustment cannot bypass an overlapping change.
+The error names the program line and says what to write.
+An anchor mismatch also shows the lines as they read now.
+Use those lines to choose text that identifies the intended target.
+Then submit the corrected program with the current version and coordinates.
 
 ## A substitution fails
 
-A substitution can match fewer files than you expect or change no text.
-`tx sub` rejects the full transaction when any target fails its checks.
-`NO MATCH` means that a target has no match.
-`MISMATCH` means that the substitution count differs from `--expect`.
-`NO CHANGE` means that matches exist but the replacement changes no line.
+A substitution can match fewer lines than you expect or change no text.
+A `sub` statement rejects the full program when a check fails.
+The `expect` line states the exact number of substitutions.
+The error reports the count that `tx` found in each file.
+A replacement that changes no line also fails.
 
 Check the pattern, target files, and expected count before another attempt.
-Keep `--expect` when it expresses the required result.
-Change the expectation only after you confirm which substitutions you
-intend.
-Removing the check does not explain why the original command failed.
+Keep `expect` when it expresses the required result.
+Change the number only after you confirm which substitutions you intend.
+Removing the check does not explain why the original program failed.
 
 ## A file changed on disk
 

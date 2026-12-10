@@ -20,5 +20,6 @@
 
 # Look deeper
 
+- [Edit programs](exec.md)
 - [Command reference](commands.md)
 - [Architecture](architecture.md)

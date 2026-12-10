@@ -55,26 +55,33 @@ Those records let `tx` follow the target through later changes.
 
 A version tells `tx` how to interpret coordinates.
 An anchor adds a text check at the target.
-For example, `--start 'timeout'` checks that the first target line contains
+For example, `first|timeout` checks that the first line of a span contains
 `timeout`.
 It does not require the entire line to equal that word.
 
-`--start` and `--end` check the boundary lines of a span.
-`--match` checks a block or insertion anchor.
-If an anchor misses, `tx` searches within two lines.
-It adjusts the target only when there is one matching line.
-The response reports that adjustment.
+In a program, `first|` and `last|` check the boundary lines of a span.
+A `where|` line locates one line or block by its text.
+A numbered span never snaps to a nearby line.
+A missed anchor rejects the program, and the error shows the lines now.
 
-An anchor adjustment does not override version checks.
+An anchor does not override version checks.
 `tx` still rejects a target that includes overlapping later edits.
 The checks establish placement, not whether the replacement code is valid.
+
+The JSON ops of `tx batch` differ.
+Their anchor fields adjust a missed anchor to a unique match within two
+lines.
+The response reports that adjustment.
 
 ## How blocks select a larger piece of text
 
 A line range is useful when you know both endpoints.
 A block selector finds a boundary from delimiters, indentation, or
 paragraphs.
-For example, `brace:20` selects a brace-delimited block near line `20`.
+For example, `tx peek --block brace:20` reads a brace-delimited block near
+line `20`.
+In a program, `block brace` with a `where|` line selects the block that
+starts at the located line.
 
 | Selector | Structure |
 | --- | --- |
@@ -92,8 +99,9 @@ Use a language-aware tool when the task needs that knowledge.
 
 A transaction records accepted staged changes as one unit.
 It records the actor, intent, affected files, and changes.
-A single edit creates a transaction.
-A `batch` or multi-file `sub` can group several changes in one transaction.
+A single-statement program creates a transaction.
+A program with several statements, or a `batch`, groups changes in one
+transaction.
 
 For a batch, `tx` first applies operations to temporary buffer copies.
 It accepts those copies only after all operations succeed.

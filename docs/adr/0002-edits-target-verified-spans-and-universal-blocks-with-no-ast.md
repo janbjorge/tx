@@ -1,6 +1,6 @@
 # ADR-0002: Edits target verified spans and universal blocks with no AST
 
-Status: Accepted 2026-12-09; revised 2026-12-09
+Status: Accepted 2026-12-09; revised 2026-12-10
 
 ## Context
 
@@ -23,17 +23,22 @@ SQL, and `.env`. Invalid files during a refactor can limit AST editing.
 `tx` is file-agnostic and contains no AST parser. Edits use three
 primitives that do not require language grammars:
 
-1. A verified line span uses `start..end` with boundary anchors
-   (`--start` and `--end`). Each whitespace-trimmed boundary line
-   contains its anchor text.
-2. A structural block uses `indent:<line>`, `brace:<line>`,
-   `bracket:<line>`, `paren:<line>`, or `para:<line>`. A line anchor
-   (`--match`) verifies the target.
-3. A regex substitution (`tx sub`) replaces matches per line in one or
-   more files as one atomic staged transaction. Zero matches, a wrong
-   `--expect` count, or an unchanged result rejects the transaction.
+1. A verified line span uses `lines N..N` with boundary anchors (`first|`
+   and `last|`). Each whitespace-trimmed boundary line contains its anchor
+   text.
+2. A structural block uses `indent`, `brace`, `bracket`, `paren`, or `para`.
+   A `where|` line locates its first line and verifies the target.
+   `tx peek --block <kind>:<line>` reads the same block.
+3. A regex substitution (a `sub` statement) replaces matches per line in
+   one or more files as one atomic staged transaction. Zero matches, a
+   wrong `expect` count, or an unchanged result rejects the transaction.
    The match and the count check the content.
 
+An edit program (ADR-0011) expresses these primitives. It locates one line
+or one block by literal text, which needs no language parser. A numbered
+span in a program does not snap. A wrong anchor rejects the program.
+
+The JSON ops of `tx batch` keep the anchor fields and a snapping rule.
 When an anchor misses its line, `tx` checks the two lines above and below.
 It snaps to the match only when exactly one nearby line matches.
 The `OK` line reports each snap. Zero or several candidates cause a
@@ -60,8 +65,9 @@ Rejected alternatives:
   Without visual feedback after each step, errors can remain unnoticed.
 - Strict anchors without snapping: a one-line boundary error rejects the
   edit. The cited research shows higher costs after first-edit rejection.
+  Snapping stays in `tx batch` only.
 - Whole-line replacement for renames: the agent repeats each changed
-  line. `tx sub` sends only the pattern and the replacement.
+  line. A `sub` statement sends only the pattern and the replacement.
 
 ## Consequences
 
@@ -69,7 +75,7 @@ Rejected alternatives:
   Markdown, and invalid files during a refactor.
 - `tx` needs no C grammar dependencies.
 - `tx` does not apply syntax-based formatting to comments or blank lines.
-- `tx sub` provides textual replacement, not type-aware semantic rename.
-  Users run their own linters or compilers after commit.
+- A `sub` statement provides textual replacement, not type-aware semantic
+  rename. Users run their own linters or compilers after commit.
 
 [research]: https://github.com/janbjorge/tx/blob/main/research/EDIT_INTERFACES.md

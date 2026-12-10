@@ -199,6 +199,7 @@ class TutorialExample(unittest.TestCase):
         example = text.split("## Create a small workspace\n", 1)[1]
         blocks = re.findall(r"```sh\n(.*?)\n```", example, re.DOTALL)
         self.assertEqual(len(blocks), 5)
+        self.assertTrue(any("tx exec" in block for block in blocks))
         with tempfile.TemporaryDirectory() as temporary:
             executables = Path(temporary, "bin")
             executables.mkdir()

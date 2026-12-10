@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LineDelta {
@@ -580,17 +580,7 @@ impl Buffer {
     }
 
     pub fn full_unified_diff(&self) -> String {
-        if self.base_lines == self.lines {
-            return String::new();
-        }
-        let old_refs = as_str_slices(&self.base_lines);
-        let new_refs = as_str_slices(&self.lines);
-        let rel = self.rel_path.display().to_string();
-        TextDiff::from_slices(&old_refs, &new_refs)
-            .unified_diff()
-            .context_radius(3)
-            .header(&format!("a/{rel}"), &format!("b/{rel}"))
-            .to_string()
+        unified_line_diff(&self.rel_path, &self.base_lines, &self.lines)
     }
 
     /// Return sorted 1-based line numbers in `self.lines` that were added or
@@ -619,6 +609,22 @@ fn as_str_slices(lines: &[String]) -> Vec<&str> {
         slices.push(line.as_str());
     }
     slices
+}
+
+/// Unified diff of two line lists with three lines of context. Equal
+/// lists give an empty string.
+pub fn unified_line_diff(rel: &Path, before: &[String], after: &[String]) -> String {
+    if before == after {
+        return String::new();
+    }
+    let old_refs = as_str_slices(before);
+    let new_refs = as_str_slices(after);
+    let rel = rel.display().to_string();
+    TextDiff::from_slices(&old_refs, &new_refs)
+        .unified_diff()
+        .context_radius(3)
+        .header(&format!("a/{rel}"), &format!("b/{rel}"))
+        .to_string()
 }
 
 fn render_compact_diff(before: &str, after: &str, base_line_1based: usize) -> String {

@@ -268,6 +268,18 @@ fn apply_request(
             record_cleared_buffers(ws, persisted_before, &mut delta);
             (resp, events, delta)
         }
+        Request::Exec {
+            program,
+            actor,
+            intent,
+            diff,
+        } => {
+            let persisted_before = persisted_buffer_paths(ws);
+            let (resp, events) = ws.exec(&program, &actor, &intent, diff);
+            let mut delta = batch_delta(ws, &actor, resp.exit_code);
+            record_cleared_buffers(ws, persisted_before, &mut delta);
+            (resp, events, delta)
+        }
         Request::Undo { tx_id, actor } => {
             let (resp, events) = ws.undo(tx_id, &actor);
             let delta = undo_delta(ws, &events, resp.exit_code);

@@ -11,9 +11,9 @@ verified.
 ## What tx guarantees
 
 Successful staged edits leave the source files unchanged on disk.
-A failed batch does not apply a subset of its edit operations.
-For example, a rejected operation in a three-file batch leaves none of that
-batch's edits staged.
+A failed batch or program does not apply a subset of its edits.
+For example, a rejected statement in a three-file program leaves none of
+its edits staged.
 Existing staged work remains in place.
 
 Versioned edits reject later changes that overlap their targets.
@@ -90,7 +90,7 @@ A missing search result therefore does not prove that the text is absent.
 ## New files need an initial disk entry
 
 The current editing workflow loads existing files.
-Create an empty file at a new path before inserting its initial content.
+Create an empty file at a new path before adding its initial content.
 For example, if `src` exists and `src/new.rs` does not exist, run:
 
 ```sh
@@ -98,7 +98,8 @@ touch src/new.rs
 ```
 
 This setup step changes disk outside `tx`.
-The new empty file then accepts `tx insert` at `before:1`.
+Then stage the content with an `insert` statement in `tx exec`.
+Use `before first line` or `after last line` as the place.
 Do not use a truncating shell command on an existing file.
 An agent should distinguish this setup step from the staged content it
 prepares afterward.

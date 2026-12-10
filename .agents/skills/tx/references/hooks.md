@@ -145,7 +145,7 @@ export const EnforceTx = async () => ({
     const path = output.args?.filePath ?? output.args?.path;
     if (path && !existsSync(path)) return;
     throw new Error(
-      "Blocked by TX_ENFORCE=1: use tx (tx peek, tx replace, tx commit)."
+      "Blocked by TX_ENFORCE=1: use tx (tx peek, tx exec, tx commit)."
     );
   },
 });

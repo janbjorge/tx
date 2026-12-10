@@ -15,3 +15,4 @@ are never reused, so a dropped record leaves a gap.
 | [0008](0008-prose-follows-asd-ste100-simplified-technical-english.md) | Prose in ASD-STE100 Simplified Technical English |
 | [0009](0009-client-reconnect-recovers-state-from-sequenced-snapshots.md) | Client reconnect, sequenced snapshots, and session state |
 | [0010](0010-documentation-uses-mdbook-and-github-pages.md) | Why-first documentation with mdBook and GitHub Pages |
+| [0011](0011-edit-programs-use-a-strict-notation.md) | Edit programs: `tx exec` and its strict notation |

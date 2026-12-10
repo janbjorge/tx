@@ -111,6 +111,15 @@ pub enum Request {
         #[serde(default)]
         expect_subs: Option<usize>,
     },
+    /// Stage a notation program as one transaction. The text travels
+    /// unparsed because `tx-domain` does not depend on `tx-lang`.
+    Exec {
+        program: String,
+        actor: String,
+        intent: String,
+        #[serde(default)]
+        diff: bool,
+    },
     Status {
         json: bool,
     },

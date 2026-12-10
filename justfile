@@ -58,6 +58,14 @@ bench *args:
 bench-test:
     uv run --script bench/test_harness.py
 
+# Measure verified edit workflows with two tokenizers.
+bench-api *args:
+    uv run --script bench/study_api.py {{args}}
+
+# Test transcript counting and workflow equivalence.
+bench-api-test:
+    uv run --script bench/test_study_api.py
+
 # Validate the release version and packaging plan.
 release-plan tag="":
     dist plan ${1:+--tag="$1"}

@@ -1,0 +1,242 @@
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub statements: Vec<Statement>,
+}
+
+/// `line` is the 1-based program line of the statement's opening line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statement {
+    pub line: usize,
+    pub verb: Verb,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verb {
+    Replace {
+        file: FileRef,
+        target: Target,
+        with: Vec<String>,
+    },
+    Delete {
+        file: FileRef,
+        target: Target,
+    },
+    Insert {
+        file: FileRef,
+        place: Place,
+        with: Vec<String>,
+    },
+    Move {
+        file: FileRef,
+        target: Target,
+        to_file: FileRef,
+        to_place: Place,
+    },
+    Sub {
+        files: Vec<FileRef>,
+        scope: Scope,
+        find: String,
+        with: String,
+        expect: usize,
+    },
+}
+
+/// `version` is `Some(n)` when the path was written as `path@vN`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRef {
+    pub path: String,
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Lines {
+        start: usize,
+        end: usize,
+        first: String,
+        last: String,
+    },
+    Line {
+        where_text: String,
+    },
+    Block {
+        kind: BlockKind,
+        where_text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    Before(Target),
+    After(Target),
+    BeforeFirstLine,
+    AfterLastLine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    AllLines,
+    Target(Target),
+}
+
+// The canonical layout fixes the program line of each field. These
+// helpers give the offsets, so no reader of the tree needs the printer.
+
+impl Target {
+    /// Program lines that the target takes: its head and its locators.
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        match self {
+            Self::Lines { .. } => 3,
+            Self::Line { .. } | Self::Block { .. } => 2,
+        }
+    }
+
+    /// Lines from the head of the target to its `where|` line, or `None`
+    /// for `lines N..N`, which has no `where|` line.
+    #[must_use]
+    pub fn where_offset(&self) -> Option<usize> {
+        match self {
+            Self::Lines { .. } => None,
+            Self::Line { .. } | Self::Block { .. } => Some(1),
+        }
+    }
+}
+
+impl Place {
+    /// The target of a place, or `None` for an edge of the file.
+    #[must_use]
+    pub fn target(&self) -> Option<&Target> {
+        match self {
+            Self::Before(target) | Self::After(target) => Some(target),
+            Self::BeforeFirstLine | Self::AfterLastLine => None,
+        }
+    }
+
+    /// Program lines that the place takes. The place word shares the
+    /// head line of its target.
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        self.target().map_or(1, Target::line_count)
+    }
+}
+
+impl Scope {
+    /// Program lines that the scope takes.
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        match self {
+            Self::AllLines => 1,
+            Self::Target(target) => target.line_count(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockKind {
+    Indent,
+    Brace,
+    Bracket,
+    Paren,
+    Para,
+}
+
+impl BlockKind {
+    pub(crate) const KEYWORDS: &'static str = "indent, brace, bracket, paren or para";
+
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            Self::Indent => "indent",
+            Self::Brace => "brace",
+            Self::Bracket => "bracket",
+            Self::Paren => "paren",
+            Self::Para => "para",
+        }
+    }
+
+    pub(crate) fn from_keyword(word: &str) -> Option<Self> {
+        match word {
+            "indent" => Some(Self::Indent),
+            "brace" => Some(Self::Brace),
+            "bracket" => Some(Self::Bracket),
+            "paren" => Some(Self::Paren),
+            "para" => Some(Self::Para),
+            _ => None,
+        }
+    }
+}
+
+/// The help that follows an error in the text of a `ParseFailure`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Help {
+    /// The form of this verb, with the part definitions that it uses.
+    Form(&'static str),
+    /// The list of verbs, for an error before the verb is known.
+    Verbs,
+    /// No help: the message is complete.
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub line: usize,
+    pub message: String,
+    pub help: Help,
+}
+
+impl ParseError {
+    pub(crate) fn new(line: usize, message: impl Into<String>) -> Self {
+        Self {
+            line,
+            message: message.into(),
+            help: Help::Verbs,
+        }
+    }
+
+    pub(crate) fn with_help(mut self, help: Help) -> Self {
+        self.help = help;
+        self
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "line {}: {}", self.line, self.message)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// Every error that the parser found, one for each bad statement, in
+/// program order. It is never empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseFailure {
+    pub errors: Vec<ParseError>,
+}
+
+impl fmt::Display for ParseFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut forms: Vec<&str> = Vec::new();
+        let mut needs_verbs = false;
+        for (index, error) in self.errors.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("\n")?;
+            }
+            write!(formatter, "{error}")?;
+            match error.help {
+                Help::Form(verb) if !forms.contains(&verb) => forms.push(verb),
+                Help::Verbs => needs_verbs = true,
+                Help::Form(_) | Help::None => {}
+            }
+        }
+        let help = crate::reference::help(&forms, needs_verbs);
+        if help.is_empty() {
+            return Ok(());
+        }
+        write!(formatter, "\n\n{help}")
+    }
+}
+
+impl std::error::Error for ParseFailure {}

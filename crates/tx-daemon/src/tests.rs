@@ -1492,3 +1492,232 @@ async fn bind_daemon_listener_enforces_mutual_exclusion_on_stale_socket() {
     );
     drop(winners);
 }
+
+const TWO_STATEMENT_PROGRAM: &str = "\
+replace {
+  file demo.txt
+  line
+  where|beta
+  with|BETA
+}
+
+delete {
+  file other.txt
+  line
+  where|two
+}
+";
+
+fn exec_request(program: &str) -> Request {
+    Request::Exec {
+        program: program.into(),
+        actor: "bot-a".into(),
+        intent: "exec test".into(),
+        diff: false,
+    }
+}
+
+fn write_exec_fixture(workspace: &TempWorkspace) {
+    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
+    fs::write(workspace.dir.join("other.txt"), "one\ntwo\nthree\n").expect("write other");
+}
+
+async fn staged_lines(root: &Path, path: &str) -> Option<Vec<String>> {
+    let resp = send_request(root, &Request::GetStagedFile { path: path.into() })
+        .await
+        .expect("get staged file");
+    if resp.exit_code != 0 {
+        return None;
+    }
+    let data = resp.data.expect("staged data");
+    let lines = data["lines"].as_array().expect("lines array");
+    Some(
+        lines
+            .iter()
+            .map(|line| line.as_str().expect("line text").to_string())
+            .collect(),
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exec_stages_program_leaves_disk_alone_and_commit_writes_it() {
+    let workspace = TempWorkspace::new("exec-stage-commit");
+    write_exec_fixture(&workspace);
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    let resp = send_request(&workspace.dir, &exec_request(TWO_STATEMENT_PROGRAM))
+        .await
+        .expect("send exec");
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+
+    assert_eq!(
+        staged_lines(&workspace.dir, "demo.txt").await,
+        Some(vec!["alpha".into(), "BETA".into(), "gamma".into()])
+    );
+    assert_eq!(
+        staged_lines(&workspace.dir, "other.txt").await,
+        Some(vec!["one".into(), "three".into()])
+    );
+    let demo_disk = fs::read_to_string(workspace.dir.join("demo.txt")).expect("read demo");
+    assert_eq!(demo_disk, "alpha\nbeta\ngamma\n");
+    let other_disk = fs::read_to_string(workspace.dir.join("other.txt")).expect("read other");
+    assert_eq!(other_disk, "one\ntwo\nthree\n");
+
+    let commit = Request::Commit {
+        paths: vec![],
+        actor: "bot-a".into(),
+        json: false,
+    };
+    let commit_resp = send_request(&workspace.dir, &commit)
+        .await
+        .expect("send commit");
+    assert_eq!(commit_resp.exit_code, 0, "{}", commit_resp.output);
+    let demo_disk = fs::read_to_string(workspace.dir.join("demo.txt")).expect("read demo");
+    assert_eq!(demo_disk, "alpha\nBETA\ngamma\n");
+    let other_disk = fs::read_to_string(workspace.dir.join("other.txt")).expect("read other");
+    assert_eq!(other_disk, "one\nthree\n");
+
+    send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("send shutdown");
+    daemon_task
+        .await
+        .expect("join daemon")
+        .expect("daemon clean exit");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exec_rejections_use_exit_codes_and_stage_nothing() {
+    let workspace = TempWorkspace::new("exec-rejections");
+    write_exec_fixture(&workspace);
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    let broken = send_request(
+        &workspace.dir,
+        &exec_request("replace {\n  file demo.txt\n"),
+    )
+    .await
+    .expect("send broken exec");
+    assert_eq!(broken.exit_code, 3, "{}", broken.output);
+    assert!(broken.output.starts_with("line "), "{}", broken.output);
+
+    let ambiguous_program = "\
+delete {
+  file other.txt
+  line
+  where|three
+}
+
+delete {
+  file demo.txt
+  line
+  where|a
+}
+";
+    let ambiguous = send_request(&workspace.dir, &exec_request(ambiguous_program))
+        .await
+        .expect("send ambiguous exec");
+    assert_eq!(ambiguous.exit_code, 2, "{}", ambiguous.output);
+
+    assert_eq!(staged_lines(&workspace.dir, "demo.txt").await, None);
+    assert_eq!(staged_lines(&workspace.dir, "other.txt").await, None);
+
+    send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("send shutdown");
+    daemon_task
+        .await
+        .expect("join daemon")
+        .expect("daemon clean exit");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exec_broadcasts_tx_applied_event_like_a_batch() {
+    let workspace = TempWorkspace::new("exec-events");
+    write_exec_fixture(&workspace);
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    let (mut sub_reader, initial_seq) = subscribe_to_socket(&sock_path).await;
+
+    let resp = send_request(&workspace.dir, &exec_request(TWO_STATEMENT_PROGRAM))
+        .await
+        .expect("send exec");
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+
+    let received = read_events(&mut sub_reader, initial_seq, 2).await;
+    let Event::TxApplied { tx } = &received[0] else {
+        panic!("expected TxApplied, got {:?}", received[0]);
+    };
+    assert_eq!(tx.actor, "bot-a");
+    assert!(tx.diff.contains("-beta\n+BETA\n"));
+    assert!(tx.diff.contains("-two\n"));
+    assert!(matches!(received[1], Event::StatsUpdated { .. }));
+
+    send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("send shutdown");
+    daemon_task
+        .await
+        .expect("join daemon")
+        .expect("daemon clean exit");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exec_staged_state_and_metrics_survive_daemon_restart() {
+    let workspace = TempWorkspace::new("exec-restart");
+    write_exec_fixture(&workspace);
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let first_daemon = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    let resp = send_request(&workspace.dir, &exec_request(TWO_STATEMENT_PROGRAM))
+        .await
+        .expect("send exec");
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+
+    let second_daemon = restart_daemon(&workspace.dir, &sock_path).await;
+    first_daemon
+        .await
+        .expect("join first")
+        .expect("first clean exit");
+
+    assert_eq!(
+        staged_lines(&workspace.dir, "demo.txt").await,
+        Some(vec!["alpha".into(), "BETA".into(), "gamma".into()])
+    );
+    let stats = send_request(
+        &workspace.dir,
+        &Request::Stats {
+            json: true,
+            by: None,
+            reset: false,
+        },
+    )
+    .await
+    .expect("stats after restart");
+    let parsed: serde_json::Value = serde_json::from_str(&stats.output).expect("stats json");
+    assert_eq!(parsed["totals"]["edits"], 1);
+
+    let undo = Request::Undo {
+        tx_id: None,
+        actor: "bot-a".into(),
+    };
+    let undo_resp = send_request(&workspace.dir, &undo).await.expect("undo");
+    assert_eq!(undo_resp.exit_code, 0, "{}", undo_resp.output);
+
+    send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("send shutdown");
+    second_daemon
+        .await
+        .expect("join second")
+        .expect("second clean exit");
+}

@@ -1496,7 +1496,7 @@ fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) 
     let total_lines = state.diff_line_count();
     let visible_lines: Vec<Line<'static>> = if total_lines == 0 {
         vec![Line::from(
-            "No edits yet. Run `tx peek` or `tx replace` in another terminal.",
+            "No edits yet. Run `tx peek` or `tx exec` in another terminal.",
         )]
     } else {
         let start = state.scroll.min(total_lines);

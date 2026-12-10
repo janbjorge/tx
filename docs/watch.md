@@ -110,7 +110,7 @@ Other editor commands receive only the preview path and ignore `--line`.
 
 Changes to the temporary preview do not become `tx` transactions.
 Saving the workspace side of an editor diff writes directly to disk.
-Use `tx` edit commands when you want changes to remain staged.
+Use `tx exec` when you want changes to remain staged.
 
 ## Use Neovim quickfix
 

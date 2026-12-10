@@ -1,0 +1,1518 @@
+use super::*;
+use crate::store::FileStore;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tx_domain::protocol::EditOp;
+
+type Disk = Arc<Mutex<BTreeMap<PathBuf, Vec<u8>>>>;
+
+struct MemStore {
+    files: Disk,
+}
+
+impl FileStore for MemStore {
+    fn root_display(&self) -> String {
+        "/mem".into()
+    }
+
+    fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String> {
+        if raw.contains("..") {
+            return Err(format!("path '{raw}' escapes workspace root"));
+        }
+        Ok(PathBuf::from(raw))
+    }
+
+    fn exists(&self, rel: &Path) -> bool {
+        self.files.lock().unwrap().contains_key(rel)
+    }
+
+    fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
+        self.files
+            .lock()
+            .unwrap()
+            .get(rel)
+            .cloned()
+            .ok_or_else(|| format!("missing {}", rel.display()))
+    }
+
+    fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(rel.to_path_buf(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn list_files(&self, _search_roots: &[PathBuf]) -> Vec<PathBuf> {
+        self.files.lock().unwrap().keys().cloned().collect()
+    }
+}
+
+const WORDS: &str = "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\ngolf\nhotel\n";
+
+fn setup(entries: &[(&str, &str)]) -> (Workspace<MemStore>, Disk) {
+    let mut map = BTreeMap::new();
+    for (path, content) in entries {
+        map.insert(PathBuf::from(path), content.as_bytes().to_vec());
+    }
+    let disk = Arc::new(Mutex::new(map));
+    let store = MemStore {
+        files: Arc::clone(&disk),
+    };
+    (Workspace::new(store), disk)
+}
+
+fn run(workspace: &mut Workspace<MemStore>, program: &str) -> Response {
+    workspace.exec(program, "agent", "test intent", false).0
+}
+
+fn run_ok(workspace: &mut Workspace<MemStore>, program: &str) -> Response {
+    let response = run(workspace, program);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    response
+}
+
+fn text(workspace: &Workspace<MemStore>, path: &str) -> String {
+    let buf = &workspace.buffers[Path::new(path)];
+    String::from_utf8(buf.to_bytes()).unwrap()
+}
+
+fn assert_nothing_staged(workspace: &Workspace<MemStore>) {
+    assert!(workspace.tx_log.is_empty());
+    for buf in workspace.buffers.values() {
+        assert!(!buf.is_dirty());
+        assert_eq!(buf.version, 1);
+    }
+}
+
+fn assert_rejected(workspace: &mut Workspace<MemStore>, program: &str, code: i32) -> String {
+    let response = run(workspace, program);
+    assert_eq!(response.exit_code, code, "{}", response.output);
+    assert_nothing_staged(workspace);
+    response.output
+}
+
+fn replace_line(word: &str, with: &str) -> String {
+    format!("replace {{\n  file f.txt\n  line\n  where|{word}\n  with|{with}\n}}\n")
+}
+
+fn delete_line(word: &str) -> String {
+    format!("delete {{\n  file f.txt\n  line\n  where|{word}\n}}\n")
+}
+
+fn insert_line(side: &str, word: &str, with: &str) -> String {
+    format!("insert {{\n  file f.txt\n  {side} line\n  where|{word}\n  with|{with}\n}}\n")
+}
+
+fn program(parts: &[&str]) -> String {
+    parts.join("\n")
+}
+
+fn sub_all(files: &str, find: &str, with: &str, expect: usize) -> String {
+    format!(
+        "sub {{\n  file {files}\n  all lines\n  find|{find}\n  with|{with}\n  expect {expect}\n}}\n"
+    )
+}
+
+#[test]
+fn replace_stages_exactly_and_leaves_disk_alone() {
+    let (mut workspace, disk) = setup(&[("f.txt", WORDS)]);
+    let response = run_ok(&mut workspace, &replace_line("charlie", "one\\two"));
+    assert_eq!(
+        response.output,
+        "OK tx#1 line 1: replace f.txt@v2 3..3 (+1 -1)\n2|bravo\n3|one\\two\n4|delta\n"
+    );
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\nbravo\none\\two\ndelta\necho\nfoxtrot\ngolf\nhotel\n"
+    );
+    assert_eq!(disk.lock().unwrap()[Path::new("f.txt")], WORDS.as_bytes());
+}
+
+#[test]
+fn delete_insert_stage_exactly() {
+    let (mut workspace, disk) = setup(&[("f.txt", WORDS)]);
+    run_ok(&mut workspace, &delete_line("delta"));
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\nbravo\ncharlie\necho\nfoxtrot\ngolf\nhotel\n"
+    );
+    run_ok(&mut workspace, &insert_line("after", "alpha", "  two"));
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\n  two\nbravo\ncharlie\necho\nfoxtrot\ngolf\nhotel\n"
+    );
+    run_ok(&mut workspace, &insert_line("before", "hotel", "x"));
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\n  two\nbravo\ncharlie\necho\nfoxtrot\ngolf\nx\nhotel\n"
+    );
+    assert_eq!(disk.lock().unwrap()[Path::new("f.txt")], WORDS.as_bytes());
+}
+
+const PIPELINE: &str = "from parsers import parse_csv\nimport os\n\ndef run(path):\n    rows = parse_csv(path)\n    return rows\n\ndef parse_kv_pairs(text):\n    pairs = {}\n    for part in text.split(\",\"):\n        key, value = part.split(\"=\")\n        pairs[key] = value\n    return pairs\n\ndef main():\n    run(\"x\")\n";
+const PARSERS: &str = "import csv\n\ndef parse_csv(path):\n    return []\n";
+
+#[test]
+fn notation_move_and_import_example() {
+    let (mut workspace, disk) = setup(&[("pipeline.py", PIPELINE), ("parsers.py", PARSERS)]);
+    let source = "move {\n  file pipeline.py\n  block indent\n  where|def parse_kv_pairs(\n  to file parsers.py\n  to after last line\n}\n\nsub {\n  file pipeline.py\n  all lines\n  find|^(from parsers import .*)$\n  with|$1, parse_kv_pairs\n  expect 1\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "pipeline.py"),
+        "from parsers import parse_csv, parse_kv_pairs\nimport os\n\ndef run(path):\n    rows = parse_csv(path)\n    return rows\n\n\ndef main():\n    run(\"x\")\n"
+    );
+    assert_eq!(
+        text(&workspace, "parsers.py"),
+        "import csv\n\ndef parse_csv(path):\n    return []\ndef parse_kv_pairs(text):\n    pairs = {}\n    for part in text.split(\",\"):\n        key, value = part.split(\"=\")\n        pairs[key] = value\n    return pairs\n"
+    );
+    assert_eq!(
+        disk.lock().unwrap()[Path::new("pipeline.py")],
+        PIPELINE.as_bytes()
+    );
+}
+
+const PRICING: &str = "def total(subtotal, discount_pct, tax_rate):\n    taxed = 1\n    discounted = 2\n    return discounted\n\ndef other():\n    pass\n";
+
+#[test]
+fn notation_replace_lines_example() {
+    let (mut workspace, _) = setup(&[("pricing.py", PRICING)]);
+    let source = "replace {\n  file pricing.py@v1\n  lines 2..4\n  first|taxed =\n  last|return discounted\n  with|    clamped = min(discount_pct, 100.0)\n  with|    return round(clamped, 2)\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "pricing.py"),
+        "def total(subtotal, discount_pct, tax_rate):\n    clamped = min(discount_pct, 100.0)\n    return round(clamped, 2)\n\ndef other():\n    pass\n"
+    );
+}
+
+#[test]
+fn notation_delete_block_and_insert_after_line_examples() {
+    let legacy =
+        "def keep():\n    pass\n\ndef _old_helper(x):\n    return x\n\ndef tail():\n    pass\n";
+    let (mut workspace, _) = setup(&[("legacy.py", legacy), ("parsers.py", PARSERS)]);
+    let source = "delete {\n  file legacy.py\n  block indent\n  where|def _old_helper(\n}\n\ninsert {\n  file parsers.py\n  after line\n  where|import csv\n  with|import json\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "legacy.py"),
+        "def keep():\n    pass\n\n\ndef tail():\n    pass\n"
+    );
+    assert_eq!(
+        text(&workspace, "parsers.py"),
+        "import csv\nimport json\n\ndef parse_csv(path):\n    return []\n"
+    );
+}
+
+#[test]
+fn notation_sub_examples() {
+    let normalize = "def normalize_slug(s):\n    return s\n";
+    let catalog = "x = normalize_slug(a)\ny = normalize_slug(b) + normalize_slug(c)\n";
+    let routes = "normalize_slug_extra = 1\nz = normalize_slug(d)\n";
+    let client = "def fetch_user(id):\n    return get(id, timeout=5)\n\ndef other():\n    return get(1, timeout=5)\n";
+    let (mut workspace, _) = setup(&[
+        ("normalize.py", normalize),
+        ("catalog.py", catalog),
+        ("routes.py", routes),
+        ("client.py", client),
+    ]);
+    let source = program(&[
+        &sub_all(
+            "normalize.py catalog.py routes.py",
+            "\\bnormalize_slug\\b",
+            "canonicalize_slug",
+            5,
+        ),
+        "sub {\n  file client.py\n  block indent\n  where|def fetch_user(\n  find|timeout=5\n  with|timeout=15\n  expect 1\n}\n",
+    ]);
+    run_ok(&mut workspace, &source);
+    assert_eq!(
+        text(&workspace, "normalize.py"),
+        "def canonicalize_slug(s):\n    return s\n"
+    );
+    assert_eq!(
+        text(&workspace, "catalog.py"),
+        "x = canonicalize_slug(a)\ny = canonicalize_slug(b) + canonicalize_slug(c)\n"
+    );
+    assert_eq!(
+        text(&workspace, "routes.py"),
+        "normalize_slug_extra = 1\nz = canonicalize_slug(d)\n"
+    );
+    assert_eq!(
+        text(&workspace, "client.py"),
+        "def fetch_user(id):\n    return get(id, timeout=15)\n\ndef other():\n    return get(1, timeout=5)\n"
+    );
+}
+
+const EXPECTED_THREE: &str = "alpha\nBRAVO\ncharlie\necho\nfoxtrot\ngolf\nnew\nhotel\n";
+
+#[test]
+fn three_statements_give_one_result_in_every_order() {
+    let parts = [
+        replace_line("bravo", "BRAVO"),
+        delete_line("delta"),
+        insert_line("after", "golf", "new"),
+    ];
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for order in orders {
+        let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+        let ordered: Vec<&str> = order.iter().map(|index| parts[*index].as_str()).collect();
+        run_ok(&mut workspace, &program(&ordered));
+        assert_eq!(text(&workspace, "f.txt"), EXPECTED_THREE, "order {order:?}");
+    }
+}
+
+#[test]
+fn insert_adjacent_to_replaced_range_is_valid_in_every_order() {
+    let parts = [
+        replace_line("charlie", "CHARLIE"),
+        insert_line("before", "charlie", "pre"),
+        insert_line("after", "charlie", "post"),
+    ];
+    let expected = "alpha\nbravo\npre\nCHARLIE\npost\ndelta\necho\nfoxtrot\ngolf\nhotel\n";
+    let orders = [[0, 1, 2], [2, 1, 0], [1, 0, 2], [1, 2, 0]];
+    for order in orders {
+        let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+        let ordered: Vec<&str> = order.iter().map(|index| parts[*index].as_str()).collect();
+        run_ok(&mut workspace, &program(&ordered));
+        assert_eq!(text(&workspace, "f.txt"), expected, "order {order:?}");
+    }
+}
+
+#[test]
+fn inserts_at_file_edges_next_to_edited_edge_lines() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[
+        &replace_line("alpha", "ALPHA"),
+        &replace_line("hotel", "HOTEL"),
+        &insert_line("before", "alpha", "top"),
+        &insert_line("after", "hotel", "bottom"),
+    ]);
+    run_ok(&mut workspace, &source);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "top\nALPHA\nbravo\ncharlie\ndelta\necho\nfoxtrot\ngolf\nHOTEL\nbottom\n"
+    );
+}
+
+#[test]
+fn adjacent_ranges_and_inserts_between_them_are_valid() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[
+        &replace_line("bravo", "BRAVO"),
+        &delete_line("charlie"),
+        &replace_line("delta", "DELTA"),
+        &insert_line("after", "charlie", "between"),
+    ]);
+    run_ok(&mut workspace, &source);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\nBRAVO\nbetween\nDELTA\necho\nfoxtrot\ngolf\nhotel\n"
+    );
+}
+
+#[test]
+fn overlap_same_line_is_rejected() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[&replace_line("bravo", "x"), &delete_line("bravo")]);
+    let output = assert_rejected(&mut workspace, &source, 2);
+    assert_eq!(
+        output,
+        "line 8: delete and replace at line 1 change the same line, f.txt:2\n"
+    );
+}
+
+#[test]
+fn overlap_two_inserts_at_same_gap_is_rejected() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[
+        &insert_line("after", "bravo", "x"),
+        &insert_line("before", "charlie", "y"),
+    ]);
+    let output = assert_rejected(&mut workspace, &source, 2);
+    assert!(output.starts_with("line 8: insert and insert at line 1 insert at the same place"));
+}
+
+#[test]
+fn overlap_insert_inside_deleted_range_is_rejected() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let ranged = "delete {\n  file f.txt\n  lines 2..4\n  first|bravo\n  last|delta\n}\n";
+    let source = program(&[ranged, &insert_line("after", "charlie", "x")]);
+    let output = assert_rejected(
+        &mut workspace,
+        &source.replace("f.txt\n  lines", "f.txt@v1\n  lines"),
+        2,
+    );
+    assert_eq!(
+        output,
+        "line 8: insert and delete at line 1: the place before line 4 of f.txt is inside lines 2..4\n"
+    );
+}
+
+#[test]
+fn overlap_move_into_its_own_source_is_rejected() {
+    let code = "def run():\n    a = 1\n    b = 2\nafter\n";
+    let (mut workspace, _) = setup(&[("f.txt", code)]);
+    let source = "move {\n  file f.txt\n  block indent\n  where|def run(\n  to file f.txt\n  to after line\n  to where|a = 1\n}\n";
+    let output = assert_rejected(&mut workspace, source, 2);
+    assert_eq!(
+        output,
+        "line 1: move destination in f.txt before line 3 is inside its own source lines 1..3\n"
+    );
+}
+
+#[test]
+fn move_to_the_edge_of_its_own_source_is_valid() {
+    let code = "def run():\n    a = 1\nafter\n";
+    let (mut workspace, _) = setup(&[("f.txt", code)]);
+    let source = "move {\n  file f.txt\n  block indent\n  where|def run(\n  to file f.txt\n  to before line\n  to where|def run(\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), code);
+}
+
+#[test]
+fn rejection_emits_conflict_event() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let (response, events) = workspace.exec(&replace_line("nothing", "x"), "agent", "x", false);
+    assert_eq!(response.exit_code, 2);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Conflict { path, .. } if path == "f.txt"))
+    );
+}
+
+#[test]
+fn where_with_zero_lines_is_rejected() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let output = assert_rejected(&mut workspace, &replace_line("nothing", "x"), 2);
+    assert_eq!(
+        output,
+        "line 4: where|nothing located 0 lines in f.txt@v1; the text is literal and case-sensitive, and one line must contain it\n"
+    );
+}
+
+#[test]
+fn where_with_two_lines_lists_both_numbers() {
+    let (mut workspace, _) = setup(&[("f.txt", "one a\ntwo\nthree a\n")]);
+    let output = assert_rejected(&mut workspace, &delete_line("a"), 2);
+    assert_eq!(
+        output,
+        "line 4: where|a located 2 lines in f.txt@v1; write text that only one of these lines contains:\n1|one a\n3|three a\n"
+    );
+}
+
+#[test]
+fn where_list_is_capped() {
+    let many = "x\n".repeat(13);
+    let (mut workspace, _) = setup(&[("f.txt", &many)]);
+    let output = assert_rejected(&mut workspace, &delete_line("x"), 2);
+    assert!(output.contains("located 13 lines in f.txt@v1; write text"));
+    assert!(output.ends_with("9|x\n10|x\n... and 3 more\n"), "{output}");
+    assert!(!output.contains("11|x"), "{output}");
+}
+
+const BLOCKS: &str = "def run():\n    a = 1\n\nfn b() {\n    x;\n}\nitems = [\n  1,\n]\ncall(\n  a,\n)\n\npara one\npara two\n\ntail\n";
+
+#[test]
+fn every_block_kind_deletes_its_block() {
+    let cases = [
+        (
+            "indent",
+            "def run(",
+            "\nfn b() {\n    x;\n}\nitems = [\n  1,\n]\ncall(\n  a,\n)\n\npara one\npara two\n\ntail\n",
+        ),
+        (
+            "brace",
+            "fn b()",
+            "def run():\n    a = 1\n\nitems = [\n  1,\n]\ncall(\n  a,\n)\n\npara one\npara two\n\ntail\n",
+        ),
+        (
+            "bracket",
+            "items =",
+            "def run():\n    a = 1\n\nfn b() {\n    x;\n}\ncall(\n  a,\n)\n\npara one\npara two\n\ntail\n",
+        ),
+        (
+            "paren",
+            "call(",
+            "def run():\n    a = 1\n\nfn b() {\n    x;\n}\nitems = [\n  1,\n]\n\npara one\npara two\n\ntail\n",
+        ),
+        (
+            "para",
+            "para one",
+            "def run():\n    a = 1\n\nfn b() {\n    x;\n}\nitems = [\n  1,\n]\ncall(\n  a,\n)\n\n\ntail\n",
+        ),
+    ];
+    for (kind, locator, expected) in cases {
+        let (mut workspace, _) = setup(&[("f.txt", BLOCKS)]);
+        let source = format!("delete {{\n  file f.txt\n  block {kind}\n  where|{locator}\n}}\n");
+        run_ok(&mut workspace, &source);
+        assert_eq!(text(&workspace, "f.txt"), expected, "kind {kind}");
+    }
+}
+
+#[test]
+fn block_error_is_exit_two() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = "delete {\n  file f.txt\n  block brace\n  where|charlie\n}\n";
+    let output = assert_rejected(&mut workspace, source, 2);
+    assert!(output.starts_with("line 3: block brace where|charlie in f.txt@v1: "));
+}
+
+#[test]
+fn lines_target_rebases_across_unrelated_staged_edit() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let top = EditOp::Insert {
+        path: "f.txt".into(),
+        version: 1,
+        pos: "before:1".into(),
+        r#match: None,
+        raw: true,
+        text: "top\n".into(),
+    };
+    let (response, _) = workspace.apply_batch(&[top], "other", "above", false);
+    assert_eq!(response.exit_code, 0);
+    let source =
+        "replace {\n  file f.txt@v1\n  lines 5..5\n  first|echo\n  last|echo\n  with|ECHO\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "top\nalpha\nbravo\ncharlie\ndelta\nECHO\nfoxtrot\ngolf\nhotel\n"
+    );
+    assert_eq!(workspace.tx_log.len(), 2);
+}
+
+#[test]
+fn lines_target_conflicts_with_overlapping_earlier_edit() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let other = EditOp::Replace {
+        path: "f.txt".into(),
+        version: 1,
+        start: Some(3),
+        end: Some(3),
+        start_match: None,
+        end_match: None,
+        block: None,
+        r#match: None,
+        text: "CHARLIE\n".into(),
+    };
+    workspace.apply_batch(&[other], "other", "same line", false);
+    let source =
+        "replace {\n  file f.txt@v1\n  lines 3..4\n  first|charlie\n  last|delta\n  with|x\n}\n";
+    let response = run(&mut workspace, source);
+    assert_eq!(response.exit_code, 2);
+    assert!(
+        response
+            .output
+            .starts_with("line 2: CONFLICT f.txt@v2 (tx#1 other)")
+    );
+    assert_eq!(workspace.tx_log.len(), 1);
+}
+
+#[test]
+fn lines_anchor_off_by_one_is_rejected_without_snapping() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = "delete {\n  file f.txt@v1\n  lines 3..3\n  first|delta\n  last|delta\n}\n";
+    let output = assert_rejected(&mut workspace, source, 2);
+    assert_eq!(
+        output,
+        "line 3: anchor mismatch in f.txt@v1: first|delta is not in line 3, last|delta is not in line 3; the checked lines read now:\n3|charlie\n"
+    );
+    let wide = "delete {\n  file f.txt@v1\n  lines 3..4\n  first|charlie\n  last|echo\n}\n";
+    let output = assert_rejected(&mut workspace, wide, 2);
+    assert!(output.contains("last|echo is not in line 4"));
+    assert!(output.ends_with("3|charlie\n4|delta\n"));
+}
+
+#[test]
+fn lines_anchor_is_a_plain_substring_of_the_stored_line() {
+    let (mut workspace, _) = setup(&[("f.txt", "    indented\nnext\n")]);
+    let source = "delete {\n  file f.txt@v1\n  lines 1..1\n  first|  indented\n  last|ted\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "next\n");
+}
+
+#[test]
+fn newer_version_than_current_is_a_conflict() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = "delete {\n  file f.txt@v9\n  lines 3..3\n  first|charlie\n  last|charlie\n}\n";
+    let output = assert_rejected(&mut workspace, source, 2);
+    assert!(output.contains("newer than current"));
+}
+
+#[test]
+fn two_actors_a_program_lands_at_the_shifted_lines() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    workspace.peek("f.txt", Some(1), Some(8), None, "alice");
+    let above = EditOp::Delete {
+        path: "f.txt".into(),
+        version: 1,
+        start: Some(1),
+        end: Some(2),
+        start_match: None,
+        end_match: None,
+        block: None,
+        r#match: None,
+    };
+    let (response, _) = workspace.apply_batch(&[above], "bob", "trim top", false);
+    assert_eq!(response.exit_code, 0);
+    let source =
+        "replace {\n  file f.txt@v1\n  lines 6..7\n  first|foxtrot\n  last|golf\n  with|FG\n}\n";
+    let (response, _) = workspace.exec(source, "alice", "late", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "charlie\ndelta\necho\nFG\nhotel\n"
+    );
+}
+
+#[test]
+fn sub_matches_expect_and_group_references_work() {
+    let (mut workspace, _) = setup(&[("f.txt", "x1 x2\nfoo\nx3\n")]);
+    run_ok(&mut workspace, &sub_all("f.txt", "x(\\d)", "y$1", 3));
+    assert_eq!(text(&workspace, "f.txt"), "y1 y2\nfoo\ny3\n");
+}
+
+#[test]
+fn sub_named_group_and_dollar_escape() {
+    let (mut workspace, _) = setup(&[("f.txt", "price 5\nname bob\n")]);
+    let source = program(&[
+        &sub_all("f.txt", "price", "$$", 1),
+        "sub {\n  file f.txt\n  all lines\n  find|name (?P<who>\\w+)\n  with|${who}!\n  expect 1\n}\n",
+    ]);
+    run_ok(&mut workspace, &source);
+    assert_eq!(text(&workspace, "f.txt"), "$ 5\nbob!\n");
+}
+
+#[test]
+fn sub_count_mismatch_names_each_file() {
+    let (mut workspace, _) = setup(&[("a.txt", "x\nx\n"), ("b.txt", "x\n")]);
+    let output = assert_rejected(&mut workspace, &sub_all("a.txt b.txt", "x", "y", 4), 2);
+    assert_eq!(
+        output,
+        "line 6: expect 4, found 3 in a.txt (2), b.txt (1); write `expect 3`, or narrow the scope or the pattern. The lines with a match:\na.txt@v1\n1|x\n2|x\nb.txt@v1\n1|x\n"
+    );
+}
+
+#[test]
+fn sub_total_across_several_files() {
+    let (mut workspace, _) = setup(&[("a.txt", "x\nx\n"), ("b.txt", "x\n")]);
+    run_ok(&mut workspace, &sub_all("a.txt b.txt", "x", "y", 3));
+    assert_eq!(text(&workspace, "a.txt"), "y\ny\n");
+    assert_eq!(text(&workspace, "b.txt"), "y\n");
+}
+
+#[test]
+fn sub_file_with_zero_matches_is_rejected_by_name() {
+    let (mut workspace, _) = setup(&[("a.txt", "x\n"), ("b.txt", "q\n"), ("c.txt", "x\n")]);
+    let output = assert_rejected(
+        &mut workspace,
+        &sub_all("a.txt b.txt c.txt", "x", "y", 2),
+        2,
+    );
+    assert_eq!(
+        output,
+        "line 2: find|x has 0 matches in b.txt; remove the file or change the pattern\n"
+    );
+}
+
+#[test]
+fn sub_invalid_pattern_is_exit_three() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[&delete_line("alpha"), &sub_all("f.txt", "(", "y", 1)]);
+    let output = assert_rejected(&mut workspace, &source, 3);
+    assert!(output.starts_with("line 10: find|( is not a valid pattern"));
+}
+
+#[test]
+fn sub_scope_lines_span() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx\nx\nx\n")]);
+    let source = "sub {\n  file f.txt@v1\n  lines 2..3\n  first|x\n  last|x\n  find|x\n  with|y\n  expect 2\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "x\ny\ny\nx\n");
+}
+
+#[test]
+fn sub_scope_one_line() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx two\nx\n")]);
+    let source = "sub {\n  file f.txt\n  line\n  where|two\n  find|x\n  with|y\n  expect 1\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "x\ny two\nx\n");
+}
+
+#[test]
+fn sub_scope_block() {
+    let code = "def a():\n    k = 1\n\ndef b():\n    k = 1\n";
+    let (mut workspace, _) = setup(&[("f.txt", code)]);
+    let source = "sub {\n  file f.txt\n  block indent\n  where|def b(\n  find|k = 1\n  with|k = 2\n  expect 1\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "def a():\n    k = 1\n\ndef b():\n    k = 2\n"
+    );
+}
+
+#[test]
+fn sub_and_replace_on_the_same_line_overlap() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[
+        &replace_line("bravo", "x"),
+        &sub_all("f.txt", "bravo", "y", 1),
+    ]);
+    let output = assert_rejected(&mut workspace, &source, 2);
+    assert_eq!(
+        output,
+        "line 8: sub and replace at line 1 change the same line, f.txt:2\n"
+    );
+}
+
+#[test]
+fn insert_between_two_substituted_lines_is_valid() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx\nz\n")]);
+    let source = program(&[
+        &sub_all("f.txt", "x", "y", 2),
+        &insert_line("after", "z", "end"),
+        "insert {\n  file f.txt\n  before first line\n  with|top\n}\n",
+    ]);
+    run_ok(&mut workspace, &source);
+    assert_eq!(text(&workspace, "f.txt"), "top\ny\ny\nz\nend\n");
+}
+
+#[test]
+fn insert_before_first_and_after_last_line() {
+    let (mut workspace, _) = setup(&[("f.txt", "a\nb\n")]);
+    let source = "insert {\n  file f.txt\n  before first line\n  with|top\n  with|\n}\n\ninsert {\n  file f.txt\n  after last line\n  with|end\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "top\n\na\nb\nend\n");
+}
+
+#[test]
+fn insert_into_an_empty_file_at_both_places() {
+    for place in ["before first line", "after last line"] {
+        let (mut workspace, _) = setup(&[("f.txt", "")]);
+        let source = format!("insert {{\n  file f.txt\n  {place}\n  with|a\n  with|b\n}}\n");
+        run_ok(&mut workspace, &source);
+        assert_eq!(text(&workspace, "f.txt"), "a\nb\n", "{place}");
+    }
+}
+
+#[test]
+fn move_across_files_into_an_empty_file() {
+    let (mut workspace, _) = setup(&[("a.txt", "one\ntwo\n"), ("b.txt", "")]);
+    let source =
+        "move {\n  file a.txt\n  line\n  where|one\n  to file b.txt\n  to before first line\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "a.txt"), "two\n");
+    assert_eq!(text(&workspace, "b.txt"), "one\n");
+}
+
+#[test]
+fn move_within_one_file_up_and_down() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let down = "move {\n  file f.txt\n  line\n  where|bravo\n  to file f.txt\n  to after line\n  to where|echo\n}\n";
+    run_ok(&mut workspace, down);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\ncharlie\ndelta\necho\nbravo\nfoxtrot\ngolf\nhotel\n"
+    );
+    let up =
+        "move {\n  file f.txt\n  line\n  where|golf\n  to file f.txt\n  to before first line\n}\n";
+    run_ok(&mut workspace, up);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "golf\nalpha\ncharlie\ndelta\necho\nbravo\nfoxtrot\nhotel\n"
+    );
+}
+
+#[test]
+fn two_moves_and_an_edit_in_one_file_are_order_free() {
+    let parts = [
+        "move {\n  file f.txt\n  line\n  where|alpha\n  to file f.txt\n  to after last line\n}\n"
+            .to_string(),
+        "move {\n  file f.txt\n  line\n  where|hotel\n  to file f.txt\n  to before first line\n}\n"
+            .to_string(),
+        replace_line("delta", "DELTA"),
+    ];
+    let expected = "hotel\nbravo\ncharlie\nDELTA\necho\nfoxtrot\ngolf\nalpha\n";
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+        let ordered: Vec<&str> = order.iter().map(|index| parts[*index].as_str()).collect();
+        run_ok(&mut workspace, &program(&ordered));
+        assert_eq!(text(&workspace, "f.txt"), expected, "order {order:?}");
+    }
+}
+
+#[test]
+fn text_edge_cases_are_staged_exactly() {
+    let (mut workspace, _) = setup(&[("f.txt", "a\nb\nc\n")]);
+    let source = "replace {\n  file f.txt\n  line\n  where|b\n  with|\n  with|  x | y } \"q\" 'z' {\n  with|}\n  with|trail  \n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "a\n\n  x | y } \"q\" 'z' {\n}\ntrail  \nc\n"
+    );
+}
+
+#[test]
+fn parse_error_is_exit_three_and_stages_nothing() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let output = assert_rejected(&mut workspace, "frobnicate\n", 3);
+    assert!(output.starts_with("line 1: unknown verb `frobnicate`"));
+    assert!(output.ends_with('\n'));
+}
+
+#[test]
+fn missing_file_is_exit_three() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[
+        &delete_line("alpha"),
+        "delete {\n  file nope.txt\n  line\n  where|x\n}\n",
+    ]);
+    let output = assert_rejected(&mut workspace, &source, 3);
+    assert_eq!(
+        output,
+        "line 8: file nope.txt does not exist; a path is relative to the workspace root\n"
+    );
+}
+
+#[test]
+fn failing_second_statement_stages_nothing_of_the_first() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS), ("g.txt", "q\n")]);
+    let source = program(&[
+        &replace_line("alpha", "A"),
+        "replace {\n  file g.txt\n  line\n  where|zzz\n  with|x\n}\n",
+    ]);
+    assert_rejected(&mut workspace, &source, 2);
+    assert_eq!(text(&workspace, "f.txt"), WORDS);
+}
+
+#[test]
+fn one_undo_reverts_the_whole_program_and_the_log_has_one_transaction() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS), ("g.txt", "q\n")]);
+    let source = program(&[
+        &replace_line("bravo", "BRAVO"),
+        &delete_line("delta"),
+        "move {\n  file f.txt\n  line\n  where|golf\n  to file g.txt\n  to after last line\n}\n",
+        &insert_line("after", "hotel", "new"),
+    ]);
+    let (response, _) = workspace.exec(&source, "agent", "three things", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    assert_eq!(workspace.tx_log.len(), 1);
+    assert_eq!(workspace.tx_log[0].intent, "three things");
+    assert_eq!(workspace.tx_log[0].files.len(), 2);
+    let (undone, _) = workspace.undo(None, "agent");
+    assert_eq!(undone.exit_code, 0, "{}", undone.output);
+    assert_eq!(text(&workspace, "f.txt"), WORDS);
+    assert_eq!(text(&workspace, "g.txt"), "q\n");
+}
+
+#[test]
+fn commit_writes_the_staged_program() {
+    let (mut workspace, disk) = setup(&[("f.txt", WORDS)]);
+    run_ok(&mut workspace, &delete_line("alpha"));
+    assert_eq!(disk.lock().unwrap()[Path::new("f.txt")], WORDS.as_bytes());
+    let (response, _) = workspace.commit(&["f.txt".to_string()], "agent", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    assert_eq!(
+        disk.lock().unwrap()[Path::new("f.txt")],
+        "bravo\ncharlie\ndelta\necho\nfoxtrot\ngolf\nhotel\n".as_bytes()
+    );
+}
+
+#[test]
+fn report_for_move_and_sub_on_two_files() {
+    let (mut workspace, _) = setup(&[("a.txt", "one\ntwo\nthree\n"), ("b.txt", "x1\nx2\n")]);
+    let source = program(&[
+        "move {\n  file a.txt\n  line\n  where|two\n  to file b.txt\n  to after last line\n}\n",
+        &sub_all("b.txt", "x", "y", 2),
+    ]);
+    let response = run_ok(&mut workspace, &source);
+    assert_eq!(
+        response.output,
+        "OK tx#1 line 1: move 1 lines a.txt@v2 -> b.txt@v4 3..3\n2|y2\n3|two\n\
+         OK tx#1 line 9: sub 2 substitutions in b.txt@v4\n"
+    );
+    assert_eq!(text(&workspace, "a.txt"), "one\nthree\n");
+    assert_eq!(text(&workspace, "b.txt"), "y1\ny2\ntwo\n");
+}
+
+#[test]
+fn report_ranges_follow_the_edits_above_them() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[
+        "insert {\n  file f.txt\n  after line\n  where|alpha\n  with|n1\n  with|n2\n}\n",
+        &replace_line("delta", "D"),
+        &delete_line("foxtrot"),
+    ]);
+    let response = run_ok(&mut workspace, &source);
+    let content = text(&workspace, "f.txt");
+    assert_eq!(
+        content,
+        "alpha\nn1\nn2\nbravo\ncharlie\nD\necho\ngolf\nhotel\n"
+    );
+    assert_eq!(
+        response.output,
+        "OK tx#1 line 1: insert f.txt@v4 2..3 (+2)\n1|alpha\n2|n1\n3|n2\n4|bravo\n\
+         OK tx#1 line 9: replace f.txt@v4 6..6 (+1 -1)\n5|charlie\n6|D\n7|echo\n\
+         OK tx#1 line 16: delete f.txt@v4 at 8 (-1)\n7|echo\n8|golf\n"
+    );
+    let reported: Vec<&str> = content.lines().collect();
+    assert_eq!(reported[5], "D");
+    assert_eq!(reported[7], "golf");
+}
+
+#[test]
+fn report_for_delete_in_the_middle_and_at_the_end() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let middle = run_ok(&mut workspace, &delete_line("delta"));
+    assert_eq!(
+        middle.output,
+        "OK tx#1 line 1: delete f.txt@v2 at 4 (-1)\n3|charlie\n4|echo\n"
+    );
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let end = run_ok(&mut workspace, &delete_line("hotel"));
+    assert_eq!(
+        end.output,
+        "OK tx#1 line 1: delete f.txt@v2 at 8 (-1)\n7|golf\n"
+    );
+}
+
+#[test]
+fn report_with_full_diff_has_no_views_then_the_diff() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[&replace_line("bravo", "B"), &delete_line("golf")]);
+    let (response, _) = workspace.exec(&source, "agent", "diff", true);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let heads = "OK tx#1 line 1: replace f.txt@v3 2..2 (+1 -1)\n\
+                 OK tx#1 line 8: delete f.txt@v3 at 7 (-1)\n";
+    assert_eq!(
+        response.output,
+        format!("{heads}{}", workspace.tx_log[0].diff)
+    );
+    assert!(response.output.contains("--- a/f.txt\n+++ b/f.txt\n"));
+    assert!(!response.output.contains("2|B"));
+}
+
+#[test]
+fn report_for_sub_over_five_lines_is_one_line() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx\nx\nx\nx\n")]);
+    let response = run_ok(&mut workspace, &sub_all("f.txt", "x", "y", 5));
+    assert_eq!(
+        response.output,
+        "OK tx#1 line 1: sub 5 substitutions in f.txt@v6\n"
+    );
+}
+
+#[test]
+fn sub_that_changes_nothing_is_rejected() {
+    let (mut workspace, _) = setup(&[("f.txt", "foo\nbar\n"), ("g.txt", "foo\n")]);
+    let output = assert_rejected(&mut workspace, &sub_all("f.txt g.txt", "foo", "foo", 2), 2);
+    assert_eq!(
+        output,
+        "line 4: sub changes nothing in f.txt, g.txt; find and with give the same text\n"
+    );
+}
+
+#[test]
+fn sub_stages_only_the_lines_that_change() {
+    let (mut workspace, _) = setup(&[("f.txt", "foo\nFOO\nbar\nFoo x\n")]);
+    let response = run_ok(&mut workspace, &sub_all("f.txt", "(?i)foo", "foo", 3));
+    assert_eq!(text(&workspace, "f.txt"), "foo\nfoo\nbar\nfoo x\n");
+    assert_eq!(
+        response.output,
+        "OK tx#1 line 1: sub 3 substitutions in f.txt@v3\n"
+    );
+    assert_eq!(workspace.buffers[Path::new("f.txt")].history.len(), 2);
+}
+
+#[test]
+fn sub_match_without_change_still_claims_its_line() {
+    let (mut workspace, _) = setup(&[("f.txt", "foo\nFOO\n")]);
+    let source = program(&[
+        &replace_line("foo", "other"),
+        &sub_all("f.txt", "(?i)foo", "foo", 2),
+    ]);
+    let output = assert_rejected(&mut workspace, &source, 2);
+    assert!(output.contains("change the same line, f.txt:1"));
+}
+
+fn spent_bytes(workspace: &Workspace<MemStore>) -> u64 {
+    workspace
+        .metrics
+        .summary(Some("agent"))
+        .totals
+        .input_bytes_spent
+}
+
+#[test]
+fn metrics_count_the_text_that_exec_returns() {
+    for full_diff in [false, true] {
+        let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+        let before = spent_bytes(&workspace);
+        let source = program(&[&replace_line("bravo", "B"), &delete_line("golf")]);
+        let (response, _) = workspace.exec(&source, "agent", "metrics", full_diff);
+        assert_eq!(response.exit_code, 0, "{}", response.output);
+        let totals = workspace.metrics.summary(Some("agent")).totals;
+        assert_eq!(
+            totals.input_bytes_spent - before,
+            response.output.len() as u64
+        );
+        assert_eq!(totals.edits, 1);
+        assert_eq!(totals.rejected_edits, 0);
+    }
+}
+
+#[test]
+fn rejected_exec_records_a_rejected_edit_and_its_text() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let (response, _) = workspace.exec(&replace_line("nothing", "x"), "agent", "no", false);
+    assert_eq!(response.exit_code, 2);
+    let totals = workspace.metrics.summary(Some("agent")).totals;
+    assert_eq!(totals.rejected_edits, 1);
+    assert_eq!(totals.edits, 0);
+    assert_eq!(totals.input_bytes_spent, response.output.len() as u64);
+}
+
+fn apply_diff(original: &str, diff: &str) -> String {
+    let old: Vec<&str> = original.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut cursor = 0;
+    for line in diff.lines().skip(2) {
+        if let Some(header) = line.strip_prefix("@@ -") {
+            let start: usize = header.split([',', ' ']).next().unwrap().parse().unwrap();
+            while cursor + 1 < start {
+                out.push(old[cursor].to_string());
+                cursor += 1;
+            }
+        } else if let Some(added) = line.strip_prefix('+') {
+            out.push(added.to_string());
+        } else if let Some(kept) = line.strip_prefix(' ') {
+            assert_eq!(old[cursor], kept);
+            out.push(kept.to_string());
+            cursor += 1;
+        } else if let Some(removed) = line.strip_prefix('-') {
+            assert_eq!(old[cursor], removed);
+            cursor += 1;
+        }
+    }
+    while cursor < old.len() {
+        out.push(old[cursor].to_string());
+        cursor += 1;
+    }
+    out.join("\n") + "\n"
+}
+
+#[test]
+fn recorded_diff_is_one_coherent_hunk_for_three_statements() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = program(&[
+        &replace_line("bravo", "B"),
+        &delete_line("delta"),
+        &insert_line("after", "golf", "new"),
+    ]);
+    run_ok(&mut workspace, &source);
+    let diff = &workspace.tx_log[0].diff;
+    assert_eq!(
+        diff,
+        "--- a/f.txt\n+++ b/f.txt\n@@ -1,8 +1,8 @@\n alpha\n-bravo\n+B\n charlie\n-delta\n echo\n foxtrot\n golf\n+new\n hotel\n"
+    );
+    assert_eq!(apply_diff(WORDS, diff), text(&workspace, "f.txt"));
+}
+
+#[test]
+fn sub_over_five_lines_records_one_diff_and_prints_it_with_full_diff() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx\nx\nx\nx\n")]);
+    let source = sub_all("f.txt", "x", "y", 5);
+    let (response, events) = workspace.exec(&source, "agent", "five", true);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let heads = "OK tx#1 line 1: sub 5 substitutions in f.txt@v6\n";
+    let diff =
+        "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,5 @@\n-x\n-x\n-x\n-x\n-x\n+y\n+y\n+y\n+y\n+y\n";
+    assert_eq!(response.output, format!("{heads}{diff}"));
+    assert_eq!(workspace.tx_log[0].diff, diff);
+    let carried = events.iter().find_map(|event| match event {
+        Event::TxApplied { tx } => Some(tx.diff.clone()),
+        _ => None,
+    });
+    assert_eq!(carried.as_deref(), Some(diff));
+    assert_eq!(workspace.diff(None, Some(1), None).output, diff);
+    let (undone, _) = workspace.undo(None, "agent");
+    assert_eq!(undone.exit_code, 0);
+    assert_eq!(text(&workspace, "f.txt"), "x\nx\nx\nx\nx\n");
+}
+
+#[test]
+fn recorded_diff_has_one_section_per_file_in_path_order() {
+    let (mut workspace, _) = setup(&[("a.txt", "one\ntwo\n"), ("b.txt", "red\nblue\n")]);
+    let source = "delete {\n  file b.txt\n  line\n  where|red\n}\n\n\
+                  replace {\n  file a.txt\n  line\n  where|two\n  with|2\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        workspace.tx_log[0].diff,
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+2\n\
+         --- a/b.txt\n+++ b/b.txt\n@@ -1,2 +1 @@\n-red\n blue\n"
+    );
+}
+
+const FOUR: &str = "alpha\nbravo\ncharlie\ndelta\n";
+
+const NO_LINE_HINT: &str = "the text is literal and case-sensitive, and one line must contain it";
+
+fn sub_with_scope(files: &str, scope: &str, find: &str, expect: usize) -> String {
+    format!("sub {{\n  file {files}\n{scope}  find|{find}\n  with|x\n  expect {expect}\n}}\n")
+}
+
+fn assert_reply_line(source: &str, code: i32, line: usize, fragment: &str) {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR), ("g.txt", "one\ntwo\n")]);
+    let output = assert_rejected(&mut workspace, source, code);
+    assert!(
+        output.starts_with(&format!("line {line}: ")),
+        "want line {line}: {output}"
+    );
+    assert!(output.contains(fragment), "want {fragment}: {output}");
+}
+
+#[test]
+fn where_with_several_lines_lists_them_with_the_version() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let output = assert_rejected(&mut workspace, &delete_line("a"), 2);
+    assert_eq!(
+        output,
+        "line 4: where|a located 4 lines in f.txt@v1; write text that only one of these lines contains:\n1|alpha\n2|bravo\n3|charlie\n4|delta\n"
+    );
+    run_ok(&mut workspace, &delete_line("bravo"));
+}
+
+#[test]
+fn where_list_names_the_current_version() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    run_ok(&mut workspace, &replace_line("alpha", "ALPHA"));
+    let response = run(&mut workspace, &delete_line("a"));
+    assert_eq!(response.exit_code, 2);
+    assert!(response.output.contains("located 3 lines in f.txt@v2;"));
+}
+
+#[test]
+fn where_with_no_line_and_no_near_line_says_it_is_literal() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let output = assert_rejected(&mut workspace, &delete_line("zulu"), 2);
+    assert_eq!(
+        output,
+        format!("line 4: where|zulu located 0 lines in f.txt@v1; {NO_LINE_HINT}\n")
+    );
+}
+
+#[test]
+fn where_with_a_near_line_in_another_case_lists_it() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let output = assert_rejected(&mut workspace, &delete_line("BRAVO"), 2);
+    assert_eq!(
+        output,
+        "line 4: where|BRAVO located 0 lines in f.txt@v1; these lines contain it with a different case or spacing, write the text as the line has it:\n2|bravo\n"
+    );
+}
+
+#[test]
+fn where_near_match_folds_space_runs_and_trims_both_sides() {
+    let (mut workspace, _) = setup(&[("f.txt", "keep\n\t Spaced   Out\tline  \nother\n")]);
+    let output = assert_rejected(&mut workspace, &delete_line("  spaced out   LINE "), 2);
+    assert!(output.contains("a different case or spacing"), "{output}");
+    assert!(
+        output.ends_with(":\n2|\t Spaced   Out\tline  \n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn where_near_match_lists_at_most_five_lines() {
+    let (mut workspace, _) = setup(&[("f.txt", &"Same\n".repeat(7))]);
+    let output = assert_rejected(&mut workspace, &delete_line("SAME"), 2);
+    assert!(output.ends_with("5|Same\n"), "{output}");
+    assert!(!output.contains("6|"), "{output}");
+}
+
+#[test]
+fn where_near_match_is_absent_when_no_line_is_close() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let output = assert_rejected(&mut workspace, &delete_line("brav0"), 2);
+    assert!(!output.contains("different case"), "{output}");
+    assert!(output.contains(NO_LINE_HINT));
+}
+
+#[test]
+fn where_that_is_only_blanks_offers_no_near_lines() {
+    let (mut workspace, _) = setup(&[("f.txt", "a\nb\n")]);
+    let output = assert_rejected(&mut workspace, &delete_line("   "), 2);
+    assert!(output.contains(NO_LINE_HINT), "{output}");
+}
+
+#[test]
+fn reply_line_of_replace_delete_and_insert_fields() {
+    let replace_block = "replace {\n  file f.txt\n  block indent\n  where|zulu\n  with|x\n}\n";
+    assert_reply_line(replace_block, 2, 4, "where|zulu located 0 lines");
+    let after = insert_line("after", "zulu", "x");
+    assert_reply_line(&after, 2, 4, "where|zulu located 0 lines");
+    let second = program(&[&delete_line("alpha"), &replace_line("zulu", "x")]);
+    assert_reply_line(&second, 2, 10, "where|zulu located 0 lines");
+    let brace = "delete {\n  file f.txt\n  block brace\n  where|charlie\n}\n";
+    assert_reply_line(brace, 2, 3, "block brace where|charlie in f.txt@v1: ");
+    let place =
+        "insert {\n  file f.txt@v1\n  after lines 3..3\n  first|delta\n  last|delta\n  with|x\n}\n";
+    assert_reply_line(place, 2, 3, "anchor mismatch in f.txt@v1");
+    let span =
+        "replace {\n  file f.txt@v1\n  lines 2..2\n  first|zulu\n  last|bravo\n  with|x\n}\n";
+    assert_reply_line(span, 2, 3, "first|zulu is not in line 2");
+}
+
+#[test]
+fn reply_line_of_a_version_conflict_is_the_file_line() {
+    let stale = "delete {\n  file f.txt@v9\n  lines 3..3\n  first|charlie\n  last|charlie\n}\n";
+    assert_reply_line(stale, 2, 2, "CONFLICT f.txt@v1");
+    let beyond = "delete {\n  file f.txt@v1\n  lines 9..9\n  first|x\n  last|x\n}\n";
+    assert_reply_line(beyond, 2, 2, "CONFLICT f.txt@v1");
+}
+
+#[test]
+fn reply_line_of_move_fields() {
+    let source =
+        "move {\n  file f.txt\n  line\n  where|zulu\n  to file g.txt\n  to after last line\n}\n";
+    assert_reply_line(source, 2, 4, "where|zulu located 0 lines in f.txt@v1");
+    let dest = "move {\n  file f.txt\n  line\n  where|bravo\n  to file g.txt\n  to after line\n  to where|zulu\n}\n";
+    assert_reply_line(dest, 2, 7, "to where|zulu located 0 lines in g.txt@v1");
+    let span = "move {\n  file f.txt@v1\n  lines 2..2\n  first|zulu\n  last|bravo\n  to file g.txt\n  to after last line\n}\n";
+    assert_reply_line(span, 2, 3, "anchor mismatch in f.txt@v1");
+    let stale = "move {\n  file f.txt\n  line\n  where|bravo\n  to file g.txt@v9\n  to after lines 1..1\n  to first|one\n  to last|one\n}\n";
+    assert_reply_line(stale, 2, 5, "CONFLICT g.txt@v1");
+    let mismatch = "move {\n  file f.txt\n  line\n  where|bravo\n  to file g.txt@v1\n  to after lines 1..1\n  to first|zulu\n  to last|one\n}\n";
+    assert_reply_line(mismatch, 2, 6, "first|zulu is not in line 1");
+}
+
+#[test]
+fn reply_line_of_a_missing_file_is_the_file_line() {
+    let gone = "does not exist; a path is relative to the workspace root\n";
+    let source =
+        "move {\n  file nope.txt\n  line\n  where|x\n  to file g.txt\n  to after last line\n}\n";
+    assert_reply_line(source, 3, 2, &format!("file nope.txt {gone}"));
+    let dest = "move {\n  file f.txt\n  line\n  where|bravo\n  to file nope.txt\n  to after last line\n}\n";
+    assert_reply_line(dest, 3, 5, &format!("file nope.txt {gone}"));
+    let span = "move {\n  file f.txt@v1\n  lines 2..2\n  first|bravo\n  last|bravo\n  to file nope.txt\n  to after last line\n}\n";
+    assert_reply_line(span, 3, 6, &format!("file nope.txt {gone}"));
+    let many = sub_with_scope("f.txt nope.txt", "  all lines\n", "a", 1);
+    assert_reply_line(&many, 3, 2, &format!("file nope.txt {gone}"));
+    let escape = "delete {\n  file ../x.txt\n  line\n  where|x\n}\n";
+    assert_reply_line(escape, 3, 2, "escapes workspace root");
+}
+
+#[test]
+fn reply_line_of_sub_fields() {
+    let scope_block = sub_with_scope("f.txt", "  block indent\n  where|zulu\n", "a", 1);
+    assert_reply_line(&scope_block, 2, 4, "where|zulu located 0 lines");
+    let scope_line = sub_with_scope("f.txt", "  line\n  where|zulu\n", "a", 1);
+    assert_reply_line(&scope_line, 2, 4, "where|zulu located 0 lines");
+    let anchors = "  lines 2..3\n  first|zulu\n  last|charlie\n";
+    let scope_span = sub_with_scope("f.txt@v1", anchors, "a", 1);
+    assert_reply_line(&scope_span, 2, 3, "first|zulu is not in line 2");
+    let counted = sub_with_scope(
+        "f.txt@v1",
+        "  lines 2..3\n  first|bravo\n  last|charlie\n",
+        "a",
+        5,
+    );
+    assert_reply_line(&counted, 2, 8, "expect 5, found 2 in f.txt");
+    let one_line = sub_with_scope("f.txt", "  line\n  where|bravo\n", "a", 3);
+    assert_reply_line(&one_line, 2, 7, "expect 3, found 1 in f.txt");
+    let all = sub_with_scope("f.txt", "  all lines\n", "a", 1);
+    assert_reply_line(&all, 2, 6, "expect 1, found 5 in f.txt");
+}
+
+#[test]
+fn reply_line_of_sub_pattern_and_file_checks() {
+    let invalid = sub_with_scope("f.txt", "  block indent\n  where|bravo\n", "(", 1);
+    assert_reply_line(&invalid, 3, 5, "find|( is not a valid pattern");
+    let several = sub_with_scope("f.txt g.txt", "  all lines\n", "alpha", 1);
+    assert_reply_line(&several, 2, 2, "find|alpha has 0 matches in g.txt");
+    let late = program(&[
+        &delete_line("alpha"),
+        &sub_with_scope("f.txt g.txt", "  all lines\n", "one", 1),
+    ]);
+    assert_reply_line(&late, 2, 8, "find|one has 0 matches in f.txt");
+    let nothing = "sub {\n  file f.txt\n  block indent\n  where|bravo\n  find|bravo\n  with|bravo\n  expect 1\n}\n";
+    assert_reply_line(nothing, 2, 5, "sub changes nothing in f.txt");
+}
+
+#[test]
+fn expect_mismatch_lists_the_lines_with_a_match() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let output = assert_rejected(&mut workspace, &sub_all("f.txt", "a", "x", 1), 2);
+    assert_eq!(
+        output,
+        "line 6: expect 1, found 5 in f.txt; write `expect 5`, or narrow the scope or the pattern. The lines with a match:\nf.txt@v1\n1|alpha\n2|bravo\n3|charlie\n4|delta\n"
+    );
+    let (_, count) = output.split_once("found ").unwrap();
+    assert!(!count.starts_with("5 in f.txt ("), "{output}");
+}
+
+#[test]
+fn expect_mismatch_names_the_current_version_and_only_matching_lines() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    run_ok(&mut workspace, &replace_line("alpha", "ALPHA"));
+    let response = run(&mut workspace, &sub_all("f.txt", "a", "x", 1));
+    assert_eq!(response.exit_code, 2);
+    assert_eq!(
+        response.output,
+        "line 6: expect 1, found 3 in f.txt; write `expect 3`, or narrow the scope or the pattern. The lines with a match:\nf.txt@v2\n2|bravo\n3|charlie\n4|delta\n"
+    );
+}
+
+#[test]
+fn expect_mismatch_in_several_files_lists_each_file_with_a_match() {
+    let (mut workspace, _) = setup(&[("a.txt", "x\nx\n"), ("b.txt", "x\n"), ("c.txt", "q\n")]);
+    let output = assert_rejected(
+        &mut workspace,
+        &sub_all("a.txt b.txt c.txt", "x", "y", 9),
+        2,
+    );
+    assert_eq!(
+        output,
+        "line 6: expect 9, found 3 in a.txt (2), b.txt (1), c.txt (0); write `expect 3`, or narrow the scope or the pattern. The lines with a match:\na.txt@v1\n1|x\n2|x\nb.txt@v1\n1|x\n"
+    );
+}
+
+#[test]
+fn expect_listing_cap_is_for_all_files_together() {
+    let (mut workspace, _) = setup(&[("a.txt", &"x\n".repeat(8)), ("b.txt", &"x\n".repeat(5))]);
+    let output = assert_rejected(&mut workspace, &sub_all("a.txt b.txt", "x", "y", 1), 2);
+    assert!(
+        output.ends_with("b.txt@v1\n1|x\n2|x\n... and 3 more\n"),
+        "{output}"
+    );
+    assert!(output.contains("a.txt@v1\n1|x\n"));
+    let (mut workspace, _) = setup(&[("a.txt", &"x\n".repeat(10)), ("b.txt", &"x\n".repeat(2))]);
+    let output = assert_rejected(&mut workspace, &sub_all("a.txt b.txt", "x", "y", 1), 2);
+    assert!(output.ends_with("10|x\n... and 2 more\n"), "{output}");
+    assert!(!output.contains("b.txt@v1"), "{output}");
+}
+
+#[test]
+fn expect_listing_is_capped_with_one_file() {
+    let (mut workspace, _) = setup(&[("f.txt", &"x\n".repeat(13))]);
+    let output = assert_rejected(&mut workspace, &sub_all("f.txt", "x", "y", 1), 2);
+    assert!(
+        output.contains("found 13 in f.txt; write `expect 13`"),
+        "{output}"
+    );
+    assert!(output.ends_with("10|x\n... and 3 more\n"), "{output}");
+    assert!(!output.contains("11|x"), "{output}");
+}
+
+#[test]
+fn expect_listing_is_absent_when_the_count_is_right() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    run_ok(&mut workspace, &sub_all("f.txt", "a", "x", 5));
+}
+
+#[test]
+fn expect_with_no_match_gives_the_base_hint() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let output = assert_rejected(&mut workspace, &sub_all("f.txt", "zulu", "x", 1), 2);
+    assert_eq!(
+        output,
+        "line 6: expect 1, found 0 in f.txt; find| is a regular expression and is case-sensitive\n"
+    );
+}
+
+#[test]
+fn expect_with_no_match_gives_the_literal_repair() {
+    let (mut workspace, _) = setup(&[("h.txt", "call foo(bar)\nfoo(bar) end\n")]);
+    let output = assert_rejected(&mut workspace, &sub_all("h.txt", "foo(bar)", "x", 1), 2);
+    assert_eq!(
+        output,
+        "line 6: expect 1, found 0 in h.txt; find| is a regular expression, and the same characters as literal text occur 2 times; write `find|foo\\(bar\\)` and `expect 2`\n"
+    );
+    let repaired = sub_all("h.txt", "foo\\(bar\\)", "x", 2);
+    run_ok(&mut workspace, &repaired);
+    assert_eq!(text(&workspace, "h.txt"), "call x\nx end\n");
+}
+
+#[test]
+fn literal_repair_counts_every_file_and_a_single_time() {
+    let (mut workspace, _) = setup(&[("a.txt", "f(x)\n"), ("b.txt", "f(x) f(x)\n")]);
+    let output = assert_rejected(&mut workspace, &sub_all("a.txt b.txt", "f(x)", "y", 1), 2);
+    assert_eq!(
+        output,
+        "line 6: expect 1, found 0 in a.txt (0), b.txt (0); find| is a regular expression, and the same characters as literal text occur 3 times; write `find|f\\(x\\)` and `expect 3`\n"
+    );
+    let (mut workspace, _) = setup(&[("a.txt", "f(x)\n")]);
+    let output = assert_rejected(&mut workspace, &sub_all("a.txt", "f(x)", "y", 1), 2);
+    assert!(output.contains("occur 1 time; write"), "{output}");
+}
+
+#[test]
+fn literal_repair_is_absent_without_a_literal_occurrence() {
+    let base = "find| is a regular expression and is case-sensitive\n";
+    let (mut workspace, _) = setup(&[("h.txt", "xyz\nfoo\n")]);
+    let output = assert_rejected(&mut workspace, &sub_all("h.txt", "q.z", "x", 1), 2);
+    assert!(output.ends_with(base), "{output}");
+    let output = assert_rejected(&mut workspace, &sub_all("h.txt", "zzz", "x", 1), 2);
+    assert!(output.ends_with(base), "{output}");
+    let outside = "a\nb\nfoo(bar)\n";
+    let (mut workspace, _) = setup(&[("h.txt", outside)]);
+    let scoped = sub_with_scope(
+        "h.txt@v1",
+        "  lines 1..2\n  first|a\n  last|b\n",
+        "foo(bar)",
+        1,
+    );
+    let output = assert_rejected(&mut workspace, &scoped, 2);
+    assert!(
+        output.starts_with("line 8: expect 1, found 0 in h.txt; "),
+        "{output}"
+    );
+    assert!(output.ends_with(base), "{output}");
+}
+
+#[test]
+fn invalid_pattern_adds_the_literal_spelling() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let output = assert_rejected(&mut workspace, &sub_all("f.txt", "(bravo", "x", 1), 3);
+    assert_eq!(
+        output,
+        "line 4: find|(bravo is not a valid pattern: regex parse error:\n    (bravo\n    ^\nerror: unclosed group\nfind| is a regular expression; for literal text write `find|\\(bravo`\n"
+    );
+}
+
+#[test]
+fn missing_file_says_it_does_not_exist() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let source = "delete {\n  file nope.txt\n  line\n  where|x\n}\n";
+    let output = assert_rejected(&mut workspace, source, 3);
+    assert_eq!(
+        output,
+        "line 2: file nope.txt does not exist; a path is relative to the workspace root\n"
+    );
+}
+
+#[test]
+fn stale_file_keeps_exit_four_at_the_file_line() {
+    let (mut workspace, disk) = setup(&[("f.txt", FOUR)]);
+    run_ok(&mut workspace, &replace_line("alpha", "A"));
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("f.txt"), b"changed\n".to_vec());
+    let response = run(&mut workspace, &delete_line("bravo"));
+    assert_eq!(response.exit_code, 4, "{}", response.output);
+    assert!(
+        response
+            .output
+            .starts_with("line 2: file f.txt: STALE f.txt"),
+        "{}",
+        response.output
+    );
+    assert_eq!(workspace.tx_log.len(), 1);
+}
+
+#[test]
+fn several_failing_statements_give_one_block_each() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let source = program(&[
+        &replace_line("zulu", "x"),
+        &sub_all("f.txt", "a", "x", 1),
+        &delete_line("alpha"),
+        &delete_line("a"),
+    ]);
+    let output = assert_rejected(&mut workspace, &source, 2);
+    let expected = format!(
+        "line 4: where|zulu located 0 lines in f.txt@v1; {NO_LINE_HINT}\n\
+         line 13: expect 1, found 5 in f.txt; write `expect 5`, or narrow the scope or the pattern. The lines with a match:\n\
+         f.txt@v1\n1|alpha\n2|bravo\n3|charlie\n4|delta\n\
+         line 25: where|a located 4 lines in f.txt@v1; write text that only one of these lines contains:\n\
+         1|alpha\n2|bravo\n3|charlie\n4|delta\n"
+    );
+    assert_eq!(output, expected);
+}
+
+#[test]
+fn exit_code_is_the_code_of_the_first_failure() {
+    let invalid = sub_all("f.txt", "(", "x", 1);
+    let missing = replace_line("zulu", "x");
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let output = assert_rejected(&mut workspace, &program(&[&invalid, &missing]), 3);
+    assert!(output.starts_with("line 4: find|( is not a valid pattern"));
+    assert!(output.contains("\nline 12: where|zulu located 0 lines"));
+    let output = assert_rejected(&mut workspace, &program(&[&missing, &invalid]), 2);
+    assert!(output.starts_with("line 4: where|zulu located 0 lines"));
+    assert!(output.contains("\nline 11: find|( is not a valid pattern"));
+}
+
+#[test]
+fn several_failures_are_recorded_once_with_the_first_path() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR), ("g.txt", "one\ntwo\n")]);
+    let second = "delete {\n  file g.txt\n  line\n  where|zulu\n}\n";
+    let source = program(&[&replace_line("zulu", "x"), second]);
+    let (response, events) = workspace.exec(&source, "agent", "two", false);
+    assert_eq!(response.exit_code, 2);
+    let mut conflicts = Vec::new();
+    for event in &events {
+        if let Event::Conflict { path, reason, .. } = event {
+            conflicts.push((path.clone(), reason.clone()));
+        }
+    }
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].0, "f.txt");
+    assert!(conflicts[0].1.starts_with("line 4: where|zulu"));
+    let totals = workspace.metrics.summary(Some("agent")).totals;
+    assert_eq!(totals.rejected_edits, 1);
+    assert_eq!(totals.input_bytes_spent, response.output.len() as u64);
+}
+
+#[test]
+fn a_missing_file_does_not_hide_the_other_failures() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR), ("g.txt", "one\ntwo\n")]);
+    let gone = "delete {\n  file nope.txt\n  line\n  where|x\n}\n";
+    let source = program(&[
+        gone,
+        &delete_line("zulu"),
+        "delete {\n  file g.txt\n  line\n  where|one\n}\n",
+    ]);
+    let output = assert_rejected(&mut workspace, &source, 3);
+    assert_eq!(
+        output,
+        format!(
+            "line 2: file nope.txt does not exist; a path is relative to the workspace root\n\
+             line 10: where|zulu located 0 lines in f.txt@v1; {NO_LINE_HINT}\n"
+        )
+    );
+}
+
+#[test]
+fn overlap_check_is_skipped_when_a_statement_failed() {
+    let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
+    let source = program(&[
+        &replace_line("bravo", "x"),
+        &delete_line("bravo"),
+        &delete_line("zulu"),
+    ]);
+    let output = assert_rejected(&mut workspace, &source, 2);
+    assert_eq!(
+        output,
+        format!("line 17: where|zulu located 0 lines in f.txt@v1; {NO_LINE_HINT}\n")
+    );
+    let source = program(&[&replace_line("bravo", "x"), &delete_line("bravo")]);
+    let output = assert_rejected(&mut workspace, &source, 2);
+    assert!(output.contains("change the same line"), "{output}");
+}
+
+#[test]
+fn a_failing_program_stages_nothing_of_its_valid_statements() {
+    let (mut workspace, disk) = setup(&[("f.txt", FOUR)]);
+    let source = program(&[&replace_line("alpha", "A"), &delete_line("zulu")]);
+    assert_rejected(&mut workspace, &source, 2);
+    assert_eq!(text(&workspace, "f.txt"), FOUR);
+    assert_eq!(disk.lock().unwrap()[Path::new("f.txt")], FOUR.as_bytes());
+}

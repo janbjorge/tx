@@ -25,10 +25,20 @@ from prepare_installer import ORIGINAL_SHA256, VERIFIED_SHA256, prepare_installe
 
 
 def run(
-    command: list[str], directory: Path, environment: dict[str, str], success: bool = True
+    command: list[str],
+    directory: Path,
+    environment: dict[str, str],
+    success: bool = True,
+    stdin: str | None = None,
 ) -> str:
     result = subprocess.run(
-        command, cwd=directory, env=environment, capture_output=True, text=True, timeout=30
+        command,
+        cwd=directory,
+        env=environment,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     output = result.stdout + result.stderr
     assert (result.returncode == 0) == success, output
@@ -69,19 +79,31 @@ def check_workflow(binary: Path, directory: Path, environment: dict[str, str]) -
     greeting = workspace / "greeting.txt"
     greeting.write_text("Hello, world.\nKeep this line.\n")
 
-    def command(*arguments: str, success: bool = True) -> str:
-        return run([str(binary), *arguments], workspace, environment, success)
+    def command(*arguments: str, success: bool = True, stdin: str | None = None) -> str:
+        return run([str(binary), *arguments], workspace, environment, success, stdin)
+
+    def substitute(pattern: str, expect: int, success: bool = True) -> str:
+        program = (
+            "sub {\n"
+            "  file greeting.txt\n"
+            "  all lines\n"
+            f"  find|{pattern}\n"
+            "  with|Hello from tx.\n"
+            f"  expect {expect}\n"
+            "}\n"
+        )
+        return command("exec", success=success, stdin=program)
 
     try:
         assert "greeting.txt@v1" in command("find", "Hello", "greeting.txt")
-        command("sub", "Hello, world.", "Hello from tx.", "greeting.txt", "--expect", "1")
+        substitute(r"Hello, world\.", 1)
         assert greeting.read_text() == "Hello, world.\nKeep this line.\n"
         assert "+Hello from tx." in command("diff", "greeting.txt")
-        command("sub", "missing", "replacement", "greeting.txt", "--expect", "1", success=False)
+        substitute("missing", 1, success=False)
         assert "+Hello from tx." in command("diff", "greeting.txt")
         command("undo")
         assert command("diff", "greeting.txt").strip() == ""
-        command("sub", "Hello, world.", "Hello from tx.", "greeting.txt", "--expect", "1")
+        substitute(r"Hello, world\.", 1)
         command("commit", "greeting.txt")
         assert greeting.read_text() == "Hello from tx.\nKeep this line.\n"
     finally:

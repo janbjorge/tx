@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use tx_domain::block::{BlockKind, select_block};
-use tx_domain::buffer::{Buffer, ConflictError};
-use tx_domain::protocol::{EditOp, Event, Response};
+use tx_domain::buffer::{Buffer, ConflictError, unified_line_diff};
+use tx_domain::protocol::{EditOp, Event, Response, TxSummary};
 
 pub(crate) type OpErr = (i32, String, Option<String>);
 
@@ -117,6 +117,17 @@ struct ResolvedTarget {
     snaps: Vec<String>,
 }
 
+/// A batch that is in the buffers and the log. The caller builds the
+/// report text and passes it to `Workspace::finish_batch`.
+pub(crate) struct StagedBatch {
+    pub(crate) tx_id: u64,
+    pub(crate) summary_lines: Vec<String>,
+    pub(crate) boundary_views: Vec<String>,
+    pub(crate) diff: String,
+    output_bytes_saved: usize,
+    summary: TxSummary,
+}
+
 impl<S: FileStore> Workspace<S> {
     pub fn apply_batch(
         &mut self,
@@ -138,13 +149,41 @@ impl<S: FileStore> Workspace<S> {
         full_diff: bool,
         expect_subs: Option<usize>,
     ) -> (Response, Vec<Event>) {
+        let staged = match self.stage_batch(ops, actor, intent, expect_subs, false) {
+            Ok(staged) => staged,
+            Err(failure) => return failure,
+        };
+        let mut out = String::new();
+        for (header, view) in staged.summary_lines.iter().zip(&staged.boundary_views) {
+            let _ = writeln!(out, "OK tx#{} {header}", staged.tx_id);
+            if !full_diff {
+                out.push_str(view);
+            }
+        }
+        if full_diff {
+            out.push_str(&staged.diff);
+        }
+        self.finish_batch(staged, actor, out)
+    }
+
+    /// Stage a batch as one transaction. With `whole_file_diff` the
+    /// transaction records one unified diff for each touched file, not
+    /// the diff of each op.
+    pub(crate) fn stage_batch(
+        &mut self,
+        ops: &[EditOp],
+        actor: &str,
+        intent: &str,
+        expect_subs: Option<usize>,
+        whole_file_diff: bool,
+    ) -> Result<StagedBatch, (Response, Vec<Event>)> {
         if ops.is_empty() {
-            return (Response::err(3, "batch has 0 ops\n"), vec![]);
+            return Err((Response::err(3, "batch has 0 ops\n"), vec![]));
         }
 
         let needed_paths = match self.preload_batch_paths(ops) {
             Ok(paths) => paths,
-            Err((code, msg)) => return (Response::err(code, msg), vec![]),
+            Err((code, msg)) => return Err((Response::err(code, msg), vec![])),
         };
 
         let mut staged: HashMap<PathBuf, Buffer> = needed_paths
@@ -161,10 +200,15 @@ impl<S: FileStore> Workspace<S> {
                 } else {
                     vec![]
                 };
-                return (Response::err(code, msg), events);
+                return Err((Response::err(code, msg), events));
             }
         };
 
+        let diff = if whole_file_diff {
+            self.whole_file_diff(&staged, &acc.touched_files)
+        } else {
+            acc.combined_diff
+        };
         for (path, buf) in staged {
             self.buffers.insert(path, buf);
         }
@@ -178,27 +222,33 @@ impl<S: FileStore> Workspace<S> {
             files: acc.touched_files.into_iter().collect(),
             added: acc.added,
             removed: acc.removed,
-            diff: acc.combined_diff.clone(),
+            diff: diff.clone(),
             inverse_ops: acc.inverse_ops,
         };
-        let tx_summary = record.summary();
+        let summary = record.summary();
         self.tx_log.push(record);
+        Ok(StagedBatch {
+            tx_id,
+            summary_lines: acc.summary_lines,
+            boundary_views: acc.boundary_views,
+            diff,
+            output_bytes_saved: acc.output_bytes_saved,
+            summary,
+        })
+    }
 
-        let mut out = String::new();
-        for (header, view) in acc.summary_lines.iter().zip(&acc.boundary_views) {
-            let _ = writeln!(out, "OK tx#{tx_id} {header}");
-            if !full_diff {
-                out.push_str(view);
-            }
-        }
-        if full_diff {
-            out.push_str(&acc.combined_diff);
-        }
+    /// Record the metrics of a staged batch for the report text `out`,
+    /// so that `tx stats` counts the bytes the caller really receives.
+    pub(crate) fn finish_batch(
+        &mut self,
+        staged: StagedBatch,
+        actor: &str,
+        out: String,
+    ) -> (Response, Vec<Event>) {
         self.metrics
-            .record_edit(actor, acc.output_bytes_saved, out.len());
-
+            .record_edit(actor, staged.output_bytes_saved, out.len());
         let events = vec![
-            Event::TxApplied { tx: tx_summary },
+            Event::TxApplied { tx: staged.summary },
             Event::StatsUpdated {
                 stats: self.metrics.summary(None),
             },
@@ -207,7 +257,20 @@ impl<S: FileStore> Workspace<S> {
         (Response::ok(out), events)
     }
 
-    fn record_rejected_batch(
+    fn whole_file_diff(
+        &self,
+        staged: &HashMap<PathBuf, Buffer>,
+        touched: &BTreeSet<PathBuf>,
+    ) -> String {
+        let mut out = String::new();
+        for rel in touched {
+            let before = &self.buffers[rel].lines;
+            out.push_str(&unified_line_diff(rel, before, &staged[rel].lines));
+        }
+        out
+    }
+
+    pub(crate) fn record_rejected_batch(
         &mut self,
         actor: &str,
         msg: &str,

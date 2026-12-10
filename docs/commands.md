@@ -36,62 +36,41 @@ Ranges use one-based line numbers and include both endpoints.
 Block kinds are `indent`, `brace`, `bracket`, `paren`, and `para`.
 The [buffer model](concepts.md) explains how versions and blocks work.
 
-## Edit
+## Edit with a program
 
-These commands change staged buffers, not the source files on disk.
-Use an explicit version from a read response to identify the coordinates.
-Add anchors to check that the target contains the expected text.
+Use `exec` for every edit that you write by hand or by agent.
+It changes staged buffers, not the source files on disk.
+A program stages one change or several changes as one transaction, or it
+stages nothing.
+A line of text can locate each target, so a read is often unnecessary.
 
 ```text
-tx replace <path@vN> <range> [--start TEXT] [--end TEXT]
-tx replace <path@vN> --block <kind>:<line> [--match TEXT]
-tx insert <path@vN> before:N|after:N [--match TEXT] [--raw]
-tx delete <path@vN> <range> [--start TEXT] [--end TEXT]
-tx move <path@vN> <range> --to <path@vN> --to-pos before:N|after:N
+tx exec [--intent TEXT] [--diff] < program
 ```
 
-`replace` and `insert` read new text from stdin.
-`delete` and `move` also accept block selectors.
-Use `--to-match TEXT` to verify a move's destination anchor.
-Insert adjusts indentation unless you pass `--raw`.
-A plain path means `@v1` for versioned edit targets; it does not mean the
-latest version.
-
-Pass `--intent TEXT` to explain why an edit is necessary.
-The default response shows the changed range and its boundary lines.
-Pass `--diff` when you need the full edit diff.
+`exec` reads the program from stdin.
+Quote the heredoc delimiter, as in `tx exec <<'TX'`.
+`--intent` explains why the change is necessary.
+`--diff` adds the full diff after the report lines.
 An `OK` response confirms acceptance, but does not check code correctness.
+One `tx undo` reverts the whole program.
 
-## Substitute text
+A numbered span needs the buffer version from a read, as in `path@v1`.
+A span never snaps to a nearby line.
 
-Use substitution for repeated text changes with a known scope.
-It uses a regular expression on each line and does not change the line
-count.
-It does not resolve symbols across a programming language.
-
-```text
-tx sub <pattern> <replacement> <path[@vN]>... [--expect N]
-tx sub <pattern> <replacement> <path@vN> --span start..end
-```
-
-Replacement text supports `$1`, `${name}`, and `$$`.
-Quote these values in your shell to prevent expansion.
-Without `--span`, substitution searches the whole current buffer and ignores
-the target's version.
-`--span` accepts exactly one target and uses version-based range checks.
-
-`--expect N` checks the total substitution count across all targets.
-A target with no match or an incorrect expected total rejects the
-transaction.
-A replacement that changes no line also fails.
-See [recovery](recovery.md) before changing a failed expectation.
+Exit code `2` means a selection or a check failed.
+For example, a `where|` line located zero or several lines.
+Exit code `3` means the program did not parse, a pattern is not valid, or
+a file is missing.
+Exit code `4` means a staged file changed on disk.
+The [edit program guide](exec.md) gives the notation, examples, and errors.
 
 ## Apply a batch
 
-Use a batch when several edits must enter the staging area together.
+Use `batch` from a script that builds its edits as JSON.
 All operations succeed in memory, or none apply.
 This example expects the original file from [the tutorial][tutorial].
-Run it instead of the tutorial's replacement, not after it.
+Run it instead of the tutorial's program, not after it.
 
 ```sh
 tx batch --intent "change the greeting" <<'EOF'
@@ -113,6 +92,8 @@ EOF
 
 Operations can share a base version.
 Later operations rebase across earlier operations in the batch.
+A missed anchor adjusts to a unique match within two lines.
+An insert adjusts indentation, and a substitution needs no expected count.
 The optional top-level `expect_subs` checks the batch's total substitution
 count.
 Run `tx batch --help` for the full operation schema.

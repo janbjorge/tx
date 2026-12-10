@@ -15,14 +15,15 @@ from pathlib import Path
 # Allowed workspace dependencies per crate (inward only).
 ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "tx-domain": set(),
-    "tx-app": {"tx-domain"},
+    "tx-lang": set(),
+    "tx-app": {"tx-domain", "tx-lang"},
     "tx-daemon": {"tx-domain", "tx-app"},
     "tx-tui": {"tx-domain", "tx-daemon"},
     "tx-cli": {"tx-domain", "tx-app", "tx-daemon", "tx-tui"},
 }
 
 # Crates that must remain pure and synchronous (no tokio, no std::fs / std::net).
-PURE_CRATES: set[str] = {"tx-domain"}
+PURE_CRATES: set[str] = {"tx-domain", "tx-lang"}
 FORBIDDEN_IN_PURE: tuple[str, ...] = ("std::fs", "std::net", "tokio")
 
 
