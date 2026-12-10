@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "tx-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "ignore",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "tx-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "tx-daemon"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "tx-domain"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1077,11 +1077,11 @@ dependencies = [
 
 [[package]]
 name = "tx-lang"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "tx-tui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "crossterm",
