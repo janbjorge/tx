@@ -908,6 +908,35 @@ impl<S: FileStore> Workspace<S> {
         Ok(())
     }
 
+    /// Resolve each dirty target again. A symlink swapped in after staging must not
+    /// move the write outside the root, so one bad target refuses the whole commit.
+    fn check_targets_contained(&self, targets: &[PathBuf]) -> Result<(), Response> {
+        for rel in targets {
+            let Some(buf) = self.buffers.get(rel) else {
+                continue;
+            };
+            if !buf.is_dirty() {
+                continue;
+            }
+            let raw = rel.to_string_lossy();
+            match self.store.resolve_rel_path(&raw) {
+                Ok(resolved) if resolved == *rel => {}
+                Ok(resolved) => {
+                    return Err(Response::err(
+                        3,
+                        format!(
+                            "path {} now resolves to {}; nothing written\n",
+                            rel.display(),
+                            resolved.display()
+                        ),
+                    ));
+                }
+                Err(err) => return Err(Response::err(3, format!("{err}; nothing written\n"))),
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_commit_targets(&self, paths: &[String]) -> Result<Vec<PathBuf>, Response> {
         if paths.is_empty() {
             return Ok(self
@@ -988,6 +1017,10 @@ impl<S: FileStore> Workspace<S> {
 
         if targets.is_empty() {
             return (build_empty_commit_response(actor, json), vec![]);
+        }
+
+        if let Err(resp) = self.check_targets_contained(&targets) {
+            return (resp, vec![]);
         }
 
         if let Err(stale_resp) = self.check_targets_fresh(&targets) {

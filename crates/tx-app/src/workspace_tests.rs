@@ -4237,3 +4237,51 @@ fn commit_keeps_only_newest_finished_transactions() {
     assert_eq!(ws.tx_log.first().map(|tx| tx.id), Some(101));
     assert_eq!(ws.tx_log.last().map(|tx| tx.id), Some(1100));
 }
+
+#[cfg(unix)]
+fn symlink_commit_setup(tag: &str) -> (PathBuf, Workspace<crate::store::OsFileStore>) {
+    use std::fs;
+    let base = std::env::temp_dir().join(format!("tx-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("root/sub")).expect("create root");
+    fs::create_dir_all(base.join("outside")).expect("create outside");
+    fs::write(base.join("root/sub/f.txt"), b"x\n").expect("write inner");
+    fs::write(base.join("outside/f.txt"), b"x\n").expect("write outside");
+    let store = crate::store::OsFileStore::new(&base.join("root")).expect("init store");
+    let mut ws = Workspace::new(store);
+    let ops = vec![replace_lines_op("sub/f.txt", 1, 1, 1, "x", "y")];
+    assert_eq!(ws.apply_batch(&ops, "agent", "edit", false).0.exit_code, 0);
+    (base, ws)
+}
+
+#[test]
+#[cfg(unix)]
+fn commit_refuses_target_redirected_outside_root_by_symlink() {
+    use std::fs;
+    let (base, mut ws) = symlink_commit_setup("commit-symlink-escape");
+    fs::rename(base.join("root/sub"), base.join("root/sub.bak")).expect("move dir");
+    std::os::unix::fs::symlink(base.join("outside"), base.join("root/sub")).expect("link");
+
+    let (resp, _) = ws.commit(&[], "human", false);
+    let outside = fs::read(base.join("outside/f.txt")).expect("read outside");
+    let _ = fs::remove_dir_all(&base);
+
+    assert_eq!(resp.exit_code, 3, "{}", resp.output);
+    assert!(resp.output.contains("nothing written"), "{}", resp.output);
+    assert_eq!(outside, b"x\n");
+    assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
+}
+
+#[test]
+#[cfg(unix)]
+fn commit_without_symlink_swap_still_writes() {
+    use std::fs;
+    let (base, mut ws) = symlink_commit_setup("commit-symlink-ok");
+
+    let (resp, _) = ws.commit(&[], "human", false);
+    let inner = fs::read(base.join("root/sub/f.txt")).expect("read inner");
+    let _ = fs::remove_dir_all(&base);
+
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(inner, b"y\n");
+}
