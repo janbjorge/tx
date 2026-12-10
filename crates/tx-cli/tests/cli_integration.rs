@@ -1190,6 +1190,35 @@ fn top_help_says_usage_errors_exit_two() {
     );
     assert!(!text.contains("bad args"), "{text}");
 }
+
+#[test]
+fn hook_stop_tells_an_actor_to_commit_only_its_own_files() {
+    let repo = TestRepo::new("hook-stop-commit-paths");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        repo.write(name, "one\ntwo\nthree\n");
+        let peek = repo.run(&["peek", name, "1..3"], None);
+        assert_eq!(peek.status.code(), Some(0));
+    }
+    for (actor, name) in [("bob", "a.txt"), ("bob", "b.txt"), ("carol", "c.txt")] {
+        let program = replace_line_program(&format!("{name}@v1"), 2, "two", &["TWO"]);
+        let edit = repo.run_with_env(&["exec"], Some(&program), &[("TX_AGENT", actor)]);
+        assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+    }
+    let payload = stop_hook_payload("Stop", &repo.dir);
+
+    let bob = repo.run_with_env(&["hook"], Some(&payload), &[("TX_AGENT", "bob")]);
+    let bob_json: serde_json::Value = serde_json::from_str(&stdout_str(&bob)).expect("block json");
+    let reason = bob_json["reason"].as_str().unwrap_or("");
+    assert!(reason.contains("`tx commit a.txt b.txt`"), "{reason}");
+    assert!(!reason.contains("c.txt"), "{reason}");
+
+    let anonymous = repo.run_with_env(&["hook"], Some(&payload), &[("TX_AGENT", "")]);
+    assert!(
+        stdout_str(&anonymous).contains("Run `tx commit` before"),
+        "{}",
+        stdout_str(&anonymous)
+    );
+}
     assert_eq!(reloaded.status.code(), Some(0), "{}", stdout_str(&reloaded));
 
     let status_json: serde_json::Value =

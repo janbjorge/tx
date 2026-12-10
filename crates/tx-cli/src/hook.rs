@@ -52,6 +52,7 @@ struct StopSnapshot {
     files_modified: Vec<String>,
     lines_added: u64,
     lines_removed: u64,
+    actor: Option<String>,
 }
 
 pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: Option<&str>) -> i32 {
@@ -192,6 +193,7 @@ fn query_stop_snapshot(root: &Path, actor: Option<&str>) -> Option<StopSnapshot>
         )
         .ok()?;
         snapshot.dirty_files = parse_actor_dirty_files(net_resp.data.as_ref());
+        snapshot.actor = Some(name.to_string());
     }
     Some(snapshot)
 }
@@ -249,8 +251,13 @@ fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision
     }
     let is_cursor = payload.get("hook_event_name").and_then(Value::as_str) == Some("stop");
     if !snapshot.dirty_files.is_empty() {
+        // A bare commit would also write the staged edits of other actors.
+        let commit = match snapshot.actor {
+            Some(_) => format!("tx commit {}", snapshot.dirty_files.join(" ")),
+            None => "tx commit".to_string(),
+        };
         let message = format!(
-            "Uncommitted tx edits remain in RAM ({}). Run `tx commit` before finishing. \
+            "Uncommitted tx edits remain in RAM ({}). Run `{commit}` before finishing. \
              If the commit fails as stale, run `tx reload` first.",
             snapshot.dirty_files.join(", ")
         );
@@ -461,6 +468,7 @@ mod tests {
             files_modified: vec!["src/a.rs".into(), "src/b.rs".into()],
             lines_added: 7,
             lines_removed: 2,
+            ..Default::default()
         };
 
         match evaluate_stop_event(&claude_payload, &snapshot) {
