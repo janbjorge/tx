@@ -114,11 +114,13 @@ A successful edit response does not guarantee that its database write has
 finished.
 A `tx commit` reply is the exception: it comes after the write finishes.
 
-With a nonempty `HOME`, the socket and database use these paths:
+With a nonempty `HOME`, the socket, database, and daemon stderr log use these
+paths:
 
 ```text
 ~/.cache/tx/<root-hash>.sock
 ~/.cache/tx/<root-hash>.db
+~/.cache/tx/<root-hash>.log
 ```
 
 The hash identifies the canonical workspace path.

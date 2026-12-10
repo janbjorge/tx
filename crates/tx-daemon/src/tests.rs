@@ -9,7 +9,7 @@ use crate::socket::{
     socket_path_for_root,
 };
 use crate::storage::{MAX_CLIENT_SESSIONS, SqliteStore, StorageWriter};
-use crate::{run_daemon, send_request, send_request_blocking};
+use crate::{connect_or_spawn_blocking, run_daemon, send_request, send_request_blocking};
 use anyhow::Result;
 use std::fs;
 use std::io::{BufRead, BufReader as StdBufReader, Write};
@@ -46,6 +46,7 @@ impl Drop for TempWorkspace {
         if let Ok(sock) = socket_path_for_root(&self.dir) {
             let mut lock = sock.clone();
             lock.set_extension("lock");
+            let _ = fs::remove_file(sock.with_extension("log"));
             let _ = fs::remove_file(sock);
             let _ = fs::remove_file(lock);
         }
@@ -1799,4 +1800,21 @@ async fn commit_reply_waits_for_sqlite_write() {
         .expect("snapshot present");
     assert_eq!(snapshot.tx_log.len(), 1);
     assert_eq!(snapshot.tx_log[0].status, tx_app::TxStatus::Committed);
+}
+
+#[test]
+fn spawn_failure_error_names_daemon_log() {
+    let workspace = TempWorkspace::new("spawn-failure");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let log_path = sock_path.with_extension("log");
+
+    // The test binary rejects the daemon arguments, so no daemon ever binds.
+    let err = connect_or_spawn_blocking(&workspace.dir).expect_err("daemon cannot start");
+
+    let message = format!("{err:#}");
+    assert!(
+        message.contains(&log_path.display().to_string()),
+        "error must name the daemon log: {message}"
+    );
+    assert!(log_path.exists(), "daemon stderr log must exist");
 }

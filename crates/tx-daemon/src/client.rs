@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader as StdBufReader, Write};
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -23,9 +23,26 @@ pub(crate) fn retry_delay_ms(attempt: usize) -> u64 {
     }
 }
 
-fn spawn_daemon(root: &Path) -> Result<()> {
+fn log_path_for_socket(sock_path: &Path) -> PathBuf {
+    sock_path.with_extension("log")
+}
+
+fn timeout_error(sock_path: &Path) -> anyhow::Error {
+    anyhow!(
+        "timed out waiting for tx daemon at {}; its errors are in {}",
+        sock_path.display(),
+        log_path_for_socket(sock_path).display()
+    )
+}
+
+fn spawn_daemon(root: &Path, sock_path: &Path) -> Result<()> {
     let exe = std::env::current_exe().context("cannot locate current tx binary")?;
     let canonical = fs::canonicalize(root)?;
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path_for_socket(sock_path))
+        .context("cannot open tx daemon log")?;
     // Agent tool runners kill the whole process group when a shell call ends.
     // A separate group keeps the daemon and its session metrics alive across calls.
     Command::new(exe)
@@ -34,7 +51,7 @@ fn spawn_daemon(root: &Path) -> Result<()> {
         .arg(&canonical)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(log))
         .process_group(0)
         .spawn()
         .context("failed to auto-spawn tx daemon")?;
@@ -47,7 +64,7 @@ pub fn connect_or_spawn_blocking(root: &Path) -> Result<StdUnixStream> {
         return Ok(stream);
     }
 
-    spawn_daemon(root)?;
+    spawn_daemon(root, &sock_path)?;
 
     for attempt in 0..MAX_CONNECT_ATTEMPTS {
         std::thread::sleep(Duration::from_millis(retry_delay_ms(attempt)));
@@ -56,10 +73,7 @@ pub fn connect_or_spawn_blocking(root: &Path) -> Result<StdUnixStream> {
         }
     }
 
-    Err(anyhow!(
-        "timed out waiting for tx daemon at {}",
-        sock_path.display()
-    ))
+    Err(timeout_error(&sock_path))
 }
 
 pub(crate) fn send_request_on_blocking_stream(
@@ -87,7 +101,7 @@ pub async fn connect_or_spawn(root: &Path) -> Result<UnixStream> {
         return Ok(stream);
     }
 
-    spawn_daemon(root)?;
+    spawn_daemon(root, &sock_path)?;
 
     for attempt in 0..MAX_CONNECT_ATTEMPTS {
         tokio::time::sleep(Duration::from_millis(retry_delay_ms(attempt))).await;
@@ -96,10 +110,7 @@ pub async fn connect_or_spawn(root: &Path) -> Result<UnixStream> {
         }
     }
 
-    Err(anyhow!(
-        "timed out waiting for tx daemon at {}",
-        sock_path.display()
-    ))
+    Err(timeout_error(&sock_path))
 }
 
 pub(crate) async fn send_request_on_stream(stream: UnixStream, req: &Request) -> Result<Response> {
