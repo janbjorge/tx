@@ -1,7 +1,6 @@
 use crate::client::{HelloVerdict, judge_hello};
 use crate::client::{
     MAX_CONNECT_ATTEMPTS, respawn_due, retry_delay_ms, send_request_on_blocking_stream,
-    send_request_on_stream,
 };
 use crate::framing::{FramePayload, PROTOCOL_VERSION, decode_response, encode_frame};
 use crate::handlers::{DaemonState, MAX_CLIENT_STATE_BYTES, dispatch};
@@ -367,6 +366,13 @@ async fn shutdown_unlinks_socket_and_flushes_sqlite_before_replying() {
         .await
         .expect("join daemon")
         .expect("daemon clean exit");
+}
+
+async fn send_request_on_stream(stream: UnixStream, req: &Request) -> Result<Response> {
+    let stream = stream.into_std()?;
+    stream.set_nonblocking(false)?;
+    let req = req.clone();
+    tokio::task::spawn_blocking(move || send_request_on_blocking_stream(stream, &req)).await?
 }
 
 async fn send_on_stream(stream: UnixStream, req: &Request) -> Response {

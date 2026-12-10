@@ -8,7 +8,6 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tx_domain::protocol::{Request, Response};
 
@@ -178,61 +177,17 @@ pub fn send_request_blocking(root: &Path, req: &Request) -> Result<Response> {
     send_request_on_blocking_stream(stream, req)
 }
 
-async fn hello_verdict(root: &Path) -> Result<HelloVerdict> {
-    let stream = connect_unchecked(root).await?;
-    judge_hello(send_request_on_stream(stream, &hello_request()).await)
-}
-
-/// Connect to a daemon of this client version. See [`connect_or_spawn_blocking`].
+/// Async form of [`connect_or_spawn_blocking`]. The blocking connect runs off
+/// the runtime threads, so both paths share one implementation.
 pub async fn connect_or_spawn(root: &Path) -> Result<UnixStream> {
-    for _ in 0..2 {
-        if hello_verdict(root).await? == HelloVerdict::Current {
-            return connect_unchecked(root).await;
-        }
-    }
-    Err(mismatch_error())
-}
-
-async fn connect_unchecked(root: &Path) -> Result<UnixStream> {
-    let sock_path = socket_path_for_root(root)?;
-    if let Ok(stream) = UnixStream::connect(&sock_path).await {
-        return Ok(stream);
-    }
-
-    spawn_daemon(root, &sock_path)?;
-
-    for attempt in 0..MAX_CONNECT_ATTEMPTS {
-        if respawn_due(attempt) {
-            spawn_daemon(root, &sock_path)?;
-        }
-        tokio::time::sleep(Duration::from_millis(retry_delay_ms(attempt))).await;
-        if let Ok(stream) = UnixStream::connect(&sock_path).await {
-            return Ok(stream);
-        }
-    }
-
-    Err(timeout_error(&sock_path))
-}
-
-pub(crate) async fn send_request_on_stream(stream: UnixStream, req: &Request) -> Result<Response> {
-    let (read_half, mut write_half) = stream.into_split();
-    let bytes = encode_frame(req)?;
-    let write_result = async {
-        write_half.write_all(&bytes).await?;
-        write_half.flush().await
-    }
-    .await;
-    if let Err(err) = write_result {
-        reply_may_follow(err)?;
-    }
-
-    let mut reader = BufReader::new(read_half);
-    let mut line = String::new();
-    reader.read_line(&mut line).await?;
-    decode_response(&line)
+    let root = root.to_owned();
+    let stream = tokio::task::spawn_blocking(move || connect_or_spawn_blocking(&root)).await??;
+    stream.set_nonblocking(true)?;
+    Ok(UnixStream::from_std(stream)?)
 }
 
 pub async fn send_request(root: &Path, req: &Request) -> Result<Response> {
-    let stream = connect_or_spawn(root).await?;
-    send_request_on_stream(stream, req).await
+    let root = root.to_owned();
+    let req = req.clone();
+    tokio::task::spawn_blocking(move || send_request_blocking(&root, &req)).await?
 }
