@@ -590,15 +590,35 @@ where
             lines_json = excluded.lines_json,
             history_json = excluded.history_json",
     )?;
+    // The disk hash and the base version fix the base lines. A row with
+    // both unchanged keeps its stored base lines, so an edit skips that write.
+    let mut keep_base = conn.prepare_cached(
+        "UPDATE buffers SET
+            version = ?4, trailing_newline = ?5, crlf = ?6, lines_json = ?7, history_json = ?8
+         WHERE rel_path = ?1 AND disk_hash = ?2 AND base_version = ?3",
+    )?;
     for buf in buffers {
         let rel_path = buf.rel_path.to_string_lossy();
         let base_version = i64::try_from(buf.base_version).unwrap_or(i64::MAX);
         let version = i64::try_from(buf.version).unwrap_or(i64::MAX);
         let trailing_newline = i64::from(buf.trailing_newline);
         let crlf = i64::from(buf.crlf);
-        let base_lines_json = serde_json::to_string(&buf.base_lines)?;
         let lines_json = serde_json::to_string(&buf.lines)?;
         let history_json = serde_json::to_string(&buf.history)?;
+        let updated = keep_base.execute(params![
+            rel_path,
+            buf.disk_hash,
+            base_version,
+            version,
+            trailing_newline,
+            crlf,
+            lines_json,
+            history_json,
+        ])?;
+        if updated == 1 {
+            continue;
+        }
+        let base_lines_json = serde_json::to_string(&buf.base_lines)?;
         stmt.execute(params![
             rel_path,
             buf.disk_hash,
@@ -1651,6 +1671,37 @@ mod tests {
         assert!(!map.contains_key("sess-001"));
         assert!(!map.contains_key("sess-010"));
         assert!(map.contains_key("sess-011"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn buffer_upsert_rewrites_base_lines_only_when_the_base_changes() {
+        let path = temp_db_path("base_lines_write");
+        let mut store = SqliteStore::open(&path).expect("open");
+        let rel_path = PathBuf::from("src/a.rs");
+        let mut buf = Buffer::from_bytes(rel_path.clone(), b"alpha\n").expect("buf");
+        let mut delta = PersistDelta::default();
+        delta.upsert_buffers.insert(rel_path.clone(), buf.clone());
+        store.apply_delta(&delta).expect("insert");
+        store
+            .conn
+            .execute_batch("UPDATE buffers SET base_lines_json = '[\"kept\"]';")
+            .expect("mark stored base");
+
+        buf.lines[0] = "beta".into();
+        buf.version = 2;
+        delta.upsert_buffers.insert(rel_path.clone(), buf.clone());
+        store.apply_delta(&delta).expect("edit");
+        let loaded = store.load_snapshot().expect("load").expect("snapshot");
+        assert_eq!(*loaded.buffers[0].base_lines, vec!["kept"]);
+        assert_eq!(loaded.buffers[0].lines, vec!["beta"]);
+
+        buf.base_version = 2;
+        delta.upsert_buffers.insert(rel_path, buf);
+        store.apply_delta(&delta).expect("commit");
+        let loaded = store.load_snapshot().expect("load").expect("snapshot");
+        assert_eq!(*loaded.buffers[0].base_lines, vec!["alpha"]);
 
         let _ = std::fs::remove_file(&path);
     }
