@@ -676,14 +676,16 @@ impl Buffer {
     }
 
     pub fn full_unified_diff(&self, deadline: Option<Instant>) -> String {
+        self.unified_diff_from(&self.base_lines, deadline)
+    }
+
+    /// Unified diff from `before` to the current lines of this buffer.
+    pub fn unified_diff_from(&self, before: &[String], deadline: Option<Instant>) -> String {
         // git apply compares disk bytes, so line 1 carries the BOM on both sides.
         let (before, after) = if self.bom {
-            (
-                bom_first_line(&self.base_lines),
-                bom_first_line(&self.lines),
-            )
+            (bom_first_line(before), bom_first_line(&self.lines))
         } else {
-            (self.base_lines.to_vec(), self.lines.clone())
+            (before.to_vec(), self.lines.clone())
         };
         unified_line_diff(
             &self.rel_path,

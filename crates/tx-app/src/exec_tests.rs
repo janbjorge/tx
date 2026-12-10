@@ -2419,3 +2419,15 @@ fn report_names_the_real_line_of_an_insert_merged_into_an_empty_file() {
         }
     }
 }
+
+#[test]
+fn exec_diff_keeps_bom_on_line_one_for_git_apply() {
+    let (mut workspace, _disk) = setup(&[("f.txt", "\u{FEFF}alpha\nbravo\n")]);
+    let (response, _) = workspace.exec(&replace_line("bravo", "BRAVO"), "agent", "bom", true);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    assert!(
+        response.output.contains(" \u{FEFF}alpha\n-bravo\n+BRAVO\n"),
+        "diff was:\n{}",
+        response.output
+    );
+}

@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use tx_domain::block::{BlockKind, select_block};
-use tx_domain::buffer::{Buffer, ConflictError, diff_deadline, unified_line_diff};
+use tx_domain::buffer::{Buffer, ConflictError, diff_deadline};
 use tx_domain::protocol::{EditOp, Event, Response, TxSummary};
 
 pub(crate) type OpErr = (i32, String, Option<String>);
@@ -289,16 +289,8 @@ impl<S: FileStore> Workspace<S> {
         let mut out = String::new();
         let deadline = diff_deadline();
         for rel in touched {
-            let before = &self.buffers[rel].lines;
             let after = &staged[rel];
-            out.push_str(&unified_line_diff(
-                rel,
-                before,
-                &after.lines,
-                after.trailing_newline,
-                after.crlf,
-                deadline,
-            ));
+            out.push_str(&after.unified_diff_from(&self.buffers[rel].lines, deadline));
         }
         out
     }
