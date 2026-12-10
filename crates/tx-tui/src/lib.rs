@@ -2035,7 +2035,7 @@ mod tests {
 
         press('U', &root, &mut state).await;
         press('y', &root, &mut state).await;
-        assert_eq!(state.status_msg, "no tx to undo");
+        assert_eq!(state.status_msg, "no staged tx to undo");
         fs::remove_file(&root).expect("remove root file");
     }
 
