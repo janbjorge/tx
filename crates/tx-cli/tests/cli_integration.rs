@@ -1179,6 +1179,17 @@ fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_resta
     assert_eq!(missing.status.code(), Some(3), "{}", stdout_str(&missing));
 
     let reloaded = repo.run(&["reload", "notes.txt"], None);
+#[test]
+fn top_help_says_usage_errors_exit_two() {
+    let repo = TestRepo::new("help-exit-codes");
+    let help = repo.run(&["--help"], None);
+    let text = stdout_str(&help);
+    assert!(
+        text.contains("2 conflict/mismatch or usage error"),
+        "{text}"
+    );
+    assert!(!text.contains("bad args"), "{text}");
+}
     assert_eq!(reloaded.status.code(), Some(0), "{}", stdout_str(&reloaded));
 
     let status_json: serde_json::Value =

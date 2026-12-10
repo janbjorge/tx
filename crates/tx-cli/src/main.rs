@@ -28,7 +28,7 @@ Line numbers from path@vN stay valid after edits to other lines; tx rebases them
 Review on demand: tx diff, tx status.
 Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>
 Scripts: tx batch reads JSON ops from stdin; see tx batch --help
-Exit codes: 0 ok, 2 conflict/mismatch (returns viewport), 3 bad args/I/O, 4 stale on disk";
+Exit codes: 0 ok, 2 conflict/mismatch or usage error, 3 request/I/O failure, 4 stale on disk";
 
 const PEEK_AFTER_HELP: &str = "\
 Examples:
