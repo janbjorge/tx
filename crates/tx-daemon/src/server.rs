@@ -1,4 +1,4 @@
-use crate::framing::encode_frame;
+use crate::framing::{PROTOCOL_VERSION, encode_frame};
 use crate::handlers::{DaemonState, attach_persistence_error, dispatch};
 use crate::socket::{bind_daemon_listener, db_path_for_root, socket_path_for_root};
 use crate::storage::{SqliteStore, StorageWriter};
@@ -256,6 +256,20 @@ where
     Ok(())
 }
 
+// A mismatched daemon stops, so the client can start one of its own version.
+fn hello_reply(client_version: &str) -> (Response, bool) {
+    if client_version == PROTOCOL_VERSION {
+        return (
+            Response::ok(format!("tx daemon {PROTOCOL_VERSION}\n")),
+            false,
+        );
+    }
+    let text = format!(
+        "tx daemon {PROTOCOL_VERSION} does not match client {client_version}; daemon stopped\n"
+    );
+    (Response::err(3, text), true)
+}
+
 async fn handle_client(
     stream: UnixStream,
     state: Arc<Mutex<DaemonState>>,
@@ -330,7 +344,10 @@ async fn handle_client_with_limits(
         return Ok(());
     }
 
-    let (resp, should_shutdown) = dispatch(&state, &writer, &tx_events, req).await;
+    let (resp, should_shutdown) = match &req {
+        Request::Hello { version } => hello_reply(version),
+        _ => dispatch(&state, &writer, &tx_events, req).await,
+    };
 
     if should_shutdown {
         // Hand the reply stream to run_daemon; Err means shutdown already finished cleanup.

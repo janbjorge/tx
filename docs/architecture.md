@@ -137,6 +137,20 @@ An abrupt crash can lose recent changes that SQLite does not yet contain.
 The [recovery guide](recovery.md) explains persistence warnings and ways to
 preserve staged work.
 
+## Match the client and the daemon version
+
+A daemon can outlive an upgrade of the `tx` binary.
+A daemon ignores request fields that it does not know.
+Thus an old daemon can drop a guard field that a new client sends.
+
+Each client therefore sends a `hello` request with its version first.
+A daemon of the same version replies with exit code 0.
+A daemon of another version replies with an error and stops.
+A daemon that does not know `hello` also replies with an error.
+The client then stops that daemon with `shutdown`.
+It starts a new daemon once and sends its request again.
+Staged state survives, because a normal shutdown saves it.
+
 ## Recover a live client
 
 A disconnected review terminal needs the current workspace state, not an

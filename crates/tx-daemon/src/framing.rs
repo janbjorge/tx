@@ -1,6 +1,9 @@
 use anyhow::{Context, Result, anyhow};
 use tx_domain::protocol::{Event, Request, Response, StreamFrame};
 
+/// The crate version. A client and a daemon of the same version agree on the protocol.
+pub(crate) const PROTOCOL_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub(crate) trait FramePayload {
     fn to_json_vec(&self) -> serde_json::Result<Vec<u8>>;
 }

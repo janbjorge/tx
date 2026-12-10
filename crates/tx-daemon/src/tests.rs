@@ -1,8 +1,9 @@
+use crate::client::{HelloVerdict, judge_hello};
 use crate::client::{
     MAX_CONNECT_ATTEMPTS, respawn_due, retry_delay_ms, send_request_on_blocking_stream,
     send_request_on_stream,
 };
-use crate::framing::{FramePayload, decode_response, encode_frame};
+use crate::framing::{FramePayload, PROTOCOL_VERSION, decode_response, encode_frame};
 use crate::handlers::{DaemonState, MAX_CLIENT_STATE_BYTES, dispatch};
 use crate::server::{run_daemon_with_signal, stream_events};
 use crate::socket::{
@@ -2041,4 +2042,73 @@ fn lost_spawn_is_retried_a_bounded_number_of_times() {
         .filter(|&attempt| respawn_due(attempt))
         .count();
     assert!((1..=5).contains(&spawns), "got {spawns} respawns");
+}
+
+fn hello_bytes(version: &str) -> Vec<u8> {
+    let hello = Request::Hello {
+        version: version.to_owned(),
+    };
+    encode_frame(&hello).expect("encode hello")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hello_with_same_version_is_accepted_and_daemon_keeps_running() {
+    let workspace = TempWorkspace::new("hello-match");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    let resp = raw_reply(&sock_path, &hello_bytes(PROTOCOL_VERSION)).await;
+    assert_eq!(resp.exit_code, 0);
+    assert!(
+        sock_path.exists(),
+        "a matching hello must not stop the daemon"
+    );
+
+    let status = send_request(&workspace.dir, &Request::Status { json: false })
+        .await
+        .expect("status after hello");
+    assert_eq!(status.exit_code, 0);
+    send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("shutdown");
+    daemon_task.await.expect("join daemon").expect("clean exit");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hello_with_other_version_replies_error_and_stops_daemon() {
+    let workspace = TempWorkspace::new("hello-mismatch");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    let resp = raw_reply(&sock_path, &hello_bytes("0.0.0-other")).await;
+    assert_eq!(resp.exit_code, 3);
+    assert!(
+        resp.output.contains("does not match"),
+        "got: {:?}",
+        resp.output
+    );
+    daemon_task.await.expect("join daemon").expect("clean exit");
+    assert!(!sock_path.exists(), "a mismatched daemon must stop");
+}
+
+#[test]
+fn only_a_definite_old_daemon_answer_allows_shutdown() {
+    let old = "invalid protocol request: unknown variant `hello`, expected one of `find`\n";
+    let verdict = |output: &str, exit_code| judge_hello(Ok(Response::err(exit_code, output)));
+    assert_eq!(verdict(old, 3).expect("old"), HelloVerdict::Outdated);
+    let stopping = "tx daemon 1 does not match client 2; daemon stopped\n";
+    assert_eq!(
+        verdict(stopping, 3).expect("stopping"),
+        HelloVerdict::Stopping
+    );
+    assert_eq!(
+        verdict("tx daemon 1\n", 0).expect("ok"),
+        HelloVerdict::Current
+    );
+    assert!(verdict("daemon is shutting down\n", 3).is_err());
+    assert!(judge_hello(Err(anyhow::anyhow!("timed out"))).is_err());
 }

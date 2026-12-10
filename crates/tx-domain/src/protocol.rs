@@ -186,6 +186,11 @@ pub enum Request {
         session: String,
         state: serde_json::Value,
     },
+    /// Sent first by a client with its version. A daemon of another version
+    /// replies with an error and stops, so the client can start a new one.
+    Hello {
+        version: String,
+    },
     Subscribe,
     Shutdown,
 }

@@ -41,7 +41,9 @@ cargo install --locked --git https://github.com/janbjorge/tx tx-cli
 ### Upgrade or pin a version
 
 An upgrade does not replace the executable of a running daemon.
-Finish staged work and run `tx shutdown` in each active workspace first.
+The next `tx` command finds the old daemon, saves its state, and stops it.
+It then starts a new daemon, which loads the saved state.
+To be safe, finish staged work and run `tx shutdown` before an upgrade.
 Run the installer again to get the latest stable release.
 Then restart `tx watch` if you use it.
 
