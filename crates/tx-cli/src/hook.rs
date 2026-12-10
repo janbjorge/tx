@@ -149,10 +149,15 @@ fn parse_stop_snapshot(status_data: Option<&Value>, metrics_data: Option<&Value>
 }
 
 fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision {
+    // A repeat stop after a block would loop forever when the commit keeps failing.
+    if payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true) {
+        return HookDecision::Allow;
+    }
     let is_cursor = payload.get("hook_event_name").and_then(Value::as_str) == Some("stop");
     if !snapshot.dirty_files.is_empty() {
         let message = format!(
-            "Uncommitted tx edits remain in RAM ({}). Run `tx commit` before finishing.",
+            "Uncommitted tx edits remain in RAM ({}). Run `tx commit` before finishing. \
+             If the commit fails as stale, run `tx reload` first.",
             snapshot.dirty_files.join(", ")
         );
         let response = if is_cursor {
@@ -391,6 +396,33 @@ mod tests {
             evaluate_stop_event(&payload, &StopSnapshot::default()),
             HookDecision::Allow
         );
+    }
+
+    #[test]
+    fn stop_event_allows_when_stop_hook_active() {
+        let payload: Value =
+            serde_json::from_str(r#"{"hook_event_name":"Stop","stop_hook_active":true}"#).unwrap();
+        let snapshot = StopSnapshot {
+            dirty_files: vec!["src/lib.rs".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_stop_event(&payload, &snapshot),
+            HookDecision::Allow
+        );
+    }
+
+    #[test]
+    fn stop_block_reason_mentions_reload_for_stale_files() {
+        let payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
+        let snapshot = StopSnapshot {
+            dirty_files: vec!["src/lib.rs".into()],
+            ..Default::default()
+        };
+        let HookDecision::BlockJson(body) = evaluate_stop_event(&payload, &snapshot) else {
+            panic!("expected block");
+        };
+        assert!(body.contains("tx reload"), "{body}");
     }
 
     #[test]

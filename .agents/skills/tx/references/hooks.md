@@ -24,6 +24,9 @@ The examples below configure edit events, not stop events.
 If you also register `tx hook` for `Stop` events, it checks for staged work.
 That check runs with or without `TX_ENFORCE=1`.
 When staged edits remain, it tells the agent to run `tx commit`.
+The message names `tx reload` for a commit that fails as stale.
+If the host sets `stop_hook_active`, the agent already continued once.
+The hook then allows the stop, so a failing commit cannot loop forever.
 Otherwise, it reports the files that the session modified.
 
 A stop hook therefore conflicts with a handoff that intentionally leaves
