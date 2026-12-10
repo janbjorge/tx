@@ -165,6 +165,7 @@ struct WatchState {
     files_stale: bool,
     script_view: ScriptView,
     connection: ConnectionState,
+    pending: Option<Request>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +177,27 @@ enum OpenTarget {
 impl WatchState {
     fn sync_search_matcher(&mut self) {
         self.search_matcher = compile_search(&self.search_query);
+    }
+
+    fn ask_undo(&mut self) {
+        let Some(tx) = self.txs.first() else {
+            self.status_msg = "no tx to undo".into();
+            return;
+        };
+        self.status_msg = format!("undo tx#{} by {}? y to confirm", tx.id, tx.actor);
+        self.pending = Some(Request::Undo {
+            tx_id: Some(tx.id),
+            actor: "human".into(),
+        });
+    }
+
+    fn ask_commit(&mut self) {
+        self.status_msg = "commit all staged files? y to confirm".into();
+        self.pending = Some(Request::Commit {
+            paths: vec![],
+            actor: "human".into(),
+            json: false,
+        });
     }
 
     fn selected_open_target(&self) -> Option<OpenTarget> {
@@ -524,6 +546,7 @@ impl WatchState {
             files_stale: true,
             script_view: ScriptView::Hidden,
             connection: ConnectionState::Connected,
+            pending: None,
         };
         if !state.txs.is_empty() {
             state.select_tx(0);
@@ -1044,6 +1067,13 @@ async fn handle_key(
     if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
         return InputOutcome::Quit;
     }
+    if let Some(request) = state.pending.take() {
+        if code == KeyCode::Char('y') {
+            run_request(root, state, &request).await;
+            return InputOutcome::Redraw;
+        }
+        state.status_msg = "cancelled".into();
+    }
     if state.search_mode {
         state.handle_search_key(code);
         return InputOutcome::Redraw;
@@ -1070,42 +1100,23 @@ async fn handle_key(
             }
             state.status_msg = format!("follow {}", if state.follow { "ON" } else { "OFF" });
         }
-        KeyCode::Char('U') => {
-            if let Ok(resp) = send_request(
-                root,
-                &Request::Undo {
-                    tx_id: None,
-                    actor: "human".into(),
-                },
-            )
-            .await
-            {
-                state.status_msg = resp.output.trim().to_string();
-                if state.view_mode == ViewMode::Files {
-                    refresh_files(root, state).await;
-                }
-            }
-        }
-        KeyCode::Char('c') => {
-            if let Ok(resp) = send_request(
-                root,
-                &Request::Commit {
-                    paths: vec![],
-                    actor: "human".into(),
-                    json: false,
-                },
-            )
-            .await
-            {
-                state.status_msg = resp.output.trim().to_string();
-                if state.view_mode == ViewMode::Files {
-                    refresh_files(root, state).await;
-                }
-            }
-        }
+        KeyCode::Char('U') => state.ask_undo(),
+        KeyCode::Char('c') => state.ask_commit(),
         _ => {}
     }
     InputOutcome::Redraw
+}
+
+async fn run_request(root: &Path, state: &mut WatchState, request: &Request) {
+    match send_request(root, request).await {
+        Ok(resp) => {
+            state.status_msg = resp.output.trim().to_string();
+            if state.view_mode == ViewMode::Files {
+                refresh_files(root, state).await;
+            }
+        }
+        Err(err) => state.status_msg = format!("request failed: {err}"),
+    }
 }
 
 fn matches_filter(filter: Option<&str>, actor: &str) -> bool {
@@ -1609,6 +1620,7 @@ mod tests {
             files_stale: false,
             script_view: ScriptView::Hidden,
             connection: ConnectionState::Connected,
+            pending: None,
         }
     }
 
@@ -1944,6 +1956,84 @@ mod tests {
 
         state.toggle_script();
         assert_eq!(state.diff_buffer.line_count(), hidden);
+    }
+
+    #[test]
+    fn confirmed_undo_names_the_tx_shown_in_the_prompt() {
+        let mut state = sample_state(None, true);
+        state.txs.push(sample_tx(7, "alice", "a.rs"));
+
+        state.ask_undo();
+        assert!(matches!(
+            state.pending,
+            Some(Request::Undo { tx_id: Some(7), .. })
+        ));
+    }
+
+    fn unusable_root() -> PathBuf {
+        let count = TUI_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("tx-tui-no-root-{}-{count}", std::process::id()));
+        fs::write(&path, "x").expect("write file used as root");
+        path
+    }
+
+    async fn press(code: char, root: &Path, state: &mut WatchState) {
+        handle_key(KeyCode::Char(code), KeyModifiers::NONE, root, state).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn u_and_c_keys_ask_for_confirmation_before_sending() {
+        let root = unusable_root();
+        let mut state = sample_state(None, true);
+        state.txs.push(sample_tx(7, "alice", "a.rs"));
+
+        press('U', &root, &mut state).await;
+        assert!(state.status_msg.contains("tx#7"));
+        assert!(state.status_msg.contains("alice"));
+        assert!(state.status_msg.contains("y to confirm"));
+
+        press('c', &root, &mut state).await;
+        assert!(state.status_msg.contains("commit"));
+        assert!(state.status_msg.contains("y to confirm"));
+        fs::remove_file(&root).expect("remove root file");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn u_key_without_transactions_sends_nothing() {
+        let root = unusable_root();
+        let mut state = sample_state(None, true);
+
+        press('U', &root, &mut state).await;
+        press('y', &root, &mut state).await;
+        assert_eq!(state.status_msg, "no tx to undo");
+        fs::remove_file(&root).expect("remove root file");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn other_key_cancels_pending_confirmation() {
+        let root = unusable_root();
+        let mut state = sample_state(None, true);
+        state.txs.push(sample_tx(7, "alice", "a.rs"));
+
+        press('U', &root, &mut state).await;
+        press('j', &root, &mut state).await;
+        assert_eq!(state.status_msg, "cancelled");
+        press('y', &root, &mut state).await;
+        assert_eq!(state.status_msg, "cancelled");
+        fs::remove_file(&root).expect("remove root file");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn confirmed_request_shows_the_error() {
+        let root = unusable_root();
+        let mut state = sample_state(None, true);
+        state.txs.push(sample_tx(7, "alice", "a.rs"));
+
+        press('c', &root, &mut state).await;
+        press('y', &root, &mut state).await;
+        assert!(state.status_msg.starts_with("request failed"));
+        fs::remove_file(&root).expect("remove root file");
     }
 
     fn sample_tx(id: u64, actor: &str, file: &str) -> TxSummary {

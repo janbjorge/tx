@@ -46,13 +46,17 @@ The default session name is `default`.
 | `Esc` | Clear the search. |
 | `n` / `N` | Move to the next or previous match. |
 | `o` | Open an editor view for the current selection. |
-| `U` | Undo the workspace's latest staged transaction. |
-| `c` | Commit all staged buffers to disk. |
+| `U` | Ask to undo the newest transaction in the list. Press `y` to confirm. |
+| `c` | Ask to commit all staged buffers to disk. Press `y` to confirm. |
 | `q`, `Ctrl-c` | Close the view. |
 
-The selection and agent filter do not limit `U` or `c`.
-For example, `U` can undo another agent's latest transaction while you
-follow `worker-a`.
+The prompt for `U` names the transaction.
+Any key other than `y` cancels the prompt.
+If an agent adds a newer transaction before you press `y`, the undo
+fails and the status line shows the reason.
+The status line also shows each request error.
+The agent filter does not limit `c`.
+`c` commits the staged buffers of every agent.
 Use `tx commit src/main.rs` outside the view when you want to commit only
 that file.
 A file commit still includes every agent's staged changes in that file.
