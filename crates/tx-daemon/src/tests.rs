@@ -46,7 +46,9 @@ impl Drop for TempWorkspace {
         if let Ok(sock) = socket_path_for_root(&self.dir) {
             let mut lock = sock.clone();
             lock.set_extension("lock");
-            let _ = fs::remove_file(sock.with_extension("log"));
+            for extension in ["db", "db-wal", "db-shm", "log"] {
+                let _ = fs::remove_file(sock.with_extension(extension));
+            }
             let _ = fs::remove_file(sock);
             let _ = fs::remove_file(lock);
         }
@@ -1817,4 +1819,25 @@ fn spawn_failure_error_names_daemon_log() {
         "error must name the daemon log: {message}"
     );
     assert!(log_path.exists(), "daemon stderr log must exist");
+}
+
+#[test]
+fn temp_workspace_drop_removes_database_files() {
+    let workspace = TempWorkspace::new("drop-cleanup");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+    drop(SqliteStore::open(&db_path).expect("open sqlite"));
+    let sidecars = [
+        db_path.with_extension("db-wal"),
+        db_path.with_extension("db-shm"),
+    ];
+    for sidecar in &sidecars {
+        fs::write(sidecar, "").expect("write sidecar");
+    }
+
+    drop(workspace);
+
+    assert!(!db_path.exists(), "database file must be removed");
+    for sidecar in &sidecars {
+        assert!(!sidecar.exists(), "{} must be removed", sidecar.display());
+    }
 }
