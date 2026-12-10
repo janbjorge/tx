@@ -2431,3 +2431,115 @@ fn exec_diff_keeps_bom_on_line_one_for_git_apply() {
         response.output
     );
 }
+
+fn region(verb: &str, from: &str, until: &str, rest: &str) -> String {
+    format!("{verb} {{\n  file f.txt\n  region\n  from|{from}\n  until|{until}\n{rest}}}\n")
+}
+
+#[test]
+fn region_runs_from_the_from_line_to_above_the_until_line() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    run_ok(&mut workspace, &region("delete", "bravo", "echo", ""));
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\necho\nfoxtrot\ngolf\nhotel\n"
+    );
+}
+
+#[test]
+fn region_until_is_the_first_match_below_the_from_line() {
+    let doc = "## A\none\n## B\ntwo\n## C\n";
+    let (mut workspace, _) = setup(&[("f.txt", doc)]);
+    run_ok(&mut workspace, &region("delete", "## B", "## ", ""));
+    assert_eq!(text(&workspace, "f.txt"), "## A\none\n## C\n");
+}
+
+#[test]
+fn region_is_one_line_when_until_is_the_next_line() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source = region("replace", "charlie", "delta", "  with|CHARLIE\n");
+    run_ok(&mut workspace, &source);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\nbravo\nCHARLIE\ndelta\necho\nfoxtrot\ngolf\nhotel\n"
+    );
+}
+
+#[test]
+fn region_moves_and_scopes_a_sub() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let moved = region(
+        "move",
+        "bravo",
+        "delta",
+        "  to file f.txt\n  to after last line\n",
+    );
+    let sub = "sub {\n  file f.txt\n  region\n  from|echo\n  until|hotel\n  find|o\n  with|0\n  expect 4\n}\n";
+    run_ok(&mut workspace, &program(&[&moved, sub]));
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\ndelta\nech0\nf0xtr0t\ng0lf\nhotel\nbravo\ncharlie\n"
+    );
+}
+
+#[test]
+fn insert_after_a_region_lands_above_the_until_line() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let source =
+        "insert {\n  file f.txt\n  after region\n  from|bravo\n  until|delta\n  with|new\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\nbravo\ncharlie\nnew\ndelta\necho\nfoxtrot\ngolf\nhotel\n"
+    );
+}
+
+#[test]
+fn region_from_must_locate_exactly_one_line() {
+    let (mut workspace, _) = setup(&[("f.txt", "one a\ntwo\nthree a\nend\n")]);
+    let output = assert_rejected(&mut workspace, &region("delete", "a", "end", ""), 2);
+    assert!(
+        output.starts_with("error: `from|a` locates 2 lines of f.txt@v1\n"),
+        "{output}"
+    );
+    let output = assert_rejected(&mut workspace, &region("delete", "nothing", "end", ""), 2);
+    assert!(
+        output.starts_with("error: `from|nothing` locates no line of f.txt@v1\n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn region_until_above_the_from_line_is_rejected() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let output = assert_rejected(&mut workspace, &region("delete", "echo", "bravo", ""), 2);
+    assert_eq!(
+        output,
+        reply(&[
+            "error: `until|bravo` locates no line below line 5 of f.txt@v1",
+            " --> program:5",
+            "  |",
+            "5 |   until|bravo",
+            "  |         ^^^^^ no line below the `from|` line contains this text",
+            "note: these lines contain it, but they are not below line 5",
+            "2|bravo",
+            "help: write text that a line below line 5 contains",
+            "",
+            SUMMARY_ONE,
+        ])
+    );
+}
+
+#[test]
+fn region_until_in_no_line_is_rejected() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let output = assert_rejected(&mut workspace, &region("delete", "echo", "zulu", ""), 2);
+    assert!(
+        output.starts_with("error: `until|zulu` locates no line below line 5 of f.txt@v1\n"),
+        "{output}"
+    );
+    assert!(
+        output.contains("note: the text is literal and case-sensitive"),
+        "{output}"
+    );
+}

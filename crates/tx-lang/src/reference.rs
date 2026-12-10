@@ -59,7 +59,11 @@ const TARGET_DEFINITION: &str = r"TARGET is one of:
 
   lines N..N           a span from a read; write the file as PATH@vN
   first|TEXT           TEXT is in the first line of the span
-  last|TEXT            TEXT is in the last line of the span";
+  last|TEXT            TEXT is in the last line of the span
+
+  region               the lines from the one line that contains FROM down to
+  from|FROM            the first line below it that contains UNTIL; that line
+  until|UNTIL          is not part of the region";
 
 const PLACE_DEFINITION: &str = r"PLACE is one of:
   before TARGET
@@ -78,7 +82,7 @@ const OUTRO: &str = r"Fields:
                  a group that the pattern lacks is an error: write ${1}_x, not $1_x
   find|PATTERN   a regular expression; put a backslash before . ( ) [ ] { } * + ? ^ $ | \ for literal text
   expect N       the exact number of substitutions in all files of the statement
-  to             each line of a move destination starts with `to`, also its where|, first| and last| lines
+  to             each line of a move destination starts with `to`, also its locating lines
 
 An error names the program line and says what to write.
 A layout error returns the corrected program.

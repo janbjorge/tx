@@ -94,6 +94,7 @@ file       file path [path ...]
 target     lines N..N           first|text and last|text below it
            line                 where|text below it
            block kind           where|text below it
+           region               from|text and until|text below it
 
 place      before target
            after target
@@ -139,6 +140,7 @@ The table lists the rules that the synopsis cannot show.
 | `@vN` | Necessary with `lines N..N`. An error with each other target. |
 | `lines N..N` | The first number is not above the second. One line is `lines 5..5`. |
 | `where\|` | Locates exactly one line. Zero or several is an error. |
+| `from\|`, `until\|` | `from\|` locates exactly one line. `until\|` takes the first line below it that contains the text. No such line is an error. |
 | `to` | Each line of the destination starts with `to`, also its locating lines. |
 | Text | Starts after the first `\|` of the line and runs to the line end. A later `\|` is an ordinary character: `with\|a \| b` gives `a \| b`. Spaces at the end are part of the text. |
 | Empty text | Valid only after `with\|`, where it gives an empty line. |
@@ -162,7 +164,8 @@ The first one goes before the second one.
 | `first\|`, `last\|` | The first and the last line of the span contain the literal text. |
 | `block kind` | The block that starts at the located line. No language parser. |
 | `lines N..N` | A span from a read. `tx` moves it across unrelated changes. An overlapping change rejects the program. It does not snap to a nearby line. |
-| `line`, `block` | They use the content at staging. The one located line protects them. |
+| `region` | From the line that `from\|` locates down to the line above the `until\|` line. The `until\|` line is not part of the region. |
+| `line`, `block`, `region` | They use the content at staging. The located lines protect them. |
 | `before first line`, `after last line` | The start and the end of the file. No `where\|`. |
 | `replace` | Puts the `with\|` lines in the place of the target. `tx` adds no indentation. |
 | `delete` | Removes the target. |
@@ -220,6 +223,18 @@ insert {
   after line
   where|import csv
   with|import json
+}
+```
+
+Delete a Markdown section up to the next heading.
+`until|` takes the first line below the `from|` line, and that line stays.
+
+```text
+delete {
+  file guide.md
+  region
+  from|## Old setup
+  until|## Usage
 }
 ```
 
@@ -380,7 +395,7 @@ The reply then shows the form of the verb after the errors.
 `tx exec --help` prints the same text for all verbs.
 
 ```text
-error: expected `all lines`, `lines N..N`, `line` or `block KIND`
+error: expected `all lines`, `lines N..N`, `line`, `block KIND` or `region`
  --> program:3
   |
 3 |   find|bravo
@@ -448,7 +463,6 @@ These items wait for a task that proves the need:
 - A regular expression after `where`, and literal text after `find`.
 - Creating a file in a program, copy, and file rename.
 - A block together with the lines above it.
-- A region between two located lines.
 - A target inside one block, for verbs other than `sub`.
 - A statement that adds text only if the text is absent.
 

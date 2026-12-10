@@ -262,14 +262,14 @@ impl Site<'_> {
         format!("{}@v{}", self.file.path, self.buf.version)
     }
 
-    fn locate(&self, where_text: &str, line: usize) -> Result<usize, Failure> {
+    fn locate(&self, name: &'static str, where_text: &str, line: usize) -> Result<usize, Failure> {
         let mut hits = Vec::new();
         for (index, text) in self.buf.lines.iter().enumerate() {
             if text.contains(where_text) {
                 hits.push(index + 1);
             }
         }
-        let quoted = format!("`{}where|{where_text}`", self.prefix);
+        let quoted = format!("`{}{name}{where_text}`", self.prefix);
         let diagnostic = match hits.as_slice() {
             [only] => return Ok(*only),
             [] => self.no_line(&quoted, where_text, line),
@@ -282,7 +282,7 @@ impl Site<'_> {
             .note_lines(list_lines(&self.buf.lines, &hits))
             .help("write text that only one of these lines contains"),
         };
-        Err(self.reject(diagnostic).marked("where|", where_text))
+        Err(self.reject(diagnostic).marked(name, where_text))
     }
 
     /// The diagnostic for a `where|` that located no line.
@@ -313,6 +313,46 @@ impl Site<'_> {
             }
         }
         near
+    }
+
+    /// The lines from the one line that `from|` locates down to the line
+    /// above the first line below it that contains the `until|` text.
+    fn region(&self, (from, until): (&str, &str), line: usize) -> Result<(usize, usize), Failure> {
+        let start = self.locate("from|", from, line + 1)?;
+        for (index, text) in self.buf.lines.iter().enumerate().skip(start) {
+            if text.contains(until) {
+                return Ok((start, index));
+            }
+        }
+        Err(self.no_region_end(until, start, line + 2))
+    }
+
+    fn no_region_end(&self, until: &str, start: usize, line: usize) -> Failure {
+        let quoted = format!("`{}until|{until}`", self.prefix);
+        let mut above = Vec::new();
+        for (index, text) in self.buf.lines.iter().take(start).enumerate() {
+            if text.contains(until) {
+                above.push(index + 1);
+            }
+        }
+        let head = Diagnostic::new(
+            line,
+            format!(
+                "{quoted} locates no line below line {start} of {}",
+                self.tag()
+            ),
+        )
+        .label("no line below the `from|` line contains this text");
+        let diagnostic = if above.is_empty() {
+            head.note("the text is literal and case-sensitive")
+        } else {
+            head.note(format!(
+                "these lines contain it, but they are not below line {start}"
+            ))
+            .note_lines(list_lines(&self.buf.lines, &above))
+        };
+        let help = format!("write text that a line below line {start} contains");
+        self.reject(diagnostic.help(help)).marked("until|", until)
     }
 
     fn span(
@@ -397,14 +437,15 @@ impl Site<'_> {
                 last,
             } => self.span((*start, *end), (first, last), line),
             Target::Line { where_text } => {
-                let found = self.locate(where_text, where_line)?;
+                let found = self.locate("where|", where_text, where_line)?;
                 Ok((found, found))
             }
             Target::Block { kind, where_text } => {
-                let found = self.locate(where_text, where_line)?;
+                let found = self.locate("where|", where_text, where_line)?;
                 select_block(&self.buf.lines, found, domain_kind(*kind))
                     .map_err(|reason| self.block_failure(*kind, (where_text, found), &reason, line))
             }
+            Target::Region { from, until } => self.region((from, until), line),
         }
     }
 

@@ -14,7 +14,8 @@ use crate::reference::verb_entry;
 const LINES_HINT: &str = "write `first|TEXT` and `last|TEXT` with text from the first and the \
                           last line of the span";
 const WHERE_HINT: &str = "write `where|TEXT` with the text that the line contains";
-const TARGETS: &str = "`lines N..N`, `line` or `block KIND`";
+const REGION_HINT: &str = "write `from|TEXT`, then `until|TEXT`, below `region`";
+const TARGETS: &str = "`lines N..N`, `line`, `block KIND` or `region`";
 
 /// Read a program. The text must equal the canonical print of the result.
 /// The parser reports one error for each bad statement.
@@ -539,7 +540,7 @@ impl Parser<'_> {
         if !line.to && lower == ["all", "lines"] {
             return Ok(Scope::AllLines);
         }
-        let wanted = "`all lines`, `lines N..N`, `line` or `block KIND`";
+        let wanted = "`all lines`, `lines N..N`, `line`, `block KIND` or `region`";
         let head = self.target_head(&line, &lower, wanted)?;
         Ok(Scope::Target(self.locate(head, false)?))
     }
@@ -578,6 +579,7 @@ impl Parser<'_> {
         match words {
             ["lines", range] => lines_head(line.number, range),
             ["line"] => Ok(TargetHead::Line),
+            ["region"] => Ok(TargetHead::Region),
             ["line", number] if is_number(number) => Err(line_number_error(line, number)),
             ["block"] => Err(block_kind_missing(line.number)),
             ["block", word] => block_head(line, word),
@@ -604,6 +606,10 @@ impl Parser<'_> {
             TargetHead::Block(kind) => Target::Block {
                 kind,
                 where_text: self.text_with_hint("where", to, WHERE_HINT)?,
+            },
+            TargetHead::Region => Target::Region {
+                from: self.text_with_hint("from", to, REGION_HINT)?,
+                until: self.text("until", to)?,
             },
         })
     }
@@ -663,6 +669,7 @@ enum TargetHead {
     Lines(usize, usize),
     Line,
     Block(BlockKind),
+    Region,
 }
 
 fn lines_head(number: usize, range: &str) -> Result<TargetHead, Diagnostic> {

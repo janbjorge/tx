@@ -3,9 +3,9 @@ use crate::diagnose::{
 };
 use crate::diagnostic::Diagnostic;
 
-const TEXT_NAMES: [&str; 5] = ["where", "first", "last", "find", "with"];
-const TEXT_LINE_HELP: &str = "start the line with `where|`, `first|`, `last|`, `find|` or `with|`, \
-                              with no space or word before the `|`";
+const TEXT_NAMES: [&str; 7] = ["where", "first", "last", "from", "until", "find", "with"];
+const TEXT_LINE_HELP: &str = "start the line with `where|`, `first|`, `last|`, `from|`, `until|`, \
+                              `find|` or `with|`, with no space or word before the `|`";
 
 #[derive(Debug)]
 pub(crate) enum Body {

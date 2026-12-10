@@ -159,6 +159,10 @@ fn all_targets() -> Vec<Target> {
             where_text: "x { y".to_string(),
         });
     }
+    targets.push(Target::Region {
+        from: "## a | b".to_string(),
+        until: " end } ".to_string(),
+    });
     targets
 }
 
@@ -562,7 +566,7 @@ fn rejects_unknown_and_misplaced_field_lines() {
     rejects(
         "delete {\n  file a.py\n  colour red\n}\n",
         3,
-        "expected `lines N..N`, `line` or `block KIND`",
+        "expected `lines N..N`, `line`, `block KIND` or `region`",
     );
     rejects(
         "delete {\n  line\n  file a.py\n}\n",
@@ -1151,8 +1155,7 @@ fn display_lists_errors_then_forms_then_parts() {
         text.starts_with("error: unknown block kind `function`\n --> program:3\n"),
         "{text}"
     );
-    let second =
-        "\n\nerror: expected `all lines`, `lines N..N`, `line` or `block KIND`\n --> program:9\n";
+    let second = "\n\nerror: expected `all lines`, `lines N..N`, `line`, `block KIND` or `region`\n --> program:9\n";
     assert!(text.contains(second), "{text}");
     assert!(!text.ends_with('\n'));
     let delete_form =
@@ -1769,6 +1772,11 @@ fn target_line_counts_follow_the_form() {
     assert_eq!(lines_target().line_count(), 3);
     assert_eq!(lines_target().where_offset(), None);
     for target in all_targets().into_iter().skip(1) {
+        if matches!(target, Target::Region { .. }) {
+            assert_eq!(target.line_count(), 3, "{target:?}");
+            assert_eq!(target.where_offset(), None, "{target:?}");
+            continue;
+        }
         assert_eq!(target.line_count(), 2, "{target:?}");
         assert_eq!(target.where_offset(), Some(1), "{target:?}");
     }
@@ -1798,14 +1806,17 @@ fn assert_target_layout(printed: &[&str], head: usize, target: &Target, prefix: 
     let locator = |index: usize| printed[index].trim_start().trim_start_matches(prefix);
     if let Some(offset) = target.where_offset() {
         assert!(locator(head + offset).starts_with("where|"));
+    } else if let Target::Region { .. } = target {
+        assert!(locator(head + 1).starts_with("from|"));
+        assert!(locator(head + 2).starts_with("until|"));
     } else {
         assert!(locator(head + 1).starts_with("first|"));
         assert!(locator(head + 2).starts_with("last|"));
     }
     let next = printed[head + target.line_count()].trim_start();
-    assert!(
-        !next.starts_with("where|") && !next.starts_with("first|") && !next.starts_with("last|")
-    );
+    for name in ["where|", "first|", "last|", "from|", "until|"] {
+        assert!(!next.starts_with(name), "{next}");
+    }
 }
 
 fn assert_place_layout(printed: &[&str], head: usize, place: &Place, prefix: &str) {
@@ -2948,4 +2959,40 @@ fn a_trailing_space_gets_its_own_layout_label() {
 fn another_layout_error_keeps_the_write_label() {
     let source = "delete {\n    file a.txt\n  line\n  where|x\n}\n";
     rejects(source, 2, "write `  file a.txt`");
+}
+
+#[test]
+fn region_parses_from_then_until() {
+    let source = "delete {\n  file a.md\n  region\n  from|## Old\n  until|## Next\n}\n";
+    assert_eq!(
+        only_verb(source),
+        Verb::Delete {
+            file: file("a.md", None),
+            target: Target::Region {
+                from: "## Old".to_string(),
+                until: "## Next".to_string(),
+            },
+        }
+    );
+    assert_eq!(parse(source).unwrap().to_string(), source);
+}
+
+#[test]
+fn region_rejects_a_wrong_form() {
+    let region = |body: &str| format!("delete {{\n  file a.md\n  region\n{body}}}\n");
+    rejects(&region("  until|b\n  from|a\n"), 4, "from|");
+    rejects(&region("  from|a\n"), 5, "until|");
+    rejects(
+        &region("  from|\n  until|b\n"),
+        4,
+        "text after `from|` is empty",
+    );
+    rejects(&region("  where|a\n"), 4, "from|");
+    let versioned = "delete {\n  file a.md@v1\n  region\n  from|a\n  until|b\n}\n";
+    rejects(versioned, 2, "a version is valid only with `lines N..N`");
+}
+
+#[test]
+fn an_unknown_target_names_region() {
+    rejects("delete {\n  file a.md\n  section\n}\n", 3, "`region`");
 }

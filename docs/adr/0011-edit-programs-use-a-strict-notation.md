@@ -56,6 +56,8 @@ Targets use literal text. A `where|` line locates exactly one line, and a
 block starts at that line. Zero or several lines reject the program. This
 adds no language parser. A numbered span uses `lines N..N` with `first|`
 and `last|` anchors and never snaps to a nearby line.
+A `region` runs from the one line that `from|` locates down to the line
+above the first line below it that contains the `until|` text.
 
 The parser lives in `tx-lang`, a pure crate with no dependencies. Only
 `tx-app` uses it. The program travels to the daemon as plain text.
@@ -66,6 +68,8 @@ disagree. `tx-app` exports the text to the CLI.
 Version 0 holds proven needs only. A need is proven if a measured task
 uses it, or if the removed single-edit commands had it.
 [The guide](../exec.md) lists what waits.
+A [scan of agent transcripts][scan] proved the need for `region` on
+2026-12-10. Agents had cut text between two located lines in 408 scripts.
 
 Rejected alternatives:
 
@@ -134,6 +138,7 @@ No agent trial compared them. Change a row only with new evidence.
 | `PATH@vN` as `tx` prints it | A `version N` line |
 | Reads and `commit` as commands | Statements for them |
 | A located line or block as the scope of `sub` | `all lines` and `lines N..N` only |
+| `region` ends above the `until\|` line | A region that includes the `until\|` line |
 | Errors in the shape of a Rust compiler diagnostic | One sentence for each error |
 
 The row on reads is open. The owner asked on 2026-12-10 if `find` and
@@ -149,3 +154,4 @@ The [task corpus][corpus] and the [turn model][model] hold the evidence.
 [research]: https://github.com/janbjorge/tx/blob/main/research/AGENT_NOTATIONS.md
 [model]: https://github.com/janbjorge/tx/blob/main/research/TURN_MODEL_2026-12-10.md
 [corpus]: https://github.com/janbjorge/tx/blob/main/research/TASK_CORPUS_2026-12-10.md
+[scan]: https://github.com/janbjorge/tx/blob/main/research/BYPASS_SCAN_2026-12-10.md

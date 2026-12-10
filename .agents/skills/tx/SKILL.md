@@ -65,8 +65,9 @@ See the [guide][exec].
 
 Syntax: `replace`, `delete`, `insert`, `move`, and `sub` open `verb {`.
 Lines follow in this order: `file PATH`, a selection, then a payload.
-A selection is `lines N..N` with `first|` and `last|`, or `line` or
-`block KIND` with `where|TEXT`. A place is `before` or `after` a target.
+A selection is `lines N..N` with `first|` and `last|`, `line` or
+`block KIND` with `where|TEXT`, or `region` with `from|` and `until|`.
+A place is `before` or `after` a target.
 Block kinds are `indent`, `brace`, `bracket`, `paren`, and `para`.
 The payload is `with|TEXT`. `move` ends with `to file PATH` and `to PLACE`.
 `sub` takes `all lines` or a target, `find|PATTERN`, `with|TEXT`, `expect N`.

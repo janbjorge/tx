@@ -8,7 +8,9 @@ use crate::parse::is_header;
 use crate::reference::verb_entry;
 
 const COMMENT_MARKERS: [&str; 4] = ["#", "//", "--", "/*"];
-const TEXT_PREFIXES: [&str; 5] = ["where|", "first|", "last|", "find|", "with|"];
+const TEXT_PREFIXES: [&str; 7] = [
+    "where|", "first|", "last|", "from|", "until|", "find|", "with|",
+];
 const DIGITS: [char; 10] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const INSERT_END: [&str; 5] = [
     "insert {",

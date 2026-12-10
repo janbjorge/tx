@@ -67,6 +67,12 @@ pub enum Target {
         kind: BlockKind,
         where_text: String,
     },
+    /// The lines from the one line that contains `from` down to the line
+    /// above the first line below it that contains `until`.
+    Region {
+        from: String,
+        until: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,17 +97,17 @@ impl Target {
     #[must_use]
     pub fn line_count(&self) -> usize {
         match self {
-            Self::Lines { .. } => 3,
+            Self::Lines { .. } | Self::Region { .. } => 3,
             Self::Line { .. } | Self::Block { .. } => 2,
         }
     }
 
     /// Lines from the head of the target to its `where|` line, or `None`
-    /// for `lines N..N`, which has no `where|` line.
+    /// for `lines N..N` and `region`, which have no `where|` line.
     #[must_use]
     pub fn where_offset(&self) -> Option<usize> {
         match self {
-            Self::Lines { .. } => None,
+            Self::Lines { .. } | Self::Region { .. } => None,
             Self::Line { .. } | Self::Block { .. } => Some(1),
         }
     }

@@ -46,6 +46,9 @@ explosion or CRDT complexity. `docs/adr/` holds the settled decisions.
 - [Task corpus](TASK_CORPUS_2026-12-10.md): what 309 committed `tx`
   transactions of this workspace change, and 13 tasks for a trial of the
   notation. The trial did not run.
+- [Edit bypass scan](BYPASS_SCAN_2026-12-10.md): what 5,623 scripts
+  changed when agents edited files outside `tx`. It is the evidence for
+  `region`.
 - [AGENT_NOTATIONS.md](AGENT_NOTATIONS.md): findings on how language
   models write a new notation: teaching cost, compact formats, strict
   checks, code for composition, and edit tools that address text.

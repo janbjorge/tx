@@ -99,6 +99,7 @@ fn target_head(target: &Target) -> String {
         Target::Lines { start, end, .. } => format!("lines {start}..{end}"),
         Target::Line { .. } => "line".to_string(),
         Target::Block { kind, .. } => format!("block {}", kind.keyword()),
+        Target::Region { .. } => "region".to_string(),
     }
 }
 
@@ -113,6 +114,12 @@ fn locator_lines(target: &Target, prefix: &str) -> Vec<String> {
         }
         Target::Line { where_text } | Target::Block { where_text, .. } => {
             vec![format!("{prefix}where|{where_text}")]
+        }
+        Target::Region { from, until } => {
+            vec![
+                format!("{prefix}from|{from}"),
+                format!("{prefix}until|{until}"),
+            ]
         }
     }
 }
