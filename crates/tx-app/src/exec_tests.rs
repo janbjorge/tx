@@ -1004,7 +1004,7 @@ fn commit_writes_the_staged_program() {
     let (mut workspace, disk) = setup(&[("f.txt", WORDS)]);
     run_ok(&mut workspace, &delete_line("alpha"));
     assert_eq!(disk.lock().unwrap()[Path::new("f.txt")], WORDS.as_bytes());
-    let (response, _) = workspace.commit(&["f.txt".to_string()], "agent", false);
+    let (response, _) = workspace.commit(&["f.txt".to_string()], "agent", true, false);
     assert_eq!(response.exit_code, 0, "{}", response.output);
     assert_eq!(
         disk.lock().unwrap()[Path::new("f.txt")],

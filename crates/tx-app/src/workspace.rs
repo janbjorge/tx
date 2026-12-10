@@ -978,23 +978,73 @@ impl<S: FileStore> Workspace<S> {
         Ok(())
     }
 
-    fn resolve_commit_targets(&self, paths: &[String]) -> Result<Vec<PathBuf>, Response> {
-        if paths.is_empty() {
-            return Ok(self
-                .buffers
-                .iter()
-                .filter(|(_, buf)| buf.is_dirty())
-                .map(|(path, _)| path.clone())
-                .collect());
-        }
-        let mut out = Vec::new();
-        for path in paths {
-            match self.store.resolve_rel_path(path) {
-                Ok(rel) => out.push(rel),
-                Err(err) => return Err(Response::err(3, format!("{err}\n"))),
+    fn staged_txs_on<'a>(&'a self, rel: &'a PathBuf) -> impl Iterator<Item = &'a TxRecord> {
+        self.tx_log
+            .iter()
+            .filter(move |tx| tx.status == TxStatus::Staged && tx.files.contains(rel))
+    }
+
+    /// A commit writes whole files, so writing a file that holds another
+    /// actor's staged edits would write their unfinished work too.
+    fn check_no_foreign_edits(&self, targets: &[PathBuf], actor: &str) -> Result<(), Response> {
+        let mut out = String::new();
+        for rel in targets {
+            if !self.buffers.get(rel).is_some_and(Buffer::is_dirty) {
+                continue;
+            }
+            let others: Vec<String> = self
+                .staged_txs_on(rel)
+                .filter(|tx| tx.actor != actor)
+                .map(|tx| format!("tx#{} by {}", tx.id, tx.actor))
+                .collect();
+            if !others.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "{} has staged edits from {}",
+                    rel.display(),
+                    others.join(", ")
+                );
             }
         }
-        Ok(out)
+        if out.is_empty() {
+            return Ok(());
+        }
+        out.push_str(
+            "nothing written; to write their edits too, run `tx commit --all <path>`, or let them commit first\n",
+        );
+        Err(Response::err(3, out))
+    }
+
+    fn resolve_commit_targets(
+        &self,
+        paths: &[String],
+        own: Option<&str>,
+    ) -> Result<Vec<PathBuf>, Response> {
+        let targets = if paths.is_empty() {
+            self.buffers
+                .iter()
+                .filter(|(path, buf)| {
+                    buf.is_dirty()
+                        && own.is_none_or(|actor| {
+                            self.staged_txs_on(path).any(|tx| tx.actor == actor)
+                        })
+                })
+                .map(|(path, _)| path.clone())
+                .collect()
+        } else {
+            let mut out = Vec::new();
+            for path in paths {
+                match self.store.resolve_rel_path(path) {
+                    Ok(rel) => out.push(rel),
+                    Err(err) => return Err(Response::err(3, format!("{err}\n"))),
+                }
+            }
+            out
+        };
+        if let Some(actor) = own {
+            self.check_no_foreign_edits(&targets, actor)?;
+        }
+        Ok(targets)
     }
 
     fn finalize_written_commit(
@@ -1049,8 +1099,17 @@ impl<S: FileStore> Workspace<S> {
         pending
     }
 
-    pub fn commit(&mut self, paths: &[String], actor: &str, json: bool) -> (Response, Vec<Event>) {
-        let targets = match self.resolve_commit_targets(paths) {
+    /// Without `all`, commit only the actor's own work: a bare commit takes
+    /// the files the actor staged, and a file that holds another actor's
+    /// staged edits is refused.
+    pub fn commit(
+        &mut self,
+        paths: &[String],
+        actor: &str,
+        all: bool,
+        json: bool,
+    ) -> (Response, Vec<Event>) {
+        let targets = match self.resolve_commit_targets(paths, (!all).then_some(actor)) {
             Ok(targets) => targets,
             Err(resp) => return (resp, vec![]),
         };

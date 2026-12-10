@@ -292,8 +292,13 @@ fn apply_request(
             let delta = undo_delta(ws, &events, resp.exit_code);
             (resp, events, delta)
         }
-        Request::Commit { paths, actor, json } => {
-            let (resp, events) = ws.commit(&paths, &actor, json);
+        Request::Commit {
+            paths,
+            actor,
+            json,
+            all,
+        } => {
+            let (resp, events) = ws.commit(&paths, &actor, all, json);
             let delta = commit_delta(ws, &events, &actor);
             (resp, events, delta)
         }

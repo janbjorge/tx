@@ -44,6 +44,9 @@ impl TestRepo {
     ) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tx"));
         cmd.arg("--root").arg(&self.dir).args(args);
+        // A session name or actor from the calling shell would change whose edits a test sees.
+        cmd.env_remove("TX_AGENT")
+            .env_remove("CLAUDE_CODE_SESSION_ID");
         for (key, val) in envs {
             cmd.env(key, val);
         }
@@ -141,7 +144,7 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
     );
     assert_eq!(second_replace.status.code(), Some(0));
 
-    let commit_out = repo.run(&["commit"], None);
+    let commit_out = repo.run(&["--agent", "alice", "commit"], None);
     assert_eq!(commit_out.status.code(), Some(0));
     assert!(repo.read("src/lib.rs").contains("    42\n"));
 }
@@ -245,7 +248,8 @@ fn insert_delete_move_and_env_vars() {
     );
     assert_eq!(del.status.code(), Some(0));
 
-    let commit = repo.run(&["commit"], None);
+    // env-bot and the default actor both staged edits in a.txt.
+    let commit = repo.run(&["commit", "--all"], None);
     assert_eq!(commit.status.code(), Some(0));
     assert_eq!(repo.read("a.txt"), "one\ntwo\n");
     assert_eq!(repo.read("b.txt"), "header\ninserted\n");
@@ -1115,12 +1119,13 @@ fn hook_stop_blocks_only_on_the_stopping_actors_staged_edits() {
     assert_eq!(alice.status.code(), Some(0));
     assert!(stdout_str(&alice).is_empty(), "{}", stdout_str(&alice));
 
-    // The actor with staged edits and a caller without an actor both block.
+    // Only bob blocks. A caller without an actor is the default actor
+    // `agent`, which staged nothing here.
     let bob = repo.run_with_env(&["hook"], Some(&payload), &[("TX_AGENT", "bob")]);
     assert!(stdout_str(&bob).contains("a.txt"), "{}", stdout_str(&bob));
     let anonymous = repo.run(&["hook"], Some(&payload));
     assert!(
-        stdout_str(&anonymous).contains("a.txt"),
+        stdout_str(&anonymous).is_empty(),
         "{}",
         stdout_str(&anonymous)
     );
@@ -1128,7 +1133,11 @@ fn hook_stop_blocks_only_on_the_stopping_actors_staged_edits() {
 
 fn run_hook_without_root(cwd: &std::path::Path, payload: &str, envs: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tx"));
-    cmd.arg("hook").env_remove("TX_ROOT").current_dir(cwd);
+    cmd.arg("hook")
+        .env_remove("TX_ROOT")
+        .env_remove("TX_AGENT")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .current_dir(cwd);
     for (key, val) in envs {
         cmd.env(key, val);
     }
@@ -1211,13 +1220,6 @@ fn hook_stop_tells_an_actor_to_commit_only_its_own_files() {
     let reason = bob_json["reason"].as_str().unwrap_or("");
     assert!(reason.contains("`tx commit a.txt b.txt`"), "{reason}");
     assert!(!reason.contains("c.txt"), "{reason}");
-
-    let anonymous = repo.run_with_env(&["hook"], Some(&payload), &[("TX_AGENT", "")]);
-    assert!(
-        stdout_str(&anonymous).contains("Run `tx commit` before"),
-        "{}",
-        stdout_str(&anonymous)
-    );
 }
 
 #[test]
@@ -2117,4 +2119,75 @@ fn hook_session_start_emits_context_without_enforce() {
         .as_str()
         .expect("additional_context string");
     assert!(cursor_context.contains("tx exec"));
+}
+
+#[test]
+fn commit_refuses_another_actors_staged_edits_unless_all() {
+    let repo = TestRepo::new("commit-all");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    assert_eq!(
+        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
+        Some(0)
+    );
+    for (actor, line, anchor, text) in [("bob", 2, "two", "TWO"), ("alice", 3, "three", "THREE")] {
+        let program = replace_line_program("a.txt@v1", line, anchor, &[text]);
+        let edit = repo.run_with_env(&["exec"], Some(&program), &[("TX_AGENT", actor)]);
+        assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+    }
+
+    let refused = repo.run_with_env(&["commit", "a.txt"], None, &[("TX_AGENT", "alice")]);
+    assert_eq!(refused.status.code(), Some(3), "{}", stdout_str(&refused));
+    assert!(
+        stdout_str(&refused).contains("by bob"),
+        "{}",
+        stdout_str(&refused)
+    );
+    assert_eq!(repo.read("a.txt"), "one\ntwo\nthree\n");
+
+    let all = repo.run_with_env(
+        &["commit", "--all", "a.txt"],
+        None,
+        &[("TX_AGENT", "alice")],
+    );
+    assert_eq!(all.status.code(), Some(0), "{}", stdout_str(&all));
+    assert_eq!(repo.read("a.txt"), "one\nTWO\nTHREE\n");
+}
+
+#[test]
+fn a_host_session_without_tx_agent_gets_its_own_actor() {
+    let repo = TestRepo::new("session-actor");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    assert_eq!(
+        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
+        Some(0)
+    );
+    let session = [(
+        "CLAUDE_CODE_SESSION_ID",
+        "c017233c-8184-4a30-88c9-0b52206423e1",
+    )];
+    let program = replace_line_program("a.txt@v1", 2, "two", &["TWO"]);
+    let edit = repo.run_with_env(&["exec"], Some(&program), &session);
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+    let log = repo.run(&["log"], None);
+    assert!(
+        stdout_str(&log).contains("session-c017233c"),
+        "{}",
+        stdout_str(&log)
+    );
+
+    // The Stop check counts only the edits of its own session.
+    let payload = stop_hook_payload("Stop", &repo.dir);
+    let own = repo.run_with_env(&["hook"], Some(&payload), &session);
+    assert!(stdout_str(&own).contains("a.txt"), "{}", stdout_str(&own));
+    let other = repo.run_with_env(
+        &["hook"],
+        Some(&payload),
+        &[(
+            "CLAUDE_CODE_SESSION_ID",
+            "ffff0000-0000-0000-0000-000000000000",
+        )],
+    );
+    assert!(stdout_str(&other).is_empty(), "{}", stdout_str(&other));
+    let unnamed = repo.run(&["hook"], Some(&payload));
+    assert!(stdout_str(&unnamed).is_empty(), "{}", stdout_str(&unnamed));
 }

@@ -288,7 +288,7 @@ fn partial_commit_leaves_other_staged_tx_staged() {
         0
     );
 
-    let (commit_resp, _) = ws.commit(&["a.txt".into()], "human", false);
+    let (commit_resp, _) = ws.commit(&["a.txt".into()], "human", true, false);
     assert_eq!(commit_resp.exit_code, 0);
     assert_eq!(ws.tx_log[0].status, TxStatus::Committed);
     assert_eq!(ws.tx_log[1].status, TxStatus::Staged);
@@ -335,7 +335,7 @@ fn commit_aborts_with_stale_when_disk_changed_externally() {
         .unwrap()
         .insert(PathBuf::from("b.txt"), b"external\n".to_vec());
 
-    let (commit_resp, _) = ws.commit(&["a.txt".into(), "b.txt".into()], "human", false);
+    let (commit_resp, _) = ws.commit(&["a.txt".into(), "b.txt".into()], "human", true, false);
     assert_eq!(commit_resp.exit_code, 4);
     assert!(commit_resp.output.contains("STALE b.txt"));
     assert_eq!(disk.lock().unwrap()[Path::new("a.txt")], b"one\n");
@@ -429,7 +429,7 @@ fn undo_rejects_when_newer_committed_tx_modified_shared_file() {
     );
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["FINAL", "two"]);
 
-    let (commit_resp, _) = ws.commit(&["a.txt".into()], "human", false);
+    let (commit_resp, _) = ws.commit(&["a.txt".into()], "human", true, false);
     assert_eq!(commit_resp.exit_code, 0);
     assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
     assert_eq!(ws.tx_log[1].status, TxStatus::Committed);
@@ -549,7 +549,7 @@ fn reload_deleted_dirty_file_evicts_buffer_reverts_tx_and_unblocks_commit() {
         [Event::TxReverted { tx_id: 1, .. }]
     ));
 
-    let (commit_resp, _) = ws.commit(&[], "human", false);
+    let (commit_resp, _) = ws.commit(&[], "human", true, false);
     assert_eq!(
         commit_resp.exit_code, 0,
         "commit should succeed after reloading deleted file: {}",
@@ -778,7 +778,12 @@ fn undo_succeeds_after_newer_committed_tx_on_unrelated_file() {
             .exit_code,
         0
     );
-    assert_eq!(ws.commit(&["b.txt".into()], "human", false).0.exit_code, 0);
+    assert_eq!(
+        ws.commit(&["b.txt".into()], "human", true, false)
+            .0
+            .exit_code,
+        0
+    );
     assert_eq!(ws.tx_log[1].status, TxStatus::Committed);
 
     let (undo_resp, _) = ws.undo(None, "agent-a");
@@ -803,7 +808,12 @@ fn undo_rejects_after_clean_committed_file_reloaded_externally() {
             .exit_code,
         0
     );
-    assert_eq!(ws.commit(&["a.txt".into()], "human", false).0.exit_code, 0);
+    assert_eq!(
+        ws.commit(&["a.txt".into()], "human", true, false)
+            .0
+            .exit_code,
+        0
+    );
     assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
 
     disk.lock()
@@ -904,7 +914,7 @@ fn insert_into_emptied_buffer_keeps_the_style_of_the_file_on_disk() {
     let (resp, _) = ws.apply_batch(&refill, "agent-a", "refill", false);
     assert_eq!(resp.exit_code, 0, "insert failed: {}", resp.output);
 
-    let (resp, _) = ws.commit(&[], "agent-a", false);
+    let (resp, _) = ws.commit(&[], "agent-a", true, false);
     assert_eq!(resp.exit_code, 0, "commit: {}", resp.output);
     assert_eq!(disk.lock().unwrap()[Path::new("a.txt")], b"x\ny\n");
 }
@@ -949,7 +959,7 @@ fn insert_into_empty_file_preserves_trailing_newline_and_crlf() {
     assert_eq!(resp.exit_code, 0, "insert failed: {}", resp.output);
     assert!(!ws.buffers[Path::new("nonewline.txt")].trailing_newline);
 
-    let (commit_resp, _) = ws.commit(&[], "agent-a", false);
+    let (commit_resp, _) = ws.commit(&[], "agent-a", true, false);
     assert_eq!(commit_resp.exit_code, 0, "commit: {}", commit_resp.output);
     {
         let files = disk.lock().unwrap();
@@ -974,7 +984,7 @@ fn insert_into_empty_file_preserves_trailing_newline_and_crlf() {
     );
     let (undo_resp, _) = ws.undo(None, "agent-a");
     assert_eq!(undo_resp.exit_code, 0, "undo failed: {}", undo_resp.output);
-    let (undo_commit, _) = ws.commit(&[], "agent-a", false);
+    let (undo_commit, _) = ws.commit(&[], "agent-a", true, false);
     assert_eq!(
         undo_commit.exit_code, 0,
         "commit failed: {}",
@@ -1527,7 +1537,7 @@ fn externally_deleted_dirty_file_returns_stale() {
 
     disk.lock().unwrap().remove(Path::new("app.txt"));
 
-    let (commit_resp, _) = ws.commit(&["app.txt".into()], "human", false);
+    let (commit_resp, _) = ws.commit(&["app.txt".into()], "human", true, false);
     assert_eq!(commit_resp.exit_code, 4);
     assert!(commit_resp.output.contains("STALE app.txt"));
 
@@ -1734,7 +1744,12 @@ fn partial_commit_workspace() -> (Workspace<MemFileStore>, MemDisk) {
             .exit_code,
         0
     );
-    assert_eq!(ws.commit(&["a.txt".into()], "alice", false).0.exit_code, 0);
+    assert_eq!(
+        ws.commit(&["a.txt".into()], "alice", true, false)
+            .0
+            .exit_code,
+        0
+    );
     (ws, disk)
 }
 
@@ -1750,7 +1765,12 @@ fn export_tar_omits_files_committed_after_partial_commit() {
             .exit_code,
         0
     );
-    assert_eq!(ws.commit(&["c.txt".into()], "alice", false).0.exit_code, 0);
+    assert_eq!(
+        ws.commit(&["c.txt".into()], "alice", true, false)
+            .0
+            .exit_code,
+        0
+    );
     ws.tx_log[1].status = TxStatus::Staged;
 
     assert_eq!(ws.export_tar("out.tar.gz", None).exit_code, 0);
@@ -2582,7 +2602,7 @@ fn sub_renames_across_three_files_in_one_transaction() {
         b"use a::old_name;\n"
     );
 
-    let (commit_resp, _) = ws.commit(&[], "human", false);
+    let (commit_resp, _) = ws.commit(&[], "human", true, false);
     assert_eq!(commit_resp.exit_code, 0, "{}", commit_resp.output);
     let written = disk.lock().unwrap();
     assert_eq!(
@@ -2715,7 +2735,7 @@ fn sub_undo_restores_crlf_and_missing_trailing_newline_exactly() {
         ws.apply_batch(&ops, "agent-a", "again", false).0.exit_code,
         0
     );
-    assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
     let written = disk.lock().unwrap();
     assert_eq!(written[Path::new("crlf.txt")], b"Z1\r\nb\r\nZ2\r\n");
     assert_eq!(written[Path::new("bare.txt")], b"Z1\nb\nZ2");
@@ -3198,7 +3218,7 @@ fn partial_commit_failure_records_written_files_and_emits_events() {
         0
     );
 
-    let (resp, events) = workspace.commit(&["a.txt".into(), "b.txt".into()], "human", false);
+    let (resp, events) = workspace.commit(&["a.txt".into(), "b.txt".into()], "human", true, false);
     assert_eq!(resp.exit_code, 3);
     assert!(resp.output.contains("disk full"), "output: {}", resp.output);
 
@@ -3278,7 +3298,7 @@ fn first_file_commit_failure_records_no_commit_and_emits_no_events() {
         0
     );
 
-    let (resp, events) = workspace.commit(&["a.txt".into(), "b.txt".into()], "human", false);
+    let (resp, events) = workspace.commit(&["a.txt".into(), "b.txt".into()], "human", true, false);
     assert_eq!(resp.exit_code, 3);
     assert!(resp.output.contains("disk full"), "output: {}", resp.output);
     assert!(events.is_empty());
@@ -3338,19 +3358,20 @@ fn commit_explicit_clean_or_unloaded_paths_is_noop() {
     let (peek_resp, _) = workspace.peek("clean.txt", Some(1), Some(1), None, "agent-a");
     assert_eq!(peek_resp.exit_code, 0);
 
-    let (clean_resp, clean_events) = workspace.commit(&["clean.txt".into()], "human", false);
+    let (clean_resp, clean_events) = workspace.commit(&["clean.txt".into()], "human", true, false);
     assert_eq!(clean_resp.exit_code, 0);
     assert_eq!(clean_resp.output, "nothing to commit\n");
     assert!(clean_events.is_empty());
     assert_eq!(workspace.metrics.summary(None).totals.commits, 0);
 
-    let (missing_resp, missing_events) = workspace.commit(&["missing.txt".into()], "human", false);
+    let (missing_resp, missing_events) =
+        workspace.commit(&["missing.txt".into()], "human", true, false);
     assert_eq!(missing_resp.exit_code, 0);
     assert_eq!(missing_resp.output, "nothing to commit\n");
     assert!(missing_events.is_empty());
     assert_eq!(workspace.metrics.summary(None).totals.commits, 0);
 
-    let (json_resp, json_events) = workspace.commit(&["clean.txt".into()], "human", true);
+    let (json_resp, json_events) = workspace.commit(&["clean.txt".into()], "human", true, true);
     assert_eq!(json_resp.exit_code, 0);
     assert!(json_events.is_empty());
     let parsed: serde_json::Value = serde_json::from_str(&json_resp.output).unwrap();
@@ -3623,7 +3644,7 @@ fn get_tx_file_diff_reconstructs_staged_and_committed_txs() {
     );
 
     // Commit so disk == RAM, then verify diff still reconstructs before/after.
-    let (commit_resp, _) = ws.commit(&[], "human", false);
+    let (commit_resp, _) = ws.commit(&[], "human", true, false);
     assert_eq!(commit_resp.exit_code, 0);
     let committed_resp = ws.get_tx_file_diff(1, "demo.rs");
     assert_eq!(committed_resp.exit_code, 0);
@@ -3791,7 +3812,7 @@ fn net_diff_excludes_already_committed_tx_after_partial_multi_file_commit() {
         0
     );
 
-    let (commit_resp, _) = ws.commit(&["a.txt".into()], "alice", false);
+    let (commit_resp, _) = ws.commit(&["a.txt".into()], "alice", true, false);
     assert_eq!(commit_resp.exit_code, 0);
 
     let op_a2 = replace_one_line("a.txt", 2, 2, "a2", "A2_BOB\n");
@@ -3873,7 +3894,7 @@ fn get_staged_file_rejects_clean_peeked_and_committed_buffers() {
         ws.apply_batch(&[op], "alice", "edit a", false).0.exit_code,
         0
     );
-    assert_eq!(ws.commit(&[], "alice", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "alice", true, false).0.exit_code, 0);
 
     let committed = ws.get_staged_file("a.txt");
     assert_eq!(committed.exit_code, 3);
@@ -3886,7 +3907,7 @@ fn get_tx_file_diff_rejects_after_external_disk_overwrite_and_reload() {
     let mut ws = Workspace::new(store);
     let op = replace_one_line("demo.rs", 1, 2, "line 2", "line 2 edited\n");
     assert_eq!(ws.apply_batch(&[op], "alice", "edit", false).0.exit_code, 0);
-    assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
 
     // External overwrite followed by peek replaces buffer and clears history.
     files.lock().unwrap().insert(
@@ -3919,7 +3940,12 @@ fn get_tx_file_diff_rejects_after_external_disk_overwrite_and_reload() {
             .exit_code,
         0
     );
-    assert_eq!(ws2.commit(&["a.txt".into()], "alice", false).0.exit_code, 0);
+    assert_eq!(
+        ws2.commit(&["a.txt".into()], "alice", true, false)
+            .0
+            .exit_code,
+        0
+    );
     assert_eq!(ws2.reload(&["a.txt".into()]).0.exit_code, 0);
     let after_reload = ws2.get_tx_file_diff(1, "a.txt");
     assert_eq!(after_reload.exit_code, 3);
@@ -4115,7 +4141,12 @@ fn undo_refuses_when_one_tx_file_was_committed() {
         replace_lines_op("b.txt", 1, 1, 1, "b", "B"),
     ];
     assert_eq!(ws.apply_batch(&ops, "agent", "both", false).0.exit_code, 0);
-    assert_eq!(ws.commit(&["a.txt".into()], "human", false).0.exit_code, 0);
+    assert_eq!(
+        ws.commit(&["a.txt".into()], "human", true, false)
+            .0
+            .exit_code,
+        0
+    );
     assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
 
     let (resp, events) = ws.undo(None, "agent");
@@ -4171,7 +4202,7 @@ fn commit_temp_file_failure_writes_no_file() {
 
     fs::set_permissions(root.join("sub"), fs::Permissions::from_mode(0o555)).expect("lock dir");
     let locked = fs::write(root.join("sub/probe"), b"x").is_err();
-    let (resp, _) = ws.commit(&["a.txt".into(), "sub/b.txt".into()], "human", false);
+    let (resp, _) = ws.commit(&["a.txt".into(), "sub/b.txt".into()], "human", true, false);
     fs::set_permissions(root.join("sub"), fs::Permissions::from_mode(0o755)).expect("unlock dir");
     let on_disk = fs::read(root.join("a.txt")).expect("read a");
     let _ = fs::remove_dir_all(&root);
@@ -4196,7 +4227,7 @@ fn partial_commit_error_lists_written_files() {
     ];
     assert_eq!(ws.apply_batch(&ops, "agent", "both", false).0.exit_code, 0);
 
-    let (resp, _) = ws.commit(&["a.txt".into(), "b.txt".into()], "human", false);
+    let (resp, _) = ws.commit(&["a.txt".into(), "b.txt".into()], "human", true, false);
     assert_eq!(resp.exit_code, 3);
     assert!(resp.output.contains("disk full"), "{}", resp.output);
     assert!(
@@ -4225,7 +4256,7 @@ fn commit_prunes_history_and_old_version_conflicts() {
         );
         assert_eq!(ws.apply_batch(&[op], "agent", "edit", false).0.exit_code, 0);
     }
-    assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
     assert!(ws.buffers[Path::new("a.txt")].history.len() <= 256);
 
     let stale = replace_lines_op("a.txt", 1, 2, 2, "l2", "L2");
@@ -4252,7 +4283,7 @@ fn commit_keeps_only_newest_finished_transactions() {
             &format!("x{round}"),
         );
         assert_eq!(ws.apply_batch(&[op], "agent", "edit", false).0.exit_code, 0);
-        assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+        assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
     }
     assert_eq!(ws.tx_log.len(), 1000);
     assert_eq!(ws.tx_log.first().map(|tx| tx.id), Some(101));
@@ -4283,7 +4314,7 @@ fn commit_refuses_target_redirected_outside_root_by_symlink() {
     fs::rename(base.join("root/sub"), base.join("root/sub.bak")).expect("move dir");
     std::os::unix::fs::symlink(base.join("outside"), base.join("root/sub")).expect("link");
 
-    let (resp, _) = ws.commit(&[], "human", false);
+    let (resp, _) = ws.commit(&[], "human", true, false);
     let outside = fs::read(base.join("outside/f.txt")).expect("read outside");
     let _ = fs::remove_dir_all(&base);
 
@@ -4299,7 +4330,7 @@ fn commit_without_symlink_swap_still_writes() {
     use std::fs;
     let (base, mut ws) = symlink_commit_setup("commit-symlink-ok");
 
-    let (resp, _) = ws.commit(&[], "human", false);
+    let (resp, _) = ws.commit(&[], "human", true, false);
     let inner = fs::read(base.join("root/sub/f.txt")).expect("read inner");
     let _ = fs::remove_dir_all(&base);
 
@@ -4358,7 +4389,7 @@ fn tx_file_diff_names_pruning_for_old_committed_tx() {
         let op = replace_lines_op("a.txt", version, 1, 1, &old, &new);
         assert_eq!(ws.apply_batch(&[op], "agent", "edit", false).0.exit_code, 0);
     }
-    assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
 
     let resp = ws.get_tx_file_diff(1, "a.txt");
     assert_eq!(resp.exit_code, 3);
@@ -4376,7 +4407,7 @@ fn tx_file_diff_still_names_reload_when_nothing_was_pruned() {
     let mut ws = Workspace::new(store);
     let op = replace_lines_op("a.txt", 1, 1, 1, "a", "A");
     assert_eq!(ws.apply_batch(&[op], "agent", "edit", false).0.exit_code, 0);
-    assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
     assert_eq!(ws.reload(&["a.txt".into()]).0.exit_code, 0);
 
     let resp = ws.get_tx_file_diff(1, "a.txt");
@@ -4475,7 +4506,7 @@ fn commit_finishes_transactions_that_cancel_each_other_out() {
         0
     );
 
-    let (resp, events) = ws.commit(&[], "human", false);
+    let (resp, events) = ws.commit(&[], "human", true, false);
     assert!(resp.output.contains("nothing to commit"), "{}", resp.output);
     assert_eq!(ws.tx_log[0].status, TxStatus::Committed);
     assert_eq!(ws.tx_log[1].status, TxStatus::Committed);
@@ -4498,7 +4529,7 @@ fn commit_by_path_finishes_transactions_that_cancel_each_other_out() {
         0
     );
 
-    let (resp, _) = ws.commit(&["a.txt".into()], "human", false);
+    let (resp, _) = ws.commit(&["a.txt".into()], "human", true, false);
     assert!(resp.output.contains("nothing to commit"), "{}", resp.output);
     assert!(ws.tx_log.iter().all(|tx| tx.status == TxStatus::Committed));
 }
@@ -4562,4 +4593,63 @@ fn a_retargeted_path_stages_a_sub_on_the_file_it_first_resolved_to() {
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, ["ONE"]);
     assert!(!ws.buffers.contains_key(Path::new("b.txt")));
+}
+
+/// alice stages line 1 of `a.txt`; bob stages line 2 of `a.txt` and `b.txt`.
+fn shared_file_workspace() -> (Workspace<MemFileStore>, MemDisk) {
+    let (store, disk) = MemFileStore::with_files(&[("a.txt", "a1\na2\n"), ("b.txt", "b1\n")]);
+    let mut ws = Workspace::new(store);
+    let alice = [replace_one_line("a.txt", 1, 1, "a1", "A1\n")];
+    assert_eq!(ws.apply_batch(&alice, "alice", "a1", false).0.exit_code, 0);
+    let bob = [
+        replace_one_line("a.txt", 1, 2, "a2", "A2\n"),
+        replace_one_line("b.txt", 1, 1, "b1", "B1\n"),
+    ];
+    assert_eq!(ws.apply_batch(&bob, "bob", "a2 b1", false).0.exit_code, 0);
+    (ws, disk)
+}
+
+#[test]
+fn commit_refuses_a_file_that_holds_another_actors_staged_edits() {
+    let (mut ws, disk) = shared_file_workspace();
+    let (resp, events) = ws.commit(&["a.txt".into()], "bob", false, false);
+    assert_eq!(resp.exit_code, 3, "{}", resp.output);
+    assert!(
+        resp.output
+            .contains("a.txt has staged edits from tx#1 by alice"),
+        "{}",
+        resp.output
+    );
+    assert!(resp.output.contains("tx commit --all"), "{}", resp.output);
+    assert!(events.is_empty());
+    assert_eq!(disk.lock().unwrap()[Path::new("a.txt")], b"a1\na2\n");
+    assert!(ws.tx_log.iter().all(|tx| tx.status == TxStatus::Staged));
+}
+
+#[test]
+fn commit_all_writes_every_actors_staged_edits() {
+    let (mut ws, disk) = shared_file_workspace();
+    let (resp, _) = ws.commit(&["a.txt".into()], "bob", true, false);
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(disk.lock().unwrap()[Path::new("a.txt")], b"A1\nA2\n");
+}
+
+#[test]
+fn bare_commit_takes_only_the_files_the_actor_staged() {
+    let (store, disk) = MemFileStore::with_files(&[("a.txt", "a1\n"), ("b.txt", "b1\n")]);
+    let mut ws = Workspace::new(store);
+    let alice = [replace_one_line("a.txt", 1, 1, "a1", "A1\n")];
+    assert_eq!(ws.apply_batch(&alice, "alice", "a", false).0.exit_code, 0);
+    let bob = [replace_one_line("b.txt", 1, 1, "b1", "B1\n")];
+    assert_eq!(ws.apply_batch(&bob, "bob", "b", false).0.exit_code, 0);
+
+    let (resp, _) = ws.commit(&[], "alice", false, false);
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    {
+        let written = disk.lock().unwrap();
+        assert_eq!(written[Path::new("a.txt")], b"A1\n");
+        assert_eq!(written[Path::new("b.txt")], b"b1\n");
+    }
+    assert_eq!(ws.tx_log[0].status, TxStatus::Committed);
+    assert_eq!(ws.tx_log[1].status, TxStatus::Staged);
 }

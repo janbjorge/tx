@@ -58,6 +58,9 @@ export TX_AGENT=worker-b
 ```
 
 The `--agent <name>` option also sets the actor for a command.
+Without a name, each Claude Code session gets `session-` and the first 8
+characters of its session id.
+Subagents share the session of their parent, so give each one a name.
 An agent name labels transactions; it does not reserve a file.
 A bare `tx undo` refuses to revert another agent's transaction.
 
@@ -129,8 +132,8 @@ Use `tx agents` for a summary across agents.
 The [watch guide](watch.md) explains the view and editor previews.
 
 Decide who writes the shared files as part of the task.
-A file commit includes every agent's staged changes in that file.
-Filters on `diff` and `log` do not isolate commits.
+A commit refuses a file that also holds staged changes of another agent.
+`tx commit --all <path>` writes the changes of every agent in that file.
 Before a commit, check that the selected files contain the work you intend
 to test.
 

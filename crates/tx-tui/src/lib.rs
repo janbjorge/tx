@@ -203,6 +203,8 @@ impl WatchState {
             paths: vec![],
             actor: "human".into(),
             json: false,
+            // The human commits what the prompt names: every staged file.
+            all: true,
         });
     }
 

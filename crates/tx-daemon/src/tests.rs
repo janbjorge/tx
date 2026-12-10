@@ -784,6 +784,7 @@ async fn run_lifecycle_mutations(root: &Path) {
         paths: vec![],
         actor: "bot-a".into(),
         json: false,
+        all: true,
     };
     assert_eq!(
         send_request(root, &commit).await.expect("commit").exit_code,
@@ -1183,6 +1184,7 @@ async fn peek_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
         paths: vec![],
         actor: "bot-a".into(),
         json: false,
+        all: true,
     };
     assert_eq!(
         send_request(&workspace.dir, &commit)
@@ -1251,6 +1253,7 @@ async fn find_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
         paths: vec![],
         actor: "bot-a".into(),
         json: false,
+        all: true,
     };
     assert_eq!(
         send_request(&workspace.dir, &commit)
@@ -1428,6 +1431,7 @@ async fn failed_batch_after_external_overwrite_deletes_stale_buffer_from_sqlite(
         paths: vec![],
         actor: "bot-a".into(),
         json: false,
+        all: true,
     };
     assert_eq!(
         send_request(&workspace.dir, &commit)
@@ -1603,6 +1607,7 @@ async fn exec_stages_program_leaves_disk_alone_and_commit_writes_it() {
         paths: vec![],
         actor: "bot-a".into(),
         json: false,
+        all: true,
     };
     let commit_resp = send_request(&workspace.dir, &commit)
         .await
@@ -1816,6 +1821,7 @@ async fn commit_reply_waits_for_sqlite_write() {
         paths: Vec::new(),
         actor: "bot-a".into(),
         json: false,
+        all: true,
     };
     let (commit_resp, _) = dispatch(&state, &writer, &tx_events, commit).await;
     assert_eq!(commit_resp.exit_code, 0);
@@ -1895,6 +1901,7 @@ async fn dispatch_batch_then_commit(tag: &str, sabotage: bool) -> (Response, Res
         paths: Vec::new(),
         actor: "bot-a".into(),
         json: false,
+        all: true,
     };
     let (committed, _) = dispatch(&state, &writer, &tx_events, commit).await;
     (batch, committed)
@@ -1968,6 +1975,7 @@ async fn tx_dropped_by_the_log_cap_does_not_stay_staged_in_sqlite() {
         paths: vec![path.into()],
         actor: "bot-a".into(),
         json: false,
+        all: true,
     };
 
     dispatch(&state, &writer, &tx_events, exec_append("a.txt")).await;

@@ -145,6 +145,9 @@ pub enum Request {
         actor: String,
         #[serde(default)]
         json: bool,
+        /// Also write other actors' staged edits in the files.
+        #[serde(default)]
+        all: bool,
     },
     ExportPatch {
         by: Option<String>,
@@ -401,6 +404,13 @@ mod tests {
         let known = r#"{"type":"commit","paths":[],"actor":"a"}"#;
         assert!(serde_json::from_str::<Request>(known).is_ok());
         assert!(serde_json::from_str::<Request>(r#"{"type":"shutdown"}"#).is_ok());
+    }
+
+    #[test]
+    fn commit_without_all_writes_only_the_callers_files() {
+        let decoded: Request = serde_json::from_str(r#"{"type":"commit","paths":[],"actor":"a"}"#)
+            .expect("decode commit");
+        assert!(matches!(decoded, Request::Commit { all: false, .. }));
     }
 
     #[test]

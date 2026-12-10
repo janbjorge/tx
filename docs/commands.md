@@ -16,7 +16,9 @@ Set these once in the shell or pass them with each command.
 | `--agent <name>` | `TX_AGENT` | Set the transaction actor. |
 
 The root defaults to the current directory, not the nearest Git root.
-The actor defaults to `agent`.
+Without an actor name, a Claude Code session uses `session-` and the
+first 8 characters of its session id.
+Otherwise the actor defaults to `agent`.
 Paths in requests are relative to the workspace root.
 
 ## Find and read
@@ -136,7 +138,7 @@ Undo and reload change the staging area, with different effects.
 
 ```text
 tx undo [tx_id]
-tx commit [path...] [--json]
+tx commit [path...] [--all] [--json]
 tx export [--patch | --tar <file.tar.gz>] [--by <agent>]
 tx reload [path...]
 tx shutdown
@@ -147,8 +149,12 @@ A bare `tx undo` refuses when another actor staged the latest transaction.
 The error names that transaction and its actor.
 Pass its ID to undo it.
 Undo refuses a transaction when a commit already wrote one of its files.
-Commit writes all staged edits in each selected file, regardless of actor.
-Without paths, it writes all dirty buffers.
+A commit writes whole files.
+It therefore refuses a file that holds staged edits of another actor.
+The error names those transactions and their actors, and writes nothing.
+With `--all`, commit writes such a file with the edits of every actor.
+Without paths, commit selects the dirty files where you staged edits.
+With `--all` and no paths, it selects all dirty buffers.
 A commit is atomic per file, not across multiple files.
 A commit writes every temporary file first.
 A temporary file error therefore writes nothing.

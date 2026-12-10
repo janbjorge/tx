@@ -170,11 +170,25 @@ fn session_key(payload: &Value) -> Option<String> {
     let id = ["session_id", "conversation_id"]
         .iter()
         .find_map(|key| payload.get(*key).and_then(Value::as_str))?;
+    clean_session_id(id)
+}
+
+fn clean_session_id(id: &str) -> Option<String> {
     let key: String = id
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
         .collect();
     (!key.is_empty()).then_some(key)
+}
+
+/// The actor of a Claude Code session that sets no `TX_AGENT`: `session-` and
+/// the first 8 characters of its id, enough to tell parallel sessions apart.
+pub fn session_actor(session_id: &str) -> Option<String> {
+    let key = clean_session_id(session_id)?;
+    Some(format!(
+        "session-{}",
+        key.chars().take(8).collect::<String>()
+    ))
 }
 
 fn session_mark_path(root: &Path, payload: &Value) -> Option<PathBuf> {
@@ -664,6 +678,16 @@ mod tests {
         );
         assert_eq!(session_key(&json!({ "session_id": "./" })), None);
         assert_eq!(session_key(&json!({})), None);
+    }
+
+    #[test]
+    fn session_actor_keeps_eight_safe_characters_of_the_id() {
+        assert_eq!(
+            session_actor("c017233c-8184-4a30").as_deref(),
+            Some("session-c017233c")
+        );
+        assert_eq!(session_actor("ab/c").as_deref(), Some("session-abc"));
+        assert_eq!(session_actor("../"), None);
     }
 
     #[test]

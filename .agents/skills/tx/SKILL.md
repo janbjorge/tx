@@ -172,12 +172,14 @@ Use the new coordinates and version from that read.
 
 Set the same absolute `TX_ROOT` for all participants.
 Set `TX_AGENT=<name>` or use `--agent <name>` to identify your work.
-An actor name does not reserve files or isolate a commit.
+Without it, a Claude Code session uses `session-` and the first 8
+characters of its session id.
+An actor name does not reserve files.
 
 Builds and tests read disk, not staged buffers.
 Run `tx commit [path...]` before testing the requested change.
-A path-limited commit includes every agent's staged edits in those files.
-Review shared files before committing them.
+A commit refuses a file that also holds staged edits of another agent.
+Wait for that agent, or review the file and run `tx commit --all <path>`.
 After a partial I/O failure, inspect status and disk before retrying.
 
 At handoff, explain the result and which checks you ran.

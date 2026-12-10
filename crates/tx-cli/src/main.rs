@@ -164,8 +164,14 @@ enum Cmd {
     /// Pass its id to undo it.
     Undo { tx_id: Option<u64> },
     /// Write staged buffers to disk, each file atomically
+    ///
+    /// A bare commit takes the files you staged. A file that also holds
+    /// another agent's staged edits is refused; --all writes it anyway.
     Commit {
         paths: Vec<String>,
+        /// Also write other agents' staged edits in these files
+        #[arg(long)]
+        all: bool,
         /// Emit structured JSON summary (files modified, line counts, tx IDs)
         #[arg(long)]
         json: bool,
@@ -282,6 +288,19 @@ fn run_async<F: std::future::Future<Output = Result<()>>>(fut: F) -> Result<()> 
         .block_on(fut)
 }
 
+/// `TX_AGENT` names the actor. Without it, a Claude Code session is named after
+/// its session id, so parallel sessions never share the default name.
+fn resolve_actor(agent: Option<String>) -> String {
+    agent
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            std::env::var("CLAUDE_CODE_SESSION_ID")
+                .ok()
+                .and_then(|id| hook::session_actor(&id))
+        })
+        .unwrap_or_else(|| "agent".to_string())
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
 
@@ -290,7 +309,8 @@ fn run() -> Result<()> {
     }
 
     if let Cmd::Hook { enforce } = cli.cmd {
-        let code = hook::run_hook(enforce, cli.root, cli.agent.as_deref());
+        let actor = resolve_actor(cli.agent);
+        let code = hook::run_hook(enforce, cli.root, Some(&actor));
         if code != 0 {
             process::exit(code);
         }
@@ -327,7 +347,7 @@ fn run() -> Result<()> {
         return run_quickfix(&root, QuickfixMode::Diff, path.as_deref(), by);
     }
 
-    let actor = cli.agent.unwrap_or_else(|| "agent".to_string());
+    let actor = resolve_actor(cli.agent);
     let req = build_request(cli.cmd, actor)?;
     let resp = tx_daemon::send_request_blocking(&root, &req)?;
     print!("{}", resp.output);
@@ -465,7 +485,12 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             by,
         }),
         Cmd::Undo { tx_id } => Ok(Request::Undo { tx_id, actor }),
-        Cmd::Commit { paths, json } => Ok(Request::Commit { paths, actor, json }),
+        Cmd::Commit { paths, all, json } => Ok(Request::Commit {
+            paths,
+            actor,
+            json,
+            all,
+        }),
         Cmd::Export { tar, patch: _, by } => Ok(match tar {
             Some(out_path) => Request::ExportTar { out_path, by },
             None => Request::ExportPatch { by },
