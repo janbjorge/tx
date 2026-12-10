@@ -99,3 +99,6 @@ Use short, lowercase imperative Conventional Commits (`feat:`, `fix:`,
 `refactor:`, `docs:`, `test:`, `ci:`). Explain why in the body when not
 obvious. Make one logical change per commit and update affected docs
 in the same commit.
+
+Commit directly to `main`. Do not create branches or worktrees unless
+the person asks for them.
