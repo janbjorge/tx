@@ -2,7 +2,8 @@ use ignore::WalkBuilder;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{ErrorKind, Read as _};
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -231,8 +232,20 @@ impl FileStore for OsFileStore {
         let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp_name = format!(".{base_name}.{pid}.{seq}.tx-tmp");
         let tmp_path = abs.with_file_name(tmp_name);
-        fs::write(&tmp_path, bytes)
-            .map_err(|err| format!("failed writing temp file for {}: {err}", rel.display()))?;
+        // Create the temp file private, so a 0600 file never has a wider copy.
+        let mode = fs::metadata(&abs).map_or(0o666, |meta| meta.permissions().mode());
+        let write_err =
+            |err: std::io::Error| format!("failed writing temp file for {}: {err}", rel.display());
+        let mut tmp = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&tmp_path)
+            .map_err(write_err)?;
+        if let Err(err) = tmp.write_all(bytes).and_then(|()| tmp.sync_all()) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(write_err(err));
+        }
         if let Ok(meta) = fs::metadata(&abs)
             && let Err(err) = fs::set_permissions(&tmp_path, meta.permissions())
         {
@@ -245,6 +258,10 @@ impl FileStore for OsFileStore {
         if let Err(err) = fs::rename(&tmp_path, &abs) {
             let _ = fs::remove_file(&tmp_path);
             return Err(format!("failed atomic rename for {}: {err}", rel.display()));
+        }
+        // Best effort: the rename is done, so a failed sync must not report a failed write.
+        if let Some(dir) = abs.parent() {
+            let _ = fs::File::open(dir).and_then(|handle| handle.sync_all());
         }
         Ok(())
     }
@@ -519,6 +536,63 @@ mod tests {
             fs::read(&script_abs).expect("read updated script"),
             b"#!/bin/sh\necho new\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserves_private_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("private-mode");
+        let rel = Path::new(".env");
+        let abs = dir.path().join(rel);
+        fs::write(&abs, b"A=1\n").expect("write initial file");
+        fs::set_permissions(&abs, fs::Permissions::from_mode(0o600)).expect("set mode");
+
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        store.write_atomic(rel, b"A=2\n").expect("atomic write");
+
+        let mode = fs::metadata(&abs).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(fs::read(&abs).expect("read"), b"A=2\n");
+        let leftovers = fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .is_ok_and(|entry| entry.path().extension().is_some_and(|ext| ext == "tx-tmp"))
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_does_not_follow_planted_temp_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("tmp-symlink");
+        let victim_dir = TempDir::new("tmp-symlink-victim");
+        let victim = victim_dir.path().join("victim.txt");
+        fs::write(&victim, b"secret").expect("write victim");
+        let rel = Path::new("target.txt");
+        fs::write(dir.path().join(rel), b"old").expect("write target");
+
+        // Plant links at every temp name the next writes can pick.
+        let pid = std::process::id();
+        let first = TMP_COUNTER.load(Ordering::Relaxed);
+        for seq in first..first + 200 {
+            let link = dir.path().join(format!(".target.txt.{pid}.{seq}.tx-tmp"));
+            symlink(&victim, link).expect("plant symlink");
+        }
+
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        let result = store.write_atomic(rel, b"new");
+
+        assert_eq!(fs::read(&victim).expect("read victim"), b"secret");
+        if result.is_ok() {
+            assert_eq!(fs::read(dir.path().join(rel)).expect("read target"), b"new");
+        }
     }
 
     #[test]
