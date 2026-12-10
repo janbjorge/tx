@@ -2256,7 +2256,7 @@ impl FileStore for ReadLogStore {
     }
 
     fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String> {
-        self.inner.resolve_rel_path(raw)
+        self.inner.resolve_rel_path(raw.trim_start_matches("./"))
     }
 
     fn exists(&self, rel: &Path) -> bool {
@@ -2378,4 +2378,18 @@ fn empty_file_rejects_two_inserts_at_the_same_end() {
         let output = assert_rejected(&mut workspace, &program(&[&one, &other]), 2);
         assert!(output.contains("add lines at the same place"), "{output}");
     }
+}
+
+#[test]
+fn sub_rejects_two_spellings_of_one_path() {
+    let (mut workspace, _) = logged(&[("f.txt", WORDS)], None);
+    let source = sub_all("f.txt ./f.txt", "alpha", "A", 2);
+    let (response, _) = workspace.exec(&source, "agent", "", false);
+    assert_eq!(response.exit_code, 3, "{}", response.output);
+    assert!(
+        response.output.contains("path named twice"),
+        "{}",
+        response.output
+    );
+    assert!(workspace.tx_log.is_empty());
 }

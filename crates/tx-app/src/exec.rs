@@ -868,8 +868,14 @@ impl<S: FileStore> Workspace<S> {
         }
         let mut edits = Vec::new();
         let mut counts = Vec::new();
+        let mut seen = BTreeSet::new();
         for file in job.files {
             let site = self.site(job.statement, (file, job.file_line()), "")?;
+            if !seen.insert(site.rel.clone()) {
+                let diagnostic = Diagnostic::new(job.file_line(), "path named twice")
+                    .help("write each path once");
+                return Err(Failure::new(3, Some(&file.path), diagnostic).marked_file(file));
+            }
             let (from, to) = match job.scope {
                 Scope::AllLines => (1, site.buf.lines.len()),
                 Scope::Target(target) => site.target(target, job.scope_line())?,
