@@ -141,6 +141,7 @@ A commit is atomic per file, not across multiple files.
 
 An export without `--tar` prints a unified diff.
 The `--tar` path must stay inside the workspace.
+Export refuses a path that names an existing or staged file.
 An actor-filtered export can still depend on changes from other actors.
 Check the receiving base before applying it.
 

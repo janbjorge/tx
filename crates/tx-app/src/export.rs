@@ -12,6 +12,9 @@ impl<S: FileStore> Workspace<S> {
             Ok(path) => path,
             Err(err) => return Response::err(3, format!("{err}\n")),
         };
+        if self.store.exists(&rel) || self.buffers.contains_key(&rel) {
+            return Response::err(3, format!("{out_path} already exists\n"));
+        }
         let staged: Vec<&TxRecord> = self
             .tx_log
             .iter()

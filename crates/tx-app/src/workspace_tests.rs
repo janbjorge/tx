@@ -849,6 +849,26 @@ fn export_tar_rejects_path_escape() {
 }
 
 #[test]
+fn export_tar_refuses_to_overwrite_existing_file_or_buffer() {
+    let (store, disk) = MemFileStore::with_files(&[("b.txt", "b1\n"), ("keep.txt", "keep\n")]);
+    let mut ws = Workspace::new(store);
+    let op = replace_one_line("b.txt", 1, 1, "b1", "B1\n");
+    assert_eq!(
+        ws.apply_batch(&[op], "agent-a", "edit", false).0.exit_code,
+        0
+    );
+
+    for target in ["b.txt", "keep.txt"] {
+        let before = disk.lock().unwrap()[Path::new(target)].clone();
+        let resp = ws.export_tar(target, None);
+        assert_eq!(resp.exit_code, 3, "{target}");
+        assert!(resp.output.contains("already exists"), "{target}");
+        assert_eq!(disk.lock().unwrap()[Path::new(target)], before, "{target}");
+    }
+    assert_eq!(ws.export_tar("new.tar.gz", None).exit_code, 0);
+}
+
+#[test]
 fn insert_into_empty_file_succeeds() {
     let (store, _) = MemFileStore::with_files(&[("empty.txt", "")]);
     let mut ws = Workspace::new(store);
