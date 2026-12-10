@@ -1930,3 +1930,41 @@ fn hook_guard_allows_edits_tx_cannot_make() {
         Some(0)
     );
 }
+
+#[test]
+fn hook_session_start_emits_context_without_enforce() {
+    let repo = TestRepo::new("hook-session-start");
+    let claude_payload = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "cwd": repo.dir.display().to_string(),
+    })
+    .to_string();
+    let claude_out = repo.run(&["hook"], Some(&claude_payload));
+    assert!(claude_out.status.success());
+    let claude_json: serde_json::Value =
+        serde_json::from_slice(&claude_out.stdout).expect("valid claude session start json");
+    assert_eq!(
+        claude_json["hookSpecificOutput"]["hookEventName"],
+        "SessionStart"
+    );
+    let claude_context = claude_json["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext string");
+    assert!(claude_context.contains("tx exec"));
+    assert!(claude_context.contains("worktree"));
+
+    let cursor_payload = serde_json::json!({
+        "hook_event_name": "sessionStart",
+        "cwd": repo.dir.display().to_string(),
+    })
+    .to_string();
+    let cursor_out = repo.run(&["hook"], Some(&cursor_payload));
+    assert!(cursor_out.status.success());
+    let cursor_json: serde_json::Value =
+        serde_json::from_slice(&cursor_out.stdout).expect("valid cursor session start json");
+    let cursor_context = cursor_json["additional_context"]
+        .as_str()
+        .expect("additional_context string");
+    assert!(cursor_context.contains("tx exec"));
+}

@@ -28,6 +28,17 @@ const PATH_KEYS: &[&str] = &[
 const BLOCK_REASON: &str =
     "Blocked by TX_ENFORCE=1: use tx (tx peek, tx exec, tx commit) to edit existing files.";
 
+const SESSION_START_CONTEXT: &str = "\
+This workspace uses tx for reading, searching, and editing existing files.
+Workflow: tx find '<regex>' [path...] -> tx peek <path> <start..end> -> tx exec --intent \"<why>\" <<'TX' -> tx commit [path...].
+Rules:
+- Read and search workspace files with tx find and tx peek so line numbers and buffer versions (@vN) match staged RAM state. Do not use cat, sed -n, head, rg, Read, or REPL file().text() to read workspace text files.
+- Edit existing files only with tx exec (or tx batch). Never bypass tx with Edit, Write, MultiEdit, REPL file writes (fs.writeFileSync, file().write), sed -i, python, or shell redirects.
+- New files may be created directly; existing files must go through tx.
+- Never use EnterWorktree, git worktree, or Agent with isolation: \"worktree\". Parallel agents share one workspace root (TX_ROOT) and set TX_AGENT=<name>.
+- Stage all planned edits across files in one tx exec program, then run tx commit before building or testing.
+- Run `tx exec --help` for notation (replace, delete, insert, move, sub). If tx rejects an edit, fix the program or report the error instead of bypassing tx.";
+
 #[derive(Debug, PartialEq, Eq)]
 enum HookDecision {
     Allow,
@@ -52,6 +63,9 @@ pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: Option<&str>) 
     let fallback_cwd = std::env::current_dir().unwrap_or_default();
     let payload = serde_json::from_str::<Value>(&raw_input).unwrap_or(Value::Null);
     let root = hook_root(root, &payload, &fallback_cwd);
+    if is_session_start_event(&payload) {
+        return emit_decision(evaluate_session_start_event(&payload));
+    }
     if is_stop_event(&payload) {
         let actor = actor.filter(|name| !name.is_empty());
         let Some(snapshot) = query_stop_snapshot(&root, actor) else {
@@ -104,6 +118,28 @@ fn is_stop_event(payload: &Value) -> bool {
         payload.get("hook_event_name").and_then(Value::as_str),
         Some("Stop" | "stop")
     )
+}
+
+fn is_session_start_event(payload: &Value) -> bool {
+    matches!(
+        payload.get("hook_event_name").and_then(Value::as_str),
+        Some("SessionStart" | "sessionStart")
+    )
+}
+
+fn evaluate_session_start_event(payload: &Value) -> HookDecision {
+    let is_cursor = payload.get("hook_event_name").and_then(Value::as_str) == Some("sessionStart");
+    let response = if is_cursor {
+        json!({ "additional_context": SESSION_START_CONTEXT })
+    } else {
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": SESSION_START_CONTEXT,
+            }
+        })
+    };
+    HookDecision::BlockJson(response.to_string())
 }
 
 // --root and TX_ROOT name the workspace; the payload cwd is only a guess.
@@ -553,5 +589,50 @@ mod tests {
     fn invalid_json_fails_open() {
         let decision = evaluate_payload("not-json", Path::new("/repo"), |_| true);
         assert_eq!(decision, HookDecision::Allow);
+    }
+
+    #[test]
+    fn session_start_emits_claude_additional_context() {
+        let payload: Value =
+            serde_json::from_str(r#"{"hook_event_name":"SessionStart","source":"startup"}"#)
+                .unwrap();
+        assert!(is_session_start_event(&payload));
+        match evaluate_session_start_event(&payload) {
+            HookDecision::BlockJson(body) => {
+                let parsed: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(
+                    parsed["hookSpecificOutput"]["hookEventName"],
+                    "SessionStart"
+                );
+                let context = parsed["hookSpecificOutput"]["additionalContext"]
+                    .as_str()
+                    .unwrap();
+                assert!(context.contains("tx exec"));
+                assert!(context.contains("worktree"));
+                assert!(context.contains("tx peek"));
+                assert!(context.contains("REPL"));
+            }
+            other => panic!("expected claude session start json, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn session_start_emits_cursor_additional_context() {
+        let payload: Value = serde_json::from_str(r#"{"hook_event_name":"sessionStart"}"#).unwrap();
+        assert!(is_session_start_event(&payload));
+        match evaluate_session_start_event(&payload) {
+            HookDecision::BlockJson(body) => {
+                let parsed: Value = serde_json::from_str(&body).unwrap();
+                let context = parsed["additional_context"].as_str().unwrap();
+                assert!(context.contains("tx exec"));
+            }
+            other => panic!("expected cursor session start json, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn session_start_does_not_match_other_events() {
+        let payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
+        assert!(!is_session_start_event(&payload));
     }
 }

@@ -23,9 +23,14 @@ The hook reads `notebook_path` as well as the other path fields.
 These hooks do not block every possible disk write, including shell writes.
 Give the agent the editing instructions as well as the hook configuration.
 
-## Understand stop events
+## Understand session-start and stop events
 
-The examples below configure edit events, not stop events.
+The examples below configure edit events, not session-start or stop events.
+If you register `tx hook` for `SessionStart` (`sessionStart` in Cursor), it
+injects short `tx` workflow rules into the agent context on startup, resume,
+clear, and compact.
+That injection runs with or without `TX_ENFORCE=1`.
+
 If you also register `tx hook` for `Stop` events, it checks for staged work.
 That check runs with or without `TX_ENFORCE=1`.
 When staged edits remain, it tells the agent to run `tx commit`.
