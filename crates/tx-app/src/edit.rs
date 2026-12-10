@@ -269,7 +269,14 @@ impl<S: FileStore> Workspace<S> {
         let mut out = String::new();
         for rel in touched {
             let before = &self.buffers[rel].lines;
-            out.push_str(&unified_line_diff(rel, before, &staged[rel].lines));
+            let after = &staged[rel];
+            out.push_str(&unified_line_diff(
+                rel,
+                before,
+                &after.lines,
+                after.trailing_newline,
+                after.crlf,
+            ));
         }
         out
     }

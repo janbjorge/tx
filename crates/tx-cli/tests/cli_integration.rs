@@ -779,7 +779,7 @@ fn sub_span_capture_groups_diff_flag_and_undo() {
         "{sub_text}"
     );
     assert!(
-        sub_text.contains("-get_b(get_c())\n-get_d()\n+fetch_b(fetch_c())\n+fetch_d()\n"),
+        sub_text.contains("-get_b(get_c())\r\n-get_d()\r\n+fetch_b(fetch_c())\r\n+fetch_d()\r\n"),
         "{sub_text}"
     );
 

@@ -625,7 +625,13 @@ impl Buffer {
     }
 
     pub fn full_unified_diff(&self) -> String {
-        unified_line_diff(&self.rel_path, &self.base_lines, &self.lines)
+        unified_line_diff(
+            &self.rel_path,
+            &self.base_lines,
+            &self.lines,
+            self.trailing_newline,
+            self.crlf,
+        )
     }
 
     /// Return sorted 1-based line numbers in `self.lines` that were added or
@@ -657,19 +663,45 @@ fn as_str_slices(lines: &[String]) -> Vec<&str> {
 }
 
 /// Unified diff of two line lists with three lines of context. Equal
-/// lists give an empty string.
-pub fn unified_line_diff(rel: &Path, before: &[String], after: &[String]) -> String {
+/// lists give an empty string. The diff keeps the line endings and marks
+/// a missing final newline, so git apply accepts it.
+pub fn unified_line_diff(
+    rel: &Path,
+    before: &[String],
+    after: &[String],
+    trailing_newline: bool,
+    crlf: bool,
+) -> String {
     if before == after {
         return String::new();
     }
-    let old_refs = as_str_slices(before);
-    let new_refs = as_str_slices(after);
+    let old_lines = lines_with_endings(before, trailing_newline, crlf);
+    let new_lines = lines_with_endings(after, trailing_newline, crlf);
+    let old_refs = as_str_slices(&old_lines);
+    let new_refs = as_str_slices(&new_lines);
     let rel = rel.display().to_string();
-    TextDiff::from_slices(&old_refs, &new_refs)
+    TextDiff::configure()
+        .newline_terminated(true)
+        .diff_slices(&old_refs, &new_refs)
         .unified_diff()
         .context_radius(3)
         .header(&format!("a/{rel}"), &format!("b/{rel}"))
         .to_string()
+}
+
+/// Each line with its own ending, so the diff can show CRLF and a missing
+/// final newline as git apply expects.
+fn lines_with_endings(lines: &[String], trailing_newline: bool, crlf: bool) -> Vec<String> {
+    let sep = if crlf { "\r\n" } else { "\n" };
+    let mut out = Vec::with_capacity(lines.len());
+    for (idx, line) in lines.iter().enumerate() {
+        if idx + 1 == lines.len() && !trailing_newline {
+            out.push(line.clone());
+        } else {
+            out.push(format!("{line}{sep}"));
+        }
+    }
+    out
 }
 
 fn render_compact_diff(before: &str, after: &str, base_line_1based: usize) -> String {
@@ -1181,16 +1213,34 @@ mod tests {
             "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n",
             " first\n \n-last\n+LAST\n"
         );
-        for content in ["first\n\nlast\n", "first\n\nlast", "first\r\n\r\nlast\r\n"] {
-            let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
-            assert_eq!(buf.full_unified_diff(), "");
-            buf.apply_splice(3, 1, vec!["LAST".into()], "alice", 1);
-            assert_eq!(buf.full_unified_diff(), expected, "content: {content:?}");
-        }
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"first\n\nlast\n").unwrap();
+        assert_eq!(buf.full_unified_diff(), "");
+        buf.apply_splice(3, 1, vec!["LAST".into()], "alice", 1);
+        assert_eq!(buf.full_unified_diff(), expected);
     }
 
     #[test]
-    fn diff_no_trailing_newline_append_does_not_mark_previous_line() {
+    fn full_unified_diff_keeps_crlf_endings() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"x\r\ny\r\n").unwrap();
+        buf.apply_splice(2, 1, vec!["Y".into()], "alice", 1);
+        let expected = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n x\r\n-y\r\n+Y\r\n";
+        assert_eq!(buf.full_unified_diff(), expected);
+    }
+
+    #[test]
+    fn full_unified_diff_marks_missing_final_newline_on_both_sides() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
+        buf.apply_splice(2, 1, vec!["B".into()], "alice", 1);
+        let expected = concat!(
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n a\n",
+            "-b\n\\ No newline at end of file\n",
+            "+B\n\\ No newline at end of file\n"
+        );
+        assert_eq!(buf.full_unified_diff(), expected);
+    }
+
+    #[test]
+    fn diff_no_trailing_newline_append_rewrites_previous_line_with_newline() {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
         assert!(!buf.trailing_newline);
         buf.apply_splice(3, 0, vec!["c".into()], "alice", 1);
@@ -1199,11 +1249,14 @@ mod tests {
         assert_eq!(buf.diff_line_counts(), (1, 0));
         let diff = buf.full_unified_diff();
         assert!(diff.contains("+c\n"), "diff was:\n{diff}");
-        assert!(!diff.contains("-b\n"), "diff was:\n{diff}");
+        assert!(
+            diff.contains("-b\n\\ No newline at end of file\n+b\n+c\n"),
+            "diff was:\n{diff}"
+        );
     }
 
     #[test]
-    fn diff_no_trailing_newline_delete_last_line_does_not_mark_previous_line() {
+    fn diff_no_trailing_newline_delete_last_line_rewrites_previous_line() {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
         buf.apply_splice(2, 1, Vec::new(), "alice", 1);
 
@@ -1211,7 +1264,7 @@ mod tests {
         assert_eq!(buf.diff_line_counts(), (0, 1));
         let diff = buf.full_unified_diff();
         assert!(diff.contains("-b\n"), "diff was:\n{diff}");
-        assert!(!diff.contains("-a\n"), "diff was:\n{diff}");
+        assert!(diff.contains("-a\n"), "diff was:\n{diff}");
     }
 
     #[test]
