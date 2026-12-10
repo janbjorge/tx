@@ -28,6 +28,8 @@ The message names `tx reload` for a commit that fails as stale.
 If the host sets `stop_hook_active`, the agent already continued once.
 The hook then allows the stop, so a failing commit cannot loop forever.
 Otherwise, it reports the files that the session modified.
+The hook finds the workspace from `--root` or `TX_ROOT`.
+If neither is set, it uses the `cwd` in the host payload.
 
 A stop hook therefore conflicts with a handoff that intentionally leaves
 changes staged for human review.

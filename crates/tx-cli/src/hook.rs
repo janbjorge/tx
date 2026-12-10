@@ -36,7 +36,7 @@ struct StopSnapshot {
     lines_removed: u64,
 }
 
-pub fn run_hook(enforce_flag: bool) -> i32 {
+pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>) -> i32 {
     let mut raw_input = String::new();
     if io::stdin().read_to_string(&mut raw_input).is_err() {
         return 0;
@@ -46,7 +46,7 @@ pub fn run_hook(enforce_flag: bool) -> i32 {
     if let Ok(payload) = serde_json::from_str::<Value>(&raw_input)
         && is_stop_event(&payload)
     {
-        let root = resolve_hook_cwd(&payload, &fallback_cwd);
+        let root = hook_root(root, &payload, &fallback_cwd);
         let Some(snapshot) = query_stop_snapshot(&root) else {
             return 0;
         };
@@ -80,6 +80,11 @@ fn is_stop_event(payload: &Value) -> bool {
         payload.get("hook_event_name").and_then(Value::as_str),
         Some("Stop" | "stop")
     )
+}
+
+// --root and TX_ROOT name the workspace; the payload cwd is only a guess.
+fn hook_root(explicit: Option<PathBuf>, payload: &Value, fallback_cwd: &Path) -> PathBuf {
+    explicit.unwrap_or_else(|| resolve_hook_cwd(payload, fallback_cwd))
 }
 
 fn resolve_hook_cwd(payload: &Value, fallback_cwd: &Path) -> PathBuf {

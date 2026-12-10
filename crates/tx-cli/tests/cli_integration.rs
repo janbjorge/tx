@@ -1819,3 +1819,30 @@ delete {
     let status = stdout_str(&repo.run(&["status"], None));
     assert!(status.contains("staged_tx: 0"), "{status}");
 }
+
+#[test]
+fn hook_stop_prefers_explicit_root_over_payload_cwd() {
+    let repo = TestRepo::new("hook-stop-root");
+    repo.write("notes.txt", "one\ntwo\nthree\n");
+    repo.write("sub/keep.txt", "x\n");
+    assert_eq!(
+        repo.run(&["peek", "notes.txt", "1..3"], None).status.code(),
+        Some(0)
+    );
+    let edit = repo.run(
+        &["exec"],
+        Some(&replace_line_program("notes.txt@v1", 2, "two", &["TWO"])),
+    );
+    assert_eq!(edit.status.code(), Some(0));
+
+    // The harness runs the hook from a subdirectory; --root still names the workspace.
+    let payload = stop_hook_payload("Stop", &repo.dir.join("sub"));
+    let out = repo.run(&["hook"], Some(&payload));
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        stdout_str(&out).contains(r#""decision":"block""#),
+        "{}",
+        stdout_str(&out)
+    );
+    assert_eq!(repo.run(&["shutdown"], None).status.code(), Some(0));
+}
