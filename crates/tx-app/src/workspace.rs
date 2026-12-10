@@ -853,10 +853,17 @@ impl<S: FileStore> Workspace<S> {
             );
         };
         if !buf.history.iter().any(|delta| delta.tx_id == tx_id) {
+            // A reload restarts versions at 1, so a first kept delta past v2 means pruning.
+            let pruned = buf.history.first().is_some_and(|delta| delta.version > 2);
+            let cause = if pruned {
+                "was pruned after commit"
+            } else {
+                "after reload"
+            };
             return Response::err(
                 3,
                 format!(
-                    "tx#{tx_id} diff is no longer available for {} after reload\n",
+                    "tx#{tx_id} diff is no longer available for {} ({cause})\n",
                     rel.display()
                 ),
             );

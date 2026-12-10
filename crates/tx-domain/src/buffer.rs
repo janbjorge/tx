@@ -169,14 +169,17 @@ impl Buffer {
         Ok((cur_start, cur_end, total_shift))
     }
 
+    /// Committed deltas that history keeps after a prune.
+    pub const HISTORY_KEEP: usize = 256;
+
     /// Drop the oldest committed deltas, but keep the newest 256 so a client a
     /// few commits behind still rebases. Staged deltas always stay.
     pub fn prune_history(&mut self) {
-        const KEEP: usize = 256;
         let committed = self
             .history
             .partition_point(|delta| delta.version <= self.base_version);
-        self.history.drain(..committed.saturating_sub(KEEP));
+        self.history
+            .drain(..committed.saturating_sub(Self::HISTORY_KEEP));
     }
 
     /// Pruned deltas cannot rebase an old `base_version`; fail instead of guessing.

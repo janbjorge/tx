@@ -4323,3 +4323,43 @@ fn undo_with_id_reverts_tx_of_another_actor() {
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
     assert_eq!(ws.tx_log[1].status, TxStatus::Reverted);
 }
+
+#[test]
+fn tx_file_diff_names_pruning_for_old_committed_tx() {
+    let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\n")]);
+    let mut ws = Workspace::new(store);
+    for round in 1..=Buffer::HISTORY_KEEP + 5 {
+        let version = ws
+            .buffers
+            .get(Path::new("a.txt"))
+            .map_or(1, |buf| buf.version);
+        let (old, new) = (format!("x{}", round - 1), format!("x{round}"));
+        let op = replace_lines_op("a.txt", version, 1, 1, &old, &new);
+        assert_eq!(ws.apply_batch(&[op], "agent", "edit", false).0.exit_code, 0);
+    }
+    assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+
+    let resp = ws.get_tx_file_diff(1, "a.txt");
+    assert_eq!(resp.exit_code, 3);
+    assert!(
+        resp.output.contains("pruned after commit"),
+        "{}",
+        resp.output
+    );
+    assert!(!resp.output.contains("after reload"), "{}", resp.output);
+}
+
+#[test]
+fn tx_file_diff_still_names_reload_when_nothing_was_pruned() {
+    let (store, _disk) = MemFileStore::with_files(&[("a.txt", "a\n")]);
+    let mut ws = Workspace::new(store);
+    let op = replace_lines_op("a.txt", 1, 1, 1, "a", "A");
+    assert_eq!(ws.apply_batch(&[op], "agent", "edit", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+    assert_eq!(ws.reload(&["a.txt".into()]).0.exit_code, 0);
+
+    let resp = ws.get_tx_file_diff(1, "a.txt");
+    assert_eq!(resp.exit_code, 3);
+    assert!(resp.output.contains("after reload"), "{}", resp.output);
+    assert!(!resp.output.contains("pruned"), "{}", resp.output);
+}
