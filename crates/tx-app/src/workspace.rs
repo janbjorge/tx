@@ -532,18 +532,13 @@ impl<S: FileStore> Workspace<S> {
                 if tx.status != TxStatus::Staged || tx.actor != actor {
                     continue;
                 }
+                let mut pending = self.pending_diff(tx);
                 if let Some(ref rel) = target_rel {
-                    if !tx.files.contains(rel) {
-                        continue;
-                    }
-                    let filtered = filter_diff_for_path(&tx.diff, rel);
-                    if !filtered.is_empty() {
-                        let _ = writeln!(out, "# tx#{} {} - {}", tx.id, tx.actor, tx.intent);
-                        out.push_str(&filtered);
-                    }
-                } else {
+                    pending = filter_diff_for_path(&pending, rel);
+                }
+                if !pending.is_empty() {
                     let _ = writeln!(out, "# tx#{} {} - {}", tx.id, tx.actor, tx.intent);
-                    out.push_str(&tx.diff);
+                    out.push_str(&pending);
                 }
             }
             return Response::ok(out);

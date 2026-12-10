@@ -1698,6 +1698,71 @@ fn export_tar_sanitizes_filenames_and_writes_valid_patches() {
     assert!(entries[0].1.contains("+world\n"));
 }
 
+/// One alice tx edits `a.txt` and `b.txt`; only `a.txt` is committed.
+fn partial_commit_workspace() -> (Workspace<MemFileStore>, MemDisk) {
+    let (store, disk) =
+        MemFileStore::with_files(&[("a.txt", "a1\n"), ("b.txt", "b1\n"), ("c.txt", "c1\n")]);
+    let mut ws = Workspace::new(store);
+    let ops = [
+        replace_one_line("a.txt", 1, 1, "a1", "A1\n"),
+        replace_one_line("b.txt", 1, 1, "b1", "B1\n"),
+    ];
+    assert_eq!(
+        ws.apply_batch(&ops, "alice", "edit both", false)
+            .0
+            .exit_code,
+        0
+    );
+    assert_eq!(ws.commit(&["a.txt".into()], "alice", false).0.exit_code, 0);
+    (ws, disk)
+}
+
+#[test]
+fn export_tar_omits_files_committed_after_partial_commit() {
+    use std::io::Read as _;
+    let (mut ws, disk) = partial_commit_workspace();
+    // A second tx whose only file is clean, but whose status is still Staged.
+    let op_c = replace_one_line("c.txt", 1, 1, "c1", "C1\n");
+    assert_eq!(
+        ws.apply_batch(&[op_c], "alice", "edit c", false)
+            .0
+            .exit_code,
+        0
+    );
+    assert_eq!(ws.commit(&["c.txt".into()], "alice", false).0.exit_code, 0);
+    ws.tx_log[1].status = TxStatus::Staged;
+
+    assert_eq!(ws.export_tar("out.tar.gz", None).exit_code, 0);
+    let archive_bytes = disk.lock().unwrap()[Path::new("out.tar.gz")].clone();
+    let decoder = flate2::read::GzDecoder::new(archive_bytes.as_slice());
+    let mut archive = tar::Archive::new(decoder);
+    let mut patches = Vec::new();
+    for entry_res in archive.entries().unwrap() {
+        let mut entry = entry_res.unwrap();
+        let mut content = String::new();
+        entry.read_to_string(&mut content).unwrap();
+        patches.push(content);
+    }
+
+    assert_eq!(patches.len(), 1);
+    assert!(patches[0].contains("[PATCH 0001/1]"));
+    assert!(patches[0].contains("+++ b/b.txt\n"));
+    assert!(!patches[0].contains("a.txt"));
+    assert!(!patches[0].contains("c.txt"));
+}
+
+#[test]
+fn diff_by_actor_omits_files_committed_after_partial_commit() {
+    let (ws, _) = partial_commit_workspace();
+
+    let all = ws.diff(None, None, Some("alice"));
+    assert!(all.output.contains("+++ b/b.txt\n"));
+    assert!(!all.output.contains("a.txt"));
+
+    let committed_file = ws.diff(Some("a.txt"), None, Some("alice"));
+    assert_eq!(committed_file.output, "");
+}
+
 const BRACE_BLOCKS: &str = "fn a() {\n    1\n}\n\nfn b() {\n    2\n}\n";
 
 /// `s.txt` holds `item-001;` to `item-020;`. No line contains another.

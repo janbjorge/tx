@@ -15,10 +15,12 @@ impl<S: FileStore> Workspace<S> {
         if self.store.exists(&rel) || self.buffers.contains_key(&rel) {
             return Response::err(3, format!("{out_path} already exists\n"));
         }
-        let staged: Vec<&TxRecord> = self
+        let staged: Vec<(&TxRecord, String)> = self
             .tx_log
             .iter()
             .filter(|tx| tx.status == TxStatus::Staged && by.is_none_or(|actor| tx.actor == actor))
+            .map(|tx| (tx, self.pending_diff(tx)))
+            .filter(|(_, diff)| !diff.is_empty())
             .collect();
         if staged.is_empty() {
             return Response::err(3, "no staged transactions to export\n");
@@ -26,8 +28,8 @@ impl<S: FileStore> Workspace<S> {
         let enc = GzEncoder::new(Vec::new(), Compression::default());
         let mut tar = tar::Builder::new(enc);
 
-        for (idx, tx) in staged.iter().enumerate() {
-            let (name, content) = format_patch_entry(idx + 1, staged.len(), tx);
+        for (idx, (tx, diff)) in staged.iter().enumerate() {
+            let (name, content) = format_patch_entry(idx + 1, staged.len(), tx, diff);
             let bytes = content.as_bytes();
             let mut header = tar::Header::new_gnu();
             header.set_size(bytes.len() as u64);
@@ -54,7 +56,25 @@ impl<S: FileStore> Workspace<S> {
     }
 }
 
-fn format_patch_entry(num: usize, total: usize, tx: &TxRecord) -> (String, String) {
+/// What a staged tx still holds that is not on disk. A file whose buffer
+/// has no delta of the tx past `base_version` was committed already.
+impl<S: FileStore> Workspace<S> {
+    pub(crate) fn pending_diff(&self, tx: &TxRecord) -> String {
+        tx.files
+            .iter()
+            .filter(|file| {
+                self.buffers.get(*file).is_some_and(|buf| {
+                    buf.history
+                        .iter()
+                        .any(|delta| delta.tx_id == tx.id && delta.version > buf.base_version)
+                })
+            })
+            .map(|file| filter_diff_for_path(&tx.diff, file))
+            .collect()
+    }
+}
+
+fn format_patch_entry(num: usize, total: usize, tx: &TxRecord, diff: &str) -> (String, String) {
     let actor_slug = slugify(&tx.actor, "agent", 32);
     let intent_slug = slugify(&tx.intent, "edit", 40);
     let name = format!("{num:04}-tx{}-{actor_slug}-{intent_slug}.patch", tx.id);
@@ -65,7 +85,7 @@ fn format_patch_entry(num: usize, total: usize, tx: &TxRecord) -> (String, Strin
     };
     let content = format!(
         "From: {} <tx@local>\nSubject: [PATCH {num:04}/{total}] {subject}\n\n{}",
-        tx.actor, tx.diff
+        tx.actor, diff
     );
     (name, content)
 }
