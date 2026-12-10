@@ -39,6 +39,7 @@ The default session name is `default`.
 | `PageDown` / `PageUp`, `Ctrl-d` / `Ctrl-u` | Scroll the content pane. |
 | `g` / `G`, `Home` / `End` | Go to the start or end of the active pane. |
 | `f` | Toggle follow mode. |
+| `s` | Show or hide the script that made each transaction (transaction view). |
 | `v` | Switch between transactions and modified files. |
 | `e` | Switch between a net diff and full staged content in files view. |
 | `/` | Enter a search query. Press `Enter` to search. |

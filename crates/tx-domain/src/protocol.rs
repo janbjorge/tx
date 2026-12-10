@@ -229,6 +229,10 @@ pub struct TxSummary {
     pub id: u64,
     pub actor: String,
     pub intent: String,
+    /// Source of the program that made the transaction: the `tx exec`
+    /// text, or the ops of a `tx batch` as JSON.
+    #[serde(default)]
+    pub script: String,
     pub status: String,
     pub files: Vec<String>,
     pub added: usize,

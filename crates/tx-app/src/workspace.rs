@@ -33,6 +33,8 @@ pub struct TxRecord {
     pub id: u64,
     pub actor: String,
     pub intent: String,
+    #[serde(default)]
+    pub script: String,
     pub status: TxStatus,
     pub files: Vec<PathBuf>,
     pub added: usize,
@@ -61,6 +63,7 @@ impl TxRecord {
             id: self.id,
             actor: self.actor.clone(),
             intent: self.intent.clone(),
+            script: self.script.clone(),
             status: match self.status {
                 TxStatus::Staged => "staged".into(),
                 TxStatus::Committed => "committed".into(),

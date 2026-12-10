@@ -641,7 +641,7 @@ impl<S: FileStore> Workspace<S> {
         match self.plan_program(&program) {
             Ok(plan) => {
                 let ops = self.build_ops(&plan);
-                let staged = match self.stage_batch(&ops, actor, intent, None, true) {
+                let staged = match self.stage_batch(&ops, actor, intent, source, None, true) {
                     Ok(staged) => staged,
                     Err(failure) => return failure,
                 };

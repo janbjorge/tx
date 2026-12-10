@@ -43,13 +43,16 @@ enum FocusPane {
 enum DiffBufferLine {
     TxHeader { tx_idx: usize, text: String },
     DiffText(String),
+    ScriptText(String),
     Separator,
 }
 
 impl DiffBufferLine {
     fn as_search_text(&self) -> &str {
         match self {
-            Self::TxHeader { text, .. } | Self::DiffText(text) => text.as_str(),
+            Self::TxHeader { text, .. } | Self::DiffText(text) | Self::ScriptText(text) => {
+                text.as_str()
+            }
             Self::Separator => "",
         }
     }
@@ -67,8 +70,14 @@ struct DiffBuffer {
     sections: Vec<DiffSection>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScriptView {
+    Hidden,
+    Shown,
+}
+
 impl DiffBuffer {
-    fn from_txs(txs: &[TxSummary]) -> Self {
+    fn from_txs(txs: &[TxSummary], script_view: ScriptView) -> Self {
         let mut lines = Vec::new();
         let mut sections = Vec::with_capacity(txs.len());
         for (tx_idx, tx) in txs.iter().enumerate() {
@@ -86,6 +95,11 @@ impl DiffBuffer {
                 tx_idx,
                 text: header_text,
             });
+            if script_view == ScriptView::Shown {
+                for script_line in tx.script.lines() {
+                    lines.push(DiffBufferLine::ScriptText(format!("| {script_line}")));
+                }
+            }
             for diff_line in tx.diff.lines() {
                 lines.push(DiffBufferLine::DiffText(diff_line.to_string()));
             }
@@ -149,6 +163,7 @@ struct WatchState {
     staged_file: Option<StagedFile>,
     staged_fetch_failed: Option<(String, u64)>,
     files_stale: bool,
+    script_view: ScriptView,
     connection: ConnectionState,
 }
 
@@ -183,15 +198,24 @@ impl WatchState {
     }
 
     fn rebuild_diff_buffer(&mut self) {
-        self.diff_buffer = DiffBuffer::from_txs(&self.txs);
+        self.diff_buffer = DiffBuffer::from_txs(&self.txs, self.script_view);
         self.scroll = self.scroll.min(self.max_diff_scroll());
+    }
+
+    fn toggle_script(&mut self) {
+        self.script_view = match self.script_view {
+            ScriptView::Hidden => ScriptView::Shown,
+            ScriptView::Shown => ScriptView::Hidden,
+        };
+        self.rebuild_diff_buffer();
+        self.status_msg = format!("script {:?}", self.script_view);
     }
 
     fn prepend_tx(&mut self, tx: TxSummary) {
         let was_empty = self.txs.is_empty();
         self.txs.insert(0, tx);
         self.txs.truncate(MAX_WATCH_TXS);
-        self.diff_buffer = DiffBuffer::from_txs(&self.txs);
+        self.diff_buffer = DiffBuffer::from_txs(&self.txs, self.script_view);
         if self.follow || was_empty {
             self.selected = 0;
             self.scroll = 0;
@@ -473,7 +497,7 @@ impl WatchState {
         initial_stats: StatsSummary,
     ) -> Self {
         let mut state = Self {
-            diff_buffer: DiffBuffer::from_txs(&initial_txs),
+            diff_buffer: DiffBuffer::from_txs(&initial_txs, ScriptView::Hidden),
             txs: initial_txs,
             selected: 0,
             tx_list_state: ListState::default(),
@@ -498,6 +522,7 @@ impl WatchState {
             staged_file: None,
             staged_fetch_failed: None,
             files_stale: true,
+            script_view: ScriptView::Hidden,
             connection: ConnectionState::Connected,
         };
         if !state.txs.is_empty() {
@@ -1032,6 +1057,7 @@ async fn handle_key(
     match code {
         KeyCode::Char('q') => return InputOutcome::Quit,
         KeyCode::Char('o') => return InputOutcome::OpenEditor,
+        KeyCode::Char('s') if state.view_mode == ViewMode::Stream => state.toggle_script(),
         KeyCode::Char('v') => toggle_view_mode(root, state).await,
         KeyCode::Char('e') if state.view_mode == ViewMode::Files => {
             toggle_file_right_mode(root, state).await;
@@ -1296,7 +1322,7 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
             ),
             Span::raw(match state.view_mode {
                 ViewMode::Stream => {
-                    "  [v] files  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [o] open  [u] undo  [c] commit  [q] quit   "
+                    "  [v] files  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [s] script  [o] open  [u] undo  [c] commit  [q] quit   "
                 }
                 ViewMode::Files => {
                     "  [v] stream  [e] diff/file  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [o] open  [u] undo  [c] commit  [q] quit   "
@@ -1516,6 +1542,11 @@ fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) 
                     }
                 }
                 DiffBufferLine::DiffText(text) => style_diff_line(text, matcher),
+                DiffBufferLine::ScriptText(text) => Line::from(highlight_spans(
+                    text,
+                    Style::default().fg(Color::DarkGray),
+                    matcher,
+                )),
                 DiffBufferLine::Separator => Line::default(),
             };
             out.push(rendered);
@@ -1576,6 +1607,7 @@ mod tests {
             staged_file: None,
             staged_fetch_failed: None,
             files_stale: false,
+            script_view: ScriptView::Hidden,
             connection: ConnectionState::Connected,
         }
     }
@@ -1882,11 +1914,39 @@ mod tests {
         assert_eq!(state.selected, 0);
     }
 
+    #[test]
+    fn script_lines_show_only_when_toggled_on() {
+        let mut state = sample_state(None, true);
+        let mut tx = sample_tx(1, "alice", "a.rs");
+        tx.script = "sub {\n  file a.rs\n}".into();
+        state.txs = vec![tx];
+        state.rebuild_diff_buffer();
+        let hidden = state.diff_buffer.line_count();
+        assert!(
+            !state
+                .diff_buffer
+                .lines
+                .iter()
+                .any(|line| matches!(line, DiffBufferLine::ScriptText(_)))
+        );
+
+        state.toggle_script();
+        assert_eq!(state.diff_buffer.line_count(), hidden + 3);
+        assert!(matches!(
+            &state.diff_buffer.lines[1],
+            DiffBufferLine::ScriptText(text) if text == "| sub {"
+        ));
+
+        state.toggle_script();
+        assert_eq!(state.diff_buffer.line_count(), hidden);
+    }
+
     fn sample_tx(id: u64, actor: &str, file: &str) -> TxSummary {
         TxSummary {
             id,
             actor: actor.into(),
             intent: format!("edit {id}"),
+            script: String::new(),
             status: "staged".into(),
             files: vec![file.into()],
             added: 1,

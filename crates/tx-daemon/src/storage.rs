@@ -20,6 +20,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
         4,
         include_str!("../migrations/0004_buffer_base_version.sql"),
     ),
+    (5, include_str!("../migrations/0005_tx_script.sql")),
 ];
 
 /// Insertion-ordered map of client session states preserving recency across merges.
@@ -423,7 +424,7 @@ fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
 
 fn load_tx_log(conn: &Connection) -> Result<Vec<TxRecord>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, actor, intent, status, files_json, added, removed, diff, inverse_ops_json
+        "SELECT id, actor, intent, status, files_json, added, removed, diff, inverse_ops_json, script
          FROM tx_log
          ORDER BY id ASC",
     )?;
@@ -439,6 +440,7 @@ fn load_tx_log(conn: &Connection) -> Result<Vec<TxRecord>> {
         let removed_raw: i64 = row.get(6)?;
         let diff: String = row.get(7)?;
         let inverse_ops_json: String = row.get(8)?;
+        let script: String = row.get(9)?;
         let status = match status_raw.as_str() {
             "committed" => TxStatus::Committed,
             "reverted" => TxStatus::Reverted,
@@ -450,6 +452,7 @@ fn load_tx_log(conn: &Connection) -> Result<Vec<TxRecord>> {
             id: u64::try_from(id_raw).unwrap_or(0),
             actor,
             intent,
+            script,
             status,
             files,
             added: usize::try_from(added_raw).unwrap_or(0),
@@ -592,8 +595,8 @@ where
 {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO tx_log (
-            id, actor, intent, status, files_json, added, removed, diff, inverse_ops_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            id, actor, intent, status, files_json, added, removed, diff, inverse_ops_json, script
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(id) DO UPDATE SET
             status = excluded.status,
             diff = excluded.diff,
@@ -620,6 +623,7 @@ where
             removed,
             record.diff,
             inverse_ops_json,
+            record.script,
         ])?;
     }
     Ok(())
@@ -821,6 +825,7 @@ mod tests {
                 id: index,
                 actor: "agent-1".into(),
                 intent: format!("edit {index}"),
+                script: String::new(),
                 status: TxStatus::Staged,
                 files: vec![rel_path],
                 added: 1,
@@ -850,7 +855,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         drop(store);
 
         let reopened = SqliteStore::open(&path).expect("open second");
@@ -858,7 +863,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version_after, 4);
+        assert_eq!(version_after, 5);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -885,6 +890,7 @@ mod tests {
                 id: 1,
                 actor: "agent-1".into(),
                 intent: "uppercase alpha".into(),
+                script: "sub {\n  file a.rs\n}".into(),
                 status: TxStatus::Staged,
                 files: vec![PathBuf::from("src/lib.rs")],
                 added: 1,
@@ -925,6 +931,7 @@ mod tests {
         assert_eq!(loaded.buffers[0].version, 2);
         assert_eq!(loaded.tx_log.len(), 1);
         assert_eq!(loaded.tx_log[0].actor, "agent-1");
+        assert_eq!(loaded.tx_log[0].script, "sub {\n  file a.rs\n}");
         assert_eq!(loaded.metrics.summary(None).totals.peeks, 1);
         assert_eq!(loaded.metrics.summary(None).totals.edits, 1);
 
@@ -1021,6 +1028,7 @@ mod tests {
             id: 21,
             actor: "agent-2".into(),
             intent: "update file 5".into(),
+            script: String::new(),
             status: TxStatus::Staged,
             files: vec![changed_path.clone()],
             added: 1,
@@ -1273,6 +1281,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario: fail, restore the table, retry"
+    )]
     fn writer_preserves_and_retries_failed_delta_on_next_write() {
         let path = temp_db_path("writer_retry_failed_delta");
         let store = SqliteStore::open(&path).expect("open");
@@ -1300,6 +1312,7 @@ mod tests {
                 id: 6,
                 actor: "agent-1".into(),
                 intent: "retry edit".into(),
+                script: String::new(),
                 status: TxStatus::Staged,
                 files: vec![rel_path],
                 added: 1,
@@ -1313,7 +1326,7 @@ mod tests {
         writer.flush();
         assert!(
             writer.last_error().is_some(),
-            "failed write must record last_error"
+            "failed write needs last_error"
         );
 
         sabotage
@@ -1455,7 +1468,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
 
         let loaded = store
             .load_snapshot()

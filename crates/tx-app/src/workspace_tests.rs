@@ -2401,6 +2401,23 @@ fn batch_prints_one_ok_line_and_one_view_per_op() {
     assert_eq!(full_ws.tx_log[0].diff, ws.tx_log[0].diff);
 }
 
+#[test]
+fn batch_records_ops_as_json_script() {
+    let ops = [replace_span(1, 2, 2, "TWO\n")];
+    let mut ws = ten_line_workspace();
+    let (resp, _) = ws.apply_batch(&ops, "agent-a", "one op", false);
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    let script: serde_json::Value =
+        serde_json::from_str(&ws.tx_log[0].script).expect("script is JSON");
+    assert_eq!(script[0]["op"], "replace");
+    assert_eq!(script[0]["text"], "TWO\n");
+
+    let mut failing = ten_line_workspace();
+    let (resp, _) = failing.apply_batch(&[replace_span(1, 99, 99, "x\n")], "agent-a", "bad", false);
+    assert_ne!(resp.exit_code, 0);
+    assert!(failing.tx_log.is_empty());
+}
+
 fn sub_op(path: &str, pattern: &str, replacement: &str) -> EditOp {
     EditOp::Sub {
         path: path.into(),

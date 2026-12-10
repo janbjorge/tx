@@ -574,6 +574,7 @@ mod tests {
             id,
             actor: actor.into(),
             intent: format!("edit {id}"),
+            script: String::new(),
             status: "staged".into(),
             files: vec!["a.rs".into()],
             added: 1,

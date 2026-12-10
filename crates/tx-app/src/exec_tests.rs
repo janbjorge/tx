@@ -116,6 +116,22 @@ fn sub_all(files: &str, find: &str, with: &str, expect: usize) -> String {
 }
 
 #[test]
+fn exec_records_program_source_as_script() {
+    let (mut workspace, _disk) = setup(&[("f.txt", WORDS)]);
+    let source = replace_line("alpha", "ALPHA");
+    run_ok(&mut workspace, &source);
+    assert_eq!(workspace.tx_log[0].script, source);
+    assert_eq!(workspace.tx_log[0].summary().script, source);
+}
+
+#[test]
+fn rejected_program_records_no_script() {
+    let (mut workspace, _disk) = setup(&[("f.txt", WORDS)]);
+    assert_rejected(&mut workspace, &replace_line("no such word", "x"), 2);
+    assert!(workspace.tx_log.is_empty());
+}
+
+#[test]
 fn replace_stages_exactly_and_leaves_disk_alone() {
     let (mut workspace, disk) = setup(&[("f.txt", WORDS)]);
     let response = run_ok(&mut workspace, &replace_line("charlie", "one\\two"));

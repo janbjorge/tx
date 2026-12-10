@@ -149,7 +149,8 @@ impl<S: FileStore> Workspace<S> {
         full_diff: bool,
         expect_subs: Option<usize>,
     ) -> (Response, Vec<Event>) {
-        let staged = match self.stage_batch(ops, actor, intent, expect_subs, false) {
+        let script = serde_json::to_string_pretty(ops).unwrap_or_default();
+        let staged = match self.stage_batch(ops, actor, intent, &script, expect_subs, false) {
             Ok(staged) => staged,
             Err(failure) => return failure,
         };
@@ -174,6 +175,7 @@ impl<S: FileStore> Workspace<S> {
         ops: &[EditOp],
         actor: &str,
         intent: &str,
+        script: &str,
         expect_subs: Option<usize>,
         whole_file_diff: bool,
     ) -> Result<StagedBatch, (Response, Vec<Event>)> {
@@ -218,6 +220,7 @@ impl<S: FileStore> Workspace<S> {
             id: tx_id,
             actor: actor.to_string(),
             intent: intent.to_string(),
+            script: script.to_string(),
             status: TxStatus::Staged,
             files: acc.touched_files.into_iter().collect(),
             added: acc.added,

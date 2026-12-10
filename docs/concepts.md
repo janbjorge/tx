@@ -98,7 +98,10 @@ Use a language-aware tool when the task needs that knowledge.
 ## What a transaction keeps together
 
 A transaction records accepted staged changes as one unit.
-It records the actor, intent, affected files, and changes.
+It records the actor, intent, script, affected files, and changes.
+The script is the `exec` program text, or the `batch` ops as JSON.
+Use it to trace a change back to the program that made it.
+`tx log --json` includes it in the `script` field.
 A single-statement program creates a transaction.
 A program with several statements, or a `batch`, groups changes in one
 transaction.
