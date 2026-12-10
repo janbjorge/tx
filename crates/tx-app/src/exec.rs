@@ -1072,10 +1072,7 @@ impl<S: FileStore> Workspace<S> {
         if matches!(target, Target::Lines { .. }) {
             return Ok(());
         }
-        let read = self
-            .reads
-            .get(&(actor.to_string(), site.rel.clone()))
-            .copied();
+        let read = self.last_read(actor, &site.rel);
         let seen = read.unwrap_or(site.buf.base_version);
         site.buf
             .check_others_since(seen, start, end, actor)

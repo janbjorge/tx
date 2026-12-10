@@ -275,7 +275,6 @@ impl<S: FileStore> Workspace<S> {
         version: u64,
         shown: &[(usize, usize)],
     ) {
-        let key = (actor.to_string(), rel.to_path_buf());
         if let Some(buf) = self.buffers.get(rel) {
             // A commit pruned or a reload cleared the history before its
             // oldest entry, so only the edits it still holds can be checked.
@@ -283,13 +282,21 @@ impl<S: FileStore> Workspace<S> {
                 .history
                 .first()
                 .map_or(buf.version, |delta| delta.version);
-            let read = self.reads.get(&key).copied().unwrap_or(buf.base_version);
+            let read = self.last_read(actor, rel).unwrap_or(buf.base_version);
             let seen = read.max(oldest.saturating_sub(1));
             if !shows_changes_since(buf, seen, shown, actor) {
                 return;
             }
         }
-        self.reads.insert(key, version);
+        self.reads
+            .insert((actor.to_string(), rel.to_path_buf()), version);
+    }
+
+    /// The version at which `actor` last read `rel`, if it read it.
+    pub(crate) fn last_read(&self, actor: &str, rel: &Path) -> Option<u64> {
+        self.reads
+            .get(&(actor.to_string(), rel.to_path_buf()))
+            .copied()
     }
 
     pub fn peek(
