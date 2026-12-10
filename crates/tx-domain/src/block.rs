@@ -165,12 +165,18 @@ fn skip_single_quoted(chars: &[char], start: usize) -> Option<usize> {
     None
 }
 
+// shortcut: a "#word" with no space after code is not a comment; allow it if a language needs it.
 fn is_hash_comment(chars: &[char], pos: usize) -> bool {
     let preceded_by_boundary = pos == 0 || chars[pos - 1].is_whitespace();
     if !preceded_by_boundary {
         return false;
     }
-    !matches!(chars.get(pos + 1), Some('[' | '!'))
+    let starts_line = chars[..pos].iter().all(|ch| ch.is_whitespace());
+    match chars.get(pos + 1) {
+        Some('[' | '!') => false,
+        Some(next) => starts_line || next.is_whitespace(),
+        None => true,
+    }
 }
 
 fn select_delim_block(
@@ -435,6 +441,18 @@ mod tests {
             select_block(&brace_lines, 1, BlockKind::Brace).unwrap(),
             (1, 4)
         );
+    }
+
+    #[test]
+    fn brace_block_keeps_hash_that_is_not_a_comment() {
+        let to_lines =
+            |rows: &[&str]| -> Vec<String> { rows.iter().map(ToString::to_string).collect() };
+        let css = to_lines(&["@media print {", ".a { color: #fff }", "}"]);
+        assert_eq!(select_block(&css, 2, BlockKind::Brace).unwrap(), (2, 2));
+        let one = to_lines(&[".a { color: #fff }"]);
+        assert_eq!(select_block(&one, 1, BlockKind::Brace).unwrap(), (1, 1));
+        let first = to_lines(&["x = {", "    #comment }", "}"]);
+        assert_eq!(select_block(&first, 1, BlockKind::Brace).unwrap(), (1, 3));
     }
 
     #[test]

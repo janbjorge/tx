@@ -82,6 +82,11 @@ A text substitution does not resolve symbols or references.
 For example, replacing a function name can also change the same text in a
 comment.
 
+Brace, bracket, and paren blocks skip text after `//`.
+They also skip text after `#` when the `#` starts a line.
+They skip it too when a space follows the `#`.
+A `#` in a color such as `#fff` is not a comment.
+
 For disk files, search skips content larger than 8 MiB and invalid UTF-8.
 It also skips content with NUL bytes.
 The disk reader checks the first 8 KiB for NUL bytes before completing the
