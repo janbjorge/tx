@@ -1064,6 +1064,10 @@ async fn handle_key(
                     actor: "human".into(),
                     json: false,
                 },
+            if state.follow {
+                state.selected = 0;
+                state.scroll = 0;
+            }
             )
             .await
             {
