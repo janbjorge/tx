@@ -62,9 +62,9 @@ struct Cli {
     #[arg(long, global = true, env = "TX_ROOT")]
     root: Option<PathBuf>,
 
-    /// Actor name recorded on transactions
-    #[arg(long, global = true, env = "TX_AGENT", default_value = "agent")]
-    agent: String,
+    /// Actor name recorded on transactions (default: agent)
+    #[arg(long, global = true, env = "TX_AGENT")]
+    agent: Option<String>,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -287,7 +287,7 @@ fn run() -> Result<()> {
     }
 
     if let Cmd::Hook { enforce } = cli.cmd {
-        let code = hook::run_hook(enforce, cli.root);
+        let code = hook::run_hook(enforce, cli.root, cli.agent.as_deref());
         if code != 0 {
             process::exit(code);
         }
@@ -324,7 +324,8 @@ fn run() -> Result<()> {
         return run_quickfix(&root, QuickfixMode::Diff, path.as_deref(), by);
     }
 
-    let req = build_request(cli.cmd, cli.agent)?;
+    let actor = cli.agent.unwrap_or_else(|| "agent".to_string());
+    let req = build_request(cli.cmd, actor)?;
     let resp = tx_daemon::send_request_blocking(&root, &req)?;
     print!("{}", resp.output);
     if resp.exit_code != 0 {

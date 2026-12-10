@@ -1070,6 +1070,38 @@ fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
 }
 
 #[test]
+fn hook_stop_blocks_only_on_the_stopping_actors_staged_edits() {
+    let repo = TestRepo::new("hook-stop-actor");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    let payload = stop_hook_payload("Stop", &repo.dir);
+    assert_eq!(
+        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
+        Some(0)
+    );
+    let edit = repo.run_with_env(
+        &["exec"],
+        Some(&replace_line_program("a.txt@v1", 2, "two", &["TWO"])),
+        &[("TX_AGENT", "bob")],
+    );
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+
+    // Another actor's staged file does not block alice.
+    let alice = repo.run_with_env(&["hook"], Some(&payload), &[("TX_AGENT", "alice")]);
+    assert_eq!(alice.status.code(), Some(0));
+    assert!(stdout_str(&alice).is_empty(), "{}", stdout_str(&alice));
+
+    // The actor with staged edits and a caller without an actor both block.
+    let bob = repo.run_with_env(&["hook"], Some(&payload), &[("TX_AGENT", "bob")]);
+    assert!(stdout_str(&bob).contains("a.txt"), "{}", stdout_str(&bob));
+    let anonymous = repo.run(&["hook"], Some(&payload));
+    assert!(
+        stdout_str(&anonymous).contains("a.txt"),
+        "{}",
+        stdout_str(&anonymous)
+    );
+}
+
+#[test]
 fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_restart() {
     let repo = TestRepo::new("reload-deleted");
     repo.write("notes.txt", "alpha\nbeta\n");

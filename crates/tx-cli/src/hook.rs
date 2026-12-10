@@ -43,7 +43,7 @@ struct StopSnapshot {
     lines_removed: u64,
 }
 
-pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>) -> i32 {
+pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: Option<&str>) -> i32 {
     let mut raw_input = String::new();
     if io::stdin().read_to_string(&mut raw_input).is_err() {
         return 0;
@@ -53,7 +53,8 @@ pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>) -> i32 {
     let payload = serde_json::from_str::<Value>(&raw_input).unwrap_or(Value::Null);
     let root = hook_root(root, &payload, &fallback_cwd);
     if is_stop_event(&payload) {
-        let Some(snapshot) = query_stop_snapshot(&root) else {
+        let actor = actor.filter(|name| !name.is_empty());
+        let Some(snapshot) = query_stop_snapshot(&root, actor) else {
             return 0;
         };
         return emit_decision(evaluate_stop_event(&payload, &snapshot));
@@ -119,7 +120,7 @@ fn resolve_hook_cwd(payload: &Value, fallback_cwd: &Path) -> PathBuf {
     fallback_cwd.to_path_buf()
 }
 
-fn query_stop_snapshot(root: &Path) -> Option<StopSnapshot> {
+fn query_stop_snapshot(root: &Path, actor: Option<&str>) -> Option<StopSnapshot> {
     let sock = tx_daemon::socket_path_for_root(root).ok()?;
     if !sock.exists() {
         return None;
@@ -139,10 +140,34 @@ fn query_stop_snapshot(root: &Path) -> Option<StopSnapshot> {
     )
     .ok()?;
 
-    Some(parse_stop_snapshot(
-        status_resp.data.as_ref(),
-        metrics_resp.data.as_ref(),
-    ))
+    let mut snapshot = parse_stop_snapshot(status_resp.data.as_ref(), metrics_resp.data.as_ref());
+    if let Some(name) = actor {
+        let net_resp = tx_daemon::send_request_blocking(
+            root,
+            &tx_domain::protocol::Request::NetDiff {
+                by: Some(name.to_string()),
+                path: None,
+            },
+        )
+        .ok()?;
+        snapshot.dirty_files = parse_actor_dirty_files(net_resp.data.as_ref());
+    }
+    Some(snapshot)
+}
+
+// NetDiff with `by` lists only the files where this actor has staged edits.
+// Staged edits of other actors must not block this actor from stopping.
+fn parse_actor_dirty_files(net_diff_data: Option<&Value>) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(items) = net_diff_data.and_then(Value::as_array) {
+        for item in items {
+            if let Some(path) = item.get("path").and_then(Value::as_str) {
+                paths.push(path.to_string());
+            }
+        }
+    }
+    paths.sort();
+    paths
 }
 
 fn parse_stop_snapshot(status_data: Option<&Value>, metrics_data: Option<&Value>) -> StopSnapshot {
@@ -494,6 +519,27 @@ mod tests {
             StopSnapshot::default()
         );
         assert_eq!(parse_stop_snapshot(None, None), StopSnapshot::default());
+    }
+
+    #[test]
+    fn parse_actor_dirty_files_lists_only_paths_from_the_actor_net_diff() {
+        let net_diff = json!([
+            { "path": "src/z.rs", "actors": ["alice"] },
+            { "path": "src/a.rs", "actors": ["alice"] }
+        ]);
+        assert_eq!(
+            parse_actor_dirty_files(Some(&net_diff)),
+            vec!["src/a.rs", "src/z.rs"]
+        );
+    }
+
+    #[test]
+    fn parse_actor_dirty_files_is_empty_when_the_actor_staged_nothing() {
+        assert_eq!(
+            parse_actor_dirty_files(Some(&json!([]))),
+            Vec::<String>::new()
+        );
+        assert_eq!(parse_actor_dirty_files(None), Vec::<String>::new());
     }
 
     #[test]

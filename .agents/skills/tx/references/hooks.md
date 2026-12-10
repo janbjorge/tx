@@ -29,6 +29,9 @@ The examples below configure edit events, not stop events.
 If you also register `tx hook` for `Stop` events, it checks for staged work.
 That check runs with or without `TX_ENFORCE=1`.
 When staged edits remain, it tells the agent to run `tx commit`.
+If `TX_AGENT` or `--agent` names the actor, only that actor's edits count.
+Staged edits of other actors do not block that agent.
+Without an actor name, the staged edits of all actors count.
 The message names `tx reload` for a commit that fails as stale.
 If the host sets `stop_hook_active`, the agent already continued once.
 The hook then allows the stop, so a failing commit cannot loop forever.
