@@ -2527,3 +2527,22 @@ fn bare_commits_ignore_a_staged_tx_whose_file_is_already_written() {
     assert_eq!(written[Path::new("f.txt")], b"F1\nF2\n");
     assert_eq!(written[Path::new("g.txt")], b"G1\n");
 }
+
+#[test]
+fn a_partial_read_does_not_vouch_for_lines_it_did_not_show() {
+    let (store, _) = MemFileStore::with_files(&[("f.txt", "l1\nl2\nl3\nfoo = 1\n")]);
+    let mut ws = Workspace::new(store);
+    let (found, _) = ws.find("foo", &[], 20, "alice");
+    assert!(found.output.contains("4:foo = 1"), "{}", found.output);
+    let bob = replace_where("f.txt", "foo = 1", "foo = 2");
+    assert_eq!(ws.exec(&bob, "bob", "foo 2", false).0.exit_code, 0);
+    let (head, _) = ws.peek("f.txt", Some(1), Some(2), None, "alice");
+    assert_eq!(head.exit_code, 0, "{}", head.output);
+
+    let alice = replace_where("f.txt", "foo =", "foo = 3");
+    let (stale, _) = ws.exec(&alice, "alice", "foo 3", false);
+    assert_eq!(stale.exit_code, 2, "{}", stale.output);
+    let (changed, _) = ws.peek("f.txt", Some(4), Some(4), None, "alice");
+    assert_eq!(changed.exit_code, 0, "{}", changed.output);
+    assert_eq!(ws.exec(&alice, "alice", "foo 3", false).0.exit_code, 0);
+}

@@ -263,11 +263,26 @@ impl<S: FileStore> Workspace<S> {
         Ok(self.buffers.get_mut(rel).expect("just inserted"))
     }
 
-    /// Note that `actor` read `rel` at `version`. An edit by text anchor
-    /// checks the edits of other actors from this version on.
-    pub(crate) fn note_read(&mut self, actor: &str, rel: &Path, version: u64) {
-        self.reads
-            .insert((actor.to_string(), rel.to_path_buf()), version);
+    /// Note that `actor` read the `shown` line ranges of `rel` at `version`.
+    /// An edit by text anchor checks the edits of other actors from the
+    /// read version on. A read moves that version only when it showed every
+    /// line that other actors changed since then: it never vouches for
+    /// lines it did not show.
+    pub(crate) fn note_read(
+        &mut self,
+        actor: &str,
+        rel: &Path,
+        version: u64,
+        shown: &[(usize, usize)],
+    ) {
+        let key = (actor.to_string(), rel.to_path_buf());
+        if let Some(buf) = self.buffers.get(rel) {
+            let seen = self.reads.get(&key).copied().unwrap_or(buf.base_version);
+            if !shows_changes_since(buf, seen, shown, actor) {
+                return;
+            }
+        }
+        self.reads.insert(key, version);
     }
 
     pub fn peek(
@@ -305,7 +320,7 @@ impl<S: FileStore> Workspace<S> {
 
         let view = buf.viewport(view_start, view_end, 0);
         let version = buf.version;
-        self.note_read(actor, &rel, version);
+        self.note_read(actor, &rel, version, &[(view_start, view_end)]);
         let events = vec![Event::Focus {
             actor: actor.to_string(),
             path: rel.display().to_string(),
@@ -1465,6 +1480,24 @@ pub(crate) fn reloaded_buffer(
         buf.base_version = buf.version;
     }
     Ok(buf)
+}
+
+/// True when every edit of another actor since `seen` lies in the sorted,
+/// disjoint line ranges of `shown`.
+fn shows_changes_since(buf: &Buffer, seen: u64, shown: &[(usize, usize)], actor: &str) -> bool {
+    let mut next = 1;
+    for &(start, end) in shown {
+        if start > next
+            && buf
+                .check_others_since(seen, next, start - 1, actor)
+                .is_err()
+        {
+            return false;
+        }
+        next = end + 1;
+    }
+    let last = buf.lines.len();
+    next > last || buf.check_others_since(seen, next, last, actor).is_ok()
 }
 
 fn build_empty_commit_response(actor: &str, json: bool) -> Response {

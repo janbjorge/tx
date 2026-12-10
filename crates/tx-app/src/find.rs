@@ -36,9 +36,9 @@ impl<S: FileStore> Workspace<S> {
     }
 
     /// A file with a hit counts as read: its header gave the version.
-    fn note_hit(&mut self, actor: &str, rel: &Path, version: u64, hit: bool) {
-        if hit {
-            self.note_read(actor, rel, version);
+    fn note_hit(&mut self, actor: &str, rel: &Path, version: u64, hits: &[(usize, usize)]) {
+        if !hits.is_empty() {
+            self.note_read(actor, rel, version, hits);
         }
     }
 
@@ -78,9 +78,8 @@ impl<S: FileStore> Workspace<S> {
                 let buf = &self.buffers[&rel];
                 let header = format!("{}@v{}", rel.display(), buf.version);
                 let version = buf.version;
-                let before = out.len();
-                let cut = scan_lines(&header, &buf.lines, &re, &mut remaining, &mut out);
-                self.note_hit(actor, &rel, version, out.len() > before);
+                let (cut, hits) = scan_lines(&header, &buf.lines, &re, &mut remaining, &mut out);
+                self.note_hit(actor, &rel, version, &hits);
                 if cut {
                     truncated = true;
                     break;
@@ -100,10 +99,9 @@ impl<S: FileStore> Workspace<S> {
                 continue;
             };
             let header = format!("{}@v1", rel.display());
-            let before = out.len();
-            let cut = scan_lines(&header, text.lines(), &re, &mut remaining, &mut out);
+            let (cut, hits) = scan_lines(&header, text.lines(), &re, &mut remaining, &mut out);
             // A file that is not loaded yet loads as version 1.
-            self.note_hit(actor, &rel, 1, out.len() > before);
+            self.note_hit(actor, &rel, 1, &hits);
             if cut {
                 truncated = true;
                 break;
@@ -120,38 +118,39 @@ impl<S: FileStore> Workspace<S> {
 }
 
 /// Append the hits of one file to `out` below a single `header` line.
-/// Return `true` when a hit exists beyond the `remaining` budget.
+/// Return `true` when a hit exists beyond the `remaining` budget, and the
+/// line numbers of the hits.
 fn scan_lines<Lines>(
     header: &str,
     lines: Lines,
     regex: &Regex,
     remaining: &mut usize,
     out: &mut String,
-) -> bool
+) -> (bool, Vec<(usize, usize)>)
 where
     Lines: IntoIterator,
     Lines::Item: AsRef<str>,
 {
-    let mut header_written = false;
+    let mut hits = Vec::new();
     for (idx, line) in lines.into_iter().enumerate() {
         let line = line.as_ref();
         let Some(found) = regex.find(line) else {
             continue;
         };
         if *remaining == 0 {
-            return true;
+            return (true, hits);
         }
         *remaining -= 1;
-        if !header_written {
+        if hits.is_empty() {
             let _ = writeln!(out, "{header}");
-            header_written = true;
         }
         let indent = line.len() - line.trim_start().len();
         let match_start = found.start().saturating_sub(indent);
         let text = clip_hit_text(line.trim(), match_start);
         let _ = writeln!(out, "{}:{text}", idx + 1);
+        hits.push((idx + 1, idx + 1));
     }
-    false
+    (false, hits)
 }
 
 /// Cap `text` at `FIND_TEXT_CAP` chars and keep the byte offset
