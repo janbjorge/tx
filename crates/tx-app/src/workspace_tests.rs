@@ -895,6 +895,21 @@ fn insert_into_empty_file_succeeds() {
 }
 
 #[test]
+fn insert_into_emptied_buffer_keeps_the_style_of_the_file_on_disk() {
+    let (store, disk) = MemFileStore::with_files(&[("a.txt", "a\nb\n")]);
+    let mut ws = Workspace::new(store);
+    let (resp, _) = ws.apply_batch(&[delete_span(1, 1, 2)], "agent-a", "empty it", false);
+    assert_eq!(resp.exit_code, 0, "delete failed: {}", resp.output);
+    let refill = [insert_raw("a.txt", "before:1", "x\ny")];
+    let (resp, _) = ws.apply_batch(&refill, "agent-a", "refill", false);
+    assert_eq!(resp.exit_code, 0, "insert failed: {}", resp.output);
+
+    let (resp, _) = ws.commit(&[], "agent-a", false);
+    assert_eq!(resp.exit_code, 0, "commit: {}", resp.output);
+    assert_eq!(disk.lock().unwrap()[Path::new("a.txt")], b"x\ny\n");
+}
+
+#[test]
 fn insert_into_empty_file_preserves_trailing_newline_and_crlf() {
     let (store, disk) = MemFileStore::with_files(&[
         ("lf.txt", ""),

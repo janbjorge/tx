@@ -551,7 +551,7 @@ impl<S: FileStore> Workspace<S> {
         if let Some(indent) = anchor_indent {
             new_lines = apply_indent_if_unindented(new_lines, &indent);
         }
-        if buf.lines.is_empty() && !text.is_empty() {
+        if buf.base_lines.is_empty() && buf.lines.is_empty() && !text.is_empty() {
             buf.trailing_newline = text.ends_with('\n');
             buf.crlf = text.contains("\r\n");
         }
