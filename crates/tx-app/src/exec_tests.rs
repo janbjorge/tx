@@ -2315,3 +2315,39 @@ fn file_changed_after_planning_is_not_edited_at_the_planned_lines() {
         assert_eq!(String::from_utf8(bytes).unwrap(), "x\ny\n", "{later:?}");
     }
 }
+
+#[test]
+fn exec_reads_each_distinct_file_once() {
+    let (mut workspace, reads) = logged(&[("f.txt", WORDS), ("g.txt", WORDS)], None);
+    let source = program(&[
+        &replace_line("alpha", "A"),
+        &delete_line("bravo"),
+        &insert_line("after", "charlie", "c2"),
+        &sub_all("g.txt", "echo", "E", 1),
+        &sub_all("f.txt g.txt", "golf", "G", 2),
+    ]);
+    let (response, _) = workspace.exec(&source, "agent", "", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let mut paths = reads.lock().unwrap().clone();
+    paths.sort();
+    assert_eq!(paths, [PathBuf::from("f.txt"), PathBuf::from("g.txt")]);
+}
+
+#[test]
+fn batch_reads_a_file_once_for_many_ops() {
+    let (mut workspace, reads) = logged(&[("f.txt", WORDS)], None);
+    let mut ops = Vec::new();
+    for pos in ["before:1", "after:8"] {
+        ops.push(EditOp::Insert {
+            path: "f.txt".into(),
+            version: 1,
+            pos: pos.into(),
+            r#match: None,
+            raw: true,
+            text: "new\n".into(),
+        });
+    }
+    let (response, _) = workspace.apply_batch(&ops, "agent", "", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    assert_eq!(*reads.lock().unwrap(), [PathBuf::from("f.txt")]);
+}

@@ -19,6 +19,7 @@ use crate::store::FileStore;
 use crate::sub::{SubRun, push_changed_line, reference_help, undefined_reference};
 use crate::workspace::Workspace;
 use regex::Regex;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use tx_domain::block::{BlockKind as DomainKind, select_block};
@@ -680,20 +681,29 @@ impl<S: FileStore> Workspace<S> {
     /// Load the files of each statement. A statement with a file that
     /// does not load has its failure here, and `tx` resolves it no further.
     fn load_program_files(&mut self, program: &Program) -> Vec<Option<Failure>> {
+        let mut loaded = BTreeSet::new();
         let mut failures = Vec::new();
         for statement in &program.statements {
-            failures.push(self.load_statement_files(statement));
+            failures.push(self.load_statement_files(statement, &mut loaded));
         }
         failures
     }
 
-    fn load_statement_files(&mut self, statement: &Statement) -> Option<Failure> {
+    fn load_statement_files(
+        &mut self,
+        statement: &Statement,
+        loaded: &mut BTreeSet<PathBuf>,
+    ) -> Option<Failure> {
         for (file, line) in files_of(statement) {
             let rel = match self.store.resolve_rel_path(&file.path) {
                 Ok(rel) => rel,
                 Err(err) => return Some(path_failure(line, file, &err)),
             };
+            if loaded.contains(&rel) {
+                continue;
+            }
             let Err((code, message)) = self.ensure_loaded(&rel) else {
+                loaded.insert(rel);
                 continue;
             };
             let failure = if code == 4 {

@@ -354,7 +354,7 @@ impl<S: FileStore> Workspace<S> {
                     .store
                     .resolve_rel_path(path)
                     .map_err(|err| (3, format!("{err}\n")))?;
-                if reread {
+                if reread && !needed.contains(&rel) {
                     self.ensure_loaded(&rel)?;
                 }
                 needed.insert(rel);
