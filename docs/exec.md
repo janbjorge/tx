@@ -51,6 +51,24 @@ sub {
 TX
 ```
 
+## Plan for one request
+
+Each request from an agent costs one model round trip.
+A change with ten edits can take ten requests, or one.
+A planned program takes one.
+
+Find and read every target first, in one shell call if possible.
+Then write all edits as statements of one program.
+Each statement sees the files as they are before the program.
+Thus a statement does not move the line numbers of another statement.
+All numbered spans can come from the same read.
+A `where|` line or a `sub` statement needs no read at all.
+
+If the program fails, the reply lists each failing statement.
+One more request corrects all of them.
+Split a change into several programs only when an edit depends on
+output that you must read first.
+
 ## The synopsis
 
 A program is a list of statements, one for each change.

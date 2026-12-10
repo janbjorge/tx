@@ -95,6 +95,11 @@ All statements succeed together in staged buffers, or none apply.
 This does not make the later disk commit atomic across files.
 A script can send the same group as JSON with `tx batch`.
 
+Planning also saves round trips.
+The agent reads all targets first, then sends one program for the change.
+One request replaces one request for each edit.
+The [edit program guide](exec.md#plan-for-one-request) explains how.
+
 For a repeated text change, a `sub` statement can update several files.
 This example requires four substitutions across the two named files.
 

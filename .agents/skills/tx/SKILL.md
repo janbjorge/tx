@@ -32,6 +32,29 @@ Use `tx peek <path> <start..end>` to read the exact lines.
 Search output is trimmed and clipped; do not copy it as file content.
 Keep the version with the line numbers from that read.
 
+## Plan the whole change, then send one program
+
+Each tool call costs one model round trip and resends the context.
+A planned program replaces many edit calls with one call.
+
+1. Collect every target before the first edit.
+   Put several `tx find` and `tx peek` commands in one shell call.
+2. Write one `tx exec` program with one statement for each edit.
+   One program can change many places in many files.
+3. Send it once. Read the reply. Run `tx commit` and the tests once.
+
+Each statement sees the files as they are before the program.
+Earlier statements do not move the line numbers of later statements.
+Thus all numbered spans can come from the same read.
+Use `where|` text when one line contains it; it needs no read.
+Use one `sub` with several files for a repeated change.
+Two statements cannot change the same line; merge them into one.
+
+A rejected program reports each failing statement at once.
+Correct all of them and send the program again.
+Do not split a planned change into one program for each edit.
+Split only when an edit depends on output that you must read first.
+
 ## Edit with tx exec
 
 `tx exec` reads an edit program on stdin.
