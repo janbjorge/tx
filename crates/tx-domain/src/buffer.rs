@@ -57,9 +57,16 @@ const CONFLICT_SPAN_CAP: usize = 12;
 const CONFLICT_CONTEXT: usize = 4;
 const CONFLICT_INNER_CONTEXT: usize = 2;
 
-/// Longest time one line diff may run. A timed-out diff is still valid,
-/// only less minimal, and it keeps the single-threaded daemon responsive.
+/// Longest time one request may spend on line diffs. A timed-out diff is
+/// still valid, only less minimal, and it keeps the single-threaded daemon
+/// responsive.
 const DIFF_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// The deadline for one request. Build it once and pass it to every diff
+/// call of that request, so many files share one time limit.
+pub fn diff_deadline() -> Option<Instant> {
+    Instant::now().checked_add(DIFF_TIMEOUT)
+}
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -624,7 +631,7 @@ impl Buffer {
         (old_slice, diff)
     }
 
-    pub fn diff_line_counts(&self) -> (u64, u64) {
+    pub fn diff_line_counts(&self, deadline: Option<Instant>) -> (u64, u64) {
         if *self.base_lines == self.lines {
             return (0, 0);
         }
@@ -632,7 +639,7 @@ impl Buffer {
         let new_refs = as_str_slices(&self.lines);
         let mut added = 0u64;
         let mut removed = 0u64;
-        for op in line_diff_ops(&old_refs, &new_refs) {
+        for op in line_diff_ops(&old_refs, &new_refs, deadline) {
             for change in op.iter_changes(&old_refs, &new_refs) {
                 match change.tag() {
                     similar::ChangeTag::Insert => added = added.saturating_add(1),
@@ -644,26 +651,27 @@ impl Buffer {
         (added, removed)
     }
 
-    pub fn full_unified_diff(&self) -> String {
+    pub fn full_unified_diff(&self, deadline: Option<Instant>) -> String {
         unified_line_diff(
             &self.rel_path,
             &self.base_lines,
             &self.lines,
             self.trailing_newline,
             self.crlf,
+            deadline,
         )
     }
 
     /// Return sorted 1-based line numbers in `self.lines` that were added or
     /// modified relative to `self.base_lines`.
-    pub fn changed_line_numbers(&self) -> Vec<usize> {
+    pub fn changed_line_numbers(&self, deadline: Option<Instant>) -> Vec<usize> {
         if *self.base_lines == self.lines {
             return Vec::new();
         }
         let old_refs = as_str_slices(&self.base_lines);
         let new_refs = as_str_slices(&self.lines);
         let mut changed = Vec::new();
-        for op in line_diff_ops(&old_refs, &new_refs) {
+        for op in line_diff_ops(&old_refs, &new_refs, deadline) {
             for change in op.iter_changes(&old_refs, &new_refs) {
                 if change.tag() == similar::ChangeTag::Insert
                     && let Some(new_idx) = change.new_index()
@@ -691,8 +699,11 @@ const DIFF_CONTEXT: usize = 3;
 /// gives the same ops, but it first hashes every line. Myers alone skips
 /// the equal head and tail with direct compares, so a small edit in a
 /// large file stays cheap.
-fn line_diff_ops(before: &[&str], after: &[&str]) -> Vec<similar::DiffOp> {
-    let deadline = Instant::now().checked_add(DIFF_TIMEOUT);
+fn line_diff_ops(
+    before: &[&str],
+    after: &[&str],
+    deadline: Option<Instant>,
+) -> Vec<similar::DiffOp> {
     similar::capture_diff_slices_deadline(similar::Algorithm::Myers, before, after, deadline)
 }
 
@@ -715,6 +726,7 @@ pub fn unified_line_diff(
     after: &[String],
     trailing_newline: bool,
     crlf: bool,
+    deadline: Option<Instant>,
 ) -> String {
     if before == after {
         return String::new();
@@ -725,7 +737,7 @@ pub fn unified_line_diff(
     let new_refs = as_str_slices(&new_lines);
     let rel = rel.display();
     let mut out = format!("--- a/{rel}\n+++ b/{rel}\n");
-    let ops = line_diff_ops(&old_refs, &new_refs);
+    let ops = line_diff_ops(&old_refs, &new_refs, deadline);
     for group in similar::group_diff_ops(ops, DIFF_CONTEXT) {
         let (Some(first), Some(last)) = (group.first(), group.last()) else {
             continue;
@@ -1290,7 +1302,8 @@ mod tests {
                 .context_radius(3)
                 .header("a/f", "b/f")
                 .to_string();
-            let actual = unified_line_diff(Path::new("f"), &before, &after, trailing_newline, crlf);
+            let path = Path::new("f");
+            let actual = unified_line_diff(path, &before, &after, trailing_newline, crlf, None);
             assert_eq!(
                 actual,
                 if before == after {
@@ -1320,8 +1333,8 @@ mod tests {
             let mut buf = Buffer::from_bytes(PathBuf::from("f"), b"").unwrap();
             buf.base_lines = Arc::new(before.clone());
             buf.lines = after.clone();
-            assert_eq!(buf.diff_line_counts(), counts);
-            assert_eq!(buf.changed_line_numbers(), changed);
+            assert_eq!(buf.diff_line_counts(diff_deadline()), counts);
+            assert_eq!(buf.changed_line_numbers(diff_deadline()), changed);
         }
     }
 
@@ -1329,13 +1342,16 @@ mod tests {
     fn changed_line_numbers_reports_inserted_and_modified_lines() {
         let content = "one\ntwo\nthree\nfour\n";
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
-        assert_eq!(buf.changed_line_numbers(), Vec::<usize>::new());
+        assert_eq!(
+            buf.changed_line_numbers(diff_deadline()),
+            Vec::<usize>::new()
+        );
 
         buf.apply_splice(2, 1, vec!["TWO".into(), "two_b".into()], "alice", 1);
-        assert_eq!(buf.changed_line_numbers(), vec![2, 3]);
+        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![2, 3]);
 
         buf.apply_splice(5, 1, Vec::new(), "alice", 2);
-        assert_eq!(buf.changed_line_numbers(), vec![2, 3]);
+        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![2, 3]);
     }
 
     #[test]
@@ -1345,9 +1361,9 @@ mod tests {
             " first\n \n-last\n+LAST\n"
         );
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"first\n\nlast\n").unwrap();
-        assert_eq!(buf.full_unified_diff(), "");
+        assert_eq!(buf.full_unified_diff(diff_deadline()), "");
         buf.apply_splice(3, 1, vec!["LAST".into()], "alice", 1);
-        assert_eq!(buf.full_unified_diff(), expected);
+        assert_eq!(buf.full_unified_diff(diff_deadline()), expected);
     }
 
     #[test]
@@ -1355,7 +1371,7 @@ mod tests {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"x\r\ny\r\n").unwrap();
         buf.apply_splice(2, 1, vec!["Y".into()], "alice", 1);
         let expected = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n x\r\n-y\r\n+Y\r\n";
-        assert_eq!(buf.full_unified_diff(), expected);
+        assert_eq!(buf.full_unified_diff(diff_deadline()), expected);
     }
 
     #[test]
@@ -1367,7 +1383,7 @@ mod tests {
             "-b\n\\ No newline at end of file\n",
             "+B\n\\ No newline at end of file\n"
         );
-        assert_eq!(buf.full_unified_diff(), expected);
+        assert_eq!(buf.full_unified_diff(diff_deadline()), expected);
     }
 
     #[test]
@@ -1376,9 +1392,9 @@ mod tests {
         assert!(!buf.trailing_newline);
         buf.apply_splice(3, 0, vec!["c".into()], "alice", 1);
 
-        assert_eq!(buf.changed_line_numbers(), vec![3]);
-        assert_eq!(buf.diff_line_counts(), (1, 0));
-        let diff = buf.full_unified_diff();
+        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![3]);
+        assert_eq!(buf.diff_line_counts(diff_deadline()), (1, 0));
+        let diff = buf.full_unified_diff(diff_deadline());
         assert!(diff.contains("+c\n"), "diff was:\n{diff}");
         assert!(
             diff.contains("-b\n\\ No newline at end of file\n+b\n+c\n"),
@@ -1391,9 +1407,12 @@ mod tests {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
         buf.apply_splice(2, 1, Vec::new(), "alice", 1);
 
-        assert_eq!(buf.changed_line_numbers(), Vec::<usize>::new());
-        assert_eq!(buf.diff_line_counts(), (0, 1));
-        let diff = buf.full_unified_diff();
+        assert_eq!(
+            buf.changed_line_numbers(diff_deadline()),
+            Vec::<usize>::new()
+        );
+        assert_eq!(buf.diff_line_counts(diff_deadline()), (0, 1));
+        let diff = buf.full_unified_diff(diff_deadline());
         assert!(diff.contains("-b\n"), "diff was:\n{diff}");
         assert!(diff.contains("-a\n"), "diff was:\n{diff}");
     }
@@ -1403,9 +1422,9 @@ mod tests {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
         buf.apply_splice(2, 1, vec![String::new()], "alice", 1);
 
-        assert_eq!(buf.changed_line_numbers(), vec![2]);
-        assert_eq!(buf.diff_line_counts(), (1, 1));
-        let diff = buf.full_unified_diff();
+        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![2]);
+        assert_eq!(buf.diff_line_counts(diff_deadline()), (1, 1));
+        let diff = buf.full_unified_diff(diff_deadline());
         assert!(diff.contains("-b\n"), "diff was:\n{diff}");
         assert!(diff.contains("+\n"), "diff was:\n{diff}");
     }
@@ -1417,9 +1436,9 @@ mod tests {
         buf.apply_splice(1, 1, vec![String::new()], "alice", 2);
 
         assert!(buf.is_dirty());
-        assert_eq!(buf.changed_line_numbers(), vec![1]);
-        assert_eq!(buf.diff_line_counts(), (1, 0));
-        let diff = buf.full_unified_diff();
+        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![1]);
+        assert_eq!(buf.diff_line_counts(diff_deadline()), (1, 0));
+        let diff = buf.full_unified_diff(diff_deadline());
         assert_ne!(diff, "");
         assert!(diff.contains("+\n"), "diff was:\n{diff}");
     }
@@ -1429,9 +1448,9 @@ mod tests {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"alpha\nbeta\n").unwrap();
         buf.apply_splice(2, 1, vec!["be\rta".into()], "alice", 1);
 
-        assert_eq!(buf.changed_line_numbers(), vec![2]);
-        assert_eq!(buf.diff_line_counts(), (1, 1));
-        let diff = buf.full_unified_diff();
+        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![2]);
+        assert_eq!(buf.diff_line_counts(diff_deadline()), (1, 1));
+        let diff = buf.full_unified_diff(diff_deadline());
         assert!(diff.contains("-beta\n+be\rta\n"), "diff was:\n{diff}");
         assert!(!diff.contains("-beta\n\n"), "diff was:\n{diff}");
     }
@@ -1452,7 +1471,14 @@ mod tests {
         let before: Vec<String> = (0..20_000).map(|n| format!("old {n}")).collect();
         let after: Vec<String> = (0..20_000).map(|n| format!("new {n}")).collect();
         let started = std::time::Instant::now();
-        let diff = unified_line_diff(Path::new("a.txt"), &before, &after, true, false);
+        let diff = unified_line_diff(
+            Path::new("a.txt"),
+            &before,
+            &after,
+            true,
+            false,
+            diff_deadline(),
+        );
         let elapsed = started.elapsed();
         assert!(
             elapsed < std::time::Duration::from_secs(2),
@@ -1475,6 +1501,49 @@ mod tests {
         }
         assert_eq!(old_side, before);
         assert_eq!(new_side, after);
+    }
+
+    fn unrelated_lines() -> (Vec<String>, Vec<String>) {
+        let before = (0..20_000).map(|n| format!("old {n}")).collect();
+        let after = (0..20_000).map(|n| format!("new {n}")).collect();
+        (before, after)
+    }
+
+    #[test]
+    fn expired_deadline_makes_a_diff_return_the_fallback_at_once() {
+        let (before, after) = unrelated_lines();
+        let started = Instant::now();
+        let diff = unified_line_diff(
+            Path::new("a.txt"),
+            &before,
+            &after,
+            true,
+            false,
+            Some(Instant::now()),
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "diff took {elapsed:?}"
+        );
+        assert!(diff.contains("-old 0\n"), "diff was:\n{diff}");
+        assert!(diff.contains("+new 19999\n"), "diff was:\n{diff}");
+    }
+
+    #[test]
+    fn many_files_share_one_diff_deadline() {
+        let (before, after) = unrelated_lines();
+        let deadline = diff_deadline();
+        let started = Instant::now();
+        for _ in 0..8 {
+            unified_line_diff(Path::new("a.txt"), &before, &after, true, false, deadline);
+        }
+        let elapsed = started.elapsed();
+        // Eight separate limits of 200 ms would take at least 1.6 s.
+        assert!(
+            elapsed < Duration::from_millis(800),
+            "diffs took {elapsed:?}"
+        );
     }
 
     #[test]

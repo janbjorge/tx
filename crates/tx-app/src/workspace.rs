@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use tx_domain::block::{BlockKind, select_block};
-use tx_domain::buffer::{Buffer, sha256_hex};
+use tx_domain::buffer::{Buffer, diff_deadline, sha256_hex};
 use tx_domain::metrics::MetricsTracker;
 use tx_domain::protocol::{
     ConflictInfo, Event, FileSummary, FocusInfo, Response, StagedFile, TxFileDiff, TxSummary,
@@ -551,6 +552,7 @@ impl<S: FileStore> Workspace<S> {
     }
 
     pub fn diff(&self, path: Option<&str>, tx_id: Option<u64>, by: Option<&str>) -> Response {
+        let deadline = diff_deadline();
         if let Some(id) = tx_id {
             return match self.tx_log.iter().find(|tx| tx.id == id) {
                 Some(tx) => Response::ok(tx.diff.clone()),
@@ -587,7 +589,7 @@ impl<S: FileStore> Workspace<S> {
                 Err(err) => return Response::err(3, format!("{err}\n")),
             };
             return match self.buffers.get(&rel) {
-                Some(buf) => Response::ok(buf.full_unified_diff()),
+                Some(buf) => Response::ok(buf.full_unified_diff(deadline)),
                 None => Response::ok(""),
             };
         }
@@ -596,7 +598,7 @@ impl<S: FileStore> Workspace<S> {
         paths.sort();
         let mut out = String::new();
         for buf_path in paths {
-            out.push_str(&self.buffers[buf_path].full_unified_diff());
+            out.push_str(&self.buffers[buf_path].full_unified_diff(deadline));
         }
         Response::ok(out)
     }
@@ -663,6 +665,7 @@ impl<S: FileStore> Workspace<S> {
         rel: &Path,
         buf: &Buffer,
         by: Option<&str>,
+        deadline: Option<Instant>,
     ) -> Option<FileSummary> {
         let mut post_base_tx_ids = BTreeSet::new();
         let mut staged_tx_ids = BTreeSet::new();
@@ -704,15 +707,15 @@ impl<S: FileStore> Workspace<S> {
             {
                 let mut view = buf.clone();
                 view.base_lines = std::sync::Arc::new(without_actor);
-                view.full_unified_diff()
+                view.full_unified_diff(deadline)
             } else {
                 self.actor_diff_for_path(rel, &staged_tx_ids)
             };
             let (actor_added, actor_removed) = count_diff_lines(&actor_diff);
             (actor_added, actor_removed, actor_diff)
         } else {
-            let (buf_added, buf_removed) = buf.diff_line_counts();
-            (buf_added, buf_removed, buf.full_unified_diff())
+            let (buf_added, buf_removed) = buf.diff_line_counts(deadline);
+            (buf_added, buf_removed, buf.full_unified_diff(deadline))
         };
         let net_touched = usize::try_from(added.saturating_add(removed)).unwrap_or(usize::MAX);
         let churn = gross_touched.saturating_sub(net_touched);
@@ -729,6 +732,7 @@ impl<S: FileStore> Workspace<S> {
     }
 
     fn collect_dirty_files(&self, by: Option<&str>) -> Vec<FileSummary> {
+        let deadline = diff_deadline();
         let mut dirty_paths: Vec<&PathBuf> = Vec::new();
         for (path, buf) in &self.buffers {
             if buf.is_dirty() {
@@ -740,7 +744,7 @@ impl<S: FileStore> Workspace<S> {
         let mut summaries = Vec::new();
         for rel in dirty_paths {
             let buf = &self.buffers[rel];
-            if let Some(summary) = self.summarize_dirty_file(rel, buf, by) {
+            if let Some(summary) = self.summarize_dirty_file(rel, buf, by, deadline) {
                 summaries.push(summary);
             }
         }
@@ -838,7 +842,7 @@ impl<S: FileStore> Workspace<S> {
             path: rel.display().to_string(),
             version: buf.version,
             lines: buf.lines.clone(),
-            changed_lines: buf.changed_line_numbers(),
+            changed_lines: buf.changed_line_numbers(diff_deadline()),
             trailing_newline: buf.trailing_newline,
             crlf: buf.crlf,
         };
@@ -1061,8 +1065,8 @@ impl<S: FileStore> Workspace<S> {
 
         let mut written = Vec::new();
         let mut file_stats = Vec::new();
-        let mut total_added = 0u64;
-        let mut total_removed = 0u64;
+        let (mut total_added, mut total_removed) = (0u64, 0u64);
+        let deadline = diff_deadline();
         let pending = self.dirty_writes(targets);
         let failure = self.store.write_all_atomic(&pending).err();
         for (rel, bytes) in &pending {
@@ -1075,7 +1079,7 @@ impl<S: FileStore> Workspace<S> {
             let Some(buf) = self.buffers.get_mut(rel) else {
                 continue;
             };
-            let (added, removed) = buf.diff_line_counts();
+            let (added, removed) = buf.diff_line_counts(deadline);
             buf.disk_hash = sha256_hex(bytes);
             buf.base_lines = std::sync::Arc::new(buf.lines.clone());
             buf.base_version = buf.version;
