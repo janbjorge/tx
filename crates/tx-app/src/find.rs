@@ -1,5 +1,5 @@
 use crate::store::FileStore;
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, reloaded_buffer};
 use regex::Regex;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -13,23 +13,22 @@ const MAX_FIND_FILE_BYTES: usize = 8 * 1024 * 1024;
 const FIND_BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
 impl<S: FileStore> Workspace<S> {
+    // A failed refresh keeps the stale buffer: a later load then reloads it
+    // past its old version, so no read version held by an actor comes back.
     fn refresh_clean_buffer_for_find(&mut self, rel: &Path) -> bool {
         let Ok(Some(bytes)) =
             self.store
                 .read_bytes_capped(rel, MAX_FIND_FILE_BYTES, FIND_BINARY_SNIFF_BYTES)
         else {
-            self.buffers.remove(rel);
             return false;
         };
         if bytes.contains(&0) {
-            self.buffers.remove(rel);
             return false;
         }
         if sha256_hex(&bytes) == self.buffers[rel].disk_hash {
             return true;
         }
-        let Ok(reloaded) = Buffer::from_bytes(rel.to_path_buf(), &bytes) else {
-            self.buffers.remove(rel);
+        let Ok(reloaded) = reloaded_buffer(rel, &bytes, self.buffers.get(rel)) else {
             return false;
         };
         self.buffers.insert(rel.to_path_buf(), reloaded);

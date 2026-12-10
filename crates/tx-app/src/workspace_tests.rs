@@ -1407,7 +1407,7 @@ fn find_refreshes_clean_cached_buffer_after_external_disk_edit() {
         .insert(PathBuf::from("notes.txt"), b"new_token\n".to_vec());
 
     let (new_resp, _) = ws.find("new_token", &[], 20, "agent-a");
-    assert_eq!(new_resp.output, "notes.txt@v1\n1:new_token\n");
+    assert_eq!(new_resp.output, "notes.txt@v3\n1:new_token\n");
 
     let (old_resp, _) = ws.find("old_token", &[], 20, "agent-a");
     assert_eq!(old_resp.output, "0 matches\n");
@@ -2475,4 +2475,32 @@ fn bare_commit_takes_only_the_files_the_actor_staged() {
     }
     assert_eq!(ws.tx_log[0].status, TxStatus::Committed);
     assert_eq!(ws.tx_log[1].status, TxStatus::Staged);
+}
+
+/// A text-anchored `replace` of the one line that contains `anchor`.
+fn replace_where(path: &str, anchor: &str, text: &str) -> String {
+    format!(
+        "replace {{\n  file {{ {path} }}\n  target {{ line }}\n  where {{ {anchor} }}\n{}}}\n",
+        with_lines(text)
+    )
+}
+
+#[test]
+fn find_after_an_external_edit_keeps_the_version_rising() {
+    let (store, disk) = MemFileStore::with_files(&[("f.txt", "l1\nl2\nl3\n")]);
+    let mut ws = Workspace::new(store);
+    let bob_l1 = replace_where("f.txt", "l1", "b1");
+    assert_eq!(ws.exec(&bob_l1, "bob", "b1", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "bob", false, false).0.exit_code, 0);
+    assert_eq!(ws.peek("f.txt", None, None, None, "alice").0.exit_code, 0);
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("f.txt"), b"b1\nl2\nl3\nl4\n".to_vec());
+
+    let (found, _) = ws.find("l4", &[], 20, "carol");
+    assert!(!found.output.contains("f.txt@v1"), "{}", found.output);
+    let bob_l3 = replace_where("f.txt", "l3", "B3");
+    assert_eq!(ws.exec(&bob_l3, "bob", "B3", false).0.exit_code, 0);
+    let (stale, _) = ws.exec(&replace_where("f.txt", "B3", "A3"), "alice", "A3", false);
+    assert_eq!(stale.exit_code, 2, "{}", stale.output);
 }

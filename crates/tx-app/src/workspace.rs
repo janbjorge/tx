@@ -1449,7 +1449,11 @@ fn write_failure_message(err: &WriteAllError) -> String {
 
 /// Build a buffer from fresh disk bytes. It jumps two versions past the old
 /// buffer, so `check_history_reaches` rejects every version a client holds.
-fn reloaded_buffer(rel: &Path, bytes: &[u8], old: Option<&Buffer>) -> Result<Buffer, String> {
+pub(crate) fn reloaded_buffer(
+    rel: &Path,
+    bytes: &[u8],
+    old: Option<&Buffer>,
+) -> Result<Buffer, String> {
     let mut buf = Buffer::from_bytes(rel.to_path_buf(), bytes)?;
     if let Some(old) = old {
         buf.version = old.version.saturating_add(2);
