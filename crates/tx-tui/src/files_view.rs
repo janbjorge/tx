@@ -443,7 +443,7 @@ impl WatchState {
             KeyCode::Char('h') | KeyCode::Left => self.focus = FocusPane::Transactions,
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => self.focus = FocusPane::Diff,
             KeyCode::PageDown | KeyCode::Char('d' | ' ') => self.scroll_file_down(15),
-            KeyCode::PageUp | KeyCode::Char('b') => self.scroll_file_up(15),
+            KeyCode::PageUp | KeyCode::Char('b' | 'u') => self.scroll_file_up(15),
             KeyCode::Char('j') | KeyCode::Down => match self.focus {
                 FocusPane::Transactions => {
                     if self.selected_file + 1 < self.files.len() {

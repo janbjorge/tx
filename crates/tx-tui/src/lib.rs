@@ -463,7 +463,7 @@ impl WatchState {
             KeyCode::Char('h') | KeyCode::Left => self.focus = FocusPane::Transactions,
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => self.focus = FocusPane::Diff,
             KeyCode::PageDown | KeyCode::Char('d' | ' ') => self.scroll_diff_down(15),
-            KeyCode::PageUp | KeyCode::Char('b') => self.scroll_diff_up(15),
+            KeyCode::PageUp | KeyCode::Char('b' | 'u') => self.scroll_diff_up(15),
             KeyCode::Char('j') | KeyCode::Down => match self.focus {
                 FocusPane::Transactions => {
                     self.follow = false;
@@ -1070,7 +1070,7 @@ async fn handle_key(
             }
             state.status_msg = format!("follow {}", if state.follow { "ON" } else { "OFF" });
         }
-        KeyCode::Char('u') => {
+        KeyCode::Char('U') => {
             if let Ok(resp) = send_request(
                 root,
                 &Request::Undo {
@@ -1322,10 +1322,10 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
             ),
             Span::raw(match state.view_mode {
                 ViewMode::Stream => {
-                    "  [v] files  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [s] script  [o] open  [u] undo  [c] commit  [q] quit   "
+                    "  [v] files  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [s] script  [o] open  [U] undo  [c] commit  [q] quit   "
                 }
                 ViewMode::Files => {
-                    "  [v] stream  [e] diff/file  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [o] open  [u] undo  [c] commit  [q] quit   "
+                    "  [v] stream  [e] diff/file  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [o] open  [U] undo  [c] commit  [q] quit   "
                 }
             }),
             Span::styled(&state.status_msg, Style::default().fg(Color::Magenta)),
@@ -1787,7 +1787,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_d_and_ctrl_u_scroll_diff_without_blocking_bare_undo() {
+    fn d_and_u_scroll_diff_without_blocking_undo() {
         let mut state = sample_state(None, true);
         let mut tx_one = sample_tx(1, "alice", "a.rs");
         tx_one.diff = (1..=40)
@@ -1811,7 +1811,12 @@ mod tests {
         assert!(state.handle_nav_key(KeyCode::Char('u'), KeyModifiers::CONTROL));
         assert_eq!(state.scroll, 0);
 
-        assert!(!state.handle_nav_key(KeyCode::Char('u'), KeyModifiers::NONE));
+        assert!(state.handle_nav_key(KeyCode::Char('d'), KeyModifiers::NONE));
+        assert_eq!(state.scroll, 15);
+        assert!(state.handle_nav_key(KeyCode::Char('u'), KeyModifiers::NONE));
+        assert_eq!(state.scroll, 0);
+
+        assert!(!state.handle_nav_key(KeyCode::Char('U'), KeyModifiers::SHIFT));
         assert!(!state.handle_nav_key(KeyCode::Char('j'), KeyModifiers::CONTROL));
         assert!(!state.handle_nav_key(KeyCode::Char('c'), KeyModifiers::CONTROL));
     }

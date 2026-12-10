@@ -45,7 +45,7 @@ The owner removed the single-edit commands on 2026-12-10, so `exec` and
 
 Humans run `tx watch` in an adjacent terminal pane. It subscribes to the
 same daemon event bus. It shows a transaction log, focus banner, colored
-diff view, and follow toggle. The `u` key requests undo; the `c` key
+diff view, and follow toggle. The `U` key requests undo; the `c` key
 requests commit.
 
 Rejected alternatives:

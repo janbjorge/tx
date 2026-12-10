@@ -36,7 +36,7 @@ The default session name is `default`.
 | --- | --- |
 | `j` / `k`, up / down | Move the selection or scroll the active pane. |
 | `h` / `l`, left / right, `Tab` | Change the active pane. |
-| `PageDown` / `PageUp`, `Ctrl-d` / `Ctrl-u` | Scroll the content pane. |
+| `d` / `u`, `PageDown` / `PageUp`, `Ctrl-d` / `Ctrl-u` | Scroll the content pane a page. |
 | `g` / `G`, `Home` / `End` | Go to the start or end of the active pane. |
 | `f` | Toggle follow mode. |
 | `s` | Show or hide the script that made each transaction (transaction view). |
@@ -46,12 +46,12 @@ The default session name is `default`.
 | `Esc` | Clear the search. |
 | `n` / `N` | Move to the next or previous match. |
 | `o` | Open an editor view for the current selection. |
-| `u` | Undo the workspace's latest staged transaction. |
+| `U` | Undo the workspace's latest staged transaction. |
 | `c` | Commit all staged buffers to disk. |
 | `q`, `Ctrl-c` | Close the view. |
 
-The selection and agent filter do not limit `u` or `c`.
-For example, `u` can undo another agent's latest transaction while you
+The selection and agent filter do not limit `U` or `c`.
+For example, `U` can undo another agent's latest transaction while you
 follow `worker-a`.
 Use `tx commit src/main.rs` outside the view when you want to commit only
 that file.
