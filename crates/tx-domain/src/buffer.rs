@@ -52,9 +52,6 @@ const fn default_base_version() -> u64 {
     1
 }
 
-/// Largest distance, in lines, that a mismatched anchor can snap.
-pub const ANCHOR_SNAP_RADIUS: usize = 2;
-
 /// A conflict span longer than this prints only its head and tail.
 const CONFLICT_SPAN_CAP: usize = 12;
 const CONFLICT_CONTEXT: usize = 4;
@@ -369,35 +366,16 @@ impl Buffer {
         Ok((final_start, final_end, total_shift))
     }
 
-    /// Check whether any edit since `base_version` touched the 1-based inclusive
-    /// `(start, end)` range given in `self.version` coordinates.
-    pub fn check_overlap_since(
-        &self,
-        base_version: u64,
-        start: usize,
-        end: usize,
-    ) -> Result<(), ConflictError> {
-        self.overlap_since(base_version, start, end, None)
-    }
-
-    /// Like `check_overlap_since`, but an edit of `own` never conflicts:
-    /// the actor knows its own edits. Such an edit only maps the range.
+    /// Check whether an edit since `base_version` touched the 1-based
+    /// inclusive `(start, end)` range given in `self.version` coordinates.
+    /// An edit of `own` never conflicts: the actor knows its own edits.
+    /// Such an edit only maps the range.
     pub fn check_others_since(
         &self,
         base_version: u64,
         start: usize,
         end: usize,
         own: &str,
-    ) -> Result<(), ConflictError> {
-        self.overlap_since(base_version, start, end, Some(own))
-    }
-
-    fn overlap_since(
-        &self,
-        base_version: u64,
-        start: usize,
-        end: usize,
-        own: Option<&str>,
     ) -> Result<(), ConflictError> {
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
@@ -410,7 +388,7 @@ impl Buffer {
             let old_len = isize::try_from(delta.old_len).unwrap_or(isize::MAX);
             let new_len = isize::try_from(delta.new_len).unwrap_or(isize::MAX);
             let owner = Some((delta.tx_id, delta.actor.clone()));
-            if own.is_some_and(|actor| delta.actor == actor) {
+            if delta.actor == own {
                 let Some(before) =
                     span_before_own_edit((cur_start, cur_end), delta_start, old_len, new_len)
                 else {
@@ -501,95 +479,6 @@ impl Buffer {
             out.push_str(&self.numbered_line(line_number).unwrap_or_default());
         }
         out
-    }
-
-    /// Forgiving checksum check: compares trimmed expected text against the trimmed line.
-    pub fn verify_line_match(
-        &self,
-        line_1based: usize,
-        expected: &str,
-    ) -> Result<(), ConflictError> {
-        if line_1based == 0 || line_1based > self.lines.len() {
-            let clamped = line_1based.min(self.lines.len().max(1));
-            return Err(self.conflict(
-                format!(
-                    "line {line_1based} out of bounds (file has {} lines)",
-                    self.lines.len()
-                ),
-                None,
-                clamped,
-                clamped,
-            ));
-        }
-        let actual = self.lines[line_1based - 1].trim();
-        let needle = expected.trim();
-        if needle.is_empty() || actual.contains(needle) {
-            Ok(())
-        } else {
-            Err(self.conflict(
-                format!("checksum mismatch at line {line_1based}: expected {needle:?}"),
-                self.history
-                    .last()
-                    .map(|delta| (delta.tx_id, delta.actor.clone())),
-                line_1based,
-                line_1based,
-            ))
-        }
-    }
-
-    /// Resolve the line an anchor refers to. Return `line_1based` when it
-    /// passes `verify_line_match`. Otherwise return the only line within
-    /// `ANCHOR_SNAP_RADIUS` lines that contains the trimmed anchor. Zero or
-    /// several nearby candidates give the conflict of `line_1based`.
-    pub fn resolve_anchor(
-        &self,
-        line_1based: usize,
-        expected: &str,
-    ) -> Result<usize, ConflictError> {
-        let mismatch = match self.verify_line_match(line_1based, expected) {
-            Ok(()) => return Ok(line_1based),
-            Err(conflict) => conflict,
-        };
-        if line_1based == 0 || line_1based > self.lines.len() {
-            return Err(mismatch);
-        }
-        let needle = expected.trim();
-        let first = line_1based.saturating_sub(ANCHOR_SNAP_RADIUS).max(1);
-        let last = line_1based
-            .saturating_add(ANCHOR_SNAP_RADIUS)
-            .min(self.lines.len());
-        let mut snapped = None;
-        for candidate in first..=last {
-            if !self.lines[candidate - 1].trim().contains(needle) {
-                continue;
-            }
-            if snapped.is_some() {
-                return Err(mismatch);
-            }
-            snapped = Some(candidate);
-        }
-        snapped.ok_or(mismatch)
-    }
-
-    /// Validate a 1-based inclusive `(start, end)` range, in `self.version`
-    /// coordinates, that has a snapped anchor. `rebase_span` did not check
-    /// the snapped lines, thus this function rejects an inverted range and
-    /// a range that an edit since `base_version` touched.
-    pub fn verify_snapped_span(
-        &self,
-        base_version: u64,
-        start: usize,
-        end: usize,
-    ) -> Result<(), ConflictError> {
-        if start > end {
-            return Err(self.conflict(
-                format!("snapped anchors give inverted range {start}..{end}"),
-                None,
-                end,
-                start,
-            ));
-        }
-        self.check_overlap_since(base_version, start, end)
     }
 
     /// Format a compact 1-based line viewport with `pad` lines of context.
@@ -923,7 +812,7 @@ mod tests {
 
         let (new_start, new_end, shift) = buf.rebase_span(1, 10, 12).unwrap();
         assert_eq!((new_start, new_end, shift), (13, 15, 3));
-        assert!(buf.verify_line_match(new_start, "line 10").is_ok());
+        assert_eq!(buf.lines[new_start - 1], "line 10");
     }
 
     #[test]
@@ -941,24 +830,6 @@ mod tests {
         assert_eq!(err.touched_by, Some((1, "agent-a".into())));
     }
 
-    #[test]
-    fn checksum_mismatch_returns_viewport() {
-        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"def foo():\n    pass\n").unwrap();
-        let err = buf.verify_line_match(1, "def bar").unwrap_err();
-        assert!(err.viewport.contains("def foo():"));
-    }
-
-    #[test]
-    fn checksum_mismatch_reason_omits_found_text() {
-        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"def foo():\n    pass\n").unwrap();
-        let err = buf.verify_line_match(1, "def bar").unwrap_err();
-        assert_eq!(
-            err.reason,
-            "checksum mismatch at line 1: expected \"def bar\""
-        );
-        assert!(!err.reason.contains("found"));
-    }
-
     /// Lines `item-001;` to `item-{count};`. No line contains another line.
     fn distinct_buffer(count: usize) -> Buffer {
         let mut content = String::new();
@@ -966,101 +837,6 @@ mod tests {
             let _ = writeln!(content, "  item-{line_num:03};");
         }
         Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap()
-    }
-
-    #[test]
-    fn resolve_anchor_keeps_exact_match_and_snaps_within_radius() {
-        let buf = distinct_buffer(20);
-        assert_eq!(buf.resolve_anchor(10, "item-010;").unwrap(), 10);
-        assert_eq!(buf.resolve_anchor(11, "item-010;").unwrap(), 10);
-        assert_eq!(buf.resolve_anchor(9, "item-010;").unwrap(), 10);
-        assert_eq!(buf.resolve_anchor(12, "item-010;").unwrap(), 10);
-        assert_eq!(buf.resolve_anchor(8, " item-010; ").unwrap(), 10);
-    }
-
-    #[test]
-    fn resolve_anchor_rejects_anchor_three_lines_away() {
-        let buf = distinct_buffer(20);
-        for aimed in [7, 13] {
-            let err = buf.resolve_anchor(aimed, "item-010;").unwrap_err();
-            assert_eq!(
-                err.reason,
-                format!("checksum mismatch at line {aimed}: expected \"item-010;\"")
-            );
-        }
-        assert!(buf.resolve_anchor(10, "absent").is_err());
-    }
-
-    #[test]
-    fn resolve_anchor_rejects_ambiguous_candidates() {
-        let buf =
-            Buffer::from_bytes(PathBuf::from("a.txt"), b"}\nfn a() {\n}\nfn b() {\n}\n").unwrap();
-        let err = buf.resolve_anchor(4, "}").unwrap_err();
-        assert_eq!(err.reason, "checksum mismatch at line 4: expected \"}\"");
-        assert_eq!(buf.resolve_anchor(2, "fn b").unwrap(), 4);
-    }
-
-    #[test]
-    fn resolve_anchor_empty_anchor_never_snaps() {
-        let buf = distinct_buffer(20);
-        assert_eq!(buf.resolve_anchor(10, "").unwrap(), 10);
-        assert_eq!(buf.resolve_anchor(10, "  \t ").unwrap(), 10);
-    }
-
-    #[test]
-    fn resolve_anchor_stays_inside_file_bounds() {
-        let buf = distinct_buffer(5);
-        assert_eq!(buf.resolve_anchor(1, "item-002;").unwrap(), 2);
-        assert_eq!(buf.resolve_anchor(2, "item-001;").unwrap(), 1);
-        assert_eq!(buf.resolve_anchor(5, "item-004;").unwrap(), 4);
-        assert_eq!(buf.resolve_anchor(4, "item-005;").unwrap(), 5);
-        assert!(buf.resolve_anchor(1, "absent").is_err());
-        assert!(buf.resolve_anchor(5, "absent").is_err());
-        assert!(buf.resolve_anchor(0, "item-001;").is_err());
-        assert!(buf.resolve_anchor(6, "item-005;").is_err());
-
-        let one_line = Buffer::from_bytes(PathBuf::from("a.txt"), b"only\n").unwrap();
-        assert_eq!(one_line.resolve_anchor(1, "only").unwrap(), 1);
-        assert!(one_line.resolve_anchor(1, "absent").is_err());
-        let empty = Buffer::from_bytes(PathBuf::from("e.txt"), b"").unwrap();
-        assert!(empty.resolve_anchor(1, "x").is_err());
-    }
-
-    #[test]
-    fn resolve_anchor_snaps_exactly_within_radius_for_every_line_and_offset() {
-        let line_count = 12usize;
-        let buf = distinct_buffer(line_count);
-        for line in 1..=line_count {
-            let anchor = buf.lines[line - 1].clone();
-            for offset in -3isize..=3 {
-                let Some(aimed) = line.checked_add_signed(offset) else {
-                    continue;
-                };
-                if aimed == 0 || aimed > line_count {
-                    continue;
-                }
-                let resolved = buf.resolve_anchor(aimed, &anchor);
-                if offset.unsigned_abs() <= ANCHOR_SNAP_RADIUS {
-                    assert_eq!(resolved.unwrap(), line, "line {line} offset {offset}");
-                } else {
-                    assert!(resolved.is_err(), "line {line} offset {offset}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn verify_snapped_span_rejects_inverted_range_and_concurrent_edit() {
-        let mut buf = distinct_buffer(20);
-        assert!(buf.verify_snapped_span(1, 4, 6).is_ok());
-        let inverted = buf.verify_snapped_span(1, 6, 5).unwrap_err();
-        assert_eq!(inverted.reason, "snapped anchors give inverted range 6..5");
-
-        buf.apply_splice(5, 1, vec!["edited".into()], "agent-a", 7);
-        let err = buf.verify_snapped_span(1, 5, 8).unwrap_err();
-        assert_eq!(err.touched_by, Some((7, "agent-a".into())));
-        assert!(buf.verify_snapped_span(1, 6, 8).is_ok());
-        assert!(buf.verify_snapped_span(2, 5, 8).is_ok());
     }
 
     #[test]
@@ -1118,7 +894,7 @@ mod tests {
         assert_eq!(buf.history.last().map(|delta| delta.tx_id), Some(2));
         let err = buf.rebase_span(1, 3, 3).unwrap_err();
         assert!(err.reason.contains("pruned"), "{}", err.reason);
-        assert!(buf.check_overlap_since(1, 3, 3).is_err());
+        assert!(buf.check_others_since(1, 3, 3, "observer").is_err());
         assert!(buf.rebase_span(buf.version - 257, 3, 3).is_ok());
     }
 
@@ -1276,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn check_overlap_since_allows_non_overlapping_edits() {
+    fn check_others_since_allows_non_overlapping_edits() {
         let content = (1..=20)
             .map(|line_num| format!("line {line_num}"))
             .collect::<Vec<_>>()
@@ -1291,11 +1067,11 @@ mod tests {
         // Replace lines after block.
         buf.apply_splice(19, 2, vec!["tail".into()], "agent-b", 3);
 
-        assert!(buf.check_overlap_since(1, 12, 16).is_ok());
+        assert!(buf.check_others_since(1, 12, 16, "observer").is_ok());
     }
 
     #[test]
-    fn check_overlap_since_detects_edit_and_deletion_inside_block() {
+    fn check_others_since_detects_edit_and_deletion_inside_block() {
         let content = (1..=10)
             .map(|line_num| format!("line {line_num}"))
             .collect::<Vec<_>>()
@@ -1304,12 +1080,14 @@ mod tests {
 
         let mut buf_edit = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
         buf_edit.apply_splice(5, 1, vec!["edited".into()], "agent-a", 10);
-        let err = buf_edit.check_overlap_since(1, 4, 8).unwrap_err();
+        let err = buf_edit
+            .check_others_since(1, 4, 8, "observer")
+            .unwrap_err();
         assert_eq!(err.touched_by, Some((10, "agent-a".into())));
 
         let mut buf_del = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
         buf_del.apply_splice(6, 2, Vec::new(), "agent-b", 11);
-        let err = buf_del.check_overlap_since(1, 4, 7).unwrap_err();
+        let err = buf_del.check_others_since(1, 4, 7, "observer").unwrap_err();
         assert_eq!(err.touched_by, Some((11, "agent-b".into())));
     }
 
@@ -1351,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn check_overlap_since_detects_overlap_after_multiple_prior_edits() {
+    fn check_others_since_detects_overlap_after_multiple_prior_edits() {
         let content = (1..=20)
             .map(|line_num| format!("line {line_num}"))
             .collect::<Vec<_>>()
@@ -1372,7 +1150,7 @@ mod tests {
         // Delete 1 line before block -> block shifts to 12..=18.
         buf.apply_splice(1, 1, Vec::new(), "agent-before", 22);
 
-        let err = buf.check_overlap_since(1, 12, 18).unwrap_err();
+        let err = buf.check_others_since(1, 12, 18, "observer").unwrap_err();
         assert_eq!(err.touched_by, Some((20, "agent-inner".into())));
     }
 
@@ -1390,17 +1168,20 @@ mod tests {
     }
 
     #[test]
-    fn check_overlap_since_extreme_coordinates_do_not_overflow() {
+    fn check_others_since_extreme_coordinates_do_not_overflow() {
         let mut buf = distinct_buffer(10);
         buf.apply_splice(1, 1, Vec::new(), "agent-a", 1);
 
         let err = buf
-            .check_overlap_since(1, usize::MAX, usize::MAX)
+            .check_others_since(1, usize::MAX, usize::MAX, "observer")
             .unwrap_err();
         assert_eq!(err.current_version, 2);
 
         let max_isize = usize::try_from(isize::MAX).unwrap();
-        assert!(buf.check_overlap_since(1, max_isize, max_isize).is_ok());
+        assert!(
+            buf.check_others_since(1, max_isize, max_isize, "observer")
+                .is_ok()
+        );
     }
 
     #[test]

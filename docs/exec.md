@@ -163,7 +163,7 @@ The first one goes before the second one.
 | `where\|` | Locates the one line that contains the literal text. |
 | `first\|`, `last\|` | The first and the last line of the span contain the literal text. |
 | `block kind` | The block that starts at the located line. No language parser. |
-| `lines N..N` | A span from a read. `tx` moves it across unrelated changes. An overlapping change rejects the program. It does not snap to a nearby line. |
+| `lines N..N` | A span from a read. `tx` moves it across unrelated changes. An overlapping change rejects the program. |
 | `region` | From the line that `from\|` locates down to the line above the `until\|` line. The `until\|` line is not part of the region. |
 | `line`, `block`, `region` | They use the content at staging. The located lines protect them. |
 | `before first line`, `after last line` | The start and the end of the file. No `where\|`. |
@@ -174,22 +174,7 @@ The first one goes before the second one.
 | `sub` | Replaces each match of the pattern in the scope. It works inside lines and is textual. It does not resolve symbols. |
 | `expect` | The exact number of substitutions in all files of the statement. A different number rejects the program. |
 
-A program never snaps.
 If the text that you wrote is not on the line, the program fails.
-
-## What tx batch still offers
-
-`tx batch` reads JSON ops on stdin.
-It is the interface for scripts, and its ops are unchanged.
-Three conveniences exist in `tx batch` and not in a program.
-
-- A missed anchor snaps to a unique match within two lines.
-- An insert op indents new text to match its anchor line.
-- A substitution op needs no expected count.
-
-A program trades these conveniences for one strict spelling.
-Write the exact text, the exact indentation, and `expect N`.
-Both interfaces stage through the same atomic batch.
 
 ## More examples
 
@@ -432,7 +417,7 @@ insert {
 
 ## Exit codes
 
-`tx exec` and `tx batch` share these exit codes.
+`tx exec` uses these exit codes.
 A program that does not parse returns `3`, before it selects any line.
 If several statements fail, the exit code is the code of the first error.
 

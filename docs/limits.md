@@ -11,7 +11,7 @@ verified.
 ## What tx guarantees
 
 Successful staged edits leave the source files unchanged on disk.
-A failed batch or program does not apply a subset of its edits.
+A failed program does not apply a subset of its edits.
 For example, a rejected statement in a three-file program leaves none of
 its edits staged.
 Existing staged work remains in place.

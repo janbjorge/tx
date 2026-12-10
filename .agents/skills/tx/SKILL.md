@@ -21,8 +21,7 @@ Do not add an approval step that the request does not require.
 
 The working sequence is `tx find`, `tx peek`, `tx exec`, `tx commit`.
 Use a short `--intent` to explain why each change is needed.
-Scripts can send JSON ops to `tx batch` instead.
-A program or a batch is atomic in memory, not across disk files at commit.
+A program is atomic in memory, not across disk files at commit.
 
 ## Locate and read the target
 
@@ -116,7 +115,7 @@ Rules that models get wrong:
 - Write words in lowercase. Quote the heredoc delimiter: `<<'TX'`.
 - `tx` adds no indentation. Write the exact indentation in `with|`.
 - A `sub` statement always needs `expect N`.
-- A numbered span needs `@vN` from a read and never snaps to a nearby line.
+- A numbered span needs `@vN` from a read.
 - A `where|` line must locate exactly one line.
 - Read the target before an anchored edit. If another agent changed
   it after your read, `tx` rejects the edit with exit code 2.
@@ -192,9 +191,7 @@ A `tx commit` is not a Git commit.
 
 ## Get details when needed
 
-Run `tx <command> --help` for flags, examples, and the batch JSON schema.
-`tx batch` takes JSON ops for scripts. It keeps anchor snapping, automatic
-indentation on insert, and a substitution without an expected count.
+Run `tx <command> --help` for flags and examples.
 Use `tx status`, `tx diff`, or `tx open <path>` for review.
 Add `--qf` to status or diff for editor quickfix output.
 Read [enforcement hooks](references/hooks.md) for optional host integration.

@@ -5,7 +5,8 @@ Status: Accepted 2026-12-10; revised 2026-12-10
 ## Context
 
 Agents often need several edits that succeed together.
-`tx batch` takes JSON, and each operation needs a line number from a read.
+The removed `tx batch` took JSON, and each operation needed a line number
+from a read.
 That read costs one turn. In the project cost model, the number of turns
 controls most of the cost.
 
@@ -30,7 +31,8 @@ reverts the program.
 The owner decided on 2026-12-10 to remove the single-edit commands
 `replace`, `insert`, `delete`, `move`, and `sub`. The project is
 pre-alpha, and breaking changes are accepted. `exec` is the edit command
-for agents and people. `batch` stays for scripts.
+for agents and people. The owner then removed `tx batch` and its JSON
+ops on 2026-12-10. `exec` is the only edit interface, also for scripts.
 
 The notation has one spelling for each meaning. `parse` accepts a program
 only if the canonical print of the result equals the input byte for byte.
@@ -73,8 +75,10 @@ A [scan of agent transcripts][scan] proved the need for `region` on
 
 Rejected alternatives:
 
-- JSON `batch` only: each operation needs a number from a read, and agents
-  must escape every quote and newline in the text.
+- JSON ops, as the removed `tx batch` took: each operation needs a number
+  from a read, and agents must escape every quote and newline in the text.
+- `tx batch` beside `exec` for scripts: two edit interfaces had two sets
+  of rules. A script can send a program to `tx exec`.
 - An embedded scripting language, or a library in Python or JavaScript: it
   adds an interpreter, and v0 has no loops or conditions to run. A script
   that calls `tx exec` stays possible. No measurement compares the two.
@@ -94,12 +98,11 @@ Rejected alternatives:
 - The bet can fail. No agent trial measured the notation before adoption.
   A later measurement can show no gain. A later decision then settles the
   future of the notation.
-- `exec` is the edit interface for agents and people. `batch` stays for
-  scripts, with JSON ops that are unchanged.
-- Three conveniences left the CLI with the removed commands. A `sub`
-  statement always needs `expect N`. An `insert` statement adds text as
-  written, with no indentation to match its anchor. A numbered span never
-  snaps to a nearby line. `batch` still offers all three.
+- `exec` is the only edit interface, for agents, people, and scripts.
+- Three conveniences left the CLI with the removed commands and
+  `tx batch`. A `sub` statement always needs `expect N`. An `insert`
+  statement adds text as written, with no indentation to match its
+  anchor. A numbered span never moves to a nearby line.
 - A block does not include the lines above it, such as a decorator.
 
 ## Design rules
@@ -133,7 +136,7 @@ No agent trial compared them. Change a row only with new evidence.
 | `all lines` as a necessary scope line | No scope line for a full file |
 | One empty line between statements | No empty lines |
 | Exactly two spaces before each line | Free indentation |
-| No anchor snapping | The snap within two lines that `tx batch` keeps |
+| No anchor snapping | A snap to a unique match within two lines |
 | Statements see the content before the program | Statements see earlier results |
 | `PATH@vN` as `tx` prints it | A `version N` line |
 | Reads and `commit` as commands | Statements for them |

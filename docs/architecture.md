@@ -9,7 +9,7 @@ Closing a review terminal does not remove the daemon's staged work.
 
 The implementation separates edit rules from sockets, filesystems, and
 terminal rendering.
-This design lets tests exercise rebasing, undo, and batches in memory.
+This design lets tests exercise rebasing, undo, and programs in memory.
 It also lets people and agents use the same editing behavior through
 different interfaces.
 
@@ -74,8 +74,7 @@ An overlapping later edit causes a conflict instead of an overwrite.
 
 The CLI sends the program as plain text.
 `tx-app` parses it with `tx-lang` before it selects any line.
-`tx-app` then stages all statements through the atomic batch.
-A script that uses `tx batch` sends JSON ops to the same batch.
+`tx-app` then stages all statements as one atomic transaction.
 
 If the checks pass, `tx-app` accepts the transaction and updates workspace
 state.

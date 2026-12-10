@@ -3,7 +3,6 @@ use crate::store::FileStore;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use tx_domain::protocol::EditOp;
 
 type Disk = Arc<Mutex<BTreeMap<PathBuf, Vec<u8>>>>;
 
@@ -565,15 +564,8 @@ fn block_error_is_exit_two() {
 #[test]
 fn lines_target_rebases_across_unrelated_staged_edit() {
     let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
-    let top = EditOp::Insert {
-        path: "f.txt".into(),
-        version: 1,
-        pos: "before:1".into(),
-        r#match: None,
-        raw: true,
-        text: "top\n".into(),
-    };
-    let (response, _) = workspace.apply_batch(&[top], "other", "above", false);
+    let top = "insert {\n  file f.txt\n  before first line\n  with|top\n}\n";
+    let (response, _) = workspace.exec(top, "other", "above", false);
     assert_eq!(response.exit_code, 0);
     let source =
         "replace {\n  file f.txt@v1\n  lines 5..5\n  first|echo\n  last|echo\n  with|ECHO\n}\n";
@@ -588,18 +580,9 @@ fn lines_target_rebases_across_unrelated_staged_edit() {
 #[test]
 fn lines_target_conflicts_with_overlapping_earlier_edit() {
     let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
-    let other = EditOp::Replace {
-        path: "f.txt".into(),
-        version: 1,
-        start: Some(3),
-        end: Some(3),
-        start_match: None,
-        end_match: None,
-        block: None,
-        r#match: None,
-        text: "CHARLIE\n".into(),
-    };
-    workspace.apply_batch(&[other], "other", "same line", false);
+    let other = "replace {\n  file f.txt\n  line\n  where|charlie\n  with|CHARLIE\n}\n";
+    let (response, _) = workspace.exec(other, "other", "same line", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
     let source =
         "replace {\n  file f.txt@v1\n  lines 3..4\n  first|charlie\n  last|delta\n  with|x\n}\n";
     let response = run(&mut workspace, source);
@@ -679,17 +662,8 @@ fn newer_version_than_current_is_a_conflict() {
 fn two_actors_a_program_lands_at_the_shifted_lines() {
     let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
     workspace.peek("f.txt", Some(1), Some(8), None, "alice");
-    let above = EditOp::Delete {
-        path: "f.txt".into(),
-        version: 1,
-        start: Some(1),
-        end: Some(2),
-        start_match: None,
-        end_match: None,
-        block: None,
-        r#match: None,
-    };
-    let (response, _) = workspace.apply_batch(&[above], "bob", "trim top", false);
+    let above = "delete {\n  file f.txt@v1\n  lines 1..2\n  first|alpha\n  last|bravo\n}\n";
+    let (response, _) = workspace.exec(above, "bob", "trim top", false);
     assert_eq!(response.exit_code, 0);
     let source =
         "replace {\n  file f.txt@v1\n  lines 6..7\n  first|foxtrot\n  last|golf\n  with|FG\n}\n";
@@ -2103,18 +2077,9 @@ fn a_stale_version_gives_the_headline_the_viewport_and_the_help() {
 #[test]
 fn a_conflict_with_an_earlier_transaction_names_it_in_the_headline() {
     let (mut workspace, _) = setup(&[("f.txt", FOUR)]);
-    let other = EditOp::Replace {
-        path: "f.txt".into(),
-        version: 1,
-        start: Some(2),
-        end: Some(2),
-        start_match: None,
-        end_match: None,
-        block: None,
-        r#match: None,
-        text: "BRAVO\n".into(),
-    };
-    workspace.apply_batch(&[other], "other", "same line", false);
+    let other = "replace {\n  file f.txt\n  line\n  where|bravo\n  with|BRAVO\n}\n";
+    let (response, _) = workspace.exec(other, "other", "same line", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
     let source = "delete {\n  file f.txt@v1\n  lines 2..3\n  first|bravo\n  last|charlie\n}\n";
     let response = run(&mut workspace, source);
     assert_eq!(response.exit_code, 2, "{}", response.output);
@@ -2331,25 +2296,6 @@ fn exec_reads_each_distinct_file_once() {
     let mut paths = reads.lock().unwrap().clone();
     paths.sort();
     assert_eq!(paths, [PathBuf::from("f.txt"), PathBuf::from("g.txt")]);
-}
-
-#[test]
-fn batch_reads_a_file_once_for_many_ops() {
-    let (mut workspace, reads) = logged(&[("f.txt", WORDS)], None);
-    let mut ops = Vec::new();
-    for pos in ["before:1", "after:8"] {
-        ops.push(EditOp::Insert {
-            path: "f.txt".into(),
-            version: 1,
-            pos: pos.into(),
-            r#match: None,
-            raw: true,
-            text: "new\n".into(),
-        });
-    }
-    let (response, _) = workspace.apply_batch(&ops, "agent", "", false);
-    assert_eq!(response.exit_code, 0, "{}", response.output);
-    assert_eq!(*reads.lock().unwrap(), [PathBuf::from("f.txt")]);
 }
 
 #[test]

@@ -155,32 +155,44 @@ fn concurrent_stale_rebase_and_conflict_exit_code_2() {
     repo.write("notes.txt", "line1\nline2\nline3\nline4\nline5\n");
 
     let first = repo.run(
-        &["--agent", "bot-a", "batch"],
-        Some(
-            r#"{"ops":[{"op":"replace","path":"notes.txt","version":1,"start":1,"end":1,"start_match":"line1","text":"LINE1\nEXTRA\n"}]}"#,
-        ),
+        &["--agent", "bot-a", "exec"],
+        Some(&replace_line_program(
+            "notes.txt@v1",
+            1,
+            "line1",
+            &["LINE1", "EXTRA"],
+        )),
     );
     assert_eq!(first.status.code(), Some(0));
 
     let second = repo.run(
-        &["--agent", "bot-b", "batch"],
-        Some(
-            r#"{"ops":[{"op":"replace","path":"notes.txt","version":1,"start":5,"end":5,"start_match":"line5","text":"LINE5\n"}]}"#,
-        ),
+        &["--agent", "bot-b", "exec"],
+        Some(&replace_line_program(
+            "notes.txt@v1",
+            5,
+            "line5",
+            &["LINE5"],
+        )),
     );
     assert_eq!(second.status.code(), Some(0));
-    assert!(stdout_str(&second).contains("rebased +1"));
+    assert_eq!(
+        stdout_str(&second),
+        "OK tx#2 line 1: replace notes.txt@v3 6..6 (+1 -1)\n5|line4\n6|LINE5\n"
+    );
 
     let conflict = repo.run(
-        &["--agent", "bot-c", "batch"],
-        Some(
-            r#"{"ops":[{"op":"replace","path":"notes.txt","version":1,"start":1,"end":1,"start_match":"line1","text":"CLASH\n"}]}"#,
-        ),
+        &["--agent", "bot-c", "exec"],
+        Some(&replace_line_program(
+            "notes.txt@v1",
+            1,
+            "line1",
+            &["CLASH"],
+        )),
     );
     assert_eq!(conflict.status.code(), Some(2));
     let conflict_text = stdout_str(&conflict);
-    assert!(conflict_text.contains("CONFLICT"));
-    assert!(conflict_text.contains("LINE1"));
+    assert!(conflict_text.contains("CONFLICT"), "{conflict_text}");
+    assert!(conflict_text.contains("LINE1"), "{conflict_text}");
 }
 
 #[test]
@@ -265,28 +277,24 @@ fn edit_prints_terse_boundary_view_by_default() {
     repo.write("a.txt", "one\ntwo\nthree\nfour\nfive\n");
 
     let replaced = repo.run(
-        &["batch"],
-        Some(
-            r#"{"ops":[{"op":"replace","path":"a.txt","version":1,"start":2,"end":3,"start_match":"two","text":"A\nB\nC\nD\n"}]}"#,
-        ),
+        &["exec"],
+        Some("replace {\n  file a.txt@v1\n  lines 2..3\n  first|two\n  last|three\n  with|A\n  with|B\n  with|C\n  with|D\n}\n"),
     );
     assert_eq!(replaced.status.code(), Some(0));
     assert_eq!(
         stdout_str(&replaced),
-        "OK tx#1 a.txt@v2 2..5 (+4 -2, rebased +0)\n1|one\n2|A\n  ... (2 lines)\n5|D\n6|four\n"
+        "OK tx#1 line 1: replace a.txt@v2 2..5 (+4 -2)\n1|one\n2|A\n  ... (2 lines)\n5|D\n6|four\n"
     );
 
     let deleted = repo.run(
-        &["batch"],
-        Some(
-            r#"{"ops":[{"op":"delete","path":"a.txt","version":2,"start":2,"end":5,"start_match":"A"}]}"#,
-        ),
+        &["exec"],
+        Some("delete {\n  file a.txt@v2\n  lines 2..5\n  first|A\n  last|D\n}\n"),
     );
     assert_eq!(deleted.status.code(), Some(0));
     let deleted_text = stdout_str(&deleted);
     assert_eq!(
         deleted_text,
-        "OK tx#2 a.txt@v3 at 2 (deleted, +0 -4, rebased +0)\n1|one\n2|four\n"
+        "OK tx#2 line 1: delete a.txt@v3 at 2 (-4)\n1|one\n2|four\n"
     );
     assert!(!deleted_text.contains("--- a/"));
     assert!(!deleted_text.contains("-A"));
@@ -294,50 +302,6 @@ fn edit_prints_terse_boundary_view_by_default() {
     let staged = repo.run(&["diff"], None);
     assert_eq!(staged.status.code(), Some(0));
     assert!(stdout_str(&staged).contains("--- a/a.txt"));
-}
-
-#[test]
-fn near_miss_anchor_snaps_and_far_anchor_conflicts() {
-    let repo = TestRepo::new("snap");
-    repo.write("a.txt", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
-
-    let snapped = repo.run(
-        &["batch"],
-        Some(
-            r#"{"ops":[{"op":"replace","path":"a.txt","version":1,"start":3,"end":4,"start_match":"two","text":"NEW\n"}]}"#,
-        ),
-    );
-    assert_eq!(snapped.status.code(), Some(0));
-    assert_eq!(
-        stdout_str(&snapped),
-        "OK tx#1 a.txt@v2 2..2 (+1 -3, rebased +0) snapped start 3->2\n1|one\n2|NEW\n3|five\n"
-    );
-
-    let inserted = repo.run(
-        &["--agent", "bot", "batch"],
-        Some(
-            r#"{"ops":[{"op":"insert","path":"a.txt","version":2,"pos":"after:3","match":"six","raw":true,"text":"X\n"}]}"#,
-        ),
-    );
-    assert_eq!(inserted.status.code(), Some(0));
-    assert_eq!(
-        stdout_str(&inserted),
-        "OK tx#2 a.txt@v3 5..5 (inserted, +1 -0, rebased +0) snapped anchor 3->4\n\
-         4|six\n5|X\n6|seven\n"
-    );
-
-    let far = repo.run(
-        &["batch"],
-        Some(
-            r#"{"ops":[{"op":"replace","path":"a.txt","version":3,"start":5,"end":5,"start_match":"one","text":"FAR\n"}]}"#,
-        ),
-    );
-    assert_eq!(far.status.code(), Some(2));
-    assert_eq!(
-        stdout_str(&far),
-        "CONFLICT a.txt@v3 (tx#2 bot): checksum mismatch at line 5: expected \"one\"\n\
-         a.txt@v3  1..6 (6/6 lines)\n1|one\n2|NEW\n3|five\n4|six\n5|X\n6|seven\n"
-    );
 }
 
 #[test]
@@ -350,29 +314,34 @@ fn large_span_conflict_prints_capped_viewport() {
     repo.write("big.txt", &content);
 
     let conflict = repo.run(
-        &["batch"],
-        Some(
-            r#"{"ops":[{"op":"delete","path":"big.txt","version":1,"start":51,"end":250,"start_match":"absent"}]}"#,
-        ),
+        &["exec"],
+        Some("delete {\n  file big.txt@v1\n  lines 51..250\n  first|absent\n  last|row-250;\n}\n"),
     );
     assert_eq!(conflict.status.code(), Some(2));
     let text = stdout_str(&conflict);
-    assert!(text.starts_with(
-        "CONFLICT big.txt@v1: checksum mismatch at line 51: expected \"absent\"\n\
-         big.txt@v1  47..55 (9/300 lines)\n47|row-047;\n"
-    ));
-    assert!(!text.contains("found"));
+    assert_eq!(
+        text,
+        "error: `first|absent` is not in line 51 of big.txt@v1\n --> program:4\n  |\n\
+         4 |   first|absent\n  |         ^^^^^^ not in line 51\n\
+         note: the checked lines read now\n51|row-051;\n250|row-250;\n\
+         help: write text from these lines, or correct the line numbers\n\n\
+         error: program rejected with 1 error; nothing staged\n"
+    );
 
     let newer = repo.run(
-        &["batch"],
-        Some(r#"{"ops":[{"op":"delete","path":"big.txt","version":9,"start":51,"end":250}]}"#),
+        &["exec"],
+        Some(
+            "delete {\n  file big.txt@v9\n  lines 51..250\n  first|row-051;\n  last|row-250;\n}\n",
+        ),
     );
     assert_eq!(newer.status.code(), Some(2));
     let newer_text = stdout_str(&newer);
+    assert!(newer_text.starts_with(
+        "error: CONFLICT big.txt@v1: requested version v9 is newer than current v1\n"
+    ));
     assert!(newer_text.contains("big.txt@v1  47..254 (14/300 lines)\n"));
     assert!(newer_text.contains("53|row-053;\n  ... (194 lines)\n248|row-248;\n"));
-    assert!(newer_text.ends_with("254|row-254;\n"));
-    assert_eq!(newer_text.lines().count(), 17);
+    assert!(newer_text.contains("254|row-254;\nhelp: "));
 }
 
 #[test]
@@ -382,85 +351,72 @@ fn diff_flag_prints_full_diff_for_every_edit_command() {
     repo.write("b.txt", "header\n");
 
     let replaced = repo.run(
-        &["batch", "--diff"],
-        Some(
-            r#"{"ops":[{"op":"replace","path":"a.txt","version":1,"start":2,"end":2,"start_match":"two","text":"TWO\n"}]}"#,
-        ),
+        &["exec", "--diff"],
+        Some("replace {\n  file a.txt\n  line\n  where|two\n  with|TWO\n}\n"),
     );
     assert_eq!(replaced.status.code(), Some(0));
     assert_eq!(
         stdout_str(&replaced),
-        "OK tx#1 a.txt@v2 2..2 (+1 -1, rebased +0)\n\
+        "OK tx#1 line 1: replace a.txt@v2 2..2 (+1 -1)\n\
          --- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n"
     );
 
     let inserted = repo.run(
-        &["batch", "--diff"],
-        Some(
-            r#"{"ops":[{"op":"insert","path":"a.txt","version":2,"pos":"after:1","raw":true,"text":"new\n"}]}"#,
-        ),
+        &["exec", "--diff"],
+        Some("insert {\n  file a.txt\n  after line\n  where|one\n  with|new\n}\n"),
     );
     assert_eq!(inserted.status.code(), Some(0));
     let inserted_text = stdout_str(&inserted);
-    assert!(inserted_text.starts_with("OK tx#2 a.txt@v3 2..2 (inserted, +1 -0, rebased +0)\n"));
-    assert!(inserted_text.contains("--- a/a.txt\n+++ b/a.txt\n"));
-    assert!(inserted_text.contains("+new\n"));
-    assert!(!inserted_text.contains("2|new"));
+    assert!(
+        inserted_text.contains("--- a/a.txt\n+++ b/a.txt\n"),
+        "{inserted_text}"
+    );
+    assert!(inserted_text.contains("+new\n"), "{inserted_text}");
+    assert!(!inserted_text.contains("2|new"), "{inserted_text}");
 
     let moved = repo.run(
-        &["batch", "--diff"],
-        Some(
-            r#"{"ops":[{"op":"move","path":"a.txt","version":3,"start":2,"end":2,"to_path":"b.txt","to_version":1,"to_pos":"after:1"}]}"#,
-        ),
+        &["exec", "--diff"],
+        Some("move {\n  file a.txt\n  line\n  where|new\n  to file b.txt\n  to after line\n  to where|header\n}\n"),
     );
     assert_eq!(moved.status.code(), Some(0));
     let moved_text = stdout_str(&moved);
-    assert!(moved_text.contains("-new\n"));
-    assert!(moved_text.contains("--- a/b.txt\n+++ b/b.txt\n"));
-    assert!(moved_text.contains("+new\n"));
+    assert!(moved_text.contains("-new\n"), "{moved_text}");
+    assert!(
+        moved_text.contains("--- a/b.txt\n+++ b/b.txt\n"),
+        "{moved_text}"
+    );
+    assert!(moved_text.contains("+new\n"), "{moved_text}");
 
     let deleted = repo.run(
-        &["batch", "--diff"],
-        Some(r#"{"ops":[{"op":"delete","path":"a.txt","version":4,"start":3,"end":3}]}"#),
+        &["exec", "--diff"],
+        Some("delete {\n  file a.txt\n  line\n  where|three\n}\n"),
     );
     assert_eq!(deleted.status.code(), Some(0));
     assert!(stdout_str(&deleted).contains("-three\n"));
-
-    let batch = r#"{"ops":[
-        {"op":"replace","path":"b.txt","version":2,"start":1,"end":1,"text":"HEADER\n"}
-    ]}"#;
-    let batched = repo.run(&["batch", "--diff"], Some(batch));
-    assert_eq!(batched.status.code(), Some(0));
-    assert!(stdout_str(&batched).contains("-header\n+HEADER\n"));
 }
 
 #[test]
-fn batch_atomic_rollback_and_export_patch_and_tar() {
-    let repo = TestRepo::new("batch");
+fn exec_atomic_rollback_and_export_patch_and_tar() {
+    let repo = TestRepo::new("atomic");
     repo.write("first.txt", "aaa\n");
     repo.write("second.txt", "bbb\n");
 
-    let bad_batch = r#"{"ops":[
-        {"op":"replace","path":"first.txt","version":1,"start":1,"end":1,"start_match":"aaa","text":"AAA\n"},
-        {"op":"replace","path":"second.txt","version":1,"start":1,"end":1,"start_match":"WRONG","text":"BBB\n"}
-    ]}"#;
-    let failed = repo.run(&["batch"], Some(bad_batch));
+    let bad_program = "replace {\n  file first.txt\n  line\n  where|aaa\n  with|AAA\n}\n\n\
+                       replace {\n  file second.txt\n  line\n  where|WRONG\n  with|BBB\n}\n";
+    let failed = repo.run(&["exec"], Some(bad_program));
     assert_eq!(failed.status.code(), Some(2));
 
     let status_after_fail = repo.run(&["status"], None);
     assert!(stdout_str(&status_after_fail).contains("staged_tx: 0"));
 
-    let good_batch = r#"{"ops":[
-        {"op":"replace","path":"first.txt","version":1,"start":1,"end":1,"start_match":"aaa","text":"AAA\n"},
-        {"op":"replace","path":"second.txt","version":1,"start":1,"end":1,"start_match":"bbb","text":"BBB\n"}
-    ]}"#;
+    let good_program = bad_program.replace("WRONG", "bbb");
     let ok = repo.run(
-        &["--agent", "batcher", "batch", "--intent", "both files"],
-        Some(good_batch),
+        &["--agent", "exporter", "exec", "--intent", "both files"],
+        Some(&good_program),
     );
     assert_eq!(ok.status.code(), Some(0));
 
-    let patch = repo.run(&["export", "--patch", "--by", "batcher"], None);
+    let patch = repo.run(&["export", "--patch", "--by", "exporter"], None);
     assert_eq!(patch.status.code(), Some(0));
     let patch_text = stdout_str(&patch);
     assert!(patch_text.contains("+AAA"));
@@ -812,109 +768,6 @@ fn sub_span_capture_groups_diff_flag_and_undo() {
     assert!(!stdout_str(&retry).contains("fetch_"));
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     assert_eq!(repo.read("api.txt"), original.replace("get_", "fetch_"));
-}
-
-#[test]
-fn sub_rejections_stage_nothing_and_use_documented_exit_codes() {
-    let repo = TestRepo::new("sub-reject");
-    repo.write("a.txt", "foo one\nfoo two\nbar\n");
-    repo.write("b.txt", "nothing here\n");
-
-    let zero = repo.run(
-        &["batch"],
-        Some(
-            r#"{"ops":[{"op":"sub","path":"a.txt","version":1,"pattern":"foo","replacement":"baz"},{"op":"sub","path":"b.txt","version":1,"pattern":"foo","replacement":"baz"}]}"#,
-        ),
-    );
-    assert_eq!(zero.status.code(), Some(2));
-    assert_eq!(
-        stdout_str(&zero),
-        "NO MATCH b.txt@v1: sub pattern 'foo' matches 0 lines\n"
-    );
-
-    let wrong = repo.run(
-        &["batch"],
-        Some(
-            r#"{"ops":[{"op":"sub","path":"a.txt","version":1,"pattern":"foo","replacement":"baz"}],"expect_subs":3}"#,
-        ),
-    );
-    assert_eq!(wrong.status.code(), Some(2));
-    assert_eq!(
-        stdout_str(&wrong),
-        "MISMATCH sub expected 3 substitutions in total, found 2 (a.txt 2)\n"
-    );
-
-    let same = repo.run(
-        &["batch"],
-        Some(r#"{"ops":[{"op":"sub","path":"a.txt","version":1,"pattern":"foo","replacement":"foo"}]}"#),
-    );
-    assert_eq!(same.status.code(), Some(2));
-    assert!(stdout_str(&same).starts_with("NO CHANGE a.txt@v1:"));
-
-    let bad_regex = repo.run(
-        &["batch"],
-        Some(r#"{"ops":[{"op":"sub","path":"a.txt","version":1,"pattern":"(","replacement":"baz"}]}"#),
-    );
-    assert_eq!(bad_regex.status.code(), Some(3));
-    assert!(stdout_str(&bad_regex).starts_with("invalid regex '(':"));
-
-    let newline = repo.run(
-        &["batch"],
-        Some(
-            r#"{"ops":[{"op":"sub","path":"a.txt","version":1,"pattern":"foo","replacement":"baz\nqux"}]}"#,
-        ),
-    );
-    assert_eq!(newline.status.code(), Some(3));
-    assert!(stdout_str(&newline).starts_with("sub replacement must not contain a newline"));
-
-    let status = stdout_str(&repo.run(&["status", "--json"], None));
-    assert!(!status.contains("a.txt"), "{status}");
-    assert_eq!(
-        stdout_str(&repo.run(&["log"], None)).matches("tx#").count(),
-        0
-    );
-
-    let edit = repo.run(
-        &["exec"],
-        Some(&replace_line_program("a.txt@v1", 2, "foo two", &["FOO"])),
-    );
-    assert_eq!(edit.status.code(), Some(0));
-    let conflict = repo.run(
-        &["batch"],
-        Some(
-            r#"{"ops":[{"op":"sub","path":"a.txt","version":1,"pattern":"foo","replacement":"baz","start":1,"end":2}]}"#,
-        ),
-    );
-    assert_eq!(conflict.status.code(), Some(2));
-    assert!(stdout_str(&conflict).starts_with("CONFLICT a.txt@v2"));
-    assert_eq!(repo.read("a.txt"), "foo one\nfoo two\nbar\n");
-}
-
-#[test]
-fn sub_works_inside_json_batch_with_replace() {
-    let repo = TestRepo::new("sub-batch");
-    repo.write("a.txt", "one\ntwo\nthree\n");
-    repo.write("b.txt", "x = two\ny = two\n");
-
-    let payload = r#"{"ops":[
-        {"op":"replace","path":"a.txt","version":1,"start":1,"end":1,"start_match":"one","text":"ONE\n"},
-        {"op":"sub","path":"b.txt","version":1,"pattern":"(\\w) = two","replacement":"$1 = 2","expect":2}
-    ],"expect_subs":2}"#;
-    let out = repo.run(&["batch", "--intent", "mixed"], Some(payload));
-    assert_eq!(out.status.code(), Some(0), "{}", stdout_str(&out));
-    assert_eq!(
-        stdout_str(&out),
-        "OK tx#1 a.txt@v2 1..1 (+1 -1, rebased +0)\n1|ONE\n2|two\n\
-         OK tx#1 b.txt@v2 sub 2 matches on 2 lines (first 1, last 2)\n"
-    );
-
-    let wrong = payload.replace("\"expect\":2", "\"expect\":1");
-    let rejected = repo.run(&["batch"], Some(&wrong));
-    assert_eq!(rejected.status.code(), Some(2));
-
-    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
-    assert_eq!(repo.read("a.txt"), "ONE\ntwo\nthree\n");
-    assert_eq!(repo.read("b.txt"), "x = 2\ny = 2\n");
 }
 
 #[test]
@@ -1940,7 +1793,7 @@ fn removed_single_edit_subcommands_fail_as_unknown() {
     let repo = TestRepo::new("removed-cmds");
     repo.write("a.txt", "one\n");
 
-    for name in ["replace", "insert", "delete", "move", "sub"] {
+    for name in ["replace", "insert", "delete", "move", "sub", "batch"] {
         let out = repo.run(&[name, "a.txt"], None);
         assert_eq!(out.status.code(), Some(2), "{name}");
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1952,7 +1805,7 @@ fn removed_single_edit_subcommands_fail_as_unknown() {
     }
 
     let top = stdout_str(&repo.run(&["--help"], None));
-    assert!(top.contains("tx batch"), "{top}");
+    assert!(!top.contains("batch"), "{top}");
     for name in ["replace", "insert", "delete", "move", "sub"] {
         assert!(!top.contains(&format!("tx {name} ")), "{name}: {top}");
     }

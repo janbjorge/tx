@@ -16,7 +16,7 @@ Tool output becomes input when the agent reads it.
 ## Decision
 
 `tx` ships as a single CLI binary. Agents invoke `find`, `peek`, `exec`,
-`batch`, `undo`, `commit`, and `export` through stdin/stdout. Exit codes
+`undo`, `commit`, and `export` through stdin/stdout. Exit codes
 include `0` for success and `2` for edit conflicts or verification
 failures. Code `3` covers request, input, and I/O errors; code `4`
 reports stale disk content.
@@ -37,11 +37,11 @@ Output is short by default:
 - A conflict on a span longer than 12 lines shows only the first and
   last parts of the span.
 
-New file content passes through stdin heredocs or JSON `batch` payloads.
+New file content passes through stdin heredocs.
 Quoted heredoc delimiters prevent shell expansion of their content.
 Programs for `tx exec` use the notation of ADR-0011.
-The owner removed the single-edit commands on 2026-12-10, so `exec` and
-`batch` are the edit commands.
+The owner removed the single-edit commands on 2026-12-10, and then
+`tx batch` with its JSON ops. `exec` is the only edit command.
 
 Humans run `tx watch` in an adjacent terminal pane. It subscribes to the
 same daemon event bus. It shows a transaction log, focus banner, colored

@@ -131,7 +131,6 @@ fn json_or_shell_error(number: usize, text: &str) -> Option<Diagnostic> {
     if text.starts_with('[') || (text.starts_with('{') && text.len() > 1) {
         return Some(
             Diagnostic::new(number, "this is JSON, not a program")
-                .note("JSON ops go to `tx batch`")
                 .help("write statements such as `delete {`"),
         );
     }

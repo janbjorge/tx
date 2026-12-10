@@ -33,8 +33,8 @@ For an edit with an older `base_version`, the daemon checks later deltas:
 - Overlapping deltas reject the edit with exit code 2 (`CONFLICT`).
   The response includes the current viewport and conflicting `tx_id`.
 
-A multi-file `batch` runs against a staged clone of the affected buffers.
-It applies all changes to RAM atomically. A failed operation leaves every
+A multi-file program runs against a staged clone of the affected buffers.
+It applies all changes to RAM atomically. A failed statement leaves every
 buffer unchanged. The daemon broadcasts focus (`peek`), applied
 transactions, reverts, and conflicts through an in-memory event bus.
 

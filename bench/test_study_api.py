@@ -32,7 +32,7 @@ class TranscriptTests(unittest.TestCase):
 
     def test_shell_request_does_not_add_a_payload_newline(self):
         self.assertEqual(
-            study_api.shell_request(["batch"], "{}"), "printf %s '{}' | tx batch"
+            study_api.shell_request(["exec"], "{}"), "printf %s '{}' | tx exec"
         )
         self.assertEqual(study_api.shell_request(["commit"], None), "tx commit")
 

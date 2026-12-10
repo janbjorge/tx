@@ -75,7 +75,7 @@ fn find_tx_record(ws: &Workspace<OsFileStore>, tx_id: u64) -> Option<&TxRecord> 
     ws.tx_log.get(index)
 }
 
-fn batch_delta(ws: &Workspace<OsFileStore>, actor: &str, exit_code: i32) -> PersistDelta {
+fn edit_delta(ws: &Workspace<OsFileStore>, actor: &str, exit_code: i32) -> PersistDelta {
     if exit_code == 0 {
         let mut delta = PersistDelta {
             next_tx_id: Some(ws.next_tx_id()),
@@ -262,19 +262,6 @@ fn apply_request(
         Request::Find { .. } | Request::Peek { .. } | Request::Stats { .. } => {
             apply_metrics_request(ws, req)
         }
-        Request::Batch {
-            ops,
-            actor,
-            intent,
-            diff,
-            expect_subs,
-        } => {
-            let persisted_before = persisted_buffer_paths(ws);
-            let (resp, events) = ws.apply_batch_expecting(&ops, &actor, &intent, diff, expect_subs);
-            let mut delta = batch_delta(ws, &actor, resp.exit_code);
-            record_cleared_buffers(ws, persisted_before, &mut delta);
-            (resp, events, delta)
-        }
         Request::Exec {
             program,
             actor,
@@ -283,7 +270,7 @@ fn apply_request(
         } => {
             let persisted_before = persisted_buffer_paths(ws);
             let (resp, events) = ws.exec(&program, &actor, &intent, diff);
-            let mut delta = batch_delta(ws, &actor, resp.exit_code);
+            let mut delta = edit_delta(ws, &actor, resp.exit_code);
             record_cleared_buffers(ws, persisted_before, &mut delta);
             (resp, events, delta)
         }
@@ -461,10 +448,7 @@ pub(crate) async fn dispatch(
     // Replies of read-only requests stay clean; a state change must not hide a lost write.
     let warn_json = match req {
         Request::Status { json } | Request::Commit { json, .. } => Some(json),
-        Request::Batch { .. }
-        | Request::Exec { .. }
-        | Request::Undo { .. }
-        | Request::Reload { .. } => Some(false),
+        Request::Exec { .. } | Request::Undo { .. } | Request::Reload { .. } => Some(false),
         _ => None,
     };
     let mut resp = {

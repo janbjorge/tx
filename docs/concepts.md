@@ -60,17 +60,11 @@ It does not require the entire line to equal that word.
 
 In a program, `first|` and `last|` check the boundary lines of a span.
 A `where|` line locates one line or block by its text.
-A numbered span never snaps to a nearby line.
 A missed anchor rejects the program, and the error shows the lines now.
 
 An anchor does not override version checks.
 `tx` still rejects a target that includes overlapping later edits.
 The checks establish placement, not whether the replacement code is valid.
-
-The JSON ops of `tx batch` differ.
-Their anchor fields adjust a missed anchor to a unique match within two
-lines.
-The response reports that adjustment.
 
 ## How blocks select a larger piece of text
 
@@ -98,16 +92,15 @@ Use a language-aware tool when the task needs that knowledge.
 
 A transaction records accepted staged changes as one unit.
 It records the actor, intent, script, affected files, and changes.
-The script is the `exec` program text, or the `batch` ops as JSON.
+The script is the `exec` program text.
 Use it to trace a change back to the program that made it.
 `tx log --json` includes it in the `script` field.
 A single-statement program creates a transaction.
-A program with several statements, or a `batch`, groups changes in one
-transaction.
+A program with several statements groups changes in one transaction.
 
-For a batch, `tx` first applies operations to temporary buffer copies.
-It accepts those copies only after all operations succeed.
-A failed operation therefore cannot leave half the batch staged.
+For a program, `tx` first applies statements to temporary buffer copies.
+It accepts those copies only after all statements succeed.
+A failed statement therefore cannot leave half the program staged.
 This is useful when a code change and its documentation belong together.
 
 ## Why undo and commit have different boundaries

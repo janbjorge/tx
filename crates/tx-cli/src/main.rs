@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process;
-use tx_domain::protocol::{EditOp, FileSummary, Request, StagedFile};
+use tx_domain::protocol::{FileSummary, Request, StagedFile};
 use tx_domain::quickfix::{format_diff_quickfix, format_status_quickfix};
 
 const TOP_AFTER_HELP: &str = "\
@@ -27,7 +27,6 @@ Program verbs: replace, delete, insert, move, sub. tx exec --help prints the not
 Line numbers from path@vN stay valid after edits to other lines; tx rebases them.
 Review on demand: tx diff, tx status.
 Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>
-Scripts: tx batch reads JSON ops from stdin; see tx batch --help
 Exit codes: 0 ok, 2 conflict/mismatch or usage error, 3 request/I/O failure, 4 stale on disk";
 
 const PEEK_AFTER_HELP: &str = "\
@@ -35,20 +34,6 @@ Examples:
   tx peek src/lib.rs 1..40
   tx peek src/lib.rs --block brace:42
   tx peek app.py --block indent:15";
-
-const BATCH_AFTER_HELP: &str = r#"Reads JSON from stdin: {"ops": [<EditOp>, ...]}. All ops succeed or none apply.
-Ops can share one version; each op rebases across the earlier ops.
-
-EditOp variants (tagged by "op"):
-  replace: {"op":"replace","path":"a.rs","version":1,"start":10,"end":12,"start_match":"fn f","end_match":"}","text":"..."}
-  insert:  {"op":"insert","path":"a.rs","version":1,"pos":"after:10","match":"use ","raw":false,"text":"..."}
-  delete:  {"op":"delete","path":"a.rs","version":1,"block":"brace:10","match":"fn old"}
-  move:    {"op":"move","path":"a.rs","version":1,"block":"brace:10","to_path":"b.rs","to_version":1,"to_pos":"after:1"}
-  sub:     {"op":"sub","path":"a.rs","version":1,"pattern":"old_(\\w+)","replacement":"new_$1","start":10,"end":40,"expect":3}
-
-Optional match fields may be omitted. Replace, delete, and move accept either start+end or block.
-Sub accepts optional start+end (whole file when omitted) and an optional per-op expect count.
-A top-level "expect_subs":N requires N substitutions in total across all sub ops."#;
 
 #[derive(Parser)]
 #[command(
@@ -92,16 +77,6 @@ enum Cmd {
         /// Structural block selector: indent:N, brace:N, bracket:N, paren:N, or para:N
         #[arg(long)]
         block: Option<String>,
-    },
-    /// Apply atomic multi-file JSON ops from stdin: {"ops":[...]}
-    #[command(after_help = BATCH_AFTER_HELP)]
-    Batch {
-        /// Short human-readable reason recorded in the transaction log
-        #[arg(long, default_value = "")]
-        intent: String,
-        /// Print the full diff instead of the boundary view
-        #[arg(long)]
-        diff: bool,
     },
     /// Stage a program in the strict edit notation from stdin as one transaction
     #[command(after_help = tx_app::exec_reference())]
@@ -223,13 +198,6 @@ enum Cmd {
         #[arg(long)]
         root: PathBuf,
     },
-}
-
-#[derive(serde::Deserialize)]
-struct BatchInput {
-    ops: Vec<EditOp>,
-    #[serde(default)]
-    expect_subs: Option<usize>,
 }
 
 fn parse_span(raw: &str) -> Result<(usize, usize)> {
@@ -465,16 +433,6 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             })
         }
         Cmd::Exec { intent, diff } => build_exec_request(actor, intent, diff),
-        Cmd::Batch { intent, diff } => {
-            let parsed: BatchInput = serde_json::from_str(&read_stdin_string()?)?;
-            Ok(Request::Batch {
-                ops: parsed.ops,
-                actor,
-                intent,
-                diff,
-                expect_subs: parsed.expect_subs,
-            })
-        }
         Cmd::Status { json, .. } => Ok(Request::Status { json }),
         Cmd::Log { limit, json, by } => Ok(Request::Log { limit, json, by }),
         Cmd::Agents { json } => Ok(Request::Agents { json }),

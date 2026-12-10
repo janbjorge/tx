@@ -24,7 +24,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, broadcast};
 use tx_app::{FINISHED_TX_LIMIT, OsFileStore, TxStatus, Workspace};
-use tx_domain::protocol::{EditOp, Event, Request, Response, StreamFrame};
+use tx_domain::protocol::{Event, Request, Response, StreamFrame};
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -220,27 +220,18 @@ async fn read_events(
     received
 }
 
-fn upper_beta_batch() -> Request {
-    upper_beta_batch_at(1)
+fn upper_beta_exec() -> Request {
+    upper_beta_exec_at(1)
 }
 
-fn upper_beta_batch_at(version: u64) -> Request {
-    Request::Batch {
-        ops: vec![EditOp::Replace {
-            path: "demo.txt".into(),
-            version,
-            start: Some(2),
-            end: Some(2),
-            start_match: Some("beta".into()),
-            end_match: None,
-            block: None,
-            r#match: None,
-            text: "BETA\n".into(),
-        }],
+fn upper_beta_exec_at(version: u64) -> Request {
+    Request::Exec {
+        program: format!(
+            "replace {{\n  file demo.txt@v{version}\n  lines 2..2\n  first|beta\n  last|beta\n  with|BETA\n}}\n"
+        ),
         actor: "bot-a".into(),
         intent: "upper beta".into(),
         diff: false,
-        expect_subs: None,
     }
 }
 
@@ -269,12 +260,12 @@ async fn daemon_streams_events_and_shuts_down_cleanly() {
     .expect("send peek");
     assert_eq!(peek_resp.exit_code, 0);
 
-    let batch_resp = send_request(&workspace.dir, &upper_beta_batch())
+    let edit_resp = send_request(&workspace.dir, &upper_beta_exec())
         .await
-        .expect("send batch");
-    assert_eq!(batch_resp.exit_code, 0);
-    assert!(!batch_resp.output.contains("--- a/demo.txt"));
-    assert!(!batch_resp.output.contains("-beta"));
+        .expect("send edit");
+    assert_eq!(edit_resp.exit_code, 0);
+    assert!(!edit_resp.output.contains("--- a/demo.txt"));
+    assert!(!edit_resp.output.contains("-beta"));
 
     let received = read_events(&mut sub_reader, initial_seq, 4).await;
     assert!(matches!(received[0], Event::Focus { .. }));
@@ -337,10 +328,10 @@ async fn shutdown_unlinks_socket_and_flushes_sqlite_before_replying() {
     let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
     wait_for_socket(&sock_path).await;
 
-    let batch_resp = send_request(&workspace.dir, &upper_beta_batch())
+    let edit_resp = send_request(&workspace.dir, &upper_beta_exec())
         .await
-        .expect("send batch");
-    assert_eq!(batch_resp.exit_code, 0);
+        .expect("send edit");
+    assert_eq!(edit_resp.exit_code, 0);
 
     let client_root = workspace.dir.clone();
     let check_sock = sock_path.clone();
@@ -396,10 +387,10 @@ async fn concurrent_shutdown_requests_both_reply_cleanly() {
     let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
     wait_for_socket(&sock_path).await;
 
-    let batch_resp = send_request(&workspace.dir, &upper_beta_batch())
+    let edit_resp = send_request(&workspace.dir, &upper_beta_exec())
         .await
-        .expect("send batch");
-    assert_eq!(batch_resp.exit_code, 0);
+        .expect("send edit");
+    assert_eq!(edit_resp.exit_code, 0);
 
     let stream_one = UnixStream::connect(&sock_path).await.expect("connect one");
     let stream_two = UnixStream::connect(&sock_path).await.expect("connect two");
@@ -691,23 +682,13 @@ async fn restart_daemon(root: &Path, sock_path: &Path) -> tokio::task::JoinHandl
     handle
 }
 
-fn conflict_beta_batch() -> Request {
-    Request::Batch {
-        ops: vec![EditOp::Replace {
-            path: "demo.txt".into(),
-            version: 1,
-            start: Some(2),
-            end: Some(2),
-            start_match: Some("wrong-anchor".into()),
-            end_match: None,
-            block: None,
-            r#match: None,
-            text: "NOPE\n".into(),
-        }],
+fn conflict_beta_exec() -> Request {
+    Request::Exec {
+        program: "replace {\n  file demo.txt@v1\n  lines 2..2\n  first|wrong-anchor\n  last|wrong-anchor\n  with|NOPE\n}\n"
+            .into(),
         actor: "bot-a".into(),
         intent: "conflict".into(),
         diff: false,
-        expect_subs: None,
     }
 }
 
@@ -747,16 +728,16 @@ async fn run_lifecycle_mutations(root: &Path) {
         0
     );
     assert_eq!(
-        send_request(root, &conflict_beta_batch())
+        send_request(root, &conflict_beta_exec())
             .await
             .expect("conflict")
             .exit_code,
         2
     );
     assert_eq!(
-        send_request(root, &upper_beta_batch())
+        send_request(root, &upper_beta_exec())
             .await
-            .expect("batch")
+            .expect("edit")
             .exit_code,
         0
     );
@@ -774,9 +755,9 @@ async fn run_lifecycle_mutations(root: &Path) {
     );
     let version = current_demo_version(root).await;
     assert_eq!(
-        send_request(root, &upper_beta_batch_at(version))
+        send_request(root, &upper_beta_exec_at(version))
             .await
-            .expect("second batch")
+            .expect("second edit")
             .exit_code,
         0
     );
@@ -855,8 +836,8 @@ async fn status_surfaces_persistence_error_in_text_and_json() {
     )));
     let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
 
-    let (batch_resp, _) = dispatch(&state, &writer, &tx_events, upper_beta_batch()).await;
-    assert_eq!(batch_resp.exit_code, 0);
+    let (edit_resp, _) = dispatch(&state, &writer, &tx_events, upper_beta_exec()).await;
+    assert_eq!(edit_resp.exit_code, 0);
     writer.flush();
 
     let (json_resp, _) =
@@ -921,10 +902,10 @@ async fn termination_signal_flushes_sqlite_and_removes_socket() {
     });
     wait_for_socket(&sock_path).await;
 
-    let batch_resp = send_request(&workspace.dir, &upper_beta_batch())
+    let edit_resp = send_request(&workspace.dir, &upper_beta_exec())
         .await
-        .expect("send batch");
-    assert_eq!(batch_resp.exit_code, 0);
+        .expect("send edit");
+    assert_eq!(edit_resp.exit_code, 0);
 
     sig_tx.send(()).expect("trigger termination signal");
     daemon_task
@@ -959,9 +940,9 @@ async fn snapshot_and_client_state_persist_across_daemon_restart() {
     wait_for_socket(&sock_path).await;
 
     assert_eq!(
-        send_request(&workspace.dir, &upper_beta_batch())
+        send_request(&workspace.dir, &upper_beta_exec())
             .await
-            .expect("batch")
+            .expect("edit")
             .exit_code,
         0
     );
@@ -1174,9 +1155,9 @@ async fn peek_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
     wait_for_socket(&sock_path).await;
 
     assert_eq!(
-        send_request(&workspace.dir, &upper_beta_batch())
+        send_request(&workspace.dir, &upper_beta_exec())
             .await
-            .expect("batch")
+            .expect("edit")
             .exit_code,
         0
     );
@@ -1243,9 +1224,9 @@ async fn find_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
     wait_for_socket(&sock_path).await;
 
     assert_eq!(
-        send_request(&workspace.dir, &upper_beta_batch())
+        send_request(&workspace.dir, &upper_beta_exec())
             .await
-            .expect("batch")
+            .expect("edit")
             .exit_code,
         0
     );
@@ -1368,7 +1349,7 @@ fn concurrent_dispatch_preserves_memory_to_sqlite_consistency() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn accepted_client_sending_batch_after_shutdown_is_rejected() {
+async fn accepted_client_sending_an_edit_after_shutdown_is_rejected() {
     let workspace = TempWorkspace::new("shutdown-race");
     fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
     let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
@@ -1392,7 +1373,7 @@ async fn accepted_client_sending_batch_after_shutdown_is_rejected() {
         .expect("join daemon")
         .expect("daemon clean exit");
 
-    match send_request_on_stream(idle_stream, &upper_beta_batch()).await {
+    match send_request_on_stream(idle_stream, &upper_beta_exec()).await {
         Err(_) => {}
         Ok(resp) => {
             assert_eq!(
@@ -1409,8 +1390,8 @@ async fn accepted_client_sending_batch_after_shutdown_is_rejected() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn failed_batch_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
-    let workspace = TempWorkspace::new("batch-stale-buffer");
+async fn failed_edit_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
+    let workspace = TempWorkspace::new("edit-stale-buffer");
     let demo_path = workspace.dir.join("demo.txt");
     fs::write(&demo_path, "alpha\nbeta\ngamma\n").expect("write demo");
     let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
@@ -1421,9 +1402,9 @@ async fn failed_batch_after_external_overwrite_deletes_stale_buffer_from_sqlite(
     wait_for_socket(&sock_path).await;
 
     assert_eq!(
-        send_request(&workspace.dir, &upper_beta_batch())
+        send_request(&workspace.dir, &upper_beta_exec())
             .await
-            .expect("batch")
+            .expect("edit")
             .exit_code,
         0
     );
@@ -1442,27 +1423,17 @@ async fn failed_batch_after_external_overwrite_deletes_stale_buffer_from_sqlite(
     );
 
     fs::write(&demo_path, "external-v1\n").expect("external overwrite");
-    let stale_batch = Request::Batch {
-        ops: vec![EditOp::Replace {
-            path: "demo.txt".into(),
-            version: 2,
-            start: Some(1),
-            end: Some(1),
-            start_match: Some("alpha".into()),
-            end_match: None,
-            block: None,
-            r#match: None,
-            text: "ALPHA\n".into(),
-        }],
+    let stale_edit = Request::Exec {
+        program: "replace {\n  file demo.txt@v2\n  lines 1..1\n  first|alpha\n  last|alpha\n  with|ALPHA\n}\n"
+            .into(),
         actor: "bot-a".into(),
         intent: "stale version after external overwrite".into(),
         diff: false,
-        expect_subs: None,
     };
-    let batch_resp = send_request(&workspace.dir, &stale_batch)
+    let edit_resp = send_request(&workspace.dir, &stale_edit)
         .await
-        .expect("stale batch");
-    assert_ne!(batch_resp.exit_code, 0, "stale batch must fail");
+        .expect("stale edit");
+    assert_ne!(edit_resp.exit_code, 0, "stale edit must fail");
 
     let _ = send_request(&workspace.dir, &Request::Shutdown).await;
     daemon_task
@@ -1477,7 +1448,7 @@ async fn failed_batch_after_external_overwrite_deletes_stale_buffer_from_sqlite(
         .expect("snapshot exists");
     assert!(
         snapshot.buffers.is_empty(),
-        "stale buffer must be deleted from SQLite after failed batch, found: {:?}",
+        "stale buffer must be deleted from SQLite after a failed edit, found: {:?}",
         snapshot.buffers
     );
 }
@@ -1706,7 +1677,7 @@ delete {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn exec_broadcasts_tx_applied_event_like_a_batch() {
+async fn exec_broadcasts_one_tx_applied_event_for_a_program() {
     let workspace = TempWorkspace::new("exec-events");
     write_exec_fixture(&workspace);
     let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
@@ -1815,8 +1786,8 @@ async fn commit_reply_waits_for_sqlite_write() {
         lock.execute_batch("COMMIT").expect("release write lock");
     });
 
-    let (batch_resp, _) = dispatch(&state, &writer, &tx_events, upper_beta_batch()).await;
-    assert_eq!(batch_resp.exit_code, 0);
+    let (edit_resp, _) = dispatch(&state, &writer, &tx_events, upper_beta_exec()).await;
+    assert_eq!(edit_resp.exit_code, 0);
     let commit = Request::Commit {
         paths: Vec::new(),
         actor: "bot-a".into(),
@@ -1878,7 +1849,7 @@ fn temp_workspace_drop_removes_database_files() {
     }
 }
 
-async fn dispatch_batch_then_commit(tag: &str, sabotage: bool) -> (Response, Response) {
+async fn dispatch_edit_then_commit(tag: &str, sabotage: bool) -> (Response, Response) {
     let workspace = TempWorkspace::new(tag);
     fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\n").expect("write demo");
     let db_path = db_path_for_root(&workspace.dir).expect("db path");
@@ -1896,7 +1867,7 @@ async fn dispatch_batch_then_commit(tag: &str, sabotage: bool) -> (Response, Res
         Vec::new(),
     )));
     let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
-    let (batch, _) = dispatch(&state, &writer, &tx_events, upper_beta_batch()).await;
+    let (edit, _) = dispatch(&state, &writer, &tx_events, upper_beta_exec()).await;
     let commit = Request::Commit {
         paths: Vec::new(),
         actor: "bot-a".into(),
@@ -1904,21 +1875,21 @@ async fn dispatch_batch_then_commit(tag: &str, sabotage: bool) -> (Response, Res
         all: true,
     };
     let (committed, _) = dispatch(&state, &writer, &tx_events, commit).await;
-    (batch, committed)
+    (edit, committed)
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn state_changing_replies_carry_persistence_error() {
-    let (batch, committed) = dispatch_batch_then_commit("warn-failed-write", true).await;
-    assert_eq!(batch.exit_code, 0);
+    let (edit, committed) = dispatch_edit_then_commit("warn-failed-write", true).await;
+    assert_eq!(edit.exit_code, 0);
     assert_eq!(committed.exit_code, 0);
     assert!(committed.output.contains("warning: persistence failed:"));
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn state_changing_replies_stay_clean_without_persistence_error() {
-    let (batch, committed) = dispatch_batch_then_commit("warn-healthy-write", false).await;
-    assert!(!batch.output.contains("persistence failed"));
+    let (edit, committed) = dispatch_edit_then_commit("warn-healthy-write", false).await;
+    assert!(!edit.output.contains("persistence failed"));
     assert!(!committed.output.contains("persistence failed"));
 }
 
@@ -1935,9 +1906,9 @@ async fn shutdown_fails_when_final_flush_fails() {
         .expect("open sabotage conn")
         .execute_batch("DROP TABLE meta;")
         .expect("drop meta");
-    send_request(&workspace.dir, &upper_beta_batch())
+    send_request(&workspace.dir, &upper_beta_exec())
         .await
-        .expect("send batch");
+        .expect("send edit");
 
     let stop = send_request(&workspace.dir, &Request::Shutdown)
         .await
@@ -2213,9 +2184,9 @@ async fn version_switch_reports_a_failed_final_flush_to_the_client() {
         .expect("open sabotage conn")
         .execute_batch("DROP TABLE meta;")
         .expect("drop meta");
-    send_request(&workspace.dir, &upper_beta_batch())
+    send_request(&workspace.dir, &upper_beta_exec())
         .await
-        .expect("send batch");
+        .expect("send edit");
 
     let resp = raw_reply(&sock_path, &hello_bytes("0.0.0-other")).await;
     let err = judge_hello(Ok(resp)).expect_err("a lost flush is an error");
@@ -2232,9 +2203,9 @@ async fn commit_with_an_unknown_field_is_rejected_and_writes_nothing() {
     let daemon_root = workspace.dir.clone();
     let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
     wait_for_socket(&sock_path).await;
-    send_request(&workspace.dir, &upper_beta_batch())
+    send_request(&workspace.dir, &upper_beta_exec())
         .await
-        .expect("send batch");
+        .expect("send edit");
 
     let line = b"{\"type\":\"commit\",\"paths\":[],\"actor\":\"a\",\"dry_run\":true}\n";
     let resp = raw_reply(&sock_path, line).await;

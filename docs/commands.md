@@ -59,7 +59,6 @@ An `OK` response confirms acceptance, but does not check code correctness.
 One `tx undo` reverts the whole program.
 
 A numbered span needs the buffer version from a read, as in `path@v1`.
-A span never snaps to a nearby line.
 
 Exit code `2` means a selection or a check failed.
 For example, a `where|` line located zero or several lines.
@@ -69,39 +68,6 @@ Exit code `4` means a staged file changed on disk.
 If several statements fail, the reply has one error for each of them.
 The exit code is the code of the first error.
 The [edit program guide](exec.md) gives the notation, examples, and errors.
-
-## Apply a batch
-
-Use `batch` from a script that builds its edits as JSON.
-All operations succeed in memory, or none apply.
-This example expects the original file from [the tutorial][tutorial].
-Run it instead of the tutorial's program, not after it.
-
-```sh
-tx batch --intent "change the greeting" <<'EOF'
-{
-  "ops": [
-    {
-      "op": "replace",
-      "path": "greeting.txt",
-      "version": 1,
-      "start": 1,
-      "end": 1,
-      "start_match": "Hello, world.",
-      "text": "Hello from tx.\n"
-    }
-  ]
-}
-EOF
-```
-
-Operations can share a base version.
-Later operations rebase across earlier operations in the batch.
-A missed anchor adjusts to a unique match within two lines.
-An insert adjusts indentation, and a substitution needs no expected count.
-The optional top-level `expect_subs` checks the batch's total substitution
-count.
-Run `tx batch --help` for the full operation schema.
 
 ## Inspect
 

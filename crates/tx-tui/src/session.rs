@@ -565,7 +565,7 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tx_daemon::{run_daemon, socket_path_for_root};
-    use tx_domain::protocol::{EditOp, FileSummary, TxSummary};
+    use tx_domain::protocol::{FileSummary, TxSummary};
 
     static SESSION_TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -699,23 +699,12 @@ mod tests {
         assert_eq!(fallback.selected, 0);
     }
 
-    fn uppercase_line2_batch() -> Request {
-        Request::Batch {
-            ops: vec![EditOp::Replace {
-                path: "app.rs".into(),
-                version: 1,
-                start: Some(2),
-                end: Some(2),
-                start_match: Some("line2".into()),
-                end_match: None,
-                block: None,
-                r#match: None,
-                text: "LINE2\n".into(),
-            }],
+    fn uppercase_line2_exec() -> Request {
+        Request::Exec {
+            program: "replace {\n  file app.rs\n  line\n  where|line2\n  with|LINE2\n}\n".into(),
             actor: "alice".into(),
             intent: "uppercase".into(),
             diff: false,
-            expect_subs: None,
         }
     }
 
@@ -751,9 +740,9 @@ mod tests {
             Some((initial.reader, initial.next_expected_seq)),
         );
 
-        let resp = send_request(&root, &uppercase_line2_batch())
+        let resp = send_request(&root, &uppercase_line2_exec())
             .await
-            .expect("batch");
+            .expect("edit");
         assert_eq!(resp.exit_code, 0);
 
         let first_live = tokio::time::timeout(Duration::from_secs(2), sync_rx.recv())

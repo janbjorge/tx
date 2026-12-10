@@ -104,7 +104,6 @@ A configuration change and its documentation often belong in one review.
 The agent writes one `tx exec` program with a statement for each change.
 All statements succeed together in staged buffers, or none apply.
 This does not make the later disk commit atomic across files.
-A script can send the same group as JSON with `tx batch`.
 
 Planning also saves round trips.
 The agent reads all targets first, then sends one program for the change.

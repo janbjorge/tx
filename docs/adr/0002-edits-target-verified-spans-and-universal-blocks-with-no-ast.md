@@ -36,17 +36,14 @@ primitives that do not require language grammars:
 
 An edit program (ADR-0011) expresses these primitives. It locates one line
 or one block by literal text, which needs no language parser. A numbered
-span in a program does not snap. A wrong anchor rejects the program.
+span must match its anchors where it is. A wrong anchor rejects the
+program.
 
-The JSON ops of `tx batch` keep the anchor fields and a snapping rule.
-When an anchor misses its line, `tx` checks the two lines above and below.
-It snaps to the match only when exactly one nearby line matches.
-The `OK` line reports each snap. Zero or several candidates cause a
-conflict. An empty anchor never snaps.
+The owner removed `tx batch` and its JSON ops on 2026-12-10. Their
+anchor snapping went with them. `tx exec` is the only edit interface,
+so a missed anchor always rejects the edit.
 
-A snap onto lines changed since the caller's version causes a conflict.
-Otherwise, snapping can correct a boundary error without rejecting the
-edit. `tx find` and `tx peek` return narrow views with monotonic buffer
+`tx find` and `tx peek` return narrow views with monotonic buffer
 versions (`path@vN`). Conflicts return exit code 2. Target context in a
 span conflict supports a retry without a separate read.
 
@@ -63,9 +60,10 @@ Rejected alternatives:
   Unsupported formats and invalid files limit their use.
 - Raw Vim keystroke chains: cursor arithmetic such as `7j` can fail.
   Without visual feedback after each step, errors can remain unnoticed.
-- Strict anchors without snapping: a one-line boundary error rejects the
-  edit. The cited research shows higher costs after first-edit rejection.
-  Snapping stays in `tx batch` only.
+- Anchor snapping to a unique match within two lines: it corrects a
+  one-line boundary error, and the cited research shows higher costs
+  after first-edit rejection. Only `tx batch` had it, and the owner
+  removed `tx batch` on 2026-12-10 to keep one edit interface.
 - Whole-line replacement for renames: the agent repeats each changed
   line. A `sub` statement sends only the pattern and the replacement.
 

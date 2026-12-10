@@ -588,7 +588,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use tx_daemon::{run_daemon, socket_path_for_root};
-    use tx_domain::protocol::{EditOp, StagedFile};
+    use tx_domain::protocol::StagedFile;
 
     static FILES_TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -723,24 +723,14 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
 
-        let batch = Request::Batch {
-            ops: vec![EditOp::Replace {
-                path: "demo.rs".into(),
-                version: 1,
-                start: Some(2),
-                end: Some(2),
-                start_match: Some("line2".into()),
-                end_match: None,
-                block: None,
-                r#match: None,
-                text: "LINE_TWO\n".into(),
-            }],
+        let edit = Request::Exec {
+            program: "replace {\n  file demo.rs\n  line\n  where|line2\n  with|LINE_TWO\n}\n"
+                .into(),
             actor: "alice".into(),
             intent: "update line 2".into(),
             diff: false,
-            expect_subs: None,
         };
-        let resp = send_request(&root, &batch).await.expect("send batch");
+        let resp = send_request(&root, &edit).await.expect("send edit");
         assert_eq!(resp.exit_code, 0);
 
         let mut state = sample_state_for_tests();
@@ -890,24 +880,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
 
-        let batch = Request::Batch {
-            ops: vec![EditOp::Replace {
-                path: "skew.rs".into(),
-                version: 1,
-                start: Some(2),
-                end: Some(2),
-                start_match: Some("two".into()),
-                end_match: None,
-                block: None,
-                r#match: None,
-                text: "TWO\n".into(),
-            }],
+        let edit = Request::Exec {
+            program: "replace {\n  file skew.rs\n  line\n  where|two\n  with|TWO\n}\n".into(),
             actor: "alice".into(),
             intent: "bump version".into(),
             diff: false,
-            expect_subs: None,
         };
-        let resp = send_request(&root, &batch).await.expect("send batch");
+        let resp = send_request(&root, &edit).await.expect("send edit");
         assert_eq!(resp.exit_code, 0);
 
         let mut skew_state = sample_state_for_tests();

@@ -38,7 +38,7 @@ SCOPES = {
 VARIANTS = {
     "single_fn_edit": ["current", "scoped", "narrow_span"],
     "multi_file_rename": ["current", "scoped", "sub"],
-    "block_move": ["current", "scoped", "reuse_version", "batch"],
+    "block_move": ["current", "scoped", "reuse_version"],
 }
 ENCODINGS = ("o200k_base", "cl100k_base")
 # The measured commands (replace, insert, delete, move, sub) left the CLI on
@@ -333,30 +333,15 @@ def move_reusing_version(trace: Trace) -> None:
     )
     _, target_version, _, _, total, _ = trace.peek("parsers.py", "1..5")
     text = "from parsers import parse_bool, parse_csv_line, parse_kv_pairs\n"
-    if trace.variant == "batch":
-        trace.call(["batch"], json.dumps({"ops": [
-            {
-                "op": "move", "path": path, "version": version,
-                "block": f"indent:{line}", "match": "def parse_kv_pairs",
-                "to_path": "parsers.py", "to_version": target_version,
-                "to_pos": f"after:{total}",
-            },
-            {
-                "op": "replace", "path": path, "version": version,
-                "start": import_line, "end": import_line,
-                "start_match": "from parsers import ", "text": text,
-            },
-        ]}, separators=(",", ":")) + "\n")
-    else:
-        trace.call([
-            "move", f"{path}@v{version}", "--block", f"indent:{line}",
-            "--match", "def parse_kv_pairs", "--to", f"parsers.py@v{target_version}",
-            "--to-pos", f"after:{total}",
-        ])
-        trace.call([
-            "replace", f"{path}@v{version}", f"{import_line}..{import_line}",
-            "--start", "from parsers import ",
-        ], text)
+    trace.call([
+        "move", f"{path}@v{version}", "--block", f"indent:{line}",
+        "--match", "def parse_kv_pairs", "--to", f"parsers.py@v{target_version}",
+        "--to-pos", f"after:{total}",
+    ])
+    trace.call([
+        "replace", f"{path}@v{version}", f"{import_line}..{import_line}",
+        "--start", "from parsers import ",
+    ], text)
     trace.call(["commit"])
 
 
@@ -372,7 +357,7 @@ def execute(binary: str, task: str, variant: str) -> dict:
                     narrow_span(trace)
                 elif variant == "sub":
                     substitute(trace)
-                elif variant in ("reuse_version", "batch"):
+                elif variant == "reuse_version":
                     move_reusing_version(trace)
                 else:
                     BASELINES[task](binary, root, trace.env)
@@ -412,7 +397,7 @@ def projected_exchanges(exchanges: list[dict], projection: str) -> list[dict]:
         for item in result:
             if item["exit_code"] != 0:
                 continue
-            if item["args"][0] in ("replace", "insert", "delete", "move", "batch"):
+            if item["args"][0] in ("replace", "insert", "delete", "move"):
                 item["response"] = "".join(
                     line for line in item["response"].splitlines(keepends=True)
                     if line.startswith("OK ")
@@ -464,7 +449,7 @@ def study(binary: str, repeats: int) -> dict:
             rows.append(first)
     projections = []
     for row in rows:
-        if row["variant"] not in ("narrow_span", "sub", "reuse_version", "batch"):
+        if row["variant"] not in ("narrow_span", "sub", "reuse_version"):
             continue
         for projection in ("summary_only", "find_block"):
             if row["variant"] == "sub":

@@ -1,8 +1,8 @@
-//! Run a `tx exec` program as one atomic batch.
+//! Run a `tx exec` program as one atomic transaction.
 //!
 //! Every statement resolves against the buffers as they stand before the
-//! program. The batch applies ops one after another, and each later op
-//! rebases over the earlier ops of the same batch. Inserts run first and
+//! program. The transaction applies ops one after another, and each later
+//! op rebases over the earlier ops of the same transaction. Inserts run first and
 //! each range edit follows, from the bottom of a file to the top. All ops
 //! carry the pre-program version, so the rebase keeps the coordinates of
 //! the plan valid. An insert at the edge of a range shifts that range and
@@ -14,7 +14,7 @@
     reason = "a failure exists only on the error path; boxing it adds noise to every planning step"
 )]
 
-use crate::edit::{StagedBatch, format_conflict};
+use crate::edit::{EditOp, StagedTx, format_conflict};
 use crate::store::FileStore;
 use crate::sub::{SubRun, push_changed_line, reference_help, undefined_reference};
 use crate::workspace::Workspace;
@@ -24,7 +24,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use tx_domain::block::{BlockKind as DomainKind, select_block};
 use tx_domain::buffer::{Buffer, ConflictError};
-use tx_domain::protocol::{EditOp, Event, Response};
+use tx_domain::protocol::{Event, Response};
 use tx_lang::{
     BlockKind, Diagnostic, FileRef, Place, Program, Scope, Statement, Target, Verb,
     render_rejection,
@@ -719,12 +719,12 @@ impl<S: FileStore> Workspace<S> {
         match self.plan_program(&program, actor) {
             Ok(plan) => {
                 let ops = self.build_ops(&plan);
-                let staged = match self.stage_batch(&ops, actor, intent, source, None, true) {
+                let staged = match self.stage_tx(&ops, actor, intent, source) {
                     Ok(staged) => staged,
                     Err(failure) => return failure,
                 };
                 let report = self.render_report(&program, &plan, &staged, full_diff);
-                self.finish_batch(staged, actor, report)
+                self.finish_tx(staged, actor, report)
             }
             Err(failures) => self.reject_program(source, actor, failures),
         }
@@ -747,7 +747,7 @@ impl<S: FileStore> Workspace<S> {
         }
         let text = format!("{}\n", render_rejection(&diagnostics));
         let events = if code == 2 {
-            self.record_rejected_batch(actor, &text, path)
+            self.record_rejected_edit(actor, &text, path)
         } else {
             vec![]
         };
@@ -983,48 +983,28 @@ impl<S: FileStore> Workspace<S> {
         let buf = &self.buffers[&gap.origin.rel];
         let line_count = buf.lines.len();
         // A gap past the last line has no line to sit before. The empty
-        // file is the one case where `before:1` has no anchor line.
-        let pos = if gap.at <= line_count || line_count == 0 {
-            format!("before:{}", gap.at)
+        // file is the one case where anchor line 1 does not exist.
+        let (anchor, after) = if gap.at <= line_count || line_count == 0 {
+            (gap.at, false)
         } else {
-            format!("after:{line_count}")
+            (line_count, true)
         };
         Some(EditOp::Insert {
-            path: gap.origin.path.clone(),
+            rel: gap.origin.rel.clone(),
             version: buf.version,
-            pos,
-            r#match: None,
-            raw: true,
+            anchor,
+            after,
             text,
         })
     }
 
     fn range_op(&self, range: &RangeEdit) -> EditOp {
-        let path = range.origin.path.clone();
-        let version = self.buffers[&range.origin.rel].version;
-        let (start, end) = (Some(range.start), Some(range.end));
-        if range.lines.is_empty() {
-            return EditOp::Delete {
-                path,
-                version,
-                start,
-                end,
-                start_match: None,
-                end_match: None,
-                block: None,
-                r#match: None,
-            };
-        }
-        EditOp::Replace {
-            path,
-            version,
-            start,
-            end,
-            start_match: None,
-            end_match: None,
-            block: None,
-            r#match: None,
-            text: join_lines(&range.lines),
+        EditOp::Splice {
+            rel: range.origin.rel.clone(),
+            version: self.buffers[&range.origin.rel].version,
+            start: range.start,
+            end: range.end,
+            lines: range.lines.clone(),
         }
     }
 }
@@ -1335,7 +1315,7 @@ impl<S: FileStore> Workspace<S> {
         &self,
         program: &Program,
         plan: &Plan,
-        staged: &StagedBatch,
+        staged: &StagedTx,
         full_diff: bool,
     ) -> String {
         let mut out = String::new();
