@@ -214,6 +214,9 @@ impl std::error::Error for ParseError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseFailure {
     pub errors: Vec<ParseError>,
+    /// True when a field line has the wrong indentation. The display then
+    /// adds a note, so one reply carries both the error and the layout fix.
+    pub layout_note: bool,
 }
 
 impl fmt::Display for ParseFailure {
@@ -230,6 +233,9 @@ impl fmt::Display for ParseFailure {
                 Help::Verbs => needs_verbs = true,
                 Help::Form(_) | Help::None => {}
             }
+        }
+        if self.layout_note {
+            formatter.write_str("\nAlso write exactly two spaces before each field line.")?;
         }
         let help = crate::reference::help(&forms, needs_verbs);
         if help.is_empty() {

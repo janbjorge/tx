@@ -3,6 +3,7 @@
 //! The crate is pure: it holds no I/O and no regular-expression engine.
 
 mod ast;
+mod diagnose;
 mod lines;
 mod parse;
 mod print;

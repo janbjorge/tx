@@ -1,4 +1,7 @@
 use crate::ast::ParseError;
+use crate::diagnose::{
+    close_comment_error, comment_error, line_number_error, number_prefix, starts_comment,
+};
 
 const TEXT_NAMES: [&str; 5] = ["where", "first", "last", "find", "with"];
 
@@ -74,6 +77,15 @@ fn strip_to(text: &str) -> (bool, &str) {
 
 fn read_fields(number: usize, rest: &str, to: bool) -> Result<Body, ParseError> {
     let first = rest.split_whitespace().next().unwrap_or("");
+    if starts_comment(first) {
+        return Err(comment_error(number));
+    }
+    if let Some(error) = close_comment_error(number, rest) {
+        return Err(error);
+    }
+    if let Some(digits) = number_prefix(rest) {
+        return Err(line_number_error(number, digits));
+    }
     if !first.eq_ignore_ascii_case("file")
         && let Some((head, text)) = rest.split_once('|')
     {

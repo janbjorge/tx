@@ -262,6 +262,11 @@ You do not need a second read of the file.
 - A parse error shows the form of the verb.
 - A selection error shows the file lines that the repair needs.
 - A layout mistake returns the corrected program.
+- A line that is not the notation gets a message of its own.
+  Examples are a markdown fence, a comment, JSON, and a line number
+  from a read.
+- A verb that the notation does not have gets the verb to write: `append`
+  gives `insert` with `after last line`.
 
 A parse error names the line and what `tx` expected.
 The form of the verb follows, with each part that the form uses.

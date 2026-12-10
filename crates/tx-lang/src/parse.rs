@@ -4,6 +4,10 @@ use crate::ast::{
     BlockKind, FileRef, Help, ParseError, ParseFailure, Place, Program, Scope, Statement, Target,
     Verb,
 };
+use crate::diagnose::{
+    block_kind_missing, block_number_error, check_path_words, has_bad_field_indent,
+    second_file_message, top_level, unknown_kind_message,
+};
 use crate::lines::{Body, Line, classify};
 use crate::reference::{verb_entry, verb_list};
 
@@ -22,6 +26,7 @@ pub fn parse(source: &str) -> Result<Program, ParseFailure> {
     if let Err(error) = check_line_ends(source) {
         return Err(ParseFailure {
             errors: vec![error],
+            layout_note: false,
         });
     }
     let mut lines: Vec<&str> = source.split('\n').collect();
@@ -53,12 +58,16 @@ pub fn parse(source: &str) -> Result<Program, ParseFailure> {
         ));
     }
     if !errors.is_empty() {
-        return Err(ParseFailure { errors });
+        return Err(ParseFailure {
+            layout_note: has_bad_field_indent(source, &errors),
+            errors,
+        });
     }
     let program = Program { statements };
     if let Err(error) = check_canonical(source, &program) {
         return Err(ParseFailure {
             errors: vec![error],
+            layout_note: false,
         });
     }
     Ok(program)
@@ -101,7 +110,7 @@ fn check_canonical(source: &str, program: &Program) -> Result<(), ParseError> {
 
 /// A header is a line that starts at column 0 and ends with `{`. A lone `{`
 /// is the stray brace of a header that was split over two lines.
-fn is_header(raw: &str) -> bool {
+pub(crate) fn is_header(raw: &str) -> bool {
     let starts_flush = raw.chars().next().is_some_and(|ch| !ch.is_whitespace());
     starts_flush && raw.trim_end().ends_with('{') && raw.trim_end() != "{"
 }
@@ -174,6 +183,10 @@ impl Parser<'_> {
                 self.verb
             ),
             Body::Blank => "empty line inside a statement; remove it".to_string(),
+            _ if line.to && self.verb != "move" => {
+                "`to` lines are valid only in move; remove this line".to_string()
+            }
+            _ if first == "file" => second_file_message(self.verb).to_string(),
             _ if first == "each" => EACH_HINT.to_string(),
             _ if first == "expect" && self.verb != "sub" => {
                 "expect is valid only in sub; remove this line".to_string()
@@ -230,6 +243,7 @@ impl Parser<'_> {
         if line.to || line.lower().first() != Some(&"file") {
             return Err(self.unexpected(line, "`file PATH`"));
         }
+        check_path_words(line, self.verb)?;
         let mut files = Vec::new();
         for word in &line.words()[1..] {
             files.push(file_ref(line.number, word)?);
@@ -238,12 +252,6 @@ impl Parser<'_> {
             return Err(ParseError::new(
                 line.number,
                 "file needs a path; write `file src/a.py`",
-            ));
-        }
-        if files.len() > 1 && self.verb != "sub" {
-            return Err(ParseError::new(
-                line.number,
-                "file takes one path; several paths are valid only in sub with `all lines`",
             ));
         }
         Ok(files)
@@ -282,6 +290,9 @@ impl Parser<'_> {
         let target = self.read_target(false)?;
         check_version(file_line, &file, is_lines(&target))?;
         let line = self.next_line()?;
+        if line.to && line.lower().first() == Some(&"file") {
+            check_path_words(&line, self.verb)?;
+        }
         let (true, Some(&"file"), [_, path]) = (line.to, line.lower().first(), line.words()) else {
             return Err(self.unexpected(&line, "`to file PATH`"));
         };
@@ -474,13 +485,13 @@ impl Parser<'_> {
                      or `line`, then `where|TEXT`"
                 ),
             )),
-            ["block", word] => match BlockKind::from_keyword(word) {
-                Some(kind) => Ok(TargetHead::Block(kind)),
-                None => Err(ParseError::new(
-                    line.number,
-                    format!("unknown block kind `{word}`; write {}", BlockKind::KEYWORDS),
-                )),
-            },
+            ["block"] => Err(block_kind_missing(line.number)),
+            ["block", word] => block_head(line, word),
+            ["block", word, number]
+                if is_number(number) && BlockKind::from_keyword(word).is_some() =>
+            {
+                Err(block_number_error(line, word))
+            }
             _ => Err(self.unexpected(line, wanted)),
         }
     }
@@ -502,6 +513,19 @@ impl Parser<'_> {
             },
         })
     }
+}
+
+fn block_head(line: &Line, word: &str) -> Result<TargetHead, ParseError> {
+    if let Some(kind) = BlockKind::from_keyword(word) {
+        return Ok(TargetHead::Block(kind));
+    }
+    if let Some((kind, digits)) = word.split_once(':')
+        && BlockKind::from_keyword(kind).is_some()
+        && is_number(digits)
+    {
+        return Err(block_number_error(line, kind));
+    }
+    Err(ParseError::new(line.number, unknown_kind_message(word)))
 }
 
 fn is_number(text: &str) -> bool {
@@ -534,6 +558,12 @@ fn lines_head(number: usize, range: &str) -> Result<TargetHead, ParseError> {
             format!("write `lines A..B` with two numbers; found `lines {range}`"),
         ));
     };
+    if first.is_empty() || last.is_empty() {
+        return Err(ParseError::new(
+            number,
+            format!("write `lines A..B` with two numbers; found `lines {range}`"),
+        ));
+    }
     let start: usize = whole_number(number, first, "the first line number")?;
     let end: usize = whole_number(number, last, "the last line number")?;
     if start > end {
@@ -546,6 +576,9 @@ fn lines_head(number: usize, range: &str) -> Result<TargetHead, ParseError> {
 }
 
 fn header_verb(number: usize, raw: &str) -> Result<&'static str, ParseError> {
+    if let Some(error) = top_level(number, raw) {
+        return Err(error);
+    }
     let text = raw.trim();
     let first = text
         .split_whitespace()
@@ -618,13 +651,7 @@ fn file_ref(number: usize, word: &str) -> Result<FileRef, ParseError> {
 
 fn check_version(number: usize, file: &FileRef, needs: bool) -> Result<(), ParseError> {
     match (needs, file.version) {
-        (true, None) => Err(ParseError::new(
-            number,
-            format!(
-                "`lines N..N` needs a version; write `{}@vN` with the version from your read",
-                file.path
-            ),
-        )),
+        (true, None) => Err(missing_version(number, file)),
         (false, Some(_)) => Err(ParseError::new(
             number,
             format!(
@@ -634,6 +661,25 @@ fn check_version(number: usize, file: &FileRef, needs: bool) -> Result<(), Parse
         )),
         _ => Ok(()),
     }
+}
+
+fn missing_version(number: usize, file: &FileRef) -> ParseError {
+    if let Some((head, digits)) = file.path.rsplit_once('@')
+        && !head.is_empty()
+        && is_number(digits)
+    {
+        return ParseError::new(
+            number,
+            format!("a version is `@v` and a number; write `{head}@v{digits}`"),
+        );
+    }
+    ParseError::new(
+        number,
+        format!(
+            "`lines N..N` needs a version; write `{}@vN` with the version from your read",
+            file.path
+        ),
+    )
 }
 
 fn is_lines(target: &Target) -> bool {
