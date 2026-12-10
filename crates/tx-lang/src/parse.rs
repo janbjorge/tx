@@ -356,6 +356,11 @@ impl Parser<'_> {
         let line = self.next_line()?;
         if line.to && line.lower().first() == Some(&"file") {
             check_path_words(&line, self.verb)?;
+            if line.words().len() < 2 {
+                return Err(Diagnostic::new(line.number, "a file line has no path")
+                    .help("write")
+                    .help_lines(["  to file PATH"]));
+            }
         }
         let (true, Some(&"file"), [_, path]) = (line.to, line.lower().first(), line.words()) else {
             return Err(self.unexpected(&line, "`to file PATH`"));

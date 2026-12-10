@@ -2534,6 +2534,14 @@ fn rejects_a_second_file_line_in_any_position() {
     assert!(parse(text).is_ok());
 }
 
+#[test]
+fn rejects_a_to_file_line_with_no_path() {
+    let source = "move {\n  file a.py\n  line\n  where|x\n  to file\n  to after last line\n}\n";
+    assert_eq!(first_message(source), "a file line has no path");
+    assert_eq!(failure_of(source).errors[0].line, 5);
+    assert!(first_text(source).ends_with("help: write\n  to file PATH"));
+}
+
 // The renderer.
 
 fn rendered(diagnostic: Diagnostic, source: &str) -> String {
