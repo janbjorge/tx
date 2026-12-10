@@ -1159,6 +1159,8 @@ impl<S: FileStore> Workspace<S> {
             buf.base_lines = std::sync::Arc::new(buf.lines.clone());
             buf.base_version = buf.version;
             buf.prune_history();
+            // The written bytes of an empty file hold no BOM, as a fresh load would see.
+            buf.bom &= !buf.lines.is_empty();
             let rel_str = rel.display().to_string();
             total_added = total_added.saturating_add(added);
             total_removed = total_removed.saturating_add(removed);

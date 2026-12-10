@@ -2566,3 +2566,18 @@ fn a_partial_read_after_a_reload_moves_the_read_version() {
     let (edit, _) = ws.exec(&replace_where("f.txt", "a1", "A1"), "alice", "a1", false);
     assert_eq!(edit.exit_code, 0, "{}", edit.output);
 }
+
+#[test]
+fn text_written_into_a_committed_empty_bom_file_has_no_bom() {
+    let (store, disk) = MemFileStore::with_files(&[("b.txt", "\u{FEFF}a\n")]);
+    let mut ws = Workspace::new(store);
+    let empty = delete_lines("b.txt", 1, 1, 1, "a", "a");
+    assert_eq!(ws.exec(&empty, "alice", "empty", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "alice", false, false).0.exit_code, 0);
+    let fill = insert_at("b.txt", "after last line", "x");
+    let (filled, _) = ws.exec(&fill, "alice", "fill", false);
+    assert_eq!(filled.exit_code, 0, "{}", filled.output);
+    assert_eq!(ws.commit(&[], "alice", false, false).0.exit_code, 0);
+
+    assert_eq!(disk.lock().unwrap()[Path::new("b.txt")], b"x\n");
+}
