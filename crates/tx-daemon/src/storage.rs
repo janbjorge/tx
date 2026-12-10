@@ -21,6 +21,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
         include_str!("../migrations/0004_buffer_base_version.sql"),
     ),
     (5, include_str!("../migrations/0005_tx_script.sql")),
+    (6, include_str!("../migrations/0006_buffer_bom.sql")),
 ];
 
 /// Insertion-ordered map of client session states preserving recency across merges.
@@ -419,7 +420,7 @@ fn load_recent_conflicts(conn: &Connection) -> Result<Vec<ConflictInfo>> {
 fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
     let mut stmt = conn.prepare_cached(
         "SELECT rel_path, disk_hash, base_version, version, trailing_newline, crlf,
-                base_lines_json, lines_json, history_json
+                base_lines_json, lines_json, history_json, bom
          FROM buffers",
     )?;
     let mut rows = stmt.query([])?;
@@ -434,6 +435,7 @@ fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
         let base_lines_json: String = row.get(6)?;
         let lines_json: String = row.get(7)?;
         let history_json: String = row.get(8)?;
+        let bom: i64 = row.get(9)?;
         let base_lines: Vec<String> = serde_json::from_str(&base_lines_json)?;
         let lines: Vec<String> = serde_json::from_str(&lines_json)?;
         let history: Vec<LineDelta> = serde_json::from_str(&history_json)?;
@@ -443,6 +445,7 @@ fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
             lines,
             trailing_newline: trailing_newline != 0,
             crlf: crlf != 0,
+            bom: bom != 0,
             disk_hash,
             base_version: u64::try_from(base_version_raw).unwrap_or(1),
             version: u64::try_from(version_raw).unwrap_or(1),
@@ -584,8 +587,8 @@ where
     let mut stmt = conn.prepare_cached(
         "INSERT INTO buffers (
             rel_path, disk_hash, base_version, version, trailing_newline, crlf,
-            base_lines_json, lines_json, history_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            base_lines_json, lines_json, history_json, bom
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(rel_path) DO UPDATE SET
             disk_hash = excluded.disk_hash,
             base_version = excluded.base_version,
@@ -594,7 +597,8 @@ where
             crlf = excluded.crlf,
             base_lines_json = excluded.base_lines_json,
             lines_json = excluded.lines_json,
-            history_json = excluded.history_json",
+            history_json = excluded.history_json,
+            bom = excluded.bom",
     )?;
     // The disk hash and the base version fix the base lines. A row with
     // both unchanged keeps its stored base lines, so an edit skips that write.
@@ -609,6 +613,7 @@ where
         let version = i64::try_from(buf.version).unwrap_or(i64::MAX);
         let trailing_newline = i64::from(buf.trailing_newline);
         let crlf = i64::from(buf.crlf);
+        let bom = i64::from(buf.bom);
         let lines_json = serde_json::to_string(&buf.lines)?;
         let history_json = serde_json::to_string(&buf.history)?;
         let updated = keep_base.execute(params![
@@ -635,6 +640,7 @@ where
             base_lines_json,
             lines_json,
             history_json,
+            bom,
         ])?;
     }
     Ok(())
@@ -906,7 +912,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         drop(store);
 
         let reopened = SqliteStore::open(&path).expect("open second");
@@ -914,7 +920,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version_after, 5);
+        assert_eq!(version_after, 6);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -929,7 +935,7 @@ mod tests {
 
         let err = SqliteStore::open(&path).err().expect("newer db must fail");
         let text = format!("{err:#}");
-        assert!(text.contains("99") && text.contains('5'), "got: {text}");
+        assert!(text.contains("99") && text.contains('6'), "got: {text}");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1580,7 +1586,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
 
         let loaded = store
             .load_snapshot()
@@ -1756,6 +1762,21 @@ mod tests {
         assert_eq!(loaded.buffers.len(), 1);
         assert_eq!(loaded.buffers[0].base_version, 3);
         assert_eq!(loaded.buffers[0].version, 4);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn bom_survives_sqlite_roundtrip() {
+        let path = temp_db_path("bom_roundtrip");
+        let mut store = SqliteStore::open(&path).expect("open");
+        let buf =
+            Buffer::from_bytes(PathBuf::from("a.py"), b"\xEF\xBB\xBF# header\n").expect("buf");
+        let mut delta = PersistDelta::default();
+        delta.upsert_buffers.insert(PathBuf::from("a.py"), buf);
+        store.apply_delta(&delta).expect("save");
+        let loaded = store.load_snapshot().expect("load").expect("snapshot");
+        assert_eq!(loaded.buffers[0].to_bytes(), b"\xEF\xBB\xBF# header\n");
 
         let _ = std::fs::remove_file(&path);
     }

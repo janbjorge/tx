@@ -33,6 +33,10 @@ pub struct Buffer {
     pub lines: Vec<String>,
     pub trailing_newline: bool,
     pub crlf: bool,
+    /// The file starts with U+FEFF. The lines never hold it, so an edit
+    /// cannot move it from byte 0 and a `^` pattern matches line 1.
+    #[serde(default)]
+    pub bom: bool,
     pub disk_hash: String,
     #[serde(default = "default_base_version")]
     pub base_version: u64,
@@ -71,6 +75,16 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+const BOM: char = '\u{FEFF}';
+
+fn bom_first_line(lines: &[String]) -> Vec<String> {
+    let mut out = lines.to_vec();
+    if let Some(first) = out.first_mut() {
+        first.insert(0, BOM);
+    }
+    out
 }
 
 pub fn split_lines(content: &str) -> (Vec<String>, bool, bool) {
@@ -115,6 +129,10 @@ impl Buffer {
                 rel_path.display()
             ));
         }
+        let (text, bom) = match text.strip_prefix(BOM) {
+            Some(rest) => (rest, true),
+            None => (text, false),
+        };
         let (lines, trailing_newline, crlf) = split_lines(text);
         Ok(Self {
             rel_path,
@@ -122,6 +140,7 @@ impl Buffer {
             lines,
             trailing_newline,
             crlf,
+            bom,
             disk_hash: sha256_hex(bytes),
             base_version: 1,
             version: 1,
@@ -135,17 +154,23 @@ impl Buffer {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        join_lines(&self.lines, self.trailing_newline, self.crlf).into_bytes()
+        let mut out = String::new();
+        if self.bom {
+            out.push(BOM);
+        }
+        out.push_str(&join_lines(&self.lines, self.trailing_newline, self.crlf));
+        out.into_bytes()
     }
 
     pub fn byte_len(&self) -> usize {
+        let bom_len = if self.bom { BOM.len_utf8() } else { 0 };
         if self.lines.is_empty() {
-            return 0;
+            return bom_len;
         }
         let sep_len = if self.crlf { 2 } else { 1 };
         let content_len: usize = self.lines.iter().map(String::len).sum();
         let newline_count = self.lines.len().saturating_sub(1) + usize::from(self.trailing_newline);
-        content_len + newline_count * sep_len
+        bom_len + content_len + newline_count * sep_len
     }
 
     /// Rebase a 1-based inclusive `(start, end)` span from `base_version` to `self.version`.
@@ -651,10 +676,19 @@ impl Buffer {
     }
 
     pub fn full_unified_diff(&self, deadline: Option<Instant>) -> String {
+        // git apply compares disk bytes, so line 1 carries the BOM on both sides.
+        let (before, after) = if self.bom {
+            (
+                bom_first_line(&self.base_lines),
+                bom_first_line(&self.lines),
+            )
+        } else {
+            (self.base_lines.to_vec(), self.lines.clone())
+        };
         unified_line_diff(
             &self.rel_path,
-            &self.base_lines,
-            &self.lines,
+            &before,
+            &after,
             self.trailing_newline,
             self.crlf,
             deadline,
@@ -1466,6 +1500,51 @@ mod tests {
         assert_eq!(single.to_bytes(), b"x\r");
         let crlf_file = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\r\nb\r").unwrap();
         assert_eq!(crlf_file.to_bytes(), b"a\r\nb\r");
+    }
+
+    const BOM_FILE: &[u8] = b"\xEF\xBB\xBF# header\none\n";
+
+    #[test]
+    fn bom_stays_at_byte_zero_after_insert_before_line_one() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
+        buf.apply_splice(1, 0, vec!["new".into()], "alice", 1);
+        assert_eq!(buf.to_bytes(), b"\xEF\xBB\xBFnew\n# header\none\n");
+        assert_eq!(buf.byte_len(), buf.to_bytes().len());
+    }
+
+    #[test]
+    fn bom_stays_at_byte_zero_after_replacing_line_one() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
+        buf.apply_splice(1, 1, vec!["# top".into()], "alice", 1);
+        assert_eq!(buf.to_bytes(), b"\xEF\xBB\xBF# top\none\n");
+    }
+
+    #[test]
+    fn bom_is_not_part_of_line_one_text() {
+        let buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
+        assert_eq!(buf.lines, vec!["# header", "one"]);
+    }
+
+    #[test]
+    fn bom_round_trips_unchanged_and_bom_only() {
+        let buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
+        assert_eq!(buf.to_bytes(), BOM_FILE);
+        assert_eq!(buf.byte_len(), BOM_FILE.len());
+        let bare = Buffer::from_bytes(PathBuf::from("a.py"), b"\xEF\xBB\xBF").unwrap();
+        assert_eq!(bare.to_bytes(), b"\xEF\xBB\xBF");
+        assert_eq!(bare.byte_len(), 3);
+    }
+
+    #[test]
+    fn full_unified_diff_keeps_bom_on_line_one_for_git_apply() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
+        buf.apply_splice(2, 1, vec!["ONE".into()], "alice", 1);
+        let expected = "--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n \u{FEFF}# header\n-one\n+ONE\n";
+        assert_eq!(buf.full_unified_diff(diff_deadline()), expected);
+        buf.apply_splice(1, 1, vec!["# top".into()], "alice", 2);
+        let diff = buf.full_unified_diff(diff_deadline());
+        assert!(diff.contains("-\u{FEFF}# header\n"), "diff was:\n{diff}");
+        assert!(diff.contains("+\u{FEFF}# top\n"), "diff was:\n{diff}");
     }
 
     #[test]

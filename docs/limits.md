@@ -83,6 +83,10 @@ It can edit code, configuration, and prose through the same commands.
 A file that mixes CRLF and LF line endings is refused, because a write
 would change the ending of every line.
 Convert the file to one style, then run `tx reload` on it.
+A UTF-8 byte order mark at the start of a file is not part of line 1.
+`tx` keeps it at byte 0 through every edit and writes it back on commit.
+A search pattern such as `^#` matches line 1 as it does in other files.
+A diff shows the mark on line 1 so that `git apply` accepts the patch.
 A text substitution does not resolve symbols or references.
 For example, replacing a function name can also change the same text in a
 comment.
