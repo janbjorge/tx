@@ -1226,6 +1226,19 @@ fn final_start(plan: &Plan, rel: &Path, line: usize, is_gap: bool) -> usize {
     line + added - removed
 }
 
+/// Lines that one op writes above a gap in an empty file. The insert after
+/// the last line goes below the insert before the first line.
+fn lines_merged_above(plan: &Plan, gap: &GapEdit) -> usize {
+    let mut above = 0;
+    for other in &plan.gaps {
+        let same_place = other.origin.rel == gap.origin.rel && other.at == gap.at;
+        if gap.empty_tail && same_place && !other.empty_tail {
+            above += other.lines.len();
+        }
+    }
+    above
+}
+
 fn span_label(start: usize, length: usize) -> String {
     format!("{start}..{}", start + length - 1)
 }
@@ -1309,7 +1322,8 @@ impl<S: FileStore> Workspace<S> {
         gap: &GapEdit,
         source: Option<&RangeEdit>,
     ) -> (String, String) {
-        let start = final_start(plan, &gap.origin.rel, gap.at, true);
+        let start =
+            final_start(plan, &gap.origin.rel, gap.at, true) + lines_merged_above(plan, gap);
         let length = gap.lines.len();
         let tag = self.tag(&gap.origin);
         let label = span_label(start, length);

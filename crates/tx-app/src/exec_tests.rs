@@ -2393,3 +2393,29 @@ fn sub_rejects_two_spellings_of_one_path() {
     );
     assert!(workspace.tx_log.is_empty());
 }
+
+#[test]
+fn report_names_the_real_line_of_an_insert_merged_into_an_empty_file() {
+    let both = ["before first line", "after last line"];
+    for order in [both, [both[1], both[0]]] {
+        let (mut workspace, _) = setup(&[("f.txt", "")]);
+        let mut parts = Vec::new();
+        for place in order {
+            let word = place.split(' ').next().unwrap();
+            parts.push(format!(
+                "insert {{\n  file f.txt\n  {place}\n  with|{word}\n}}\n"
+            ));
+        }
+        let output = run_ok(&mut workspace, &parts.join("\n")).output;
+        for (index, place) in order.iter().enumerate() {
+            let line = 1 + index * 6;
+            let span = if place.starts_with("before") {
+                "1..1"
+            } else {
+                "2..2"
+            };
+            let expected = format!("line {line}: insert f.txt@v2 {span} (+1)");
+            assert!(output.contains(&expected), "{order:?}: {output}");
+        }
+    }
+}
