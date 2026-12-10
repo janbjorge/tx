@@ -1,6 +1,6 @@
 # ADR-0009: Client reconnect recovers state from sequenced snapshots
 
-Status: Accepted 2026-12-09; revised 2026-12-09
+Status: Accepted 2026-12-09; revised 2026-12-10
 
 ## Context
 
@@ -31,7 +31,7 @@ Clients render their own UI and recover through sequenced snapshots.
    `StreamFrame::EventsLost { missed }`. It closes only that subscription
    connection. Other clients stay connected.
 4. `Request::Snapshot` returns a `WorkspaceView` with `state_seq` and
-   transactions. The view also contains modified file summaries, metrics,
+   transactions. The view also contains modified file summaries,
    recent focus, and recent conflicts. A session key can select optional
    opaque `client_state` JSON.
 5. `Request::PutClientState` stores opaque JSON per session key in

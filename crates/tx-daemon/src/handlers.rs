@@ -49,33 +49,12 @@ fn validate_session_id(session: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn insert_actor_metrics(delta: &mut PersistDelta, ws: &Workspace<OsFileStore>, actor: &str) {
-    let Some(totals) = ws.metrics.by_actor().get(actor) else {
-        return;
-    };
-    let peeked = ws
-        .metrics
-        .peeked_paths()
-        .get(actor)
-        .cloned()
-        .unwrap_or_default();
-    delta
-        .upsert_metrics
-        .insert(actor.to_string(), (totals.clone(), peeked));
-}
-
-fn actor_metrics_delta(ws: &Workspace<OsFileStore>, actor: &str) -> PersistDelta {
-    let mut delta = PersistDelta::default();
-    insert_actor_metrics(&mut delta, ws, actor);
-    delta
-}
-
 fn find_tx_record(ws: &Workspace<OsFileStore>, tx_id: u64) -> Option<&TxRecord> {
     let index = ws.tx_log.binary_search_by_key(&tx_id, |rec| rec.id).ok()?;
     ws.tx_log.get(index)
 }
 
-fn edit_delta(ws: &Workspace<OsFileStore>, actor: &str, exit_code: i32) -> PersistDelta {
+fn edit_delta(ws: &Workspace<OsFileStore>, exit_code: i32) -> PersistDelta {
     if exit_code == 0 {
         let mut delta = PersistDelta {
             next_tx_id: Some(ws.next_tx_id()),
@@ -89,11 +68,7 @@ fn edit_delta(ws: &Workspace<OsFileStore>, actor: &str, exit_code: i32) -> Persi
                 }
             }
         }
-        insert_actor_metrics(&mut delta, ws, actor);
         return delta;
-    }
-    if exit_code == 2 {
-        return actor_metrics_delta(ws, actor);
     }
     PersistDelta::default()
 }
@@ -120,7 +95,7 @@ fn undo_delta(ws: &Workspace<OsFileStore>, events: &[Event], exit_code: i32) -> 
     delta
 }
 
-fn commit_delta(ws: &Workspace<OsFileStore>, events: &[Event], actor: &str) -> PersistDelta {
+fn commit_delta(ws: &Workspace<OsFileStore>, events: &[Event]) -> PersistDelta {
     let mut delta = PersistDelta::default();
     for event in events {
         let Event::Committed { files, tx_ids, .. } = event else {
@@ -144,7 +119,6 @@ fn commit_delta(ws: &Workspace<OsFileStore>, events: &[Event], actor: &str) -> P
                 delta.delete_tx_ids.insert(tx_id);
             }
         }
-        insert_actor_metrics(&mut delta, ws, actor);
     }
     delta
 }
@@ -200,58 +174,30 @@ fn reload_delta(
     delta
 }
 
-fn apply_metrics_request(
+fn apply_read_request(
     ws: &mut Workspace<OsFileStore>,
     req: Request,
 ) -> (Response, Vec<Event>, PersistDelta) {
-    match req {
+    let persisted_before = persisted_buffer_paths(ws);
+    let (resp, events) = match req {
         Request::Find {
             pattern,
             paths,
             max,
             actor,
-        } => {
-            let persisted_before = persisted_buffer_paths(ws);
-            let (resp, events) = ws.find(&pattern, &paths, max, &actor);
-            let mut delta = if resp.exit_code == 0 {
-                actor_metrics_delta(ws, &actor)
-            } else {
-                PersistDelta::default()
-            };
-            record_cleared_buffers(ws, persisted_before, &mut delta);
-            (resp, events, delta)
-        }
+        } => ws.find(&pattern, &paths, max, &actor),
         Request::Peek {
             path,
             start,
             end,
             block,
             actor,
-        } => {
-            let persisted_before = persisted_buffer_paths(ws);
-            let (resp, events) = ws.peek(&path, start, end, block, &actor);
-            let mut delta = if resp.exit_code == 0 {
-                actor_metrics_delta(ws, &actor)
-            } else {
-                PersistDelta::default()
-            };
-            record_cleared_buffers(ws, persisted_before, &mut delta);
-            (resp, events, delta)
-        }
-        Request::Stats { json, by, reset } => {
-            let (resp, events) = ws.stats(json, by.as_deref(), reset);
-            let delta = if reset {
-                PersistDelta {
-                    reset_metrics: true,
-                    ..PersistDelta::default()
-                }
-            } else {
-                PersistDelta::default()
-            };
-            (resp, events, delta)
-        }
+        } => ws.peek(&path, start, end, block, &actor),
         _ => unreachable!(),
-    }
+    };
+    let mut delta = PersistDelta::default();
+    record_cleared_buffers(ws, persisted_before, &mut delta);
+    (resp, events, delta)
 }
 
 fn apply_request(
@@ -259,9 +205,7 @@ fn apply_request(
     req: Request,
 ) -> (Response, Vec<Event>, PersistDelta) {
     match req {
-        Request::Find { .. } | Request::Peek { .. } | Request::Stats { .. } => {
-            apply_metrics_request(ws, req)
-        }
+        Request::Find { .. } | Request::Peek { .. } => apply_read_request(ws, req),
         Request::Exec {
             program,
             actor,
@@ -270,7 +214,7 @@ fn apply_request(
         } => {
             let persisted_before = persisted_buffer_paths(ws);
             let (resp, events) = ws.exec(&program, &actor, &intent, diff);
-            let mut delta = edit_delta(ws, &actor, resp.exit_code);
+            let mut delta = edit_delta(ws, resp.exit_code);
             record_cleared_buffers(ws, persisted_before, &mut delta);
             (resp, events, delta)
         }
@@ -286,7 +230,7 @@ fn apply_request(
             all,
         } => {
             let (resp, events) = ws.commit(&paths, &actor, all, json);
-            let delta = commit_delta(ws, &events, &actor);
+            let delta = commit_delta(ws, &events);
             (resp, events, delta)
         }
         Request::Reload { paths } => apply_reload(ws, &paths),

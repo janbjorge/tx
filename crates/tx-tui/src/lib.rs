@@ -29,7 +29,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tx_daemon::send_request;
-use tx_domain::metrics::StatsSummary;
 use tx_domain::protocol::{Event, FileSummary, Request, StagedFile, TxFileDiff, TxSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,7 +152,6 @@ struct WatchState {
     search_query: String,
     search_matcher: Option<SearchMatcher>,
     search_match_idx: usize,
-    stats: StatsSummary,
     view_mode: ViewMode,
     file_right_mode: FileRightMode,
     files: Vec<FileSummary>,
@@ -521,11 +519,7 @@ impl WatchState {
 }
 
 impl WatchState {
-    fn new(
-        initial_txs: Vec<TxSummary>,
-        filter: Option<String>,
-        initial_stats: StatsSummary,
-    ) -> Self {
+    fn new(initial_txs: Vec<TxSummary>, filter: Option<String>) -> Self {
         let mut state = Self {
             diff_buffer: DiffBuffer::from_txs(&initial_txs, ScriptView::Hidden),
             txs: initial_txs,
@@ -542,7 +536,6 @@ impl WatchState {
             search_query: String::new(),
             search_matcher: None,
             search_match_idx: 0,
-            stats: initial_stats,
             view_mode: ViewMode::Stream,
             file_right_mode: FileRightMode::NetDiff,
             files: Vec::new(),
@@ -611,7 +604,7 @@ impl Drop for TerminalGuard {
 
 pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -> Result<()> {
     let synced = connect_and_sync(&root, &session, filter.as_deref()).await?;
-    let mut state = WatchState::new(Vec::new(), filter.clone(), StatsSummary::default());
+    let mut state = WatchState::new(Vec::new(), filter.clone());
     state.apply_snapshot(synced.snapshot, synced.buffered_events, true);
     if state.needs_staged_file_fetch().is_some() {
         refresh_staged_file(&root, &mut state).await;
@@ -1197,53 +1190,10 @@ fn apply_event(state: &mut WatchState, ev: Event) {
         } => {
             state.status_msg = format!("CONFLICT [{actor}] {path}: {reason}");
         }
-        Event::StatsUpdated { stats } => {
-            state.stats = stats;
-        }
-    }
-}
-
-fn format_tok_count(count: u64) -> String {
-    if count < 1_000 {
-        format!("{count}")
-    } else if count < 1_000_000 {
-        let tenths = count / 100;
-        format!("{}.{}k", tenths / 10, tenths % 10)
-    } else {
-        let tenths = count / 100_000;
-        format!("{}.{}M", tenths / 10, tenths % 10)
-    }
-}
-
-fn format_stats_badge(stats: &StatsSummary, filter: Option<&str>) -> String {
-    let (total, input, output) = match filter {
-        Some(actor) => stats.by_actor.get(actor).map_or((0, 0, 0), |metrics| {
-            (
-                metrics.est_total_tokens_saved(),
-                metrics.est_input_tokens_saved(),
-                metrics.est_output_tokens_saved(),
-            )
-        }),
-        None => (
-            stats.est_total_tokens_saved,
-            stats.est_input_tokens_saved,
-            stats.est_output_tokens_saved,
-        ),
-    };
-    if total == 0 {
-        "~0 tok saved".into()
-    } else {
-        format!(
-            "~{} tok saved (in:{} out:{})",
-            format_tok_count(total),
-            format_tok_count(input),
-            format_tok_count(output),
-        )
     }
 }
 
 fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
-    let stats_badge = format_stats_badge(&state.stats, state.filter.as_deref());
     let (mode_label, mode_bg) = match state.view_mode {
         ViewMode::Stream => (" STREAM ", Color::Blue),
         ViewMode::Files => (" FILES ", Color::Magenta),
@@ -1262,14 +1212,6 @@ fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
             Style::default()
                 .fg(Color::White)
                 .bg(mode_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-        Span::styled(
-            format!(" {stats_badge} "),
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
@@ -1616,7 +1558,6 @@ mod tests {
             search_query: String::new(),
             search_matcher: None,
             search_match_idx: 0,
-            stats: StatsSummary::default(),
             view_mode: ViewMode::Stream,
             file_right_mode: FileRightMode::NetDiff,
             files: Vec::new(),
@@ -2261,75 +2202,6 @@ mod tests {
         let _ = daemon_task.await;
         let _ = fs::remove_file(sock_path);
         let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn format_tok_count_scales_units() {
-        assert_eq!(format_tok_count(0), "0");
-        assert_eq!(format_tok_count(420), "420");
-        assert_eq!(format_tok_count(999), "999");
-        assert_eq!(format_tok_count(1_000), "1.0k");
-        assert_eq!(format_tok_count(1_200), "1.2k");
-        assert_eq!(format_tok_count(999_999), "999.9k");
-        assert_eq!(format_tok_count(1_000_000), "1.0M");
-        assert_eq!(format_tok_count(1_250_000), "1.2M");
-    }
-
-    #[test]
-    fn format_stats_badge_handles_zero_totals_and_actor_filter() {
-        let empty = StatsSummary::default();
-        assert_eq!(format_stats_badge(&empty, None), "~0 tok saved");
-        assert_eq!(format_stats_badge(&empty, Some("alice")), "~0 tok saved");
-
-        let mut tracker = tx_domain::metrics::MetricsTracker::default();
-        // alice: input 3920 bytes (980 tok), output 960 bytes (240 tok) => total 1220 tok
-        tracker.record_peek("alice", "file.rs", 4000, 80);
-        tracker.record_edit("alice", 960, 0);
-        // bob: input 400 bytes (100 tok), output 200 bytes (50 tok) => total 150 tok
-        tracker.record_peek("bob", "file.rs", 500, 100);
-        tracker.record_edit("bob", 200, 0);
-
-        let summary = tracker.summary(None);
-        assert_eq!(
-            format_stats_badge(&summary, None),
-            "~1.3k tok saved (in:1.0k out:290)"
-        );
-        assert_eq!(
-            format_stats_badge(&summary, Some("alice")),
-            "~1.2k tok saved (in:980 out:240)"
-        );
-        assert_eq!(
-            format_stats_badge(&summary, Some("bob")),
-            "~150 tok saved (in:100 out:50)"
-        );
-        assert_eq!(
-            format_stats_badge(&summary, Some("unknown")),
-            "~0 tok saved"
-        );
-    }
-
-    #[test]
-    fn apply_event_updates_stats_and_respects_filter_on_render() {
-        let mut tracker = tx_domain::metrics::MetricsTracker::default();
-        tracker.record_peek("alice", "file.rs", 4000, 80);
-        tracker.record_edit("alice", 960, 0);
-        tracker.record_peek("bob", "file.rs", 500, 100);
-        let summary = tracker.summary(None);
-
-        let mut state = sample_state(Some("alice".into()), true);
-        assert_eq!(state.stats, StatsSummary::default());
-
-        apply_event(
-            &mut state,
-            Event::StatsUpdated {
-                stats: summary.clone(),
-            },
-        );
-        assert_eq!(state.stats, summary);
-        assert_eq!(
-            format_stats_badge(&state.stats, state.filter.as_deref()),
-            "~1.2k tok saved (in:980 out:240)"
-        );
     }
 
     #[test]

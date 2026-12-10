@@ -267,31 +267,13 @@ async fn daemon_streams_events_and_shuts_down_cleanly() {
     assert!(!edit_resp.output.contains("--- a/demo.txt"));
     assert!(!edit_resp.output.contains("-beta"));
 
-    let received = read_events(&mut sub_reader, initial_seq, 4).await;
+    let received = read_events(&mut sub_reader, initial_seq, 2).await;
     assert!(matches!(received[0], Event::Focus { .. }));
-    assert!(matches!(received[1], Event::StatsUpdated { .. }));
-    let Event::TxApplied { tx } = &received[2] else {
-        panic!("expected TxApplied, got {:?}", received[2]);
+    let Event::TxApplied { tx } = &received[1] else {
+        panic!("expected TxApplied, got {:?}", received[1]);
     };
     assert!(tx.diff.contains("--- a/demo.txt\n+++ b/demo.txt\n"));
     assert!(tx.diff.contains("-beta\n+BETA\n"));
-    assert!(matches!(received[3], Event::StatsUpdated { .. }));
-
-    let stats_resp = send_request(
-        &workspace.dir,
-        &Request::Stats {
-            json: true,
-            by: None,
-            reset: false,
-        },
-    )
-    .await
-    .expect("send stats");
-    assert_eq!(stats_resp.exit_code, 0);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stats_resp.output).expect("valid stats json");
-    assert_eq!(parsed["totals"]["peeks"], 1);
-    assert_eq!(parsed["totals"]["edits"], 1);
 
     let shutdown_resp = send_request(&workspace.dir, &Request::Shutdown)
         .await
@@ -556,11 +538,6 @@ async fn send_request_blocking_matches_send_request_against_live_daemon() {
             actor: "bot-a".into(),
         },
         Request::Status { json: true },
-        Request::Stats {
-            json: true,
-            by: None,
-            reset: false,
-        },
     ];
 
     for req in requests {
@@ -595,82 +572,6 @@ async fn send_request_blocking_matches_send_request_against_live_daemon() {
         .expect("daemon clean exit");
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn metrics_only_find_and_peek_survive_daemon_restart_without_edits() {
-    let workspace = TempWorkspace::new("metrics-only-restart");
-    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
-    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
-
-    let daemon_root = workspace.dir.clone();
-    let first_daemon = tokio::spawn(async move { run_daemon(daemon_root).await });
-    wait_for_socket(&sock_path).await;
-
-    let find_resp = send_request(
-        &workspace.dir,
-        &Request::Find {
-            pattern: "beta".into(),
-            paths: vec![],
-            max: 20,
-            actor: "scout".into(),
-        },
-    )
-    .await
-    .expect("send find");
-    assert_eq!(find_resp.exit_code, 0);
-
-    let peek_resp = send_request(
-        &workspace.dir,
-        &Request::Peek {
-            path: "demo.txt".into(),
-            start: Some(1),
-            end: Some(2),
-            block: None,
-            actor: "scout".into(),
-        },
-    )
-    .await
-    .expect("send peek");
-    assert_eq!(peek_resp.exit_code, 0);
-
-    let stop_resp = send_request(&workspace.dir, &Request::Shutdown)
-        .await
-        .expect("shutdown first");
-    assert_eq!(stop_resp.exit_code, 0);
-    first_daemon
-        .await
-        .expect("join first")
-        .expect("first clean exit");
-
-    let restart_root = workspace.dir.clone();
-    let second_daemon = tokio::spawn(async move { run_daemon(restart_root).await });
-    wait_for_socket(&sock_path).await;
-
-    let stats_resp = send_request(
-        &workspace.dir,
-        &Request::Stats {
-            json: true,
-            by: None,
-            reset: false,
-        },
-    )
-    .await
-    .expect("stats after restart");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stats_resp.output).expect("valid stats json");
-    assert_eq!(parsed["totals"]["finds"], 1);
-    assert_eq!(parsed["totals"]["peeks"], 1);
-    assert_eq!(parsed["totals"]["edits"], 0);
-
-    let stop_two = send_request(&workspace.dir, &Request::Shutdown)
-        .await
-        .expect("shutdown second");
-    assert_eq!(stop_two.exit_code, 0);
-    second_daemon
-        .await
-        .expect("join second")
-        .expect("second clean exit");
-}
-
 async fn restart_daemon(root: &Path, sock_path: &Path) -> tokio::task::JoinHandle<Result<()>> {
     let stop_resp = send_request(root, &Request::Shutdown)
         .await
@@ -692,7 +593,7 @@ fn conflict_beta_exec() -> Request {
     }
 }
 
-// A search reads the live version without touching the peek counters.
+// A search reads the live version.
 async fn current_demo_version(root: &Path) -> u64 {
     let request = Request::Find {
         pattern: "beta".into(),
@@ -718,15 +619,6 @@ async fn run_lifecycle_mutations(root: &Path) {
         actor: "bot-a".into(),
     };
     assert_eq!(send_request(root, &peek).await.expect("peek").exit_code, 0);
-    let reset = Request::Stats {
-        json: true,
-        by: None,
-        reset: true,
-    };
-    assert_eq!(
-        send_request(root, &reset).await.expect("reset").exit_code,
-        0
-    );
     assert_eq!(
         send_request(root, &conflict_beta_exec())
             .await
@@ -774,7 +666,7 @@ async fn run_lifecycle_mutations(root: &Path) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn incremental_persistence_preserves_reset_conflict_undo_commit_and_reload() {
+async fn incremental_persistence_preserves_conflict_undo_commit_and_reload() {
     let workspace = TempWorkspace::new("incremental-lifecycle");
     fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
     let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
@@ -791,21 +683,24 @@ async fn incremental_persistence_preserves_reset_conflict_undo_commit_and_reload
         .expect("join first")
         .expect("first clean exit");
 
-    let stats_resp = send_request(
+    let log_resp = send_request(
         &workspace.dir,
-        &Request::Stats {
+        &Request::Log {
+            limit: 10,
             json: true,
             by: None,
-            reset: false,
         },
     )
     .await
-    .expect("stats after restart");
-    let parsed: serde_json::Value = serde_json::from_str(&stats_resp.output).expect("stats json");
-    assert_eq!(parsed["totals"]["peeks"], 0);
-    assert_eq!(parsed["totals"]["rejected_edits"], 1);
-    assert_eq!(parsed["totals"]["edits"], 2);
-    assert_eq!(parsed["totals"]["commits"], 1);
+    .expect("log after restart");
+    let parsed: serde_json::Value = serde_json::from_str(&log_resp.output).expect("log json");
+    let statuses: Vec<&str> = parsed
+        .as_array()
+        .expect("log array")
+        .iter()
+        .map(|tx| tx["status"].as_str().expect("status"))
+        .collect();
+    assert_eq!(statuses, ["committed", "reverted"]);
 
     let stop_two = send_request(&workspace.dir, &Request::Shutdown)
         .await
@@ -1000,7 +895,7 @@ async fn snapshot_and_client_state_persist_across_daemon_restart() {
     assert_eq!(snap_resp.exit_code, 0);
     let view: tx_domain::protocol::WorkspaceView =
         serde_json::from_value(snap_resp.data.expect("snapshot data")).expect("parse view");
-    assert_eq!(view.state_seq, 2);
+    assert_eq!(view.state_seq, 1);
     assert_eq!(view.txs.len(), 1);
     assert_eq!(view.files.len(), 1);
     assert_eq!(view.client_state.expect("client state")["scroll"], 9);
@@ -1688,14 +1583,13 @@ async fn exec_broadcasts_one_tx_applied_event_for_a_program() {
         .expect("send exec");
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
 
-    let received = read_events(&mut sub_reader, initial_seq, 2).await;
+    let received = read_events(&mut sub_reader, initial_seq, 1).await;
     let Event::TxApplied { tx } = &received[0] else {
         panic!("expected TxApplied, got {:?}", received[0]);
     };
     assert_eq!(tx.actor, "bot-a");
     assert!(tx.diff.contains("-beta\n+BETA\n"));
     assert!(tx.diff.contains("-two\n"));
-    assert!(matches!(received[1], Event::StatsUpdated { .. }));
 
     send_request(&workspace.dir, &Request::Shutdown)
         .await
@@ -1707,7 +1601,7 @@ async fn exec_broadcasts_one_tx_applied_event_for_a_program() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn exec_staged_state_and_metrics_survive_daemon_restart() {
+async fn exec_staged_state_survives_daemon_restart() {
     let workspace = TempWorkspace::new("exec-restart");
     write_exec_fixture(&workspace);
     let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
@@ -1730,18 +1624,6 @@ async fn exec_staged_state_and_metrics_survive_daemon_restart() {
         staged_lines(&workspace.dir, "demo.txt").await,
         Some(vec!["alpha".into(), "BETA".into(), "gamma".into()])
     );
-    let stats = send_request(
-        &workspace.dir,
-        &Request::Stats {
-            json: true,
-            by: None,
-            reset: false,
-        },
-    )
-    .await
-    .expect("stats after restart");
-    let parsed: serde_json::Value = serde_json::from_str(&stats.output).expect("stats json");
-    assert_eq!(parsed["totals"]["edits"], 1);
 
     let undo = Request::Undo {
         tx_id: None,

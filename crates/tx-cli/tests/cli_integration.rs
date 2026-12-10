@@ -506,25 +506,33 @@ fn find_groups_hits_by_file_and_peek_uses_bare_gutter() {
 
 #[test]
 fn daemon_survives_kill_of_spawning_process_group() {
+    use std::io::Write as _;
     use std::os::unix::process::CommandExt;
 
     let repo = TestRepo::new("pgkill");
     repo.write("a.txt", "one\ntwo\nthree\n");
 
     // Emulate an agent tool runner: the client leads its own process group.
-    let client = Command::new(env!("CARGO_BIN_EXE_tx"))
+    let mut client = Command::new(env!("CARGO_BIN_EXE_tx"))
         .arg("--root")
         .arg(&repo.dir)
-        .args(["peek", "a.txt", "1..2"])
-        .stdin(Stdio::null())
+        .arg("exec")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
-        .expect("spawn tx peek");
+        .expect("spawn tx exec");
+    let program = replace_line_program("a.txt@v1", 2, "two", &["TWO"]);
+    client
+        .stdin
+        .take()
+        .expect("client stdin")
+        .write_all(program.as_bytes())
+        .expect("write program");
     let client_pid = client.id();
-    let out = client.wait_with_output().expect("wait for tx peek");
-    assert_eq!(out.status.code(), Some(0));
+    let out = client.wait_with_output().expect("wait for tx exec");
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_str(&out));
 
     // Tool runners kill the whole group when the call ends. With a detached
     // daemon the group is already empty, so a non-zero exit here is expected.
@@ -533,162 +541,11 @@ fn daemon_survives_kill_of_spawning_process_group() {
         .stderr(Stdio::null())
         .status();
 
-    let stats = stats_json(&repo, &["stats", "--json"]);
-    assert_eq!(
-        stats.totals.peeks, 1,
-        "daemon session metrics must outlive the spawning process group"
+    let status = stdout_str(&repo.run(&["status"], None));
+    assert!(
+        status.contains("a.txt"),
+        "the daemon must outlive the spawning process group: {status}"
     );
-}
-
-fn stats_json(repo: &TestRepo, args: &[&str]) -> tx_domain::metrics::StatsSummary {
-    let out = repo.run(args, None);
-    assert_eq!(out.status.code(), Some(0));
-    serde_json::from_str(&stdout_str(&out)).expect("valid stats json")
-}
-
-#[test]
-fn stats_tracks_token_savings_actor_filter_and_reset() {
-    let repo = TestRepo::new("stats");
-    let big = (1..=100).fold(String::new(), |mut acc, i| {
-        use std::fmt::Write as _;
-        let _ = writeln!(
-            acc,
-            "line_{i:03}: padding text so full file bytes exceed narrow peek and edit spans"
-        );
-        acc
-    });
-    repo.write("src/big.rs", &big);
-
-    let peek_alice = repo.run(&["--agent", "alice", "peek", "src/big.rs", "1..3"], None);
-    assert_eq!(peek_alice.status.code(), Some(0));
-
-    let rep_alice = repo.run(
-        &["--agent", "alice", "exec"],
-        Some(&replace_line_program(
-            "src/big.rs@v1",
-            2,
-            "line_002",
-            &["line_002: updated"],
-        )),
-    );
-    assert_eq!(rep_alice.status.code(), Some(0));
-
-    let peek_bob = repo.run(&["--agent", "bob", "peek", "src/big.rs", "50..52"], None);
-    assert_eq!(peek_bob.status.code(), Some(0));
-
-    let stats_text = repo.run(&["stats"], None);
-    assert_eq!(stats_text.status.code(), Some(0));
-    let text = stdout_str(&stats_text);
-    assert!(text.contains("tokens saved (est. bytes/4):"));
-    assert!(text.contains("ops: 2 peeks, 0 finds, 1 edits"));
-    assert!(text.contains("alice") && text.contains("bob"));
-
-    let all = stats_json(&repo, &["stats", "--json"]);
-    assert_eq!((all.totals.peeks, all.totals.edits), (2, 1));
-    assert!(all.est_input_tokens_saved > 0 && all.est_output_tokens_saved > 0);
-    assert_eq!(
-        all.est_total_tokens_saved,
-        all.est_input_tokens_saved + all.est_output_tokens_saved
-    );
-    assert!(all.by_actor.contains_key("alice") && all.by_actor.contains_key("bob"));
-
-    let alice_text = repo.run(&["stats", "--by", "alice"], None);
-    assert_eq!(alice_text.status.code(), Some(0));
-    assert!(stdout_str(&alice_text).contains("ops: 1 peeks, 0 finds, 1 edits"));
-
-    let alice = stats_json(&repo, &["stats", "--by", "alice", "--json"]);
-    assert_eq!((alice.totals.peeks, alice.totals.edits), (1, 1));
-    assert!(alice.est_input_tokens_saved > 0 && alice.est_output_tokens_saved > 0);
-    assert_eq!(alice.by_actor.len(), 1);
-    assert!(alice.by_actor.contains_key("alice") && !alice.by_actor.contains_key("bob"));
-
-    let reset_out = repo.run(&["stats", "--reset"], None);
-    assert_eq!(reset_out.status.code(), Some(0));
-    assert!(stdout_str(&reset_out).contains("stats reset"));
-
-    let zero = stats_json(&repo, &["stats", "--json"]);
-    assert_eq!(
-        (zero.totals.peeks, zero.totals.finds, zero.totals.edits),
-        (0, 0, 0)
-    );
-    assert_eq!(
-        (
-            zero.est_input_tokens_saved,
-            zero.est_output_tokens_saved,
-            zero.est_total_tokens_saved
-        ),
-        (0, 0, 0)
-    );
-    assert!(zero.by_actor.is_empty());
-}
-
-#[test]
-fn stats_reports_net_input_spent_bytes_and_rejected_edits() {
-    let repo = TestRepo::new("stats-net");
-    let mut big = String::new();
-    for index in 1..=100 {
-        use std::fmt::Write as _;
-        let _ = writeln!(big, "line_{index:03}: padding text so the file is large");
-    }
-    repo.write("src/big.rs", &big);
-
-    let first_peek = repo.run(&["peek", "src/big.rs", "1..3"], None);
-    let second_peek = repo.run(&["peek", "src/big.rs", "40..45"], None);
-    let find_out = repo.run(&["find", "line_050"], None);
-    let edit_out = repo.run(
-        &["exec"],
-        Some(&replace_line_program(
-            "src/big.rs@v1",
-            2,
-            "line_002",
-            &["line_002: updated"],
-        )),
-    );
-    assert_eq!(edit_out.status.code(), Some(0));
-    let rejected = repo.run(
-        &["exec"],
-        Some(&replace_line_program(
-            "src/big.rs@v2",
-            90,
-            "absent anchor",
-            &["never applied"],
-        )),
-    );
-    assert_eq!(rejected.status.code(), Some(2));
-    let no_match = repo.run(
-        &["exec"],
-        Some("sub {\n  file { src/big.rs }\n  target { all lines }\n  find { absent_symbol }\n  with { other }\n  expect { 1 }\n}\n"),
-    );
-    assert_eq!(no_match.status.code(), Some(2));
-
-    let stats = stats_json(&repo, &["stats", "--json"]);
-    let totals = &stats.totals;
-    assert_eq!((totals.peeks, totals.finds, totals.edits), (2, 1, 1));
-    assert_eq!(totals.rejected_edits, 2);
-    assert_eq!(
-        totals.input_bytes_saved,
-        (big.len() - first_peek.stdout.len()) as u64
-    );
-    let spent = second_peek.stdout.len()
-        + find_out.stdout.len()
-        + edit_out.stdout.len()
-        + rejected.stdout.len()
-        + rejected.stderr.len()
-        + no_match.stdout.len()
-        + no_match.stderr.len();
-    assert_eq!(totals.input_bytes_spent, spent as u64);
-    assert_eq!(
-        stats.est_input_tokens_saved,
-        (totals.input_bytes_saved - totals.input_bytes_spent) / 4
-    );
-
-    let raw = stdout_str(&repo.run(&["stats", "--json"], None));
-    assert!(raw.contains("\"input_bytes_spent\"") && raw.contains("\"rejected_edits\""));
-
-    let text = stdout_str(&repo.run(&["stats"], None));
-    assert!(text.contains(" in net, "), "{text}");
-    assert!(text.contains("1 edits, 2 rejected, 0 commits"), "{text}");
-    assert!(text.contains("ops: 2p/1f/1e/2r"), "{text}");
 }
 
 #[test]
@@ -807,11 +664,6 @@ fn sqlite_persistence_survives_daemon_stop_and_restart() {
     assert!(log.contains("#1"), "{log}");
     assert!(log.contains("bot-a"), "{log}");
     assert!(log.contains("cap two"), "{log}");
-
-    let stats_raw = stdout_str(&repo.run(&["stats", "--json"], None));
-    let metrics: serde_json::Value = serde_json::from_str(&stats_raw).expect("valid stats json");
-    assert_eq!(metrics["totals"]["peeks"].as_u64(), Some(1));
-    assert_eq!(metrics["totals"]["edits"].as_u64(), Some(1));
 
     let undo = repo.run(&["--agent", "bot-a", "undo", "1"], None);
     assert_eq!(undo.status.code(), Some(0), "{}", stdout_str(&undo));

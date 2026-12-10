@@ -7,7 +7,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tx_app::{InverseSplice, TxRecord, TxStatus, WorkspaceSnapshot};
 use tx_domain::buffer::{Buffer, LineDelta};
-use tx_domain::metrics::{MetricsTotals, MetricsTracker};
 use tx_domain::protocol::{ConflictInfo, FocusInfo};
 
 pub(crate) const MAX_CLIENT_SESSIONS: usize = 64;
@@ -22,6 +21,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     ),
     (5, include_str!("../migrations/0005_tx_script.sql")),
     (6, include_str!("../migrations/0006_buffer_bom.sql")),
+    (7, include_str!("../migrations/0007_drop_metrics.sql")),
 ];
 
 /// Insertion-ordered map of client session states preserving recency across merges.
@@ -88,8 +88,6 @@ pub struct PersistDelta {
     pub delete_finished_tx_before: Option<u64>,
     /// Delete tx rows by id, for finished txs that the log cap already dropped.
     pub delete_tx_ids: BTreeSet<u64>,
-    pub reset_metrics: bool,
-    pub upsert_metrics: BTreeMap<String, (MetricsTotals, BTreeSet<String>)>,
     pub upsert_client_sessions: OrderedSessions,
     pub delete_client_sessions: BTreeSet<String>,
 }
@@ -105,8 +103,6 @@ impl PersistDelta {
             && self.upsert_tx_log.is_empty()
             && self.delete_finished_tx_before.is_none()
             && self.delete_tx_ids.is_empty()
-            && !self.reset_metrics
-            && self.upsert_metrics.is_empty()
             && self.upsert_client_sessions.is_empty()
             && self.delete_client_sessions.is_empty()
     }
@@ -142,13 +138,6 @@ impl PersistDelta {
         self.delete_finished_tx_before = self
             .delete_finished_tx_before
             .max(other.delete_finished_tx_before);
-        if other.reset_metrics {
-            self.upsert_metrics.clear();
-            self.reset_metrics = true;
-        }
-        for (actor, entry) in other.upsert_metrics {
-            self.upsert_metrics.insert(actor, entry);
-        }
         for (session_id, state) in other.upsert_client_sessions {
             self.delete_client_sessions.remove(&session_id);
             self.upsert_client_sessions.insert(session_id, state);
@@ -180,14 +169,12 @@ impl SqliteStore {
         let recent_conflicts = load_recent_conflicts(&self.conn)?;
         let buffers = load_buffers(&self.conn)?;
         let tx_log = load_tx_log(&self.conn)?;
-        let metrics = load_metrics(&self.conn)?;
         let has_data = meta_next_tx_id.is_some()
             || meta_state_seq.is_some()
             || last_focus.is_some()
             || !recent_conflicts.is_empty()
             || !buffers.is_empty()
-            || !tx_log.is_empty()
-            || !metrics.by_actor().is_empty();
+            || !tx_log.is_empty();
         if !has_data {
             return Ok(None);
         }
@@ -196,7 +183,6 @@ impl SqliteStore {
             state_seq: meta_state_seq.unwrap_or(0),
             buffers,
             tx_log,
-            metrics,
             last_focus,
             recent_conflicts,
         }))
@@ -247,18 +233,6 @@ impl SqliteStore {
         tx.execute("DELETE FROM buffers", [])?;
         upsert_buffers(&tx, snapshot.buffers.iter())?;
         upsert_tx_log(&tx, snapshot.tx_log.iter())?;
-        tx.execute("DELETE FROM metrics", [])?;
-        let mut metrics_entries = BTreeMap::new();
-        let empty_paths: BTreeSet<String> = BTreeSet::new();
-        for (actor, totals) in snapshot.metrics.by_actor() {
-            let paths = snapshot
-                .metrics
-                .peeked_paths()
-                .get(actor)
-                .unwrap_or(&empty_paths);
-            metrics_entries.insert(actor.clone(), (totals.clone(), paths.clone()));
-        }
-        upsert_metrics(&tx, &metrics_entries)?;
         tx.commit()?;
         Ok(())
     }
@@ -301,12 +275,6 @@ impl SqliteStore {
                 "DELETE FROM tx_log WHERE status != 'staged' AND id < ?1",
                 params![before],
             )?;
-        }
-        if delta.reset_metrics {
-            tx.execute("DELETE FROM metrics", [])?;
-        }
-        if !delta.upsert_metrics.is_empty() {
-            upsert_metrics(&tx, &delta.upsert_metrics)?;
         }
         if !delta.delete_client_sessions.is_empty() {
             delete_client_sessions(&tx, &delta.delete_client_sessions)?;
@@ -498,26 +466,6 @@ fn load_tx_log(conn: &Connection) -> Result<Vec<TxRecord>> {
     Ok(records)
 }
 
-fn load_metrics(conn: &Connection) -> Result<MetricsTracker> {
-    let mut stmt =
-        conn.prepare_cached("SELECT actor, totals_json, peeked_paths_json FROM metrics")?;
-    let mut rows = stmt.query([])?;
-    let mut by_actor: BTreeMap<String, MetricsTotals> = BTreeMap::new();
-    let mut peeked_paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    while let Some(row) = rows.next()? {
-        let actor: String = row.get(0)?;
-        let totals_json: String = row.get(1)?;
-        let peeked_json: String = row.get(2)?;
-        let totals: MetricsTotals = serde_json::from_str(&totals_json)?;
-        let paths: BTreeSet<String> = serde_json::from_str(&peeked_json)?;
-        by_actor.insert(actor.clone(), totals);
-        if !paths.is_empty() {
-            peeked_paths.insert(actor, paths);
-        }
-    }
-    Ok(MetricsTracker::from_parts(by_actor, peeked_paths))
-}
-
 fn write_meta_value(conn: &Connection, key: &str, value: &str) -> Result<()> {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)
@@ -682,25 +630,6 @@ where
             inverse_ops_json,
             record.script,
         ])?;
-    }
-    Ok(())
-}
-
-fn upsert_metrics(
-    conn: &Connection,
-    entries: &BTreeMap<String, (MetricsTotals, BTreeSet<String>)>,
-) -> Result<()> {
-    let mut stmt = conn.prepare_cached(
-        "INSERT INTO metrics (actor, totals_json, peeked_paths_json)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT(actor) DO UPDATE SET
-            totals_json = excluded.totals_json,
-            peeked_paths_json = excluded.peeked_paths_json",
-    )?;
-    for (actor, (totals, paths)) in entries {
-        let totals_json = serde_json::to_string(totals)?;
-        let peeked_json = serde_json::to_string(paths)?;
-        stmt.execute(params![actor, totals_json, peeked_json])?;
     }
     Ok(())
 }
@@ -891,14 +820,11 @@ mod tests {
                 inverse_ops: Vec::new(),
             });
         }
-        let mut metrics = MetricsTracker::default();
-        metrics.record_peek("agent-1", "src/file_1.rs", 100, 20);
         WorkspaceSnapshot {
             next_tx_id: count + 1,
             state_seq: count * 2,
             buffers,
             tx_log,
-            metrics,
             last_focus: None,
             recent_conflicts: Vec::new(),
         }
@@ -912,7 +838,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         drop(store);
 
         let reopened = SqliteStore::open(&path).expect("open second");
@@ -920,7 +846,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version_after, 6);
+        assert_eq!(version_after, 7);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -935,12 +861,12 @@ mod tests {
 
         let err = SqliteStore::open(&path).err().expect("newer db must fail");
         let text = format!("{err:#}");
-        assert!(text.contains("99") && text.contains('6'), "got: {text}");
+        assert!(text.contains("99") && text.contains('7'), "got: {text}");
         let _ = std::fs::remove_file(&path);
     }
 
     #[test]
-    fn snapshot_roundtrip_preserves_buffers_log_and_metrics() {
+    fn snapshot_roundtrip_preserves_buffers_and_log() {
         let path = temp_db_path("roundtrip");
         let mut store = SqliteStore::open(&path).expect("open");
         assert!(store.load_snapshot().expect("empty load").is_none());
@@ -949,10 +875,6 @@ mod tests {
             Buffer::from_bytes(PathBuf::from("src/lib.rs"), b"alpha\nbeta\n").expect("buf");
         buf.lines[0] = "ALPHA".into();
         buf.version = 2;
-
-        let mut metrics = MetricsTracker::default();
-        metrics.record_peek("agent-1", "src/lib.rs", 200, 40);
-        metrics.record_edit("agent-1", 10, 20);
 
         let snapshot = WorkspaceSnapshot {
             next_tx_id: 2,
@@ -975,7 +897,6 @@ mod tests {
                     removed_lines: vec!["alpha".into()],
                 }],
             }],
-            metrics,
             last_focus: Some(FocusInfo {
                 actor: "agent-1".into(),
                 path: "src/lib.rs".into(),
@@ -1004,8 +925,6 @@ mod tests {
         assert_eq!(loaded.tx_log.len(), 1);
         assert_eq!(loaded.tx_log[0].actor, "agent-1");
         assert_eq!(loaded.tx_log[0].script, "sub {\n  file { a.rs }\n}");
-        assert_eq!(loaded.metrics.summary(None).totals.peeks, 1);
-        assert_eq!(loaded.metrics.summary(None).totals.edits, 1);
 
         let _ = std::fs::remove_file(&path);
     }
@@ -1030,55 +949,6 @@ mod tests {
             .expect("load")
             .expect("snapshot exists");
         assert_eq!(loaded.next_tx_id, 20);
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn metrics_only_save_does_not_rewrite_buffers_or_tx_log() {
-        let path = temp_db_path("metrics_only_proof");
-        let mut store = SqliteStore::open(&path).expect("open");
-
-        let mut snapshot = seeded_snapshot(20);
-        store.save_snapshot(&snapshot).expect("initial save");
-
-        snapshot
-            .metrics
-            .record_peek("agent-1", "src/file_2.rs", 100, 20);
-        let totals = snapshot
-            .metrics
-            .by_actor()
-            .get("agent-1")
-            .expect("actor totals")
-            .clone();
-        let peeked = snapshot
-            .metrics
-            .peeked_paths()
-            .get("agent-1")
-            .cloned()
-            .unwrap_or_default();
-        let mut delta = PersistDelta::default();
-        delta
-            .upsert_metrics
-            .insert("agent-1".into(), (totals, peeked));
-
-        let before = store.conn.total_changes();
-        store.apply_delta(&delta).expect("metrics-only delta");
-        let after = store.conn.total_changes();
-        let row_changes = after - before;
-
-        assert!(
-            row_changes <= 2,
-            "metrics-only save caused {row_changes} SQLite row changes (expected <= 2)"
-        );
-
-        let loaded = store
-            .load_snapshot()
-            .expect("load")
-            .expect("snapshot exists");
-        assert_eq!(loaded.buffers.len(), 20);
-        assert_eq!(loaded.tx_log.len(), 20);
-        assert_eq!(loaded.metrics.summary(None).totals.peeks, 2);
-
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1159,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn delta_merge_coalesces_conflicts_resets_and_deletes_in_place() {
+    fn delta_merge_coalesces_conflicts_and_deletes_in_place() {
         let mut combined = PersistDelta::default();
         let path_a = PathBuf::from("a.txt");
         let path_b = PathBuf::from("b.txt");
@@ -1174,15 +1044,10 @@ mod tests {
         };
         first.upsert_buffers.insert(path_a.clone(), buf_a1);
         first.upsert_buffers.insert(path_b.clone(), buf_b);
-        first.upsert_metrics.insert(
-            "bot-old".into(),
-            (MetricsTotals::default(), BTreeSet::new()),
-        );
         combined.merge(first);
 
         let mut reset_and_delete = PersistDelta {
             next_tx_id: Some(3),
-            reset_metrics: true,
             ..PersistDelta::default()
         };
         reset_and_delete.delete_buffers.insert(path_a.clone());
@@ -1191,10 +1056,6 @@ mod tests {
 
         let mut re_upsert = PersistDelta::default();
         re_upsert.upsert_buffers.insert(path_a.clone(), buf_a2);
-        re_upsert.upsert_metrics.insert(
-            "bot-new".into(),
-            (MetricsTotals::default(), BTreeSet::new()),
-        );
         combined.merge(re_upsert);
 
         assert_eq!(combined.next_tx_id, Some(5));
@@ -1203,9 +1064,6 @@ mod tests {
         assert!(!combined.delete_buffers.contains(&path_a));
         assert!(!combined.upsert_buffers.contains_key(&path_b));
         assert!(combined.delete_buffers.contains(&path_b));
-        assert!(combined.reset_metrics);
-        assert!(!combined.upsert_metrics.contains_key("bot-old"));
-        assert!(combined.upsert_metrics.contains_key("bot-new"));
     }
 
     #[test]
@@ -1251,38 +1109,6 @@ mod tests {
             .expect("snapshot exists");
         let ids: Vec<u64> = loaded.tx_log.iter().map(|record| record.id).collect();
         assert_eq!(ids, vec![1, 3]);
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn load_snapshot_restores_metrics_only_database_without_meta_row() {
-        let path = temp_db_path("metrics_only_load");
-        let mut store = SqliteStore::open(&path).expect("open");
-
-        let mut tracker = MetricsTracker::default();
-        tracker.record_find("scout", 64);
-        tracker.record_peek("scout", "demo.txt", 400, 80);
-
-        let mut delta = PersistDelta::default();
-        delta.upsert_metrics.insert(
-            "scout".into(),
-            (
-                tracker.by_actor()["scout"].clone(),
-                tracker.peeked_paths()["scout"].clone(),
-            ),
-        );
-        store.apply_delta(&delta).expect("apply metrics delta");
-
-        let loaded = store
-            .load_snapshot()
-            .expect("load")
-            .expect("metrics-only snapshot exists");
-        assert_eq!(loaded.next_tx_id, 1);
-        assert!(loaded.buffers.is_empty());
-        assert!(loaded.tx_log.is_empty());
-        assert_eq!(loaded.metrics.summary(None).totals.finds, 1);
-        assert_eq!(loaded.metrics.summary(None).totals.peeks, 1);
-
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1399,10 +1225,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one scenario: fail, restore the table, retry"
-    )]
     fn writer_preserves_and_retries_failed_delta_on_next_write() {
         let path = temp_db_path("writer_retry_failed_delta");
         let store = SqliteStore::open(&path).expect("open");
@@ -1451,18 +1273,10 @@ mod tests {
             .execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
             .expect("recreate meta table");
 
-        let mut tracker = MetricsTracker::default();
-        tracker.record_peek("scout", "src/retry.rs", 120, 30);
-        let mut metrics_delta = PersistDelta::default();
-        metrics_delta.upsert_metrics.insert(
-            "scout".into(),
-            (
-                tracker.by_actor()["scout"].clone(),
-                tracker.peeked_paths()["scout"].clone(),
-            ),
-        );
-
-        writer.enqueue_delta(metrics_delta);
+        writer.enqueue_delta(PersistDelta {
+            next_tx_id: Some(7),
+            ..PersistDelta::default()
+        });
         writer.flush();
         assert!(
             writer.last_error().is_none(),
@@ -1481,7 +1295,6 @@ mod tests {
         assert_eq!(loaded.buffers[0].lines[0], "after");
         assert_eq!(loaded.tx_log.len(), 1);
         assert_eq!(loaded.tx_log[0].id, 6);
-        assert_eq!(loaded.metrics.summary(None).totals.peeks, 1);
 
         let _ = std::fs::remove_file(&path);
     }
@@ -1586,7 +1399,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
 
         let loaded = store
             .load_snapshot()
@@ -1749,7 +1562,6 @@ mod tests {
             state_seq: 1,
             buffers: vec![buf],
             tx_log: Vec::new(),
-            metrics: MetricsTracker::default(),
             last_focus: None,
             recent_conflicts: Vec::new(),
         };

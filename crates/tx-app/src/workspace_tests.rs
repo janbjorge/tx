@@ -924,194 +924,8 @@ fn find_reports_zero_matches() {
     assert_eq!(out, "0 matches\n");
 }
 
-#[test]
-fn stats_tracks_peek_and_find_savings() {
-    let content = (1..=50)
-        .map(|idx| format!("line_{idx:02} = 'some payload text for line {idx:02}'"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    let (store, _) = MemFileStore::with_files(&[("big.py", &content)]);
-    let mut ws = Workspace::new(store);
-
-    let (find_resp, find_events) = ws.find("line_10", &[], 20, "agent-a");
-    assert_eq!(find_resp.exit_code, 0);
-    assert!(matches!(
-        find_events.as_slice(),
-        [Event::StatsUpdated { .. }]
-    ));
-
-    let (peek_resp, peek_events) = ws.peek("big.py", Some(10), Some(12), None, "agent-a");
-    assert_eq!(peek_resp.exit_code, 0);
-    assert!(matches!(
-        peek_events.as_slice(),
-        [Event::Focus { .. }, Event::StatsUpdated { .. }]
-    ));
-
-    let summary = ws.metrics.summary(None);
-    assert_eq!(summary.totals.finds, 1);
-    assert_eq!(summary.totals.peeks, 1);
-    assert_eq!(summary.totals.peek_full_file_bytes, content.len() as u64);
-    assert_eq!(
-        summary.totals.peek_bytes_returned,
-        peek_resp.output.len() as u64
-    );
-    assert_eq!(
-        summary.totals.input_bytes_saved,
-        (content.len() - peek_resp.output.len()) as u64
-    );
-    assert!(summary.est_input_tokens_saved > 0);
-}
-
-#[test]
-fn stats_tracks_replace_and_delete_savings() {
-    let (store, _) = MemFileStore::with_files(&[(
-        "src.txt",
-        "alpha line with plenty of text\nbeta line with plenty of text\n",
-    )]);
-    let mut ws = Workspace::new(store);
-
-    // Replace line 1: its 31 bytes, including '\n', are not echoed back.
-    let replace_op = replace_line("src.txt", 1, 1, "alpha", "ALPHA");
-    let (resp, events) = ws.exec(&replace_op, "agent-a", "replace", false);
-    assert_eq!(resp.exit_code, 0);
-    assert!(matches!(
-        events.as_slice(),
-        [Event::TxApplied { .. }, Event::StatsUpdated { .. }]
-    ));
-    assert_eq!(ws.metrics.summary(None).totals.output_bytes_saved, 31);
-
-    // Delete line 2: its 30 bytes, including '\n', are not echoed back.
-    let delete_op = delete_lines("src.txt", 2, 2, 2, "beta", "beta");
-    assert_eq!(
-        ws.exec(&delete_op, "agent-a", "delete", false).0.exit_code,
-        0
-    );
-    assert_eq!(ws.metrics.summary(None).totals.output_bytes_saved, 61);
-}
-
-#[test]
-fn stats_tracks_move_and_insert_savings() {
-    let (store, _) = MemFileStore::with_files(&[
-        ("src.txt", "gamma line with plenty of text\n"),
-        ("dst.txt", "target anchor line\n"),
-    ]);
-    let mut ws = Workspace::new(store);
-
-    // Move line 1 ("gamma line with plenty of text\n", 31 bytes): the removed
-    // source line is not echoed back, so the move saves 31 bytes.
-    let move_op = "move {\n  file { src.txt@v1 }\n  target { lines 1..1 }\n  first { gamma }\n  last { gamma }\n  to {\n    file { dst.txt }\n    place { after line }\n    where { target }\n  }\n}\n";
-    assert_eq!(ws.exec(move_op, "agent-b", "move", false).0.exit_code, 0);
-    assert_eq!(
-        ws.metrics
-            .summary(Some("agent-b"))
-            .totals
-            .output_bytes_saved,
-        31
-    );
-
-    // Insert saves 0 bytes.
-    let insert_op = insert_at("dst.txt", "after line }\n  where { target", "inserted");
-    assert_eq!(
-        ws.exec(&insert_op, "agent-b", "insert", false).0.exit_code,
-        0
-    );
-    assert_eq!(
-        ws.metrics
-            .summary(Some("agent-b"))
-            .totals
-            .output_bytes_saved,
-        31
-    );
-    assert_eq!(ws.metrics.summary(Some("agent-b")).totals.edits, 2);
-}
-
-#[test]
-fn rejected_program_counts_reject_without_edit_credit() {
-    let (store, _) =
-        MemFileStore::with_files(&[("a.txt", "one long line\n"), ("b.txt", "two long line\n")]);
-    let mut ws = Workspace::new(store);
-    let ops = program(&[
-        replace_line("a.txt", 1, 1, "one", "ONE"),
-        replace_line("b.txt", 1, 1, "MISMATCH", "TWO"),
-    ]);
-    let (resp, _) = ws.exec(&ops, "agent-a", "should fail", false);
-    assert_eq!(resp.exit_code, 2);
-    let summary = ws.metrics.summary(None);
-    assert_eq!(summary.totals.edits, 0);
-    assert_eq!(summary.totals.output_bytes_saved, 0);
-    assert_eq!(summary.totals.rejected_edits, 1);
-    assert_eq!(summary.totals.input_bytes_spent, resp.output.len() as u64);
-    assert_eq!(summary.by_actor["agent-a"].rejected_edits, 1);
-}
-
 fn checked_replace(version: u64, line: usize, anchor: &str, text: &str) -> String {
     replace_line("big.py", version, line, anchor, text)
-}
-
-#[test]
-fn stats_nets_repeat_peeks_finds_and_edit_responses_against_first_peek() {
-    let mut content = String::new();
-    for idx in 1..=50 {
-        let _ = writeln!(
-            content,
-            "line_{idx:02} = 'some payload text for line {idx:02}'"
-        );
-    }
-    let (store, _) = MemFileStore::with_files(&[("big.py", &content)]);
-    let mut ws = Workspace::new(store);
-
-    let (first_peek, _) = ws.peek("big.py", Some(10), Some(12), None, "agent-a");
-    let (second_peek, _) = ws.peek("big.py", Some(30), Some(34), None, "agent-a");
-    let (find_resp, _) = ws.find("line_10", &[], 20, "agent-a");
-    let edit_op = checked_replace(1, 10, "line_10", "line_10 = 'changed'");
-    let (edit_resp, _) = ws.exec(&edit_op, "agent-a", "edit", false);
-    assert_eq!(edit_resp.exit_code, 0, "{}", edit_resp.output);
-    let stale_op = checked_replace(2, 40, "absent anchor text", "never applied");
-    let (rejected, events) = ws.exec(&stale_op, "agent-a", "stale", false);
-    assert_eq!(rejected.exit_code, 2, "{}", rejected.output);
-    assert!(matches!(
-        events.as_slice(),
-        [Event::Conflict { .. }, Event::StatsUpdated { .. }]
-    ));
-
-    let summary = ws.metrics.summary(None);
-    let saved = (content.len() - first_peek.output.len()) as u64;
-    let spent = (second_peek.output.len()
-        + find_resp.output.len()
-        + edit_resp.output.len()
-        + rejected.output.len()) as u64;
-    assert_eq!(summary.totals.input_bytes_saved, saved);
-    assert_eq!(summary.totals.input_bytes_spent, spent);
-    assert_eq!(summary.totals.rejected_edits, 1);
-    assert_eq!(summary.totals.edits, 1);
-    assert_eq!(summary.totals.peeks, 2);
-    assert_eq!(summary.est_input_tokens_saved, (saved - spent) / 4);
-
-    let (human, _) = ws.stats(false, None, false);
-    assert!(human.output.contains(" in net, "), "{}", human.output);
-    assert!(
-        human
-            .output
-            .contains(&format!("input bytes: {saved} saved, {spent} spent\n")),
-        "{}",
-        human.output
-    );
-    assert!(human.output.contains("1 edits, 1 rejected, 0 commits"));
-    assert!(human.output.contains("ops: 2p/1f/1e/1r\n"));
-}
-
-#[test]
-fn full_diff_edit_response_bytes_count_as_spent() {
-    let (store, _) = MemFileStore::with_files(&[("big.py", "alpha\nbeta\ngamma\n")]);
-    let mut ws = Workspace::new(store);
-    let edit_op = checked_replace(1, 2, "beta", "BETA");
-    let (resp, _) = ws.exec(&edit_op, "agent-a", "edit", true);
-    assert_eq!(resp.exit_code, 0, "{}", resp.output);
-    assert_eq!(
-        ws.metrics.summary(None).totals.input_bytes_spent,
-        resp.output.len() as u64
-    );
 }
 
 #[test]
@@ -1125,47 +939,6 @@ fn exit_code_three_program_failure_is_not_a_rejected_edit() {
     let (resp, events) = ws.exec(&missing_file, "agent-a", "bad", false);
     assert_eq!(resp.exit_code, 3, "{}", resp.output);
     assert!(events.is_empty());
-
-    let summary = ws.metrics.summary(None);
-    assert_eq!(summary.totals.rejected_edits, 0);
-    assert_eq!(summary.totals.input_bytes_spent, 0);
-    assert!(summary.by_actor.is_empty());
-}
-
-#[test]
-fn stats_supports_by_actor_json_and_reset() {
-    let (store, _) =
-        MemFileStore::with_files(&[("file.txt", "first long line\nsecond long line\n")]);
-    let mut ws = Workspace::new(store);
-
-    let _ = ws.find("first", &[], 10, "agent-a");
-    let _ = ws.find("second", &[], 10, "agent-b");
-
-    let (human_resp, human_events) = ws.stats(false, None, false);
-    assert_eq!(human_resp.exit_code, 0);
-    assert!(human_events.is_empty());
-    assert!(human_resp.output.contains("est. bytes/4"));
-    assert!(human_resp.output.contains("agent-a"));
-    assert!(human_resp.output.contains("agent-b"));
-
-    let (by_a_resp, _) = ws.stats(false, Some("agent-a"), false);
-    assert_eq!(by_a_resp.exit_code, 0);
-    assert!(by_a_resp.output.contains("1 finds"));
-    assert!(!by_a_resp.output.contains("agent-b"));
-
-    let (json_resp, _) = ws.stats(true, Some("agent-a"), false);
-    assert_eq!(json_resp.exit_code, 0);
-    let parsed: serde_json::Value = serde_json::from_str(&json_resp.output).unwrap();
-    assert_eq!(parsed["totals"]["finds"], 1);
-
-    let (reset_resp, reset_events) = ws.stats(false, None, true);
-    assert_eq!(reset_resp.exit_code, 0);
-    assert_eq!(reset_resp.output, "stats reset\n");
-    assert!(matches!(
-        reset_events.as_slice(),
-        [Event::StatsUpdated { .. }]
-    ));
-    assert_eq!(ws.metrics.summary(None).totals.finds, 0);
 }
 
 #[test]
@@ -1563,10 +1336,6 @@ fn partial_commit_failure_records_written_files_and_emits_events() {
     assert_eq!(workspace.tx_log[0].status, TxStatus::Committed);
     assert_eq!(workspace.tx_log[1].status, TxStatus::Staged);
 
-    let summary = workspace.metrics.summary(None);
-    assert_eq!(summary.totals.commits, 1);
-    assert!(summary.totals.files_modified.contains("a.txt"));
-
     let committed_event = events.iter().find_map(|event| match event {
         Event::Committed {
             files,
@@ -1623,7 +1392,6 @@ fn first_file_commit_failure_records_no_commit_and_emits_no_events() {
 
     assert_eq!(workspace.tx_log[0].status, TxStatus::Staged);
     assert_eq!(workspace.tx_log[1].status, TxStatus::Staged);
-    assert_eq!(workspace.metrics.summary(None).totals.commits, 0);
 }
 
 #[test]
@@ -1675,21 +1443,18 @@ fn commit_explicit_clean_or_unloaded_paths_is_noop() {
     assert_eq!(clean_resp.exit_code, 0);
     assert_eq!(clean_resp.output, "nothing to commit\n");
     assert!(clean_events.is_empty());
-    assert_eq!(workspace.metrics.summary(None).totals.commits, 0);
 
     let (missing_resp, missing_events) =
         workspace.commit(&["missing.txt".into()], "human", true, false);
     assert_eq!(missing_resp.exit_code, 0);
     assert_eq!(missing_resp.output, "nothing to commit\n");
     assert!(missing_events.is_empty());
-    assert_eq!(workspace.metrics.summary(None).totals.commits, 0);
 
     let (json_resp, json_events) = workspace.commit(&["clean.txt".into()], "human", true, true);
     assert_eq!(json_resp.exit_code, 0);
     assert!(json_events.is_empty());
     let parsed: serde_json::Value = serde_json::from_str(&json_resp.output).unwrap();
     assert_eq!(parsed["committed"], false);
-    assert_eq!(workspace.metrics.summary(None).totals.commits, 0);
 }
 
 #[test]
@@ -2009,35 +1774,6 @@ fn net_diff_excludes_already_committed_tx_after_partial_multi_file_commit() {
         serde_json::from_value(alice_resp.data.expect("data")).expect("parse");
     assert_eq!(alice_files.len(), 1);
     assert_eq!(alice_files[0].path, "b.txt");
-}
-
-#[test]
-fn snapshot_view_filters_stats_by_actor() {
-    let (store, _) = MemFileStore::with_files(&[("demo.txt", "alpha\nbeta\ngamma\n")]);
-    let mut ws = Workspace::new(store);
-
-    assert_eq!(
-        ws.peek("demo.txt", Some(1), Some(3), None, "alice")
-            .0
-            .exit_code,
-        0
-    );
-    let edit_op = replace_line("demo.txt", 1, 2, "beta", "BETA\n");
-    assert_eq!(
-        ws.exec(&edit_op, "alice", "upper beta", false).0.exit_code,
-        0
-    );
-    let conflict_op = replace_line("demo.txt", 1, 2, "beta", "OTHER\n");
-    assert_eq!(
-        ws.exec(&conflict_op, "bob", "conflict", false).0.exit_code,
-        2
-    );
-
-    let bob_view = ws.snapshot_view(10, Some("bob"));
-    assert_eq!(bob_view.stats.totals.peeks, 0);
-    assert_eq!(bob_view.stats.totals.edits, 0);
-    assert_eq!(bob_view.stats.totals.rejected_edits, 1);
-    assert!(!bob_view.stats.by_actor.contains_key("alice"));
 }
 
 #[test]

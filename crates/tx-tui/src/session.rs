@@ -530,7 +530,6 @@ impl WatchState {
         self.txs = snapshot.txs;
         self.rebuild_diff_buffer();
         self.set_files(snapshot.files);
-        self.stats = snapshot.stats;
         self.focus_banner = format_focus_banner(snapshot.last_focus.as_ref(), self);
 
         if restore_client_state {
@@ -661,7 +660,6 @@ mod tests {
             state_seq: 10,
             txs: vec![sample_tx(3, "alice"), sample_tx(2, "bob")],
             files: vec![sample_file("a.rs"), sample_file("b.rs")],
-            stats: tx_domain::metrics::StatsSummary::default(),
             last_focus: Some(FocusInfo {
                 actor: "alice".into(),
                 path: "b.rs".into(),
@@ -689,7 +687,6 @@ mod tests {
             state_seq: 1,
             txs: vec![sample_tx(1, "alice")],
             files: Vec::new(),
-            stats: tx_domain::metrics::StatsSummary::default(),
             last_focus: None,
             recent_conflicts: Vec::new(),
             client_state: Some(serde_json::json!({"view_mode": "unknown_future_mode"})),

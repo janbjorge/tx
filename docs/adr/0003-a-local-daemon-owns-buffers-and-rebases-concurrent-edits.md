@@ -39,8 +39,8 @@ buffer unchanged. The daemon broadcasts focus (`peek`), applied
 transactions, reverts, and conflicts through an in-memory event bus.
 
 The daemon persists state asynchronously to a SQLite WAL database,
-normally `~/.cache/tx/<root-hash>.db`. This state includes staged edits,
-logs, and metrics. Normal shutdown flushes pending writes. An abrupt
+normally `~/.cache/tx/<root-hash>.db`. This state includes staged edits
+and logs. Normal shutdown flushes pending writes. An abrupt
 crash can lose unflushed changes.
 
 Rejected alternatives:

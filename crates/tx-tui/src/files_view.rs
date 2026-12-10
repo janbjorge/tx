@@ -794,7 +794,6 @@ mod tests {
             state_seq: 5,
             txs: Vec::new(),
             files: vec![updated],
-            stats: tx_domain::metrics::StatsSummary::default(),
             last_focus: None,
             recent_conflicts: Vec::new(),
             client_state: None,

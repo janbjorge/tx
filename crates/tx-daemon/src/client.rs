@@ -54,7 +54,7 @@ fn spawn_daemon(root: &Path, sock_path: &Path) -> Result<()> {
         .open(log_path_for_socket(sock_path))
         .context("cannot open tx daemon log")?;
     // Agent tool runners kill the whole process group when a shell call ends.
-    // A separate group keeps the daemon and its session metrics alive across calls.
+    // A separate group keeps the daemon and its buffers alive across calls.
     Command::new(exe)
         .arg("__daemon")
         .arg("--root")

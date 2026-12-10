@@ -361,7 +361,6 @@ class MathAndFormattingTests(unittest.TestCase):
                 wall_ms=80,
                 passed=True,
                 verify_exit_code=0,
-                tx_stats={"est_total_tokens_saved": 1800},
             ),
         )
         table = run_ab.format_markdown_report([comp])
@@ -370,7 +369,6 @@ class MathAndFormattingTests(unittest.TestCase):
         self.assertIn("+80.0%", table)
         self.assertIn("PASS / PASS", table)
         self.assertIn("| **TOTAL** |", table)
-        self.assertIn("| 1800 |", table)
 
 
 class TxOutputParserTests(unittest.TestCase):
@@ -453,12 +451,6 @@ class EndToEndMockBenchmarkTests(unittest.TestCase):
                 comp.tx.passed,
                 f"{comp.task_id} tx arm failed: {comp.tx.error or comp.tx.verify_output}",
             )
-            self.assertIsNotNone(comp.tx.tx_stats, f"{comp.task_id} missing tx stats")
-            self.assertGreater(
-                comp.tx.tx_est_tokens_saved,
-                0,
-                f"{comp.task_id} expected > 0 tx stats estimated tokens saved",
-            )
             self.assertLess(
                 comp.tx.usage.total_tokens,
                 comp.native.usage.total_tokens,
@@ -476,7 +468,6 @@ class EndToEndMockBenchmarkTests(unittest.TestCase):
 
         totals = run_ab.compute_totals(report.tasks)
         self.assertGreater(totals["pct_saved"], 0.0)
-        self.assertGreater(totals["tx_stats_est_saved"], 0)
 
     def test_cli_out_and_task_filter(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tx-bench-out-") as tmp:

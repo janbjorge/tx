@@ -107,7 +107,7 @@ writes.
 
 ## Persist state outside the workspace
 
-The daemon saves buffers, transactions, metrics, and client state in SQLite
+The daemon saves buffers, transactions, and client state in SQLite
 with write-ahead logging.
 Persistence runs asynchronously, outside the request's main processing
 path.

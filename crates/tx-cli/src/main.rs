@@ -110,18 +110,6 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show estimated token savings (bytes/4) for this daemon session
-    Stats {
-        /// Output machine-readable JSON
-        #[arg(long)]
-        json: bool,
-        /// Filter metrics to a single actor
-        #[arg(long)]
-        by: Option<String>,
-        /// Reset session counters to zero
-        #[arg(long)]
-        reset: bool,
-    },
     /// Show unified diff of staged edits (optionally by file, tx, or actor)
     Diff {
         path: Option<String>,
@@ -436,7 +424,6 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
         Cmd::Status { json, .. } => Ok(Request::Status { json }),
         Cmd::Log { limit, json, by } => Ok(Request::Log { limit, json, by }),
         Cmd::Agents { json } => Ok(Request::Agents { json }),
-        Cmd::Stats { json, by, reset } => Ok(Request::Stats { json, by, reset }),
         Cmd::Diff { path, tx, by, .. } => Ok(Request::Diff {
             path,
             tx_id: tx,

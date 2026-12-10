@@ -78,15 +78,12 @@ Agent filters help you inspect shared work without changing the commit scope.
 tx status [--json | --qf]
 tx log [--limit N] [--by <agent>] [--json]
 tx agents [--json]
-tx stats [--by <agent>] [--json] [--reset]
 tx diff [path] [--tx <id>] [--by <agent>] [--qf]
 ```
 
 `log` returns 20 transactions by default.
 A commit drops all but the newest 1000 committed or reverted
 transactions from the log.
-`stats` estimates token use from byte counts; it does not measure a model
-provider's bill.
 The `--qf` option produces editor quickfix output.
 `diff --qf` cannot combine with `--tx`.
 `diff --tx` shows a committed transaction only while the daemon

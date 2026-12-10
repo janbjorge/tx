@@ -43,7 +43,6 @@ impl EditOp {
 struct TxAccumulator {
     added: usize,
     removed: usize,
-    output_bytes_saved: usize,
     touched_files: BTreeSet<PathBuf>,
     inverse_ops: Vec<InverseSplice>,
 }
@@ -53,7 +52,6 @@ struct TxAccumulator {
 pub(crate) struct StagedTx {
     pub(crate) tx_id: u64,
     pub(crate) diff: String,
-    output_bytes_saved: usize,
     summary: TxSummary,
 }
 
@@ -121,27 +119,13 @@ impl<S: FileStore> Workspace<S> {
         Ok(StagedTx {
             tx_id,
             diff,
-            output_bytes_saved: acc.output_bytes_saved,
             summary,
         })
     }
 
-    /// Record the metrics of a staged transaction for the report text
-    /// `out`, so that `tx stats` counts the bytes the caller really receives.
-    pub(crate) fn finish_tx(
-        &mut self,
-        staged: StagedTx,
-        actor: &str,
-        out: String,
-    ) -> (Response, Vec<Event>) {
-        self.metrics
-            .record_edit(actor, staged.output_bytes_saved, out.len());
-        let events = vec![
-            Event::TxApplied { tx: staged.summary },
-            Event::StatsUpdated {
-                stats: self.metrics.summary(None),
-            },
-        ];
+    /// Log a staged transaction and reply with the report text `out`.
+    pub(crate) fn finish_tx(&mut self, staged: StagedTx, out: String) -> (Response, Vec<Event>) {
+        let events = vec![Event::TxApplied { tx: staged.summary }];
         self.record_events(&events);
         (Response::ok(out), events)
     }
@@ -166,17 +150,11 @@ impl<S: FileStore> Workspace<S> {
         msg: &str,
         conflict_path: Option<String>,
     ) -> Vec<Event> {
-        self.metrics.record_rejected_edit(actor, msg.len());
-        let events = vec![
-            Event::Conflict {
-                actor: actor.to_string(),
-                path: conflict_path.unwrap_or_default(),
-                reason: msg.lines().next().unwrap_or("conflict").to_string(),
-            },
-            Event::StatsUpdated {
-                stats: self.metrics.summary(None),
-            },
-        ];
+        let events = vec![Event::Conflict {
+            actor: actor.to_string(),
+            path: conflict_path.unwrap_or_default(),
+            reason: msg.lines().next().unwrap_or("conflict").to_string(),
+        }];
         self.record_events(&events);
         events
     }
@@ -211,9 +189,6 @@ impl<S: FileStore> Workspace<S> {
             };
             acc.added += inverse.inserted_len;
             acc.removed += inverse.removed_lines.len();
-            acc.output_bytes_saved = acc
-                .output_bytes_saved
-                .saturating_add(lines_byte_len(&inverse.removed_lines));
             acc.touched_files.insert(rel.to_path_buf());
             acc.inverse_ops.push(inverse);
         }
@@ -273,10 +248,6 @@ fn stage_insert(
         inserted_len,
         removed_lines: Vec::new(),
     })
-}
-
-pub(crate) fn lines_byte_len(lines: &[String]) -> usize {
-    lines.iter().map(|line| line.len() + 1).sum()
 }
 
 pub(crate) fn format_conflict(rel: &Path, conflict: ConflictError) -> OpErr {

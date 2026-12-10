@@ -1144,43 +1144,6 @@ fn sub_match_without_change_still_claims_its_line() {
     assert!(output.contains("change the same line, f.txt:1"));
 }
 
-fn spent_bytes(workspace: &Workspace<MemStore>) -> u64 {
-    workspace
-        .metrics
-        .summary(Some("agent"))
-        .totals
-        .input_bytes_spent
-}
-
-#[test]
-fn metrics_count_the_text_that_exec_returns() {
-    for full_diff in [false, true] {
-        let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
-        let before = spent_bytes(&workspace);
-        let source = program(&[&replace_line("bravo", "B"), &delete_line("golf")]);
-        let (response, _) = workspace.exec(&source, "agent", "metrics", full_diff);
-        assert_eq!(response.exit_code, 0, "{}", response.output);
-        let totals = workspace.metrics.summary(Some("agent")).totals;
-        assert_eq!(
-            totals.input_bytes_spent - before,
-            response.output.len() as u64
-        );
-        assert_eq!(totals.edits, 1);
-        assert_eq!(totals.rejected_edits, 0);
-    }
-}
-
-#[test]
-fn rejected_exec_records_a_rejected_edit_and_its_text() {
-    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
-    let (response, _) = workspace.exec(&replace_line("nothing", "x"), "agent", "no", false);
-    assert_eq!(response.exit_code, 2);
-    let totals = workspace.metrics.summary(Some("agent")).totals;
-    assert_eq!(totals.rejected_edits, 1);
-    assert_eq!(totals.edits, 0);
-    assert_eq!(totals.input_bytes_spent, response.output.len() as u64);
-}
-
 fn apply_diff(original: &str, diff: &str) -> String {
     let old: Vec<&str> = original.lines().collect();
     let mut out: Vec<String> = Vec::new();
@@ -1939,9 +1902,6 @@ fn several_failures_are_recorded_once_with_the_first_path() {
         conflicts[0].1,
         "error: `where { zulu }` locates no line of f.txt@v1"
     );
-    let totals = workspace.metrics.summary(Some("agent")).totals;
-    assert_eq!(totals.rejected_edits, 1);
-    assert_eq!(totals.input_bytes_spent, response.output.len() as u64);
 }
 
 #[test]

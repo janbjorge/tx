@@ -116,12 +116,7 @@ impl<S: FileStore> Workspace<S> {
         } else if out.is_empty() {
             out.push_str("0 matches\n");
         }
-        self.metrics.record_find(actor, out.len());
-        let events = vec![Event::StatsUpdated {
-            stats: self.metrics.summary(None),
-        }];
-        self.record_events(&events);
-        (Response::ok(out), events)
+        (Response::ok(out), vec![])
     }
 }
 

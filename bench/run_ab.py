@@ -87,7 +87,6 @@ class ArmResult:
     passed: bool
     verify_exit_code: int
     verify_output: str = ""
-    tx_stats: dict[str, Any] | None = None
     workdir: str = ""
     error: str | None = None
     tx_daemon_seen: bool = False
@@ -96,12 +95,6 @@ class ArmResult:
     def contaminated(self) -> bool:
         """True when the native arm reached the tx daemon."""
         return self.arm == "native" and self.tx_daemon_seen
-
-    @property
-    def tx_est_tokens_saved(self) -> int:
-        if not self.tx_stats:
-            return 0
-        return int(self.tx_stats.get("est_total_tokens_saved", 0) or 0)
 
 
 @dataclass
@@ -150,7 +143,6 @@ def _arm_to_dict(arm: ArmResult) -> dict[str, Any]:
     data = dataclasses.asdict(arm)
     data["usage"]["total_input_tokens"] = arm.usage.total_input_tokens
     data["usage"]["total_tokens"] = arm.usage.total_tokens
-    data["tx_est_tokens_saved"] = arm.tx_est_tokens_saved
     data["contaminated"] = arm.contaminated
     return data
 
@@ -419,26 +411,6 @@ def _run_tx_cli(
     args_bytes = len(" ".join(["tx", *args]).encode("utf-8"))
     stdin_bytes = len(stdin_text.encode("utf-8")) if stdin_text else 0
     return proc, stdout_bytes, args_bytes + stdin_bytes
-
-
-def _capture_tx_stats(
-    tx_bin: str, workdir: Path, env: dict[str, str]
-) -> dict[str, Any] | None:
-    proc = subprocess.run(
-        [tx_bin, "stats", "--json"],
-        cwd=workdir,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    try:
-        parsed = json.loads(proc.stdout)
-        return parsed if isinstance(parsed, dict) else None
-    except json.JSONDecodeError:
-        return None
 
 
 def _shutdown_tx_daemon(tx_bin: str, workdir: Path, env: dict[str, str]) -> None:
@@ -867,7 +839,6 @@ def run_arm(
 
         started = time.perf_counter()
         usage = UsageMetrics()
-        tx_stats: dict[str, Any] | None = None
         error: str | None = None
         tx_daemon_seen = False
 
@@ -885,10 +856,7 @@ def run_arm(
             else:
                 raise ValueError(f"unsupported runner: {runner}")
 
-            # Check before `tx stats`, which would spawn a daemon itself.
             tx_daemon_seen = tx_socket_path(workdir).exists()
-            if arm == "tx":
-                tx_stats = _capture_tx_stats(tx_bin, workdir, env)
         except Exception as exc:  # noqa: BLE001
             error = str(exc)
         finally:
@@ -907,7 +875,6 @@ def run_arm(
             passed=passed,
             verify_exit_code=exit_code,
             verify_output=verify_output,
-            tx_stats=tx_stats,
             workdir=str(workdir),
             error=error,
             tx_daemon_seen=tx_daemon_seen,
@@ -928,7 +895,6 @@ def compute_totals(comparisons: list[TaskComparison]) -> dict[str, Any]:
     tx_turns = sum(c.tx.usage.num_turns for c in comparisons)
     tx_wall_ms = sum(c.tx.wall_ms for c in comparisons)
     tx_passed = sum(1 for c in comparisons if c.tx.passed)
-    tx_stats_est_saved = sum(c.tx.tx_est_tokens_saved for c in comparisons)
     contaminated = sum(1 for c in comparisons if c.native.contaminated)
 
     return {
@@ -948,7 +914,6 @@ def compute_totals(comparisons: list[TaskComparison]) -> dict[str, Any]:
         "tx_passed": tx_passed,
         "tokens_saved": native_total - tx_total,
         "pct_saved": round(pct_saved(native_total, tx_total), 2),
-        "tx_stats_est_saved": tx_stats_est_saved,
     }
 
 
@@ -956,10 +921,10 @@ def format_markdown_report(comparisons: list[TaskComparison]) -> str:
     """Format a concise Markdown comparison table across tasks and totals."""
     header = (
         "| Task | Native In / Out / Total | TX In / Out / Total | % Saved "
-        "| Turns (N/T) | Wall ms (N/T) | Pass (N/T) | `tx stats` Est. Saved |"
+        "| Turns (N/T) | Wall ms (N/T) | Pass (N/T) |"
     )
     sep = (
-        "| --- | ---: | ---: | ---: | ---: | ---: | :---: | ---: |"
+        "| --- | ---: | ---: | ---: | ---: | ---: | :---: |"
     )
     rows = [header, sep]
 
@@ -977,8 +942,7 @@ def format_markdown_report(comparisons: list[TaskComparison]) -> str:
             f"| {comp.pct_saved:+.1f}% "
             f"| {n.usage.num_turns} / {t.usage.num_turns} "
             f"| {n.wall_ms} / {t.wall_ms} "
-            f"| {n_pass} / {t_pass} "
-            f"| {t.tx_est_tokens_saved} |"
+            f"| {n_pass} / {t_pass} |"
         )
 
     tot = compute_totals(comparisons)
@@ -989,8 +953,7 @@ def format_markdown_report(comparisons: list[TaskComparison]) -> str:
         f"| {tot['pct_saved']:+.1f}% "
         f"| {tot['native_turns']} / {tot['tx_turns']} "
         f"| {tot['native_wall_ms']} / {tot['tx_wall_ms']} "
-        f"| {tot['native_passed']}/{tot['task_count']} / {tot['tx_passed']}/{tot['task_count']} "
-        f"| {tot['tx_stats_est_saved']} |"
+        f"| {tot['native_passed']}/{tot['task_count']} / {tot['tx_passed']}/{tot['task_count']} |"
     )
     if tot["contaminated"]:
         rows.append("")

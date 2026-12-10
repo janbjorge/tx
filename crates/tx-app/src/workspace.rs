@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tx_domain::block::{BlockKind, select_block};
 use tx_domain::buffer::{Buffer, diff_deadline, sha256_hex};
-use tx_domain::metrics::MetricsTracker;
 use tx_domain::protocol::{
     ConflictInfo, Event, FileSummary, FocusInfo, Response, StagedFile, TxFileDiff, TxSummary,
     WorkspaceView,
@@ -55,7 +54,6 @@ pub struct WorkspaceSnapshot {
     pub state_seq: u64,
     pub buffers: Vec<Buffer>,
     pub tx_log: Vec<TxRecord>,
-    pub metrics: MetricsTracker,
     pub last_focus: Option<FocusInfo>,
     pub recent_conflicts: Vec<ConflictInfo>,
 }
@@ -88,7 +86,6 @@ pub struct Workspace<S: FileStore> {
     pub(crate) store: S,
     pub buffers: HashMap<PathBuf, Buffer>,
     pub tx_log: Vec<TxRecord>,
-    pub metrics: MetricsTracker,
     pub(crate) next_tx_id: u64,
     state_seq: u64,
     last_focus: Option<FocusInfo>,
@@ -105,7 +102,6 @@ impl<S: FileStore> Workspace<S> {
             store,
             buffers: HashMap::new(),
             tx_log: Vec::new(),
-            metrics: MetricsTracker::default(),
             next_tx_id: 1,
             state_seq: 0,
             last_focus: None,
@@ -181,7 +177,6 @@ impl<S: FileStore> Workspace<S> {
             state_seq: self.state_seq,
             buffers,
             tx_log: self.tx_log.clone(),
-            metrics: self.metrics.clone(),
             last_focus: self.last_focus.clone(),
             recent_conflicts: self.recent_conflicts.clone(),
         }
@@ -195,7 +190,6 @@ impl<S: FileStore> Workspace<S> {
             self.buffers.insert(buf.rel_path.clone(), buf);
         }
         self.tx_log = snapshot.tx_log;
-        self.metrics = snapshot.metrics;
         self.last_focus = snapshot.last_focus;
         self.recent_conflicts = snapshot.recent_conflicts;
         if self.recent_conflicts.len() > MAX_RECENT_CONFLICTS {
@@ -309,29 +303,16 @@ impl<S: FileStore> Workspace<S> {
             }
         };
 
-        let full_file_bytes = buf.byte_len();
         let view = buf.viewport(view_start, view_end, 0);
         let version = buf.version;
-        let returned_bytes = view.len();
-        self.metrics.record_peek(
-            actor,
-            &rel.display().to_string(),
-            full_file_bytes,
-            returned_bytes,
-        );
         self.note_read(actor, &rel, version);
-        let events = vec![
-            Event::Focus {
-                actor: actor.to_string(),
-                path: rel.display().to_string(),
-                start: view_start,
-                end: view_end,
-                action: "peek".into(),
-            },
-            Event::StatsUpdated {
-                stats: self.metrics.summary(None),
-            },
-        ];
+        let events = vec![Event::Focus {
+            actor: actor.to_string(),
+            path: rel.display().to_string(),
+            start: view_start,
+            end: view_end,
+            action: "peek".into(),
+        }];
         self.record_events(&events);
         (Response::ok(view), events)
     }
@@ -801,7 +782,6 @@ impl<S: FileStore> Workspace<S> {
             state_seq: self.state_seq,
             txs,
             files,
-            stats: self.metrics.summary(by),
             last_focus,
             recent_conflicts,
             client_state: None,
@@ -1065,23 +1045,14 @@ impl<S: FileStore> Workspace<S> {
         &mut self,
         actor: &str,
         written: Vec<String>,
-        total_added: u64,
-        total_removed: u64,
     ) -> (Vec<u64>, Vec<Event>) {
         let committed_tx_ids = self.mark_committed_transactions();
         self.drop_old_finished_txs();
-        self.metrics
-            .record_commit(actor, &written, total_added, total_removed);
-        let events = vec![
-            Event::Committed {
-                files: written,
-                tx_ids: committed_tx_ids.clone(),
-                actor: actor.to_string(),
-            },
-            Event::StatsUpdated {
-                stats: self.metrics.summary(None),
-            },
-        ];
+        let events = vec![Event::Committed {
+            files: written,
+            tx_ids: committed_tx_ids.clone(),
+            actor: actor.to_string(),
+        }];
         self.record_events(&events);
         (committed_tx_ids, events)
     }
@@ -1176,8 +1147,7 @@ impl<S: FileStore> Workspace<S> {
             let events = if written.is_empty() {
                 vec![]
             } else {
-                self.finalize_written_commit(actor, written, total_added, total_removed)
-                    .1
+                self.finalize_written_commit(actor, written).1
             };
             return (Response::err(3, message), events);
         }
@@ -1187,8 +1157,7 @@ impl<S: FileStore> Workspace<S> {
         }
 
         let written_for_resp = written.clone();
-        let (committed_tx_ids, events) =
-            self.finalize_written_commit(actor, written, total_added, total_removed);
+        let (committed_tx_ids, events) = self.finalize_written_commit(actor, written);
 
         let resp = build_commit_response(
             actor,
@@ -1356,61 +1325,6 @@ impl<S: FileStore> Workspace<S> {
             format!("RELOADED {reloaded} buffers from disk (removed {removed_count} deleted)\n")
         };
         (Response::ok(message), events)
-    }
-
-    pub fn stats(&mut self, json: bool, by: Option<&str>, reset: bool) -> (Response, Vec<Event>) {
-        if reset {
-            self.metrics.reset();
-            let summary = self.metrics.summary(by);
-            let payload = serde_json::to_value(&summary).unwrap_or(serde_json::Value::Null);
-            let events = vec![Event::StatsUpdated {
-                stats: self.metrics.summary(None),
-            }];
-            self.record_events(&events);
-            if json {
-                return (json_response(payload), events);
-            }
-            return (Response::ok_with_data("stats reset\n", payload), events);
-        }
-
-        let summary = self.metrics.summary(by);
-        let payload = serde_json::to_value(&summary).unwrap_or(serde_json::Value::Null);
-        if json {
-            return (json_response(payload), vec![]);
-        }
-
-        let mut out = format!(
-            "tokens saved (est. bytes/4): {} total ({} in net, {} out)\ninput bytes: {} saved, {} spent\nops: {} peeks, {} finds, {} edits, {} rejected, {} commits\nfiles modified: {} (+{}/-{})\n",
-            summary.est_total_tokens_saved,
-            summary.est_input_tokens_saved,
-            summary.est_output_tokens_saved,
-            summary.totals.input_bytes_saved,
-            summary.totals.input_bytes_spent,
-            summary.totals.peeks,
-            summary.totals.finds,
-            summary.totals.edits,
-            summary.totals.rejected_edits,
-            summary.totals.commits,
-            summary.totals.files_modified.len(),
-            summary.totals.lines_added,
-            summary.totals.lines_removed,
-        );
-        if by.is_none() && !summary.by_actor.is_empty() {
-            for (actor, totals) in &summary.by_actor {
-                let _ = writeln!(
-                    out,
-                    "  {actor}  tokens:{} ({} in net, {} out)  ops: {}p/{}f/{}e/{}r",
-                    totals.est_total_tokens_saved(),
-                    totals.est_input_tokens_saved(),
-                    totals.est_output_tokens_saved(),
-                    totals.peeks,
-                    totals.finds,
-                    totals.edits,
-                    totals.rejected_edits,
-                );
-            }
-        }
-        (Response::ok_with_data(out, payload), vec![])
     }
 }
 

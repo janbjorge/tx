@@ -1,4 +1,3 @@
-use crate::metrics::StatsSummary;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,11 +63,6 @@ pub enum Request {
     },
     Reload {
         paths: Vec<String>,
-    },
-    Stats {
-        json: bool,
-        by: Option<String>,
-        reset: bool,
     },
     NetDiff {
         #[serde(default)]
@@ -215,9 +209,6 @@ pub enum Event {
         path: String,
         reason: String,
     },
-    StatsUpdated {
-        stats: StatsSummary,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,7 +232,6 @@ pub struct WorkspaceView {
     pub state_seq: u64,
     pub txs: Vec<TxSummary>,
     pub files: Vec<FileSummary>,
-    pub stats: StatsSummary,
     #[serde(default)]
     pub last_focus: Option<FocusInfo>,
     #[serde(default)]
@@ -425,7 +415,6 @@ mod tests {
             state_seq: 42,
             txs: vec![],
             files: vec![],
-            stats: StatsSummary::default(),
             last_focus: Some(FocusInfo {
                 actor: "alice".into(),
                 path: "src/lib.rs".into(),

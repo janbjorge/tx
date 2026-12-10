@@ -828,7 +828,7 @@ impl<S: FileStore> Workspace<S> {
                     Err(failure) => return failure,
                 };
                 let report = self.render_report(&program, &plan, &staged, full_diff);
-                self.finish_tx(staged, actor, report)
+                self.finish_tx(staged, report)
             }
             Err(failures) => self.reject_program(source, actor, failures),
         }
@@ -836,7 +836,7 @@ impl<S: FileStore> Workspace<S> {
 
     /// The reply for the failed statements. The code and the path come
     /// from the first failure. The event log keeps the first line of the
-    /// reply and `tx stats` counts all of it, as for every other reply.
+    /// reply.
     fn reject_program(
         &mut self,
         source: &str,
