@@ -10,6 +10,23 @@ use tx_domain::protocol::{EditOp, Event, Response, TxSummary};
 
 pub(crate) type OpErr = (i32, String, Option<String>);
 
+/// The buffers a batch stages against, and the path each raw name resolved
+/// to at preload. Staging never resolves a name again, so a symlink that
+/// changes during the batch cannot move an op to another file.
+pub(crate) struct StagedFiles {
+    buffers: HashMap<PathBuf, Buffer>,
+    resolved: HashMap<String, PathBuf>,
+}
+
+impl StagedFiles {
+    pub(crate) fn file(&mut self, raw: &str) -> Result<(PathBuf, &mut Buffer), OpErr> {
+        let missing = || (3, format!("{raw} was not loaded for this batch\n"), None);
+        let rel = self.resolved.get(raw).ok_or_else(missing)?;
+        let buf = self.buffers.get_mut(rel).ok_or_else(missing)?;
+        Ok((rel.clone(), buf))
+    }
+}
+
 #[derive(Default)]
 struct BatchAccumulator {
     added: usize,
@@ -184,18 +201,21 @@ impl<S: FileStore> Workspace<S> {
             return Err((Response::err(3, "batch has 0 ops\n"), vec![]));
         }
 
-        let needed_paths = match self.preload_batch_paths(ops, !planned) {
+        let resolved = match self.preload_batch_paths(ops, !planned) {
             Ok(paths) => paths,
             Err((code, msg)) => return Err((Response::err(code, msg), vec![])),
         };
 
-        let mut staged: HashMap<PathBuf, Buffer> = needed_paths
-            .iter()
-            .map(|path| (path.clone(), self.buffers[path].clone()))
-            .collect();
+        let mut buffers = HashMap::new();
+        for rel in resolved.values() {
+            buffers
+                .entry(rel.clone())
+                .or_insert_with(|| self.buffers[rel].clone());
+        }
+        let mut staged = StagedFiles { buffers, resolved };
 
         let tx_id = self.next_tx_id;
-        let acc = match self.stage_ops(&mut staged, ops, actor, tx_id, expect_subs) {
+        let acc = match Self::stage_ops(&mut staged, ops, actor, tx_id, expect_subs) {
             Ok(acc) => acc,
             Err((code, msg, conflict_path)) => {
                 let events = if code == 2 {
@@ -208,11 +228,11 @@ impl<S: FileStore> Workspace<S> {
         };
 
         let diff = if planned {
-            self.whole_file_diff(&staged, &acc.touched_files)
+            self.whole_file_diff(&staged.buffers, &acc.touched_files)
         } else {
             acc.combined_diff
         };
-        for (path, buf) in staged {
+        for (path, buf) in staged.buffers {
             self.buffers.insert(path, buf);
         }
         self.next_tx_id += 1;
@@ -305,8 +325,7 @@ impl<S: FileStore> Workspace<S> {
     }
 
     fn stage_ops(
-        &self,
-        staged: &mut HashMap<PathBuf, Buffer>,
+        staged: &mut StagedFiles,
         ops: &[EditOp],
         actor: &str,
         tx_id: u64,
@@ -316,7 +335,7 @@ impl<S: FileStore> Workspace<S> {
         let mut sub_total = 0usize;
         let mut sub_counts = Vec::new();
         for op in ops {
-            let applied = self.apply_single_op_staged(staged, op, actor, tx_id)?;
+            let applied = Self::apply_single_op_staged(staged, op, actor, tx_id)?;
             if let EditOp::Sub { path, .. } = op {
                 sub_total += applied.substitutions;
                 sub_counts.push(format!("{path} {}", applied.substitutions));
@@ -348,8 +367,8 @@ impl<S: FileStore> Workspace<S> {
         &mut self,
         ops: &[EditOp],
         reread: bool,
-    ) -> Result<BTreeSet<PathBuf>, (i32, String)> {
-        let mut needed = BTreeSet::new();
+    ) -> Result<HashMap<String, PathBuf>, (i32, String)> {
+        let mut resolved = HashMap::new();
         for op in ops {
             let paths: Vec<&str> = match op {
                 EditOp::Replace { path, .. }
@@ -359,28 +378,30 @@ impl<S: FileStore> Workspace<S> {
                 EditOp::Move { path, to_path, .. } => vec![path.as_str(), to_path.as_str()],
             };
             for path in paths {
+                if resolved.contains_key(path) {
+                    continue;
+                }
                 let rel = self
                     .store
                     .resolve_rel_path(path)
                     .map_err(|err| (3, format!("{err}\n")))?;
-                if reread && !needed.contains(&rel) {
+                if reread {
                     self.ensure_loaded(&rel)?;
                 }
-                needed.insert(rel);
+                resolved.insert(path.to_string(), rel);
             }
         }
-        Ok(needed)
+        Ok(resolved)
     }
 
     fn apply_single_op_staged(
-        &self,
-        staged: &mut HashMap<PathBuf, Buffer>,
+        staged: &mut StagedFiles,
         op: &EditOp,
         actor: &str,
         tx_id: u64,
     ) -> Result<AppliedOpOutput, OpErr> {
         match op {
-            EditOp::Replace { path, text, .. } => self.stage_span_splice(
+            EditOp::Replace { path, text, .. } => Self::stage_span_splice(
                 staged,
                 path,
                 TargetSpec::from_op(op),
@@ -389,7 +410,7 @@ impl<S: FileStore> Workspace<S> {
                 tx_id,
             ),
             EditOp::Delete { path, .. } => {
-                self.stage_span_splice(staged, path, TargetSpec::from_op(op), None, actor, tx_id)
+                Self::stage_span_splice(staged, path, TargetSpec::from_op(op), None, actor, tx_id)
             }
             EditOp::Insert {
                 path,
@@ -398,7 +419,7 @@ impl<S: FileStore> Workspace<S> {
                 r#match,
                 raw,
                 text,
-            } => self.stage_insert(
+            } => Self::stage_insert(
                 staged,
                 path,
                 *version,
@@ -423,7 +444,7 @@ impl<S: FileStore> Workspace<S> {
                     pos: to_pos,
                     anchor_match: to_match.as_deref(),
                 };
-                self.stage_move(staged, path, TargetSpec::from_op(op), dest, actor, tx_id)
+                Self::stage_move(staged, path, TargetSpec::from_op(op), dest, actor, tx_id)
             }
             EditOp::Sub {
                 path,
@@ -443,25 +464,20 @@ impl<S: FileStore> Workspace<S> {
                     end: *end,
                     expect: *expect,
                 };
-                self.stage_sub(staged, spec, actor, tx_id)
+                Self::stage_sub(staged, spec, actor, tx_id)
             }
         }
     }
 
     fn stage_span_splice(
-        &self,
-        staged: &mut HashMap<PathBuf, Buffer>,
+        staged: &mut StagedFiles,
         path: &str,
         spec: TargetSpec<'_>,
         replacement: Option<&str>,
         actor: &str,
         tx_id: u64,
     ) -> Result<AppliedOpOutput, OpErr> {
-        let rel = self
-            .store
-            .resolve_rel_path(path)
-            .map_err(|err| (3, format!("{err}\n"), None))?;
-        let buf = staged.get_mut(&rel).expect("preloaded");
+        let (rel, buf) = staged.file(path)?;
         let ResolvedTarget {
             start,
             end,
@@ -506,8 +522,7 @@ impl<S: FileStore> Workspace<S> {
         reason = "internal staging helper matching EditOp::Insert fields"
     )]
     fn stage_insert(
-        &self,
-        staged: &mut HashMap<PathBuf, Buffer>,
+        staged: &mut StagedFiles,
         path: &str,
         version: u64,
         pos: &str,
@@ -517,11 +532,7 @@ impl<S: FileStore> Workspace<S> {
         actor: &str,
         tx_id: u64,
     ) -> Result<AppliedOpOutput, OpErr> {
-        let rel = self
-            .store
-            .resolve_rel_path(path)
-            .map_err(|err| (3, format!("{err}\n"), None))?;
-        let buf = staged.get_mut(&rel).expect("preloaded");
+        let (rel, buf) = staged.file(path)?;
         let (is_after, anchor_line) =
             parse_pos(pos).map_err(|err| (3, format!("{err}\n"), None))?;
         let mut snaps = Vec::new();
@@ -587,28 +598,19 @@ impl<S: FileStore> Workspace<S> {
     }
 
     fn stage_move(
-        &self,
-        staged: &mut HashMap<PathBuf, Buffer>,
+        staged: &mut StagedFiles,
         path: &str,
         spec: TargetSpec<'_>,
         dest: MoveDest<'_>,
         actor: &str,
         tx_id: u64,
     ) -> Result<AppliedOpOutput, OpErr> {
-        let src_rel = self
-            .store
-            .resolve_rel_path(path)
-            .map_err(|err| (3, format!("{err}\n"), None))?;
-        let dst_rel = self
-            .store
-            .resolve_rel_path(dest.path)
-            .map_err(|err| (3, format!("{err}\n"), None))?;
         let (is_after, dst_anchor) =
             parse_pos(dest.pos).map_err(|err| (3, format!("{err}\n"), None))?;
 
         let mut snaps;
-        let (src_start, src_len, moved_lines, src_diff, src_ver) = {
-            let src_buf = staged.get_mut(&src_rel).expect("preloaded");
+        let (src_rel, src_start, src_len, moved_lines, src_diff, src_ver) = {
+            let (src_rel, src_buf) = staged.file(path)?;
             let ResolvedTarget {
                 start,
                 end,
@@ -618,16 +620,16 @@ impl<S: FileStore> Workspace<S> {
             snaps = source_snaps;
             let old_len = end - start + 1;
             let (removed, diff) = src_buf.apply_splice(start, old_len, Vec::new(), actor, tx_id);
-            (start, old_len, removed, diff, src_buf.version)
+            (src_rel, start, old_len, removed, diff, src_buf.version)
         };
 
-        let (insert_at, dst_diff, dst_ver, boundary_view) = {
-            let dst_buf = staged.get_mut(&dst_rel).expect("preloaded");
+        let (dst_rel, insert_at, dst_diff, dst_ver, boundary_view) = {
+            let (dst_rel, dst_buf) = staged.file(dest.path)?;
             let resolved_dst = resolve_move_dest(dst_buf, dest, dst_anchor, &mut snaps)?;
             let insert_at = resolved_dst + usize::from(is_after);
             let (_, diff) = dst_buf.apply_splice(insert_at, 0, moved_lines.clone(), actor, tx_id);
             let view = dst_buf.boundary_view(insert_at, src_len);
-            (insert_at, diff, dst_buf.version, view)
+            (dst_rel, insert_at, diff, dst_buf.version, view)
         };
 
         let output_bytes_saved = move_bytes_saved(&moved_lines, spec, dest.anchor_match);

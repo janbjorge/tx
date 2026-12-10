@@ -4497,3 +4497,64 @@ fn commit_by_path_finishes_transactions_that_cancel_each_other_out() {
     assert!(resp.output.contains("nothing to commit"), "{}", resp.output);
     assert!(ws.tx_log.iter().all(|tx| tx.status == TxStatus::Committed));
 }
+
+/// Resolves `link` to a.txt once, then to b.txt: a symlink retargeted mid-batch.
+struct RetargetStore {
+    inner: MemFileStore,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl FileStore for RetargetStore {
+    fn root_display(&self) -> String {
+        self.inner.root_display()
+    }
+
+    fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String> {
+        if raw != "link" {
+            return self.inner.resolve_rel_path(raw);
+        }
+        let seen = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(PathBuf::from(if seen == 0 { "a.txt" } else { "b.txt" }))
+    }
+
+    fn exists(&self, rel: &Path) -> bool {
+        self.inner.exists(rel)
+    }
+
+    fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
+        self.inner.read_bytes(rel)
+    }
+
+    fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.inner.write_atomic(rel, bytes)
+    }
+
+    fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
+        self.inner.list_files(search_roots)
+    }
+}
+
+fn retargeting_workspace() -> Workspace<RetargetStore> {
+    let (inner, _) = MemFileStore::with_files(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    Workspace::new(RetargetStore { inner, calls })
+}
+
+#[test]
+fn a_retargeted_path_stages_a_replace_on_the_file_it_first_resolved_to() {
+    let mut ws = retargeting_workspace();
+    let op = replace_lines_op("link", 1, 1, 1, "one", "ONE");
+    let (resp, _) = ws.apply_batch(&[op], "agent", "edit", false);
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(ws.buffers[Path::new("a.txt")].lines, ["ONE"]);
+    assert!(!ws.buffers.contains_key(Path::new("b.txt")));
+}
+
+#[test]
+fn a_retargeted_path_stages_a_sub_on_the_file_it_first_resolved_to() {
+    let mut ws = retargeting_workspace();
+    let (resp, _) = ws.apply_batch(&[sub_op("link", "one", "ONE")], "agent", "edit", false);
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(ws.buffers[Path::new("a.txt")].lines, ["ONE"]);
+    assert!(!ws.buffers.contains_key(Path::new("b.txt")));
+}

@@ -1,10 +1,8 @@
-use crate::edit::{AppliedOpOutput, OpErr, format_conflict, lines_byte_len};
+use crate::edit::{AppliedOpOutput, OpErr, StagedFiles, format_conflict, lines_byte_len};
 use crate::store::FileStore;
 use crate::workspace::{InverseSplice, Workspace};
 use regex::Regex;
-use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
 use tx_domain::buffer::Buffer;
 
 #[derive(Clone, Copy)]
@@ -35,18 +33,13 @@ const SUB_DIFF_CONTEXT: usize = 2;
 
 impl<S: FileStore> Workspace<S> {
     pub(crate) fn stage_sub(
-        &self,
-        staged: &mut HashMap<PathBuf, Buffer>,
+        staged: &mut StagedFiles,
         spec: SubSpec<'_>,
         actor: &str,
         tx_id: u64,
     ) -> Result<AppliedOpOutput, OpErr> {
-        let rel = self
-            .store
-            .resolve_rel_path(spec.path)
-            .map_err(|err| (3, format!("{err}\n"), None))?;
         let regex = compile_sub_regex(&spec)?;
-        let buf = staged.get_mut(&rel).expect("preloaded");
+        let (rel, buf) = staged.file(spec.path)?;
         let (scope_start, scope_end) = sub_scope(buf, &spec)?;
         let scope = &buf.lines[scope_start - 1..scope_end];
         let (runs, substitutions) = compute_sub_runs(scope, scope_start, &regex, spec.replacement);
