@@ -42,7 +42,11 @@ Without an actor name, the staged edits of all actors count.
 The message names `tx reload` for a commit that fails as stale.
 If the host sets `stop_hook_active`, the agent already continued once.
 The hook then allows the stop, so a failing commit cannot loop forever.
-Otherwise, it reports the files that the session modified.
+Otherwise, it reports the files that this session committed through `tx`.
+On `SessionStart`, the hook records the newest transaction id for the session.
+It starts the daemon to read that id.
+The report counts only the committed transactions after that id.
+Without a `SessionStart` hook, or without a session id, it reports nothing.
 The hook finds the workspace from `--root` or `TX_ROOT`.
 If neither is set, it uses the `cwd` in the host payload, or the nearest
 parent directory of the `cwd` that has a running daemon.

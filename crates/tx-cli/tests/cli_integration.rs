@@ -963,6 +963,7 @@ fn stop_hook_payload(event_name: &str, root: &std::path::Path) -> String {
     serde_json::json!({
         "hook_event_name": event_name,
         "cwd": root.display().to_string(),
+        "session_id": "test-session",
     })
     .to_string()
 }
@@ -998,9 +999,29 @@ fn init_git_repo(repo: &TestRepo) {
     );
 }
 
+fn commit_then_start_session(repo: &TestRepo, versioned_path: &str) {
+    let before = repo.run(
+        &["exec"],
+        Some(&replace_line_program(versioned_path, 1, "a", &["A"])),
+    );
+    assert_eq!(before.status.code(), Some(0), "{}", stdout_str(&before));
+    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
+    let session_start = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "session_id": "test-session",
+        "cwd": repo.dir.display().to_string(),
+    })
+    .to_string();
+    assert_eq!(
+        repo.run(&["hook"], Some(&session_start)).status.code(),
+        Some(0)
+    );
+}
+
 #[test]
 fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
     let repo = TestRepo::new("hook-stop");
+    repo.write("old.txt", "a\nb\n");
     repo.write("notes.txt", "one\ntwo\nthree\n");
     let claude_payload = stop_hook_payload("Stop", &repo.dir);
     let cursor_payload = stop_hook_payload("stop", &repo.dir);
@@ -1011,6 +1032,9 @@ fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
         assert_eq!(out.status.code(), Some(0));
         assert!(stdout_str(&out).is_empty(), "{}", stdout_str(&out));
     }
+
+    // A commit before the session starts stays out of the session summary.
+    commit_then_start_session(&repo, "old.txt@v1");
 
     // Daemon running after read-only peek with no edits -> Allow.
     assert_eq!(
@@ -1057,6 +1081,7 @@ fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
     assert!(sys_msg.contains("1 files modified"), "{sys_msg}");
     assert!(sys_msg.contains("+1/-1"), "{sys_msg}");
     assert!(sys_msg.contains("notes.txt"), "{sys_msg}");
+    assert!(!sys_msg.contains("old.txt"), "{sys_msg}");
 
     let cursor_clean = repo.run(&["hook"], Some(&cursor_payload));
     assert_eq!(cursor_clean.status.code(), Some(0));
@@ -1155,31 +1180,6 @@ fn hook_from_subdirectory_finds_workspace_with_running_daemon() {
 }
 
 #[test]
-fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_restart() {
-    let repo = TestRepo::new("reload-deleted");
-    repo.write("notes.txt", "alpha\nbeta\n");
-
-    let edit = repo.run(
-        &["exec"],
-        Some(&replace_line_program("notes.txt@v1", 2, "beta", &["BETA"])),
-    );
-    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
-
-    fs::remove_file(repo.dir.join("notes.txt")).expect("delete staged file on disk");
-
-    let stale = repo.run(&["commit"], None);
-    assert_eq!(stale.status.code(), Some(4), "{}", stdout_str(&stale));
-    assert!(
-        stdout_str(&stale).contains("STALE"),
-        "{}",
-        stdout_str(&stale)
-    );
-
-    let missing = repo.run(&["reload", "never_buffered.txt"], None);
-    assert_eq!(missing.status.code(), Some(3), "{}", stdout_str(&missing));
-
-    let reloaded = repo.run(&["reload", "notes.txt"], None);
-#[test]
 fn top_help_says_usage_errors_exit_two() {
     let repo = TestRepo::new("help-exit-codes");
     let help = repo.run(&["--help"], None);
@@ -1219,6 +1219,32 @@ fn hook_stop_tells_an_actor_to_commit_only_its_own_files() {
         stdout_str(&anonymous)
     );
 }
+
+#[test]
+fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_restart() {
+    let repo = TestRepo::new("reload-deleted");
+    repo.write("notes.txt", "alpha\nbeta\n");
+
+    let edit = repo.run(
+        &["exec"],
+        Some(&replace_line_program("notes.txt@v1", 2, "beta", &["BETA"])),
+    );
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+
+    fs::remove_file(repo.dir.join("notes.txt")).expect("delete staged file on disk");
+
+    let stale = repo.run(&["commit"], None);
+    assert_eq!(stale.status.code(), Some(4), "{}", stdout_str(&stale));
+    assert!(
+        stdout_str(&stale).contains("STALE"),
+        "{}",
+        stdout_str(&stale)
+    );
+
+    let missing = repo.run(&["reload", "never_buffered.txt"], None);
+    assert_eq!(missing.status.code(), Some(3), "{}", stdout_str(&missing));
+
+    let reloaded = repo.run(&["reload", "notes.txt"], None);
     assert_eq!(reloaded.status.code(), Some(0), "{}", stdout_str(&reloaded));
 
     let status_json: serde_json::Value =

@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use tx_domain::buffer::Buffer;
@@ -65,11 +66,13 @@ pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: Option<&str>) 
     let payload = serde_json::from_str::<Value>(&raw_input).unwrap_or(Value::Null);
     let root = hook_root(root, &payload, &fallback_cwd);
     if is_session_start_event(&payload) {
+        record_session_start(&root, &payload);
         return emit_decision(evaluate_session_start_event(&payload));
     }
     if is_stop_event(&payload) {
         let actor = actor.filter(|name| !name.is_empty());
-        let Some(snapshot) = query_stop_snapshot(&root, actor) else {
+        let mark = session_mark_path(&root, &payload).and_then(|path| read_session_mark(&path));
+        let Some(snapshot) = query_stop_snapshot(&root, actor, mark) else {
             return 0;
         };
         return emit_decision(evaluate_stop_event(&payload, &snapshot));
@@ -162,7 +165,63 @@ fn resolve_hook_cwd(payload: &Value, fallback_cwd: &Path) -> PathBuf {
     cwd
 }
 
-fn query_stop_snapshot(root: &Path, actor: Option<&str>) -> Option<StopSnapshot> {
+// The host session id names the mark file, so keep only characters that stay in its directory.
+fn session_key(payload: &Value) -> Option<String> {
+    let id = ["session_id", "conversation_id"]
+        .iter()
+        .find_map(|key| payload.get(*key).and_then(Value::as_str))?;
+    let key: String = id
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        .collect();
+    (!key.is_empty()).then_some(key)
+}
+
+fn session_mark_path(root: &Path, payload: &Value) -> Option<PathBuf> {
+    let key = session_key(payload)?;
+    let mut path = tx_daemon::socket_path_for_root(root).ok()?;
+    path.set_extension(format!("session-{key}"));
+    Some(path)
+}
+
+// The mark is the newest tx id at session start; the Stop summary counts only later txs.
+// Resume and compact keep the session id, so an existing mark stays.
+// shortcut: mark files are never deleted (a few bytes per session); prune by age if they pile up.
+fn record_session_start(root: &Path, payload: &Value) {
+    let Some(path) = session_mark_path(root, payload) else {
+        return;
+    };
+    if path.exists() {
+        return;
+    }
+    let request = tx_domain::protocol::Request::Log {
+        limit: 1,
+        json: true,
+        by: None,
+    };
+    let Ok(resp) = tx_daemon::send_request_blocking(root, &request) else {
+        return;
+    };
+    let last_id = resp
+        .data
+        .as_ref()
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(|item| item.get("id"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let _ = std::fs::write(&path, last_id.to_string());
+}
+
+fn read_session_mark(path: &Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn query_stop_snapshot(
+    root: &Path,
+    actor: Option<&str>,
+    mark: Option<u64>,
+) -> Option<StopSnapshot> {
     let sock = tx_daemon::socket_path_for_root(root).ok()?;
     if !sock.exists() {
         return None;
@@ -172,17 +231,23 @@ fn query_stop_snapshot(root: &Path, actor: Option<&str>) -> Option<StopSnapshot>
         &tx_domain::protocol::Request::Status { json: true },
     )
     .ok()?;
-    let metrics_resp = tx_daemon::send_request_blocking(
-        root,
-        &tx_domain::protocol::Request::Stats {
-            json: true,
-            by: None,
-            reset: false,
-        },
-    )
-    .ok()?;
+    let log_resp = match mark {
+        Some(_) => Some(
+            tx_daemon::send_request_blocking(
+                root,
+                &tx_domain::protocol::Request::Log {
+                    limit: usize::MAX,
+                    json: true,
+                    by: None,
+                },
+            )
+            .ok()?,
+        ),
+        None => None,
+    };
 
-    let mut snapshot = parse_stop_snapshot(status_resp.data.as_ref(), metrics_resp.data.as_ref());
+    let log_data = log_resp.as_ref().and_then(|resp| resp.data.as_ref());
+    let mut snapshot = parse_stop_snapshot(status_resp.data.as_ref(), log_data, mark);
     if let Some(name) = actor {
         let net_resp = tx_daemon::send_request_blocking(
             root,
@@ -213,7 +278,11 @@ fn parse_actor_dirty_files(net_diff_data: Option<&Value>) -> Vec<String> {
     paths
 }
 
-fn parse_stop_snapshot(status_data: Option<&Value>, metrics_data: Option<&Value>) -> StopSnapshot {
+fn parse_stop_snapshot(
+    status_data: Option<&Value>,
+    log_data: Option<&Value>,
+    mark: Option<u64>,
+) -> StopSnapshot {
     let mut snapshot = StopSnapshot::default();
     if let Some(dirty_files) = status_data
         .and_then(|val| val.get("dirty_files"))
@@ -224,23 +293,25 @@ fn parse_stop_snapshot(status_data: Option<&Value>, metrics_data: Option<&Value>
         }
         snapshot.dirty_files.sort();
     }
-    if let Some(totals) = metrics_data.and_then(|val| val.get("totals")) {
-        snapshot.lines_added = totals
-            .get("lines_added")
+    let (Some(mark), Some(items)) = (mark, log_data.and_then(Value::as_array)) else {
+        return snapshot;
+    };
+    let mut files = BTreeSet::new();
+    for tx in items {
+        let after_mark = tx
+            .get("id")
             .and_then(Value::as_u64)
-            .unwrap_or(0);
-        snapshot.lines_removed = totals
-            .get("lines_removed")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if let Some(files) = totals.get("files_modified").and_then(Value::as_array) {
-            for file in files {
-                if let Some(path) = file.as_str() {
-                    snapshot.files_modified.push(path.to_string());
-                }
-            }
+            .is_some_and(|id| id > mark);
+        if !after_mark || tx.get("status").and_then(Value::as_str) != Some("committed") {
+            continue;
+        }
+        snapshot.lines_added += tx.get("added").and_then(Value::as_u64).unwrap_or(0);
+        snapshot.lines_removed += tx.get("removed").and_then(Value::as_u64).unwrap_or(0);
+        if let Some(paths) = tx.get("files").and_then(Value::as_array) {
+            files.extend(paths.iter().filter_map(Value::as_str).map(str::to_string));
         }
     }
+    snapshot.files_modified = files.into_iter().collect();
     snapshot
 }
 
@@ -528,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_stop_snapshot_reads_workspace_status_dirty_files_and_stats() {
+    fn parse_stop_snapshot_counts_only_commits_after_the_session_mark() {
         let status_data = json!({
             "root": "/repo",
             "open_buffers": 2,
@@ -539,19 +610,23 @@ mod tests {
             "staged_tx_count": 2,
             "total_tx_count": 2
         });
-        let metrics_data = json!({
-            "totals": {
-                "lines_added": 12,
-                "lines_removed": 4,
-                "files_modified": ["src/a.rs", "src/z.rs"]
-            }
-        });
+        let log_data = json!([
+            { "id": 5, "status": "staged", "added": 9, "removed": 9, "files": ["src/s.rs"] },
+            { "id": 4, "status": "committed", "added": 3, "removed": 1, "files": ["src/z.rs", "src/a.rs"] },
+            { "id": 3, "status": "reverted", "added": 9, "removed": 9, "files": ["src/r.rs"] },
+            { "id": 2, "status": "committed", "added": 9, "removed": 0, "files": ["src/a.rs"] },
+            { "id": 1, "status": "committed", "added": 50, "removed": 50, "files": ["old.rs"] }
+        ]);
 
-        let snapshot = parse_stop_snapshot(Some(&status_data), Some(&metrics_data));
+        let snapshot = parse_stop_snapshot(Some(&status_data), Some(&log_data), Some(1));
         assert_eq!(snapshot.dirty_files, vec!["src/a.rs", "src/z.rs"]);
         assert_eq!(snapshot.files_modified, vec!["src/a.rs", "src/z.rs"]);
         assert_eq!(snapshot.lines_added, 12);
-        assert_eq!(snapshot.lines_removed, 4);
+        assert_eq!(snapshot.lines_removed, 1);
+
+        let unmarked = parse_stop_snapshot(Some(&status_data), Some(&log_data), None);
+        assert_eq!(unmarked.files_modified, Vec::<String>::new());
+        assert_eq!(unmarked.lines_added, 0);
     }
 
     #[test]
@@ -564,10 +639,31 @@ mod tests {
             "total_tx_count": 0
         });
         assert_eq!(
-            parse_stop_snapshot(Some(&empty_status), None),
+            parse_stop_snapshot(Some(&empty_status), None, Some(0)),
             StopSnapshot::default()
         );
-        assert_eq!(parse_stop_snapshot(None, None), StopSnapshot::default());
+        assert_eq!(
+            parse_stop_snapshot(None, None, None),
+            StopSnapshot::default()
+        );
+    }
+
+    #[test]
+    fn session_key_reads_host_ids_and_drops_path_characters() {
+        assert_eq!(
+            session_key(&json!({ "session_id": "abc-1_2" })),
+            Some("abc-1_2".to_string())
+        );
+        assert_eq!(
+            session_key(&json!({ "conversation_id": "c9" })),
+            Some("c9".to_string())
+        );
+        assert_eq!(
+            session_key(&json!({ "session_id": "../x/y" })),
+            Some("xy".to_string())
+        );
+        assert_eq!(session_key(&json!({ "session_id": "./" })), None);
+        assert_eq!(session_key(&json!({})), None);
     }
 
     #[test]
