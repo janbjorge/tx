@@ -229,7 +229,7 @@ where
     daemon.shutting_down = true;
     drop(daemon);
 
-    // Unlink socket and flush SQLite while holding the daemon lock, then release both.
+    // The daemon lock is already released; shutting_down fences new clients.
     let _ = fs::remove_file(&sock_path);
     writer.flush();
     drop(bound);

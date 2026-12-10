@@ -171,6 +171,7 @@ enum Cmd {
     Export {
         #[arg(long)]
         tar: Option<String>,
+        /// Emit a unified patch (the default; accepted for scripts)
         #[arg(long, conflicts_with = "tar")]
         patch: bool,
         #[arg(long)]
@@ -374,9 +375,6 @@ fn run_open(
     line: Option<usize>,
     no_diff: bool,
 ) -> Result<()> {
-    if line == Some(0) {
-        return Err(anyhow!("--line must be >= 1"));
-    }
     let resp = tx_daemon::send_request_blocking(root, &Request::GetStagedFile { path })?;
     if resp.exit_code != 0 {
         print!("{}", resp.output);
