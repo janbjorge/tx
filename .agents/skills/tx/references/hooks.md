@@ -35,6 +35,7 @@ That injection runs with or without `TX_ENFORCE=1`.
 If you also register `tx hook` for `Stop` events, it checks for staged work.
 That check runs with or without `TX_ENFORCE=1`.
 When staged edits remain, it tells the agent to run `tx commit`.
+With an actor name, the command lists only that actor's files.
 If `TX_AGENT` or `--agent` names the actor, only that actor's edits count.
 Staged edits of other actors do not block that agent.
 Without an actor name, the staged edits of all actors count.
