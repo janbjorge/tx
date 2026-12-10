@@ -4212,3 +4212,28 @@ fn commit_prunes_history_and_old_version_conflicts() {
     assert_ne!(resp.exit_code, 0);
     assert!(resp.output.contains("pruned"), "{}", resp.output);
 }
+
+#[test]
+fn commit_keeps_only_newest_finished_transactions() {
+    let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\n")]);
+    let mut ws = Workspace::new(store);
+    for round in 1..=1100 {
+        let version = ws
+            .buffers
+            .get(Path::new("a.txt"))
+            .map_or(1, |buf| buf.version);
+        let op = replace_lines_op(
+            "a.txt",
+            version,
+            1,
+            1,
+            &format!("x{}", round - 1),
+            &format!("x{round}"),
+        );
+        assert_eq!(ws.apply_batch(&[op], "agent", "edit", false).0.exit_code, 0);
+        assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+    }
+    assert_eq!(ws.tx_log.len(), 1000);
+    assert_eq!(ws.tx_log.first().map(|tx| tx.id), Some(101));
+    assert_eq!(ws.tx_log.last().map(|tx| tx.id), Some(1100));
+}

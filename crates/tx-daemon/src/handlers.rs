@@ -132,6 +132,11 @@ fn commit_delta(ws: &Workspace<OsFileStore>, events: &[Event], actor: &str) -> P
                 delta.upsert_buffers.insert(rel, buf.clone());
             }
         }
+        delta.delete_finished_tx_before = ws
+            .tx_log
+            .iter()
+            .find(|rec| rec.status != tx_app::TxStatus::Staged)
+            .map(|rec| rec.id);
         for &tx_id in tx_ids {
             if let Some(record) = find_tx_record(ws, tx_id) {
                 delta.upsert_tx_log.insert(record.id, record.clone());

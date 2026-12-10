@@ -83,6 +83,8 @@ pub struct PersistDelta {
     pub upsert_buffers: BTreeMap<PathBuf, Buffer>,
     pub delete_buffers: BTreeSet<PathBuf>,
     pub upsert_tx_log: BTreeMap<u64, TxRecord>,
+    /// Delete finished tx rows with an id below this one.
+    pub delete_finished_tx_before: Option<u64>,
     pub reset_metrics: bool,
     pub upsert_metrics: BTreeMap<String, (MetricsTotals, BTreeSet<String>)>,
     pub upsert_client_sessions: OrderedSessions,
@@ -98,6 +100,7 @@ impl PersistDelta {
             && self.upsert_buffers.is_empty()
             && self.delete_buffers.is_empty()
             && self.upsert_tx_log.is_empty()
+            && self.delete_finished_tx_before.is_none()
             && !self.reset_metrics
             && self.upsert_metrics.is_empty()
             && self.upsert_client_sessions.is_empty()
@@ -128,6 +131,9 @@ impl PersistDelta {
         for (tx_id, record) in other.upsert_tx_log {
             self.upsert_tx_log.insert(tx_id, record);
         }
+        self.delete_finished_tx_before = self
+            .delete_finished_tx_before
+            .max(other.delete_finished_tx_before);
         if other.reset_metrics {
             self.upsert_metrics.clear();
             self.reset_metrics = true;
@@ -276,6 +282,13 @@ impl SqliteStore {
         }
         if !delta.upsert_tx_log.is_empty() {
             upsert_tx_log(&tx, delta.upsert_tx_log.values())?;
+        }
+        if let Some(before) = delta.delete_finished_tx_before {
+            let before = i64::try_from(before).unwrap_or(i64::MAX);
+            tx.execute(
+                "DELETE FROM tx_log WHERE status != 'staged' AND id < ?1",
+                params![before],
+            )?;
         }
         if delta.reset_metrics {
             tx.execute("DELETE FROM metrics", [])?;
@@ -1134,6 +1147,31 @@ mod tests {
         assert!(combined.reset_metrics);
         assert!(!combined.upsert_metrics.contains_key("bot-old"));
         assert!(combined.upsert_metrics.contains_key("bot-new"));
+    }
+
+    #[test]
+    fn delete_finished_tx_before_drops_only_older_finished_rows() {
+        let path = temp_db_path("delete_finished_tx_before");
+        let mut store = SqliteStore::open(&path).expect("open");
+        let mut snapshot = seeded_snapshot(5);
+        for record in &mut snapshot.tx_log[1..] {
+            record.status = TxStatus::Committed;
+        }
+        store.save_snapshot(&snapshot).expect("save");
+
+        let delta = PersistDelta {
+            delete_finished_tx_before: Some(4),
+            ..PersistDelta::default()
+        };
+        store.apply_delta(&delta).expect("delta");
+
+        let loaded = store
+            .load_snapshot()
+            .expect("load")
+            .expect("snapshot exists");
+        let ids: Vec<u64> = loaded.tx_log.iter().map(|record| record.id).collect();
+        assert_eq!(ids, vec![1, 4, 5]);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

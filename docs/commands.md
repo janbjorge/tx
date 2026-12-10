@@ -115,6 +115,8 @@ tx diff [path] [--tx <id>] [--by <agent>] [--qf]
 ```
 
 `log` returns 20 transactions by default.
+A commit drops all but the newest 1000 committed or reverted
+transactions from the log.
 `stats` estimates token use from byte counts; it does not measure a model
 provider's bill.
 The `--qf` option produces editor quickfix output.

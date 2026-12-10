@@ -935,6 +935,7 @@ impl<S: FileStore> Workspace<S> {
         total_removed: u64,
     ) -> (Vec<u64>, Vec<Event>) {
         let committed_tx_ids = self.mark_committed_transactions();
+        self.drop_old_finished_txs();
         self.metrics
             .record_commit(actor, &written, total_added, total_removed);
         let events = vec![
@@ -949,6 +950,21 @@ impl<S: FileStore> Workspace<S> {
         ];
         self.record_events(&events);
         (committed_tx_ids, events)
+    }
+
+    /// Keep the newest 1000 finished txs so the log and its database rows stay bounded.
+    fn drop_old_finished_txs(&mut self) {
+        const KEEP: usize = 1000;
+        let finished = self
+            .tx_log
+            .iter()
+            .filter(|tx| tx.status != TxStatus::Staged);
+        let mut surplus = finished.count().saturating_sub(KEEP);
+        self.tx_log.retain(|tx| {
+            let drop = surplus > 0 && tx.status != TxStatus::Staged;
+            surplus -= usize::from(drop);
+            !drop
+        });
     }
 
     fn dirty_writes(&self, targets: Vec<PathBuf>) -> Vec<(PathBuf, Vec<u8>)> {
