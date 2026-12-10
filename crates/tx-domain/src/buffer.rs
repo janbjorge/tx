@@ -4,7 +4,7 @@ use similar::TextDiff;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LineDelta {
@@ -627,12 +627,13 @@ impl Buffer {
         let new_refs = as_str_slices(&self.lines);
         let mut added = 0u64;
         let mut removed = 0u64;
-        let text_diff = diff_config().diff_slices(&old_refs, &new_refs);
-        for change in text_diff.iter_all_changes() {
-            match change.tag() {
-                similar::ChangeTag::Insert => added = added.saturating_add(1),
-                similar::ChangeTag::Delete => removed = removed.saturating_add(1),
-                similar::ChangeTag::Equal => {}
+        for op in line_diff_ops(&old_refs, &new_refs) {
+            for change in op.iter_changes(&old_refs, &new_refs) {
+                match change.tag() {
+                    similar::ChangeTag::Insert => added = added.saturating_add(1),
+                    similar::ChangeTag::Delete => removed = removed.saturating_add(1),
+                    similar::ChangeTag::Equal => {}
+                }
             }
         }
         (added, removed)
@@ -657,12 +658,13 @@ impl Buffer {
         let old_refs = as_str_slices(&self.base_lines);
         let new_refs = as_str_slices(&self.lines);
         let mut changed = Vec::new();
-        let text_diff = diff_config().diff_slices(&old_refs, &new_refs);
-        for change in text_diff.iter_all_changes() {
-            if change.tag() == similar::ChangeTag::Insert
-                && let Some(new_idx) = change.new_index()
-            {
-                changed.push(new_idx + 1);
+        for op in line_diff_ops(&old_refs, &new_refs) {
+            for change in op.iter_changes(&old_refs, &new_refs) {
+                if change.tag() == similar::ChangeTag::Insert
+                    && let Some(new_idx) = change.new_index()
+                {
+                    changed.push(new_idx + 1);
+                }
             }
         }
         changed
@@ -675,6 +677,28 @@ fn as_str_slices(lines: &[String]) -> Vec<&str> {
         slices.push(line.as_str());
     }
     slices
+}
+
+/// Equal lines that a diff keeps on each side of a change.
+const DIFF_CONTEXT: usize = 3;
+
+/// Myers diff ops of two line lists, bounded by `DIFF_TIMEOUT`. `TextDiff`
+/// gives the same ops, but it first hashes every line. Myers alone skips
+/// the equal head and tail with direct compares, so a small edit in a
+/// large file stays cheap.
+fn line_diff_ops(before: &[&str], after: &[&str]) -> Vec<similar::DiffOp> {
+    let deadline = Instant::now().checked_add(DIFF_TIMEOUT);
+    similar::capture_diff_slices_deadline(similar::Algorithm::Myers, before, after, deadline)
+}
+
+/// Hunk range in unified diff form: `START,LEN`, or `START` when LEN is 1.
+/// An empty range starts at the line before it.
+fn hunk_range(start: usize, end: usize) -> String {
+    match end - start {
+        0 => format!("{start},0"),
+        1 => format!("{}", start + 1),
+        len => format!("{},{len}", start + 1),
+    }
 }
 
 /// Unified diff of two line lists with three lines of context. Equal
@@ -694,14 +718,26 @@ pub fn unified_line_diff(
     let new_lines = lines_with_endings(after, trailing_newline, crlf);
     let old_refs = as_str_slices(&old_lines);
     let new_refs = as_str_slices(&new_lines);
-    let rel = rel.display().to_string();
-    diff_config()
-        .newline_terminated(true)
-        .diff_slices(&old_refs, &new_refs)
-        .unified_diff()
-        .context_radius(3)
-        .header(&format!("a/{rel}"), &format!("b/{rel}"))
-        .to_string()
+    let rel = rel.display();
+    let mut out = format!("--- a/{rel}\n+++ b/{rel}\n");
+    let ops = line_diff_ops(&old_refs, &new_refs);
+    for group in similar::group_diff_ops(ops, DIFF_CONTEXT) {
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            continue;
+        };
+        let old_range = hunk_range(first.old_range().start, last.old_range().end);
+        let new_range = hunk_range(first.new_range().start, last.new_range().end);
+        let _ = writeln!(out, "@@ -{old_range} +{new_range} @@");
+        for op in &group {
+            for change in op.iter_changes(&old_refs, &new_refs) {
+                let _ = write!(out, "{}{}", change.tag(), change.value());
+                if change.missing_newline() {
+                    out.push_str("\n\\ No newline at end of file\n");
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Each line with its own ending, so the diff can show CRLF and a missing
@@ -1213,6 +1249,75 @@ mod tests {
 
         let max_isize = usize::try_from(isize::MAX).unwrap();
         assert!(buf.check_overlap_since(1, max_isize, max_isize).is_ok());
+    }
+
+    #[test]
+    fn direct_myers_diffs_match_text_diff() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % u64::try_from(bound).unwrap()).unwrap()
+        };
+        for case in 0..500 {
+            let (trailing_newline, crlf) = (case % 3 != 0, case % 5 == 0);
+            let mut before = Vec::new();
+            for _ in 0..next(240) {
+                before.push(format!("l{}", next(6)));
+            }
+            let mut after = before.clone();
+            for _ in 0..=next(4) {
+                let at = next(after.len() + 1);
+                match next(3) {
+                    0 => after.insert(at, format!("new{}", next(6))),
+                    1 if at < after.len() => drop(after.remove(at)),
+                    _ if at < after.len() => after[at] = format!("l{}", next(6)),
+                    _ => after.push("tail".into()),
+                }
+            }
+            let old_ended = lines_with_endings(&before, trailing_newline, crlf);
+            let new_ended = lines_with_endings(&after, trailing_newline, crlf);
+            let expected = diff_config()
+                .newline_terminated(true)
+                .diff_slices(&as_str_slices(&old_ended), &as_str_slices(&new_ended))
+                .unified_diff()
+                .context_radius(3)
+                .header("a/f", "b/f")
+                .to_string();
+            let actual = unified_line_diff(Path::new("f"), &before, &after, trailing_newline, crlf);
+            assert_eq!(
+                actual,
+                if before == after {
+                    String::new()
+                } else {
+                    expected
+                }
+            );
+
+            let old_refs = as_str_slices(&before);
+            let new_refs = as_str_slices(&after);
+            let mut counts = (0, 0);
+            let mut changed = Vec::new();
+            for change in diff_config()
+                .diff_slices(&old_refs, &new_refs)
+                .iter_all_changes()
+            {
+                match change.tag() {
+                    similar::ChangeTag::Insert => counts.0 += 1,
+                    similar::ChangeTag::Delete => counts.1 += 1,
+                    similar::ChangeTag::Equal => {}
+                }
+                if change.tag() == similar::ChangeTag::Insert {
+                    changed.push(change.new_index().unwrap() + 1);
+                }
+            }
+            let mut buf = Buffer::from_bytes(PathBuf::from("f"), b"").unwrap();
+            buf.base_lines = Arc::new(before.clone());
+            buf.lines = after.clone();
+            assert_eq!(buf.diff_line_counts(), counts);
+            assert_eq!(buf.changed_line_numbers(), changed);
+        }
     }
 
     #[test]
