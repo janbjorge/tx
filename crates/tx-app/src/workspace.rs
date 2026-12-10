@@ -1501,19 +1501,18 @@ pub(crate) fn reloaded_buffer(
 /// True when every edit of another actor since `seen` lies in the sorted,
 /// disjoint line ranges of `shown`.
 fn shows_changes_since(buf: &Buffer, seen: u64, shown: &[(usize, usize)], actor: &str) -> bool {
-    let mut next = 1;
-    for &(start, end) in shown {
-        if start > next
-            && buf
-                .check_others_since(seen, next, start - 1, actor)
-                .is_err()
-        {
-            return false;
-        }
-        next = end + 1;
-    }
     let last = buf.lines.len();
-    next > last || buf.check_others_since(seen, next, last, actor).is_ok()
+    let mut next = 1;
+    // The end of the file closes the last gap.
+    shown
+        .iter()
+        .copied()
+        .chain([(last + 1, last)])
+        .all(|(start, end)| {
+            let ok = start <= next || buf.check_others_since(seen, next, start - 1, actor).is_ok();
+            next = end + 1;
+            ok
+        })
 }
 
 fn build_empty_commit_response(actor: &str, json: bool) -> Response {
