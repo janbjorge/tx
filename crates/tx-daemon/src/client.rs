@@ -2,7 +2,7 @@ use crate::framing::{decode_response, encode_frame};
 use crate::socket::socket_path_for_root;
 use anyhow::{Context, Result, anyhow};
 use std::fs;
-use std::io::{BufRead, BufReader as StdBufReader, Write};
+use std::io::{BufRead, BufReader as StdBufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -76,13 +76,23 @@ pub fn connect_or_spawn_blocking(root: &Path) -> Result<StdUnixStream> {
     Err(timeout_error(&sock_path))
 }
 
+// The daemon replies and closes while an oversized request is still in flight.
+// The write then fails, but the reply is already waiting to be read.
+fn reply_may_follow(err: std::io::Error) -> Result<()> {
+    match err.kind() {
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset => Ok(()),
+        _ => Err(err.into()),
+    }
+}
+
 pub(crate) fn send_request_on_blocking_stream(
     mut stream: StdUnixStream,
     req: &Request,
 ) -> Result<Response> {
     let bytes = encode_frame(req)?;
-    stream.write_all(&bytes)?;
-    stream.flush()?;
+    if let Err(err) = stream.write_all(&bytes).and_then(|()| stream.flush()) {
+        reply_may_follow(err)?;
+    }
 
     let mut reader = StdBufReader::new(stream);
     let mut line = String::new();
@@ -116,8 +126,14 @@ pub async fn connect_or_spawn(root: &Path) -> Result<UnixStream> {
 pub(crate) async fn send_request_on_stream(stream: UnixStream, req: &Request) -> Result<Response> {
     let (read_half, mut write_half) = stream.into_split();
     let bytes = encode_frame(req)?;
-    write_half.write_all(&bytes).await?;
-    write_half.flush().await?;
+    let write_result = async {
+        write_half.write_all(&bytes).await?;
+        write_half.flush().await
+    }
+    .await;
+    if let Err(err) = write_result {
+        reply_may_follow(err)?;
+    }
 
     let mut reader = BufReader::new(read_half);
     let mut line = String::new();

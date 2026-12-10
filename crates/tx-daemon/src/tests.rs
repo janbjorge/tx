@@ -1995,3 +1995,38 @@ async fn invalid_utf8_request_gets_exit_3_reply_and_daemon_keeps_serving() {
     assert_eq!(good.exit_code, 0);
     daemon_task.await.expect("join daemon").expect("clean exit");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn oversized_request_gets_size_error_reply_on_both_clients() {
+    let workspace = TempWorkspace::new("oversize");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+
+    let huge = Request::Exec {
+        program: "x".repeat(20 * 1024 * 1024),
+        actor: "a".into(),
+        intent: String::new(),
+        diff: false,
+    };
+    let async_resp = send_request(&workspace.dir, &huge)
+        .await
+        .expect("async client must return the daemon reply");
+    assert_eq!(async_resp.exit_code, 3);
+    assert!(async_resp.output.contains("exceeds maximum size"));
+
+    let client_root = workspace.dir.clone();
+    let blocking_resp =
+        tokio::task::spawn_blocking(move || send_request_blocking(&client_root, &huge))
+            .await
+            .expect("join blocking client")
+            .expect("blocking client must return the daemon reply");
+    assert_eq!(blocking_resp.exit_code, 3);
+    assert!(blocking_resp.output.contains("exceeds maximum size"));
+
+    send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("shutdown");
+    daemon_task.await.expect("join daemon").expect("clean exit");
+}
