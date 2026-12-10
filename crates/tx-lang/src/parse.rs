@@ -129,6 +129,9 @@ fn layout_label(want: Option<&str>, found: Option<&str>) -> String {
             let _ = want;
             "remove this empty line".to_string()
         }
+        (Some(want), Some(found)) if found.trim_end() == want => {
+            "remove the spaces at the end of this line".to_string()
+        }
         (Some(""), Some(_)) => "write an empty line between statements".to_string(),
         (Some(want), _) => format!("write `{want}`"),
     }

@@ -2937,3 +2937,15 @@ fn a_second_or_inner_byte_order_mark_is_kept() {
     let inner = BOM_PROGRAM.replace("where|x", "where|x\u{feff}");
     assert_eq!(parse(&inner).unwrap().to_string(), inner);
 }
+
+#[test]
+fn a_trailing_space_gets_its_own_layout_label() {
+    let source = "delete {\n  file a.txt \n  line\n  where|x\n}\n";
+    rejects(source, 2, "remove the spaces at the end of this line");
+}
+
+#[test]
+fn another_layout_error_keeps_the_write_label() {
+    let source = "delete {\n    file a.txt\n  line\n  where|x\n}\n";
+    rejects(source, 2, "write `  file a.txt`");
+}
