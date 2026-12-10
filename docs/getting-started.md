@@ -48,7 +48,7 @@ Run the installer again to get the latest stable release.
 Then restart `tx watch` if you use it.
 
 For a fixed version, replace `latest/download` in the URL with
-`download/v0.1.0`.
+`download/v0.2.0`.
 Use the exact version URL for a prerelease.
 A prerelease does not replace the stable URL.
 
