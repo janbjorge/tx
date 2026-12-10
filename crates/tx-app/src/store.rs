@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -126,6 +126,12 @@ pub trait FileStore: Send {
     fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String>;
     fn exists(&self, rel: &Path) -> bool;
     fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String>;
+    /// Return a cheap marker of the file state on disk. A write changes the
+    /// marker. `None` means that the store has no marker, so the caller
+    /// must read and hash the bytes.
+    fn fingerprint(&self, _rel: &Path) -> Option<String> {
+        None
+    }
     fn read_bytes_capped(
         &self,
         rel: &Path,
@@ -251,6 +257,22 @@ impl FileStore for OsFileStore {
     fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
         let abs = self.root.join(rel);
         fs::read(&abs).map_err(|err| format!("cannot read {}: {err}", rel.display()))
+    }
+
+    /// Size, inode, and modification and change times. A rename or an
+    /// in-place write changes at least one, and no tool can set the
+    /// change time back.
+    fn fingerprint(&self, rel: &Path) -> Option<String> {
+        let meta = fs::metadata(self.root.join(rel)).ok()?;
+        Some(format!(
+            "{}:{}:{}.{}:{}.{}",
+            meta.len(),
+            meta.ino(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        ))
     }
 
     fn read_bytes_capped(
@@ -656,6 +678,20 @@ mod tests {
         if result.is_ok() {
             assert_eq!(fs::read(dir.path().join(rel)).expect("read target"), b"new");
         }
+    }
+
+    #[test]
+    fn fingerprint_changes_when_same_size_content_is_rewritten() {
+        let dir = TempDir::new("fingerprint");
+        fs::write(dir.path().join("a.txt"), b"one\n").expect("write");
+        let store = OsFileStore::new(dir.path()).expect("store");
+        let before = store.fingerprint(Path::new("a.txt"));
+        assert!(before.is_some());
+        assert_eq!(before, store.fingerprint(Path::new("a.txt")));
+        store
+            .write_atomic(Path::new("a.txt"), b"two\n")
+            .expect("rewrite");
+        assert_ne!(before, store.fingerprint(Path::new("a.txt")));
     }
 
     #[test]

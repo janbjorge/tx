@@ -33,6 +33,10 @@ rename fails, earlier completed renames remain on disk.
 selected files for external changes. If a dirty file changed on disk,
 `tx` refuses the commit with exit code 4 (`STALE`).
 
+A later request compares a stat marker of the file first: size, inode,
+and modification and change times. `tx` reads and hashes the file again
+only when the marker changed. The commit check always hashes.
+
 Rejected alternatives:
 
 - An immediate write for each edit exposes incomplete changes.

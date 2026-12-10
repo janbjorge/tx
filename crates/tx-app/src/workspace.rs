@@ -199,6 +199,20 @@ impl<S: FileStore> Workspace<S> {
     }
 
     pub fn ensure_loaded(&mut self, rel: &Path) -> Result<&mut Buffer, (i32, String)> {
+        // Take the marker before the read: a write between the two then
+        // gives a new marker, and the next call reads the file again.
+        let fingerprint = self.store.fingerprint(rel);
+        let unchanged_on_disk = fingerprint.is_some()
+            && self
+                .buffers
+                .get(rel)
+                .is_some_and(|buf| buf.disk_fingerprint == fingerprint);
+        if unchanged_on_disk {
+            return Ok(self
+                .buffers
+                .get_mut(rel)
+                .expect("checked unchanged_on_disk"));
+        }
         if self.buffers.contains_key(rel) {
             match self.store.read_bytes(rel) {
                 Ok(bytes) => {
@@ -219,6 +233,7 @@ impl<S: FileStore> Workspace<S> {
                             .map_err(|err| (3, err))?;
                         *buf = reloaded;
                     }
+                    buf.disk_fingerprint = fingerprint;
                 }
                 Err(err) => {
                     let buf = self.buffers.get(rel).expect("checked contains_key");
@@ -242,7 +257,8 @@ impl<S: FileStore> Workspace<S> {
             .store
             .read_bytes(rel)
             .map_err(|err| (3, format!("{err}\n")))?;
-        let buf = Buffer::from_bytes(rel.to_path_buf(), &bytes).map_err(|err| (3, err))?;
+        let mut buf = Buffer::from_bytes(rel.to_path_buf(), &bytes).map_err(|err| (3, err))?;
+        buf.disk_fingerprint = fingerprint;
         self.buffers.insert(rel.to_path_buf(), buf);
         Ok(self.buffers.get_mut(rel).expect("just inserted"))
     }
