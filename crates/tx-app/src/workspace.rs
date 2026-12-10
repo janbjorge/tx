@@ -845,6 +845,7 @@ impl<S: FileStore> Workspace<S> {
             changed_lines: buf.changed_line_numbers(diff_deadline()),
             trailing_newline: buf.trailing_newline,
             crlf: buf.crlf,
+            bom: buf.bom,
         };
         let payload = serde_json::to_value(&staged).unwrap_or(serde_json::Value::Null);
         let text = buf.viewport(1, buf.lines.len().max(1), 0);

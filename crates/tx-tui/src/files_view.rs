@@ -659,6 +659,7 @@ mod tests {
             changed_lines: vec![2],
             trailing_newline: true,
             crlf: false,
+            bom: false,
         });
         assert_eq!(state.needs_staged_file_fetch(), None);
         assert_eq!(state.file_right_line_count(), 3);
@@ -698,6 +699,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: true,
             crlf: false,
+            bom: false,
         });
         state.set_files(Vec::new());
         assert_eq!(state.selected_file, 0);
@@ -792,6 +794,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: true,
             crlf: false,
+            bom: false,
         });
         assert_eq!(state.needs_staged_file_fetch(), None);
 
@@ -827,6 +830,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: true,
             crlf: false,
+            bom: false,
         });
         state.select_file(1);
         assert_eq!(state.selected_file_path(), Some("b.rs"));

@@ -313,9 +313,11 @@ fn write_lines_file(
     lines: &[String],
     trailing_newline: bool,
     crlf: bool,
+    bom: bool,
 ) -> io::Result<()> {
     let line_ending = if crlf { "\r\n" } else { "\n" };
-    let mut content = lines.join(line_ending);
+    let mut content = String::from(if bom { "\u{FEFF}" } else { "" });
+    content.push_str(&lines.join(line_ending));
     if trailing_newline && !lines.is_empty() {
         content.push_str(line_ending);
     }
@@ -345,6 +347,7 @@ pub(crate) fn write_preview_file_in(dir: &Path, staged: &StagedFile) -> Result<P
             &staged.lines,
             staged.trailing_newline,
             staged.crlf,
+            staged.bom,
         ) {
             Ok(()) => return Ok(preview_path),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
@@ -366,12 +369,12 @@ pub(crate) fn write_tx_diff_files_in(dir: &Path, diff: &TxFileDiff) -> Result<(P
         let seq = PREVIEW_COUNTER.fetch_add(1, Ordering::Relaxed);
         let before_path = dir.join(tx_diff_filename(diff.tx_id, "before", &diff.path, pid, seq));
         let after_path = dir.join(tx_diff_filename(diff.tx_id, "after", &diff.path, pid, seq));
-        match write_lines_file(&before_path, &diff.before_lines, true, false) {
+        match write_lines_file(&before_path, &diff.before_lines, true, false, false) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err.into()),
         }
-        match write_lines_file(&after_path, &diff.after_lines, true, false) {
+        match write_lines_file(&after_path, &diff.after_lines, true, false, false) {
             Ok(()) => return Ok((before_path, after_path)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 cleanup_preview_file(&before_path);
@@ -692,6 +695,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: true,
             crlf: false,
+            bom: false,
         };
         let written = write_preview_file(&staged).expect("write preview");
         assert!(written.starts_with(std::env::temp_dir()));
@@ -751,10 +755,15 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
     #[test]
     fn write_preview_and_tx_diff_refuse_symlinks_and_set_mode_0600() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-
+        use std::os::unix::fs::symlink;
         let test_dir = std::env::temp_dir().join(format!(
             "tx-editor-symlink-test-{}-{}",
             std::process::id(),
@@ -763,7 +772,6 @@ mod tests {
         fs::create_dir_all(&test_dir).expect("create temp test dir");
         let victim = test_dir.join("victim.txt");
         fs::write(&victim, "original-secret\n").expect("write victim");
-
         let pid = std::process::id();
         let staged = StagedFile {
             path: "src/secret.rs".into(),
@@ -772,6 +780,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: true,
             crlf: false,
+            bom: false,
         };
         let next_seq = PREVIEW_COUNTER.load(Ordering::Relaxed);
         for seq in next_seq..next_seq + 16 {
@@ -785,11 +794,7 @@ mod tests {
             "original-secret\n",
             "symlink target must never be overwritten"
         );
-        let mode = fs::metadata(&written)
-            .expect("preview metadata")
-            .permissions()
-            .mode()
-            & 0o777;
+        let mode = mode_of(&written);
         assert_eq!(mode, 0o600, "preview file must be mode 0600");
 
         let diff = TxFileDiff {
@@ -814,16 +819,8 @@ mod tests {
             "original-secret\n",
             "symlink target must never be overwritten by tx diff"
         );
-        let before_mode = fs::metadata(&before_path)
-            .expect("before metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        let after_mode = fs::metadata(&after_path)
-            .expect("after metadata")
-            .permissions()
-            .mode()
-            & 0o777;
+        let before_mode = mode_of(&before_path);
+        let after_mode = mode_of(&after_path);
         assert_eq!(before_mode, 0o600, "before diff file must be mode 0600");
         assert_eq!(after_mode, 0o600, "after diff file must be mode 0600");
 
@@ -847,6 +844,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: true,
             crlf: false,
+            bom: false,
         };
         let preview_path = write_preview_file_in(&test_dir, &staged).expect("write deep preview");
         let preview_name = preview_path
@@ -1021,6 +1019,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: false,
             crlf: true,
+            bom: false,
         };
         let path_crlf_no_nl =
             write_preview_file_in(&test_dir, &crlf_no_nl).expect("write crlf no nl");
@@ -1036,6 +1035,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: true,
             crlf: true,
+            bom: false,
         };
         let path_crlf_nl = write_preview_file_in(&test_dir, &crlf_nl).expect("write crlf nl");
         assert_eq!(
@@ -1050,6 +1050,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: false,
             crlf: false,
+            bom: false,
         };
         let path_lf_no_nl = write_preview_file_in(&test_dir, &lf_no_nl).expect("write lf no nl");
         assert_eq!(
@@ -1057,6 +1058,31 @@ mod tests {
             "alpha\nbeta"
         );
 
+        let _ = fs::remove_dir_all(&test_dir);
+    }
+
+    #[test]
+    fn write_preview_file_keeps_the_byte_order_mark() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "tx-editor-bom-test-{}-{}",
+            std::process::id(),
+            PREVIEW_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&test_dir).expect("create temp test dir");
+        let staged = StagedFile {
+            path: "bom.txt".into(),
+            version: 1,
+            lines: vec!["alpha".into()],
+            changed_lines: vec![1],
+            trailing_newline: true,
+            crlf: false,
+            bom: true,
+        };
+        let path = write_preview_file_in(&test_dir, &staged).expect("write bom preview");
+        assert_eq!(
+            fs::read(&path).expect("read bom preview"),
+            b"\xEF\xBB\xBFalpha\n"
+        );
         let _ = fs::remove_dir_all(&test_dir);
     }
 }

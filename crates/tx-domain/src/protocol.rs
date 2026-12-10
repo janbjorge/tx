@@ -267,6 +267,8 @@ pub struct StagedFile {
     pub trailing_newline: bool,
     #[serde(default)]
     pub crlf: bool,
+    #[serde(default)]
+    pub bom: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,6 +427,7 @@ mod tests {
             changed_lines: vec![1],
             trailing_newline: true,
             crlf: false,
+            bom: false,
         };
         let staged_json = serde_json::to_string(&staged).expect("encode staged");
         let staged_back: StagedFile = serde_json::from_str(&staged_json).expect("decode staged");
