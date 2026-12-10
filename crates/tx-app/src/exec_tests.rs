@@ -2142,3 +2142,67 @@ fn a_rejected_program_stages_nothing_and_changes_no_version() {
     assert_eq!(text(&workspace, "g.txt"), "one\ntwo\n");
     assert!(workspace.tx_log.is_empty());
 }
+
+#[test]
+fn sub_rejects_a_replacement_that_names_a_missing_group() {
+    let (mut workspace, _) = setup(&[("f.txt", "foo\n")]);
+    let source = sub_all("f.txt", "(foo)", "$1_bar", 1);
+    let output = assert_rejected(&mut workspace, &source, 3);
+    assert_eq!(
+        output,
+        reply(&[
+            "error: the replacement uses a group that the pattern does not define",
+            " --> program:5",
+            "  |",
+            "5 |   with|$1_bar",
+            "  |        ^^^^^^ no group `$1_bar`",
+            "help: write `${1}_bar` to end the group number, or `$$` for a literal dollar sign",
+            "",
+            SUMMARY_ONE,
+        ])
+    );
+    assert_eq!(text(&workspace, "f.txt"), "foo\n");
+    assert_eq!(workspace.buffers[Path::new("f.txt")].version, 1);
+}
+
+#[test]
+fn sub_rejects_references_that_the_pattern_does_not_define() {
+    for with in ["cost $5", "$name", "${}", "${1}_$2"] {
+        let (mut workspace, _) = setup(&[("f.txt", "foo\n")]);
+        let output = assert_rejected(&mut workspace, &sub_all("f.txt", "(foo)", with, 1), 3);
+        assert!(
+            output.starts_with(
+                "error: the replacement uses a group that the pattern does not define"
+            ),
+            "{with}: {output}"
+        );
+        assert_eq!(text(&workspace, "f.txt"), "foo\n", "{with}");
+    }
+}
+
+#[test]
+fn sub_accepts_references_that_the_pattern_defines_and_plain_dollars() {
+    let cases = [
+        ("(foo)", "${1}_bar", "foo_bar"),
+        ("(foo)", "$1$1", "foofoo"),
+        ("(?P<n>foo)", "$n!", "foo!"),
+        ("(?P<n>foo)", "$1$1", "foofoo"),
+        ("foo", "$0$0", "foofoo"),
+        ("foo", "$$5", "$5"),
+        ("foo", "$$1_bar", "$1_bar"),
+        ("foo", "a$", "a$"),
+        ("foo", "$-", "$-"),
+        ("foo", "$ x", "$ x"),
+        ("foo", "${", "${"),
+        ("foo", "${n", "${n"),
+    ];
+    for (find, with, expected) in cases {
+        let (mut workspace, _) = setup(&[("f.txt", "foo\n")]);
+        run_ok(&mut workspace, &sub_all("f.txt", find, with, 1));
+        assert_eq!(
+            text(&workspace, "f.txt"),
+            format!("{expected}\n"),
+            "{find} {with}"
+        );
+    }
+}

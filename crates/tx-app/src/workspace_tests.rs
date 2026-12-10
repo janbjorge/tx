@@ -4057,3 +4057,30 @@ fn mixed_line_endings_are_refused_without_mutating_state() {
     assert!(events.is_empty());
     assert!(!ws.buffers.contains_key(Path::new("m.txt")));
 }
+
+#[test]
+fn sub_rejects_a_replacement_that_names_a_missing_group() {
+    let (store, _) = MemFileStore::with_files(&[("a.txt", "foo\n")]);
+    let mut ws = Workspace::new(store);
+    for replacement in ["$1_bar", "cost $5", "${}"] {
+        let op = sub_op("a.txt", "(foo)", replacement);
+        let (resp, events) = ws.apply_batch(&[op], "agent-a", "bad", false);
+        assert_eq!(resp.exit_code, 3, "{replacement}: {}", resp.output);
+        assert!(
+            resp.output
+                .starts_with("sub replacement uses a group that the pattern does not define"),
+            "{}",
+            resp.output
+        );
+        assert!(events.is_empty());
+    }
+    assert_eq!(buffer_text(&ws, "a.txt"), "foo\n");
+    let (resp, _) = ws.apply_batch(
+        &[sub_op("a.txt", "(foo)", "${1}_bar")],
+        "agent-a",
+        "ok",
+        false,
+    );
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(buffer_text(&ws, "a.txt"), "foo_bar\n");
+}

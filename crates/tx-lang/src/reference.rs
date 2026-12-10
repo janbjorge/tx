@@ -75,6 +75,7 @@ const OUTRO: &str = r"Fields:
   where|TEXT     literal and case-sensitive; it must locate exactly one line
   with|TEXT      one line of new text; repeat the line for more lines; tx adds no indentation
                  in sub: exactly one line; $1 and ${name} are groups, $$ is one dollar sign
+                 a group that the pattern lacks is an error: write ${1}_x, not $1_x
   find|PATTERN   a regular expression; put a backslash before . ( ) [ ] { } * + ? ^ $ | \ for literal text
   expect N       the exact number of substitutions in all files of the statement
   to             each line of a move destination starts with `to`, also its where|, first| and last| lines

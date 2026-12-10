@@ -16,6 +16,7 @@
 
 use crate::edit::{StagedBatch, format_conflict};
 use crate::store::FileStore;
+use crate::sub::{reference_help, undefined_reference};
 use crate::workspace::Workspace;
 use regex::Regex;
 use std::fmt::Write as _;
@@ -816,6 +817,9 @@ impl<S: FileStore> Workspace<S> {
 
     fn plan_sub(&self, job: &SubJob<'_>) -> Result<Vec<RangeEdit>, Failure> {
         let regex = Regex::new(job.find).map_err(|err| invalid_pattern(job, &err))?;
+        if let Some(reference) = undefined_reference(&regex, job.with) {
+            return Err(undefined_group(job, &reference));
+        }
         let mut edits = Vec::new();
         let mut counts = Vec::new();
         for file in job.files {
@@ -977,6 +981,17 @@ fn list_matches(counts: &[FileCount<'_>]) -> Vec<String> {
         rows.push(format!("... and {} more", total - LISTED_LINES_CAP));
     }
     rows
+}
+
+/// A replacement that uses a group the pattern does not define.
+fn undefined_group(job: &SubJob<'_>, reference: &str) -> Failure {
+    let diagnostic = Diagnostic::new(
+        job.find_line() + 1,
+        "the replacement uses a group that the pattern does not define",
+    )
+    .label(format!("no group `{reference}`"))
+    .help(reference_help(reference));
+    Failure::new(3, None, diagnostic).marked("with|", job.with)
 }
 
 fn invalid_pattern(job: &SubJob<'_>, err: &regex::Error) -> Failure {

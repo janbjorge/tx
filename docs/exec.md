@@ -143,7 +143,7 @@ The table lists the rules that the synopsis cannot show.
 | Text | Starts after the first `\|` of the line and runs to the line end. A later `\|` is an ordinary character: `with\|a \| b` gives `a \| b`. Spaces at the end are part of the text. |
 | Empty text | Valid only after `with\|`, where it gives an empty line. |
 | Shell | Quote the heredoc delimiter: `<<'TX'`. Without the quotes, the shell changes `$` and backslashes in the text. |
-| `with\|` in `sub` | Exactly one line. `$1` and `${name}` are groups and `$$` is one dollar sign. |
+| `with\|` in `sub` | Exactly one line. `$1` and `${name}` are groups and `$$` is one dollar sign. A group that the pattern does not define is an error. Write `${1}_x`, not `$1_x`. |
 | `expect` | Only in `sub`, as its last line. |
 
 ## What a program means

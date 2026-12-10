@@ -100,10 +100,85 @@ fn compile_sub_regex(spec: &SubSpec<'_>) -> Result<Regex, OpErr> {
         let msg = "sub replacement must not contain a newline (sub keeps the line count)\n";
         return Err((3, msg.to_string(), None));
     }
-    Regex::new(spec.pattern).map_err(|err| {
+    let regex = Regex::new(spec.pattern).map_err(|err| {
         let msg = format!("invalid regex '{}': {err}\n", spec.pattern);
         (3, msg, None)
-    })
+    })?;
+    if let Some(reference) = undefined_reference(&regex, spec.replacement) {
+        let msg = format!(
+            "sub replacement uses a group that the pattern does not define: '{reference}' ({})\n",
+            reference_help(&reference)
+        );
+        return Err((3, msg, None));
+    }
+    Ok(regex)
+}
+
+/// The first `$name` or `${name}` of `replacement` that `regex` does not
+/// define. The regex crate expands a missing group to nothing, so `sub`
+/// rejects it. The scan follows `find_cap_ref` in regex-automata
+/// `util/interpolate.rs`: `$$` is one dollar sign, an unbraced name is the
+/// longest run of `[0-9A-Za-z_]`, and a `$` with no valid name is plain text.
+pub(crate) fn undefined_reference(regex: &Regex, replacement: &str) -> Option<String> {
+    let mut at = 0;
+    while at < replacement.len() {
+        if replacement.as_bytes()[at] != b'$' {
+            at += 1;
+            continue;
+        }
+        let rest = &replacement[at + 1..];
+        let (name, used) = if rest.starts_with('$') {
+            at += 2;
+            continue;
+        } else if let Some(braced) = rest.strip_prefix('{') {
+            let Some(close) = braced.find('}') else {
+                at += 1;
+                continue;
+            };
+            (&braced[..close], close + 3)
+        } else {
+            let length = rest
+                .bytes()
+                .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                .count();
+            if length == 0 {
+                at += 1;
+                continue;
+            }
+            (&rest[..length], length + 1)
+        };
+        if !group_is_defined(regex, name) {
+            return Some(replacement[at..at + used].to_string());
+        }
+        at += used;
+    }
+    None
+}
+
+fn group_is_defined(regex: &Regex, name: &str) -> bool {
+    let Ok(number) = name.parse::<usize>() else {
+        for group in regex.capture_names().flatten() {
+            if group == name {
+                return true;
+            }
+        }
+        return false;
+    };
+    number < regex.captures_len()
+}
+
+/// What to write instead of a reference that the pattern does not define.
+pub(crate) fn reference_help(reference: &str) -> String {
+    let name = reference.trim_start_matches('$');
+    let digits = name.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 && digits < name.len() && !reference.starts_with("${") {
+        return format!(
+            "write `${{{}}}{}` to end the group number, or `$$` for a literal dollar sign",
+            &name[..digits],
+            &name[digits..]
+        );
+    }
+    "define the group in the pattern, or write `$$` for a literal dollar sign".to_string()
 }
 
 /// Return the 1-based inclusive scope of a `sub` op in current coordinates.
