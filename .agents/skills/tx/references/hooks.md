@@ -43,6 +43,7 @@ The message names `tx reload` for a commit that fails as stale.
 If the host sets `stop_hook_active`, the agent already continued once.
 The hook then allows the stop, so a failing commit cannot loop forever.
 Otherwise, it reports the files that this session committed through `tx`.
+With an actor name, it reports only the files of that actor.
 On `SessionStart`, the hook records the newest transaction id for the session.
 It starts the daemon to read that id.
 The report counts only the committed transactions after that id.

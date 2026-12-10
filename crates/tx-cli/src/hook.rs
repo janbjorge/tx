@@ -238,7 +238,7 @@ fn query_stop_snapshot(
                 &tx_domain::protocol::Request::Log {
                     limit: usize::MAX,
                     json: true,
-                    by: None,
+                    by: actor.map(str::to_string),
                 },
             )
             .ok()?,

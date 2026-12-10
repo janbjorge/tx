@@ -1221,6 +1221,37 @@ fn hook_stop_tells_an_actor_to_commit_only_its_own_files() {
 }
 
 #[test]
+fn hook_stop_summary_names_only_the_stopping_actors_files() {
+    let repo = TestRepo::new("hook-stop-summary-actor");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    assert_eq!(
+        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
+        Some(0)
+    );
+    let session = |event: &str| {
+        serde_json::json!({
+            "hook_event_name": event,
+            "session_id": "summary-session",
+            "cwd": repo.dir.display().to_string(),
+        })
+        .to_string()
+    };
+    let start = repo.run(&["hook"], Some(&session("SessionStart")));
+    assert_eq!(start.status.code(), Some(0));
+
+    let program = replace_line_program("a.txt@v1", 2, "two", &["TWO"]);
+    let edit = repo.run_with_env(&["exec"], Some(&program), &[("TX_AGENT", "bob")]);
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
+
+    let stop = session("Stop");
+    let alice = repo.run_with_env(&["hook"], Some(&stop), &[("TX_AGENT", "alice")]);
+    assert!(stdout_str(&alice).is_empty(), "{}", stdout_str(&alice));
+    let bob = repo.run_with_env(&["hook"], Some(&stop), &[("TX_AGENT", "bob")]);
+    assert!(stdout_str(&bob).contains("a.txt"), "{}", stdout_str(&bob));
+}
+
+#[test]
 fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_restart() {
     let repo = TestRepo::new("reload-deleted");
     repo.write("notes.txt", "alpha\nbeta\n");
