@@ -140,6 +140,8 @@ fn commit_delta(ws: &Workspace<OsFileStore>, events: &[Event], actor: &str) -> P
         for &tx_id in tx_ids {
             if let Some(record) = find_tx_record(ws, tx_id) {
                 delta.upsert_tx_log.insert(record.id, record.clone());
+            } else {
+                delta.delete_tx_ids.insert(tx_id);
             }
         }
         insert_actor_metrics(&mut delta, ws, actor);

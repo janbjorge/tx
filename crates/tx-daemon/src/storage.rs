@@ -85,6 +85,8 @@ pub struct PersistDelta {
     pub upsert_tx_log: BTreeMap<u64, TxRecord>,
     /// Delete finished tx rows with an id below this one.
     pub delete_finished_tx_before: Option<u64>,
+    /// Delete tx rows by id, for finished txs that the log cap already dropped.
+    pub delete_tx_ids: BTreeSet<u64>,
     pub reset_metrics: bool,
     pub upsert_metrics: BTreeMap<String, (MetricsTotals, BTreeSet<String>)>,
     pub upsert_client_sessions: OrderedSessions,
@@ -101,6 +103,7 @@ impl PersistDelta {
             && self.delete_buffers.is_empty()
             && self.upsert_tx_log.is_empty()
             && self.delete_finished_tx_before.is_none()
+            && self.delete_tx_ids.is_empty()
             && !self.reset_metrics
             && self.upsert_metrics.is_empty()
             && self.upsert_client_sessions.is_empty()
@@ -130,6 +133,10 @@ impl PersistDelta {
         }
         for (tx_id, record) in other.upsert_tx_log {
             self.upsert_tx_log.insert(tx_id, record);
+        }
+        for tx_id in other.delete_tx_ids {
+            self.upsert_tx_log.remove(&tx_id);
+            self.delete_tx_ids.insert(tx_id);
         }
         self.delete_finished_tx_before = self
             .delete_finished_tx_before
@@ -282,6 +289,10 @@ impl SqliteStore {
         }
         if !delta.upsert_tx_log.is_empty() {
             upsert_tx_log(&tx, delta.upsert_tx_log.values())?;
+        }
+        for &tx_id in &delta.delete_tx_ids {
+            let tx_id = i64::try_from(tx_id).unwrap_or(i64::MAX);
+            tx.execute("DELETE FROM tx_log WHERE id = ?1", params![tx_id])?;
         }
         if let Some(before) = delta.delete_finished_tx_before {
             let before = i64::try_from(before).unwrap_or(i64::MAX);
@@ -1171,6 +1182,27 @@ mod tests {
             .expect("snapshot exists");
         let ids: Vec<u64> = loaded.tx_log.iter().map(|record| record.id).collect();
         assert_eq!(ids, vec![1, 4, 5]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn delete_tx_ids_removes_only_named_rows() {
+        let path = temp_db_path("delete_tx_ids");
+        let mut store = SqliteStore::open(&path).expect("open");
+        store.save_snapshot(&seeded_snapshot(3)).expect("save");
+
+        let delta = PersistDelta {
+            delete_tx_ids: BTreeSet::from([2]),
+            ..PersistDelta::default()
+        };
+        store.apply_delta(&delta).expect("delta");
+
+        let loaded = store
+            .load_snapshot()
+            .expect("load")
+            .expect("snapshot exists");
+        let ids: Vec<u64> = loaded.tx_log.iter().map(|record| record.id).collect();
+        assert_eq!(ids, vec![1, 3]);
         let _ = std::fs::remove_file(&path);
     }
 

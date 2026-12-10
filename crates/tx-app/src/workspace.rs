@@ -43,6 +43,8 @@ pub struct TxRecord {
     pub inverse_ops: Vec<InverseSplice>,
 }
 
+/// Newest finished txs that the log keeps; older ones leave memory and SQLite.
+pub const FINISHED_TX_LIMIT: usize = 1000;
 const MAX_RECENT_CONFLICTS: usize = 20;
 const DEFAULT_SNAPSHOT_LIMIT: usize = 100;
 
@@ -996,14 +998,13 @@ impl<S: FileStore> Workspace<S> {
         (committed_tx_ids, events)
     }
 
-    /// Keep the newest 1000 finished txs so the log and its database rows stay bounded.
+    /// Keep the newest finished txs so the log and its database rows stay bounded.
     fn drop_old_finished_txs(&mut self) {
-        const KEEP: usize = 1000;
         let finished = self
             .tx_log
             .iter()
             .filter(|tx| tx.status != TxStatus::Staged);
-        let mut surplus = finished.count().saturating_sub(KEEP);
+        let mut surplus = finished.count().saturating_sub(FINISHED_TX_LIMIT);
         self.tx_log.retain(|tx| {
             let drop = surplus > 0 && tx.status != TxStatus::Staged;
             surplus -= usize::from(drop);

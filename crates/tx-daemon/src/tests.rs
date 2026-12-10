@@ -22,7 +22,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, broadcast};
-use tx_app::{OsFileStore, Workspace};
+use tx_app::{FINISHED_TX_LIMIT, OsFileStore, TxStatus, Workspace};
 use tx_domain::protocol::{EditOp, Event, Request, Response, StreamFrame};
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -1909,4 +1909,53 @@ async fn shutdown_fails_when_final_flush_fails() {
     assert_eq!(stop.exit_code, 3, "shutdown must report the lost flush");
     let result = daemon.await.expect("join daemon");
     assert!(result.is_err(), "lost final flush must fail the daemon");
+}
+
+fn exec_append(path: &str) -> Request {
+    Request::Exec {
+        program: format!("insert {{\n  file {path}\n  after last line\n  with|x\n}}\n"),
+        actor: "bot-a".into(),
+        intent: "append".into(),
+        diff: false,
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn tx_dropped_by_the_log_cap_does_not_stay_staged_in_sqlite() {
+    let workspace = TempWorkspace::new("cap-dropped-staged");
+    for name in ["a.txt", "b.txt"] {
+        fs::write(workspace.dir.join(name), "start\n").expect("write file");
+    }
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+    let writer = StorageWriter::spawn(SqliteStore::open(&db_path).expect("open sqlite"));
+    let store = OsFileStore::new(&workspace.dir).expect("os store");
+    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
+        Workspace::new(store),
+        Vec::new(),
+    )));
+    let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
+    let commit = |path: &str| Request::Commit {
+        paths: vec![path.into()],
+        actor: "bot-a".into(),
+        json: false,
+    };
+
+    dispatch(&state, &writer, &tx_events, exec_append("a.txt")).await;
+    for _ in 0..=FINISHED_TX_LIMIT {
+        dispatch(&state, &writer, &tx_events, exec_append("b.txt")).await;
+        dispatch(&state, &writer, &tx_events, commit("b.txt")).await;
+    }
+    dispatch(&state, &writer, &tx_events, commit("a.txt")).await;
+
+    let snapshot = SqliteStore::open(&db_path)
+        .expect("reopen sqlite")
+        .load_snapshot()
+        .expect("load snapshot")
+        .expect("snapshot exists");
+    let staged = snapshot
+        .tx_log
+        .iter()
+        .filter(|record| record.status == TxStatus::Staged)
+        .count();
+    assert_eq!(staged, 0, "a committed tx must not restore as staged");
 }
