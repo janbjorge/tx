@@ -129,6 +129,8 @@ has no diff.
 ## Finish or recover
 
 Commit makes staged text available to builds, tests, and other disk tools.
+When later edits undo earlier ones, commit writes no file.
+It still marks those transactions committed.
 Export creates a patch without committing or clearing staged changes.
 Undo and reload change the staging area, with different effects.
 

@@ -1055,7 +1055,7 @@ impl<S: FileStore> Workspace<S> {
         };
 
         if targets.is_empty() {
-            return (build_empty_commit_response(actor, json), vec![]);
+            return self.nothing_to_commit(actor, json);
         }
 
         if let Err(resp) = self.check_targets_contained(&targets) {
@@ -1109,7 +1109,7 @@ impl<S: FileStore> Workspace<S> {
         }
 
         if written.is_empty() {
-            return (build_empty_commit_response(actor, json), vec![]);
+            return self.nothing_to_commit(actor, json);
         }
 
         let written_for_resp = written.clone();
@@ -1125,6 +1125,24 @@ impl<S: FileStore> Workspace<S> {
             &committed_tx_ids,
             json,
         );
+        (resp, events)
+    }
+
+    /// Edits that cancel out leave nothing to write, but their transactions
+    /// are finished, so mark them committed and tell the daemon to persist it.
+    fn nothing_to_commit(&mut self, actor: &str, json: bool) -> (Response, Vec<Event>) {
+        let resp = build_empty_commit_response(actor, json);
+        let tx_ids = self.mark_committed_transactions();
+        if tx_ids.is_empty() {
+            return (resp, vec![]);
+        }
+        self.drop_old_finished_txs();
+        let events = vec![Event::Committed {
+            files: vec![],
+            tx_ids,
+            actor: actor.to_string(),
+        }];
+        self.record_events(&events);
         (resp, events)
     }
 

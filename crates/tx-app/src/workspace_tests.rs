@@ -4458,3 +4458,42 @@ fn explicit_reload_rejects_an_edit_from_before_the_reload() {
         ["item 0", "item 1", "item 2"]
     );
 }
+
+#[test]
+fn commit_finishes_transactions_that_cancel_each_other_out() {
+    let mut ws = workspace_with_files(&[("a.txt", "a\n")]);
+    let up = replace_lines_op("a.txt", 1, 1, 1, "a", "A");
+    assert_eq!(ws.apply_batch(&[up], "agent", "up", false).0.exit_code, 0);
+    let down = replace_lines_op("a.txt", 2, 1, 1, "A", "a");
+    assert_eq!(
+        ws.apply_batch(&[down], "agent", "down", false).0.exit_code,
+        0
+    );
+
+    let (resp, events) = ws.commit(&[], "human", false);
+    assert!(resp.output.contains("nothing to commit"), "{}", resp.output);
+    assert_eq!(ws.tx_log[0].status, TxStatus::Committed);
+    assert_eq!(ws.tx_log[1].status, TxStatus::Committed);
+    assert!(matches!(
+        events.first(),
+        Some(Event::Committed { files, tx_ids, .. }) if files.is_empty() && tx_ids == &[1, 2]
+    ));
+    let (undo, _) = ws.undo(Some(1), "agent");
+    assert_ne!(undo.exit_code, 0, "{}", undo.output);
+}
+
+#[test]
+fn commit_by_path_finishes_transactions_that_cancel_each_other_out() {
+    let mut ws = workspace_with_files(&[("a.txt", "a\n")]);
+    let up = replace_lines_op("a.txt", 1, 1, 1, "a", "A");
+    assert_eq!(ws.apply_batch(&[up], "agent", "up", false).0.exit_code, 0);
+    let down = replace_lines_op("a.txt", 2, 1, 1, "A", "a");
+    assert_eq!(
+        ws.apply_batch(&[down], "agent", "down", false).0.exit_code,
+        0
+    );
+
+    let (resp, _) = ws.commit(&["a.txt".into()], "human", false);
+    assert!(resp.output.contains("nothing to commit"), "{}", resp.output);
+    assert!(ws.tx_log.iter().all(|tx| tx.status == TxStatus::Committed));
+}
