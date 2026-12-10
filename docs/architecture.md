@@ -140,8 +140,8 @@ preserve staged work.
 ## Match the client and the daemon version
 
 A daemon can outlive an upgrade of the `tx` binary.
-A daemon ignores request fields that it does not know.
-Thus an old daemon can drop a guard field that a new client sends.
+A daemon rejects a request field that it does not know.
+Thus a daemon never drops a guard field that a client sends.
 
 Each client therefore sends a `hello` request with its version first.
 A daemon of the same version replies with exit code 0.

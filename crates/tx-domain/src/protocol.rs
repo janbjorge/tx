@@ -2,7 +2,7 @@ use crate::metrics::StatsSummary;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub enum EditOp {
     Replace {
         path: String,
@@ -86,7 +86,7 @@ pub enum EditOp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Find {
         pattern: String,
@@ -388,6 +388,17 @@ mod tests {
         assert!(
             matches!(decoded_staged, Request::GetStagedFile { ref path } if path == "src/lib.rs")
         );
+    }
+
+    #[test]
+    fn request_rejects_unknown_fields_in_every_nested_shape() {
+        let commit = r#"{"type":"commit","paths":[],"actor":"a","dry_run":true}"#;
+        assert!(serde_json::from_str::<Request>(commit).is_err());
+        let op = r#"{"type":"batch","ops":[{"op":"sub","path":"a","version":1,"pattern":"x","replacement":"y","dry":1}],"actor":"a","intent":""}"#;
+        assert!(serde_json::from_str::<Request>(op).is_err());
+        let known = r#"{"type":"commit","paths":[],"actor":"a"}"#;
+        assert!(serde_json::from_str::<Request>(known).is_ok());
+        assert!(serde_json::from_str::<Request>(r#"{"type":"shutdown"}"#).is_ok());
     }
 
     #[test]

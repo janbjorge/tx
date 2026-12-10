@@ -2186,3 +2186,31 @@ async fn version_switch_reports_a_failed_final_flush_to_the_client() {
     assert!(err.to_string().contains("persistence failed"), "got: {err}");
     assert!(daemon_task.await.expect("join daemon").is_err());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn commit_with_an_unknown_field_is_rejected_and_writes_nothing() {
+    let workspace = TempWorkspace::new("unknown-field");
+    let demo = workspace.dir.join("demo.txt");
+    fs::write(&demo, "alpha\nbeta\ngamma\n").expect("write demo");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+    send_request(&workspace.dir, &upper_beta_batch())
+        .await
+        .expect("send batch");
+
+    let line = b"{\"type\":\"commit\",\"paths\":[],\"actor\":\"a\",\"dry_run\":true}\n";
+    let resp = raw_reply(&sock_path, line).await;
+    assert_eq!(resp.exit_code, 3, "got: {:?}", resp.output);
+    assert!(resp.output.contains("dry_run"), "got: {:?}", resp.output);
+    assert_eq!(
+        fs::read_to_string(&demo).expect("read"),
+        "alpha\nbeta\ngamma\n"
+    );
+
+    send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("shutdown");
+    daemon_task.await.expect("join daemon").expect("clean exit");
+}
