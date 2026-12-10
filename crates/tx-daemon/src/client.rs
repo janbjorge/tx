@@ -79,21 +79,20 @@ fn mismatch_error() -> anyhow::Error {
 #[derive(Debug, PartialEq)]
 pub(crate) enum HelloVerdict {
     Current,
-    /// The daemon does not know `hello`. Only this answer allows a shutdown.
-    Outdated,
     /// The daemon has another version and stops itself.
     Stopping,
 }
 
-// Stop a daemon only on a definite answer. An I/O error, a timeout, or a busy
-// daemon must never stop a current daemon that other agents use.
+// The client never stops a daemon: a racing client may have just started it.
+// An I/O error, a timeout, or a busy daemon is an error. A daemon before v0.2
+// does not know `hello`, so the user must stop it.
 pub(crate) fn judge_hello(reply: Result<Response>) -> Result<HelloVerdict> {
     let resp = reply?;
     if resp.exit_code == 0 {
         return Ok(HelloVerdict::Current);
     }
     if resp.output.contains("unknown variant `hello`") {
-        return Ok(HelloVerdict::Outdated);
+        return Err(mismatch_error());
     }
     if resp.output.contains("does not match client") {
         return Ok(HelloVerdict::Stopping);
@@ -109,21 +108,13 @@ fn hello_verdict_blocking(root: &Path) -> Result<HelloVerdict> {
     judge_hello(send_request_on_blocking_stream(stream, &hello_request()))
 }
 
-/// Connect to a daemon of this client version. An old daemon is stopped
-/// and one new daemon is started, so guard fields in a request are never lost.
+/// Connect to a daemon of this client version. A daemon of another version
+/// stops itself, and the second check starts one daemon of this version.
 pub fn connect_or_spawn_blocking(root: &Path) -> Result<StdUnixStream> {
-    let verdict = hello_verdict_blocking(root)?;
-    if verdict == HelloVerdict::Current {
-        return connect_unchecked_blocking(root);
-    }
-    if verdict == HelloVerdict::Outdated {
-        let sock_path = socket_path_for_root(root)?;
-        if let Ok(stream) = StdUnixStream::connect(&sock_path) {
-            let _ = send_request_on_blocking_stream(stream, &Request::Shutdown);
+    for _ in 0..2 {
+        if hello_verdict_blocking(root)? == HelloVerdict::Current {
+            return connect_unchecked_blocking(root);
         }
-    }
-    if hello_verdict_blocking(root)? == HelloVerdict::Current {
-        return connect_unchecked_blocking(root);
     }
     Err(mismatch_error())
 }
@@ -185,18 +176,10 @@ async fn hello_verdict(root: &Path) -> Result<HelloVerdict> {
 
 /// Connect to a daemon of this client version. See [`connect_or_spawn_blocking`].
 pub async fn connect_or_spawn(root: &Path) -> Result<UnixStream> {
-    let verdict = hello_verdict(root).await?;
-    if verdict == HelloVerdict::Current {
-        return connect_unchecked(root).await;
-    }
-    if verdict == HelloVerdict::Outdated {
-        let sock_path = socket_path_for_root(root)?;
-        if let Ok(stream) = UnixStream::connect(&sock_path).await {
-            let _ = send_request_on_stream(stream, &Request::Shutdown).await;
+    for _ in 0..2 {
+        if hello_verdict(root).await? == HelloVerdict::Current {
+            return connect_unchecked(root).await;
         }
-    }
-    if hello_verdict(root).await? == HelloVerdict::Current {
-        return connect_unchecked(root).await;
     }
     Err(mismatch_error())
 }

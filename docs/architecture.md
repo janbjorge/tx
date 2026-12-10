@@ -146,9 +146,10 @@ Thus an old daemon can drop a guard field that a new client sends.
 Each client therefore sends a `hello` request with its version first.
 A daemon of the same version replies with exit code 0.
 A daemon of another version replies with an error and stops.
+The client then starts a new daemon once and sends its request again.
 A daemon that does not know `hello` also replies with an error.
-The client then stops that daemon with `shutdown`.
-It starts a new daemon once and sends its request again.
+The client reports the mismatch and never stops that daemon.
+Run `tx shutdown` to stop it.
 Staged state survives, because a normal shutdown saves it.
 
 ## Recover a live client

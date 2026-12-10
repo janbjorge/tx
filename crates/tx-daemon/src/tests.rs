@@ -19,7 +19,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -2096,10 +2096,11 @@ async fn hello_with_other_version_replies_error_and_stops_daemon() {
 }
 
 #[test]
-fn only_a_definite_old_daemon_answer_allows_shutdown() {
-    let old = "invalid protocol request: unknown variant `hello`, expected one of `find`\n";
+fn judge_hello_accepts_current_and_never_allows_a_shutdown() {
     let verdict = |output: &str, exit_code| judge_hello(Ok(Response::err(exit_code, output)));
-    assert_eq!(verdict(old, 3).expect("old"), HelloVerdict::Outdated);
+    let old = "invalid protocol request: unknown variant `hello`, expected one of `find`\n";
+    let err = verdict(old, 3).expect_err("old daemon is an error");
+    assert!(err.to_string().contains("does not match"), "got: {err}");
     let stopping = "tx daemon 1 does not match client 2; daemon stopped\n";
     assert_eq!(
         verdict(stopping, 3).expect("stopping"),
@@ -2111,4 +2112,54 @@ fn only_a_definite_old_daemon_answer_allows_shutdown() {
     );
     assert!(verdict("daemon is shutting down\n", 3).is_err());
     assert!(judge_hello(Err(anyhow::anyhow!("timed out"))).is_err());
+}
+
+// A fake pre-0.2 daemon: it answers every request as an unknown `hello`.
+fn fake_old_daemon(
+    sock_path: &Path,
+    stop: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<Vec<String>> {
+    let listener = std::os::unix::net::UnixListener::bind(sock_path).expect("bind fake daemon");
+    listener.set_nonblocking(true).expect("nonblocking");
+    std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        while !stop.load(Ordering::SeqCst) {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).expect("blocking stream");
+            let mut line = String::new();
+            StdBufReader::new(&stream)
+                .read_line(&mut line)
+                .expect("read request");
+            seen.push(line);
+            let reply = Response::err(3, "invalid protocol request: unknown variant `hello`\n");
+            (&stream)
+                .write_all(&encode_frame(&reply).expect("encode"))
+                .expect("write reply");
+        }
+        seen
+    })
+}
+
+#[test]
+fn client_returns_an_error_and_sends_no_shutdown_to_an_old_daemon() {
+    let workspace = TempWorkspace::new("old-daemon");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let stop = Arc::new(AtomicBool::new(false));
+    let fake = fake_old_daemon(&sock_path, Arc::clone(&stop));
+
+    let result = connect_or_spawn_blocking(&workspace.dir);
+    stop.store(true, Ordering::SeqCst);
+    let seen = fake.join().expect("join fake daemon");
+
+    let err = result.expect_err("an old daemon is a version error");
+    assert!(err.to_string().contains("does not match"), "got: {err}");
+    assert_eq!(
+        seen.len(),
+        1,
+        "only the hello may reach the daemon: {seen:?}"
+    );
+    assert!(seen[0].contains("hello"), "got: {seen:?}");
 }
