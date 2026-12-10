@@ -48,7 +48,7 @@ class TxArmConfigTests(unittest.TestCase):
             run_ab.install_tx_arm_config("claude", workdir, "/opt/bin/tx")
             settings = json.loads((workdir / ".claude" / "settings.json").read_text())
             entry = settings["hooks"]["PreToolUse"][0]
-            self.assertEqual(entry["matcher"], "Edit|Write|MultiEdit")
+            self.assertEqual(entry["matcher"], "Edit|Write|MultiEdit|NotebookEdit")
             self.assertEqual(entry["hooks"][0]["command"], "/opt/bin/tx hook --enforce")
             self.assertTrue((workdir / ".claude" / "skills" / "tx" / "SKILL.md").is_file())
             self.assertFalse((workdir / ".cursor").exists())

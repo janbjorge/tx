@@ -184,7 +184,7 @@ def install_tx_arm_config(runner: str, workdir: Path, tx_bin: str) -> None:
             "hooks": {
                 "PreToolUse": [
                     {
-                        "matcher": "Edit|Write|MultiEdit",
+                        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
                         "hooks": [{"type": "command", "command": hook_cmd}],
                     }
                 ]
