@@ -1308,29 +1308,36 @@ mod tests {
                 }
             );
 
-            let old_refs = as_str_slices(&before);
-            let new_refs = as_str_slices(&after);
-            let mut counts = (0, 0);
-            let mut changed = Vec::new();
-            for change in similar::TextDiff::configure()
-                .diff_slices(&old_refs, &new_refs)
-                .iter_all_changes()
-            {
-                match change.tag() {
-                    similar::ChangeTag::Insert => counts.0 += 1,
-                    similar::ChangeTag::Delete => counts.1 += 1,
-                    similar::ChangeTag::Equal => {}
-                }
-                if change.tag() == similar::ChangeTag::Insert {
-                    changed.push(change.new_index().unwrap() + 1);
-                }
-            }
+            let (counts, changed) = reference_changes(&before, &after);
             let mut buf = Buffer::from_bytes(PathBuf::from("f"), b"").unwrap();
             buf.base_lines = Arc::new(before.clone());
             buf.lines = after.clone();
             assert_eq!(buf.diff_line_counts(diff_deadline()), counts);
             assert_eq!(buf.changed_line_numbers(diff_deadline()), changed);
         }
+    }
+
+    /// Added and removed line counts, and the 1-based new-side numbers of the
+    /// added lines, from the plain `similar` text diff.
+    fn reference_changes(before: &[String], after: &[String]) -> ((u64, u64), Vec<usize>) {
+        let old_refs = as_str_slices(before);
+        let new_refs = as_str_slices(after);
+        let mut counts = (0, 0);
+        let mut changed = Vec::new();
+        for change in similar::TextDiff::configure()
+            .diff_slices(&old_refs, &new_refs)
+            .iter_all_changes()
+        {
+            match change.tag() {
+                similar::ChangeTag::Insert => counts.0 += 1,
+                similar::ChangeTag::Delete => counts.1 += 1,
+                similar::ChangeTag::Equal => {}
+            }
+            if change.tag() == similar::ChangeTag::Insert {
+                changed.push(change.new_index().unwrap() + 1);
+            }
+        }
+        (counts, changed)
     }
 
     #[test]
