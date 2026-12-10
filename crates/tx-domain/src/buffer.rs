@@ -73,10 +73,15 @@ pub fn split_lines(content: &str) -> (Vec<String>, bool, bool) {
     }
     let crlf = content.contains("\r\n");
     let trailing_newline = content.ends_with('\n');
-    let lines = content
-        .lines()
-        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
-        .collect();
+    // Only a "\r\n" pair ends a CRLF line: a lone final "\r" is content.
+    let mut lines = Vec::new();
+    for segment in content.split_inclusive('\n') {
+        let line = segment
+            .strip_suffix("\r\n")
+            .or_else(|| segment.strip_suffix('\n'))
+            .unwrap_or(segment);
+        lines.push(line.to_string());
+    }
     (lines, trailing_newline, crlf)
 }
 
@@ -1429,6 +1434,17 @@ mod tests {
         let diff = buf.full_unified_diff();
         assert!(diff.contains("-beta\n+be\rta\n"), "diff was:\n{diff}");
         assert!(!diff.contains("-beta\n\n"), "diff was:\n{diff}");
+    }
+
+    #[test]
+    fn lone_trailing_carriage_return_round_trips() {
+        let lf_file = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb\r").unwrap();
+        assert_eq!(lf_file.lines, vec!["a", "b\r"]);
+        assert_eq!(lf_file.to_bytes(), b"a\nb\r");
+        let single = Buffer::from_bytes(PathBuf::from("a.txt"), b"x\r").unwrap();
+        assert_eq!(single.to_bytes(), b"x\r");
+        let crlf_file = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\r\nb\r").unwrap();
+        assert_eq!(crlf_file.to_bytes(), b"a\r\nb\r");
     }
 
     #[test]
