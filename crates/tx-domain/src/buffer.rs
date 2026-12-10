@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 use similar::TextDiff;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,7 +28,9 @@ pub struct ConflictError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Buffer {
     pub rel_path: PathBuf,
-    pub base_lines: Vec<String>,
+    /// Shared, because an edit never changes it: staging and persistence
+    /// copy the buffer without a copy of these lines.
+    pub base_lines: Arc<Vec<String>>,
     pub lines: Vec<String>,
     pub trailing_newline: bool,
     pub crlf: bool,
@@ -100,7 +103,7 @@ impl Buffer {
         let (lines, trailing_newline, crlf) = split_lines(text);
         Ok(Self {
             rel_path,
-            base_lines: lines.clone(),
+            base_lines: Arc::new(lines.clone()),
             lines,
             trailing_newline,
             crlf,
@@ -112,7 +115,7 @@ impl Buffer {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.lines != self.base_lines
+        self.lines != *self.base_lines
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -612,7 +615,7 @@ impl Buffer {
     }
 
     pub fn diff_line_counts(&self) -> (u64, u64) {
-        if self.base_lines == self.lines {
+        if *self.base_lines == self.lines {
             return (0, 0);
         }
         let old_refs = as_str_slices(&self.base_lines);
@@ -643,7 +646,7 @@ impl Buffer {
     /// Return sorted 1-based line numbers in `self.lines` that were added or
     /// modified relative to `self.base_lines`.
     pub fn changed_line_numbers(&self) -> Vec<usize> {
-        if self.base_lines == self.lines {
+        if *self.base_lines == self.lines {
             return Vec::new();
         }
         let old_refs = as_str_slices(&self.base_lines);

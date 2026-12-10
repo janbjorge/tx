@@ -433,7 +433,7 @@ fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
         let history: Vec<LineDelta> = serde_json::from_str(&history_json)?;
         buffers.push(Buffer {
             rel_path: PathBuf::from(rel_path),
-            base_lines,
+            base_lines: Arc::new(base_lines),
             lines,
             trailing_newline: trailing_newline != 0,
             crlf: crlf != 0,

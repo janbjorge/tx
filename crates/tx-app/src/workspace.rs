@@ -687,7 +687,7 @@ impl<S: FileStore> Workspace<S> {
                 self.without_actor_lines(rel, buf, &post_base_tx_ids, actor)
             {
                 let mut view = buf.clone();
-                view.base_lines = without_actor;
+                view.base_lines = std::sync::Arc::new(without_actor);
                 view.full_unified_diff()
             } else {
                 self.actor_diff_for_path(rel, &staged_tx_ids)
@@ -1061,7 +1061,7 @@ impl<S: FileStore> Workspace<S> {
             };
             let (added, removed) = buf.diff_line_counts();
             buf.disk_hash = sha256_hex(bytes);
-            buf.base_lines = buf.lines.clone();
+            buf.base_lines = std::sync::Arc::new(buf.lines.clone());
             buf.base_version = buf.version;
             buf.prune_history();
             let rel_str = rel.display().to_string();

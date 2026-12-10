@@ -4363,3 +4363,16 @@ fn tx_file_diff_still_names_reload_when_nothing_was_pruned() {
     assert!(resp.output.contains("after reload"), "{}", resp.output);
     assert!(!resp.output.contains("pruned"), "{}", resp.output);
 }
+
+#[test]
+fn staging_an_edit_shares_the_base_lines_of_the_old_buffer() {
+    let mut ws = workspace_with_files(&[("a.txt", "one\ntwo\n")]);
+    let _ = ws.peek("a.txt", Some(1), Some(2), None, "agent");
+    let base = Arc::clone(&ws.buffers[Path::new("a.txt")].base_lines);
+    let (resp, _) = ws.apply_batch(&[sub_op("a.txt", "one", "ONE")], "agent", "edit", false);
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert!(Arc::ptr_eq(
+        &base,
+        &ws.buffers[Path::new("a.txt")].base_lines
+    ));
+}
