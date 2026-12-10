@@ -1601,14 +1601,14 @@ fn hints_are_only_on_expected_messages() {
     assert!(
         !failure.errors[0]
             .to_string()
-            .contains("write `where|TEXT` with")
+            .contains("write `where { TEXT }` with")
     );
     let source = "delete {\n  file { a.py }\n  target { line }\n\n}\n";
     let failure = failure_of(source);
     assert!(
         !failure.errors[0]
             .to_string()
-            .contains("write `where|TEXT` with")
+            .contains("write `where { TEXT }` with")
     );
 }
 

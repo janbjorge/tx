@@ -165,7 +165,8 @@ fn stray_text_error(number: usize, text: &str) -> Option<Diagnostic> {
     None
 }
 
-/// `delete { file f.txt line where|x }`: a verb, a `{`, then more text.
+/// `delete { file { f.txt } target { line } where { x } }`: a verb, a `{`,
+/// then more text.
 fn one_line_statement(number: usize, text: &str) -> Option<Diagnostic> {
     let rest = text.trim_start_matches(|letter: char| letter.is_ascii_alphabetic());
     let word = text[..text.len() - rest.len()].to_ascii_lowercase();
