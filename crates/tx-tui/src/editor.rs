@@ -411,10 +411,6 @@ pub fn run_blocking(invocation: &EditorInvocation) -> Result<()> {
     Ok(())
 }
 
-pub fn spawn_detached(invocation: &EditorInvocation) -> Result<()> {
-    spawn_detached_with_cleanup(invocation, Vec::new())
-}
-
 pub fn spawn_detached_with_cleanup(
     invocation: &EditorInvocation,
     cleanup_paths: Vec<PathBuf>,
