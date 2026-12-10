@@ -152,6 +152,8 @@ Each statement sees the files as they are before the program.
 The order of statements has no meaning.
 Two statements that change the same line reject the program.
 Two inserts at the same place also reject it.
+An empty file has two places: `before first line` and `after last line`.
+The first one goes before the second one.
 `tx` stages all statements, or it stages nothing.
 
 | Of | Meaning |

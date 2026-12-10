@@ -60,6 +60,9 @@ struct RangeEdit {
 struct GapEdit {
     origin: Origin,
     at: usize,
+    /// The gap is `after last line` of an empty file. It follows a
+    /// `before first line` gap at the same `at`.
+    empty_tail: bool,
     lines: Vec<String>,
 }
 
@@ -229,10 +232,16 @@ impl Site<'_> {
         }
     }
 
-    fn gap_edit(&self, verb: &'static str, at: usize, lines: Vec<String>) -> GapEdit {
+    fn gap_edit(
+        &self,
+        verb: &'static str,
+        (place, at): (&Place, usize),
+        lines: Vec<String>,
+    ) -> GapEdit {
         GapEdit {
             origin: self.origin(verb),
             at,
+            empty_tail: matches!(place, Place::AfterLastLine) && self.buf.lines.is_empty(),
             lines,
         }
     }
@@ -490,6 +499,24 @@ fn files_of(statement: &Statement) -> Vec<(&FileRef, usize)> {
     }
 }
 
+/// The text of the op for a gap, or `None` when another op carries it. On an
+/// empty file one op fills the file, because two ops at one place would
+/// need a version that the plan cannot know.
+fn gap_text(gap: &GapEdit, gaps: &[GapEdit]) -> Option<String> {
+    let mut lines = gap.lines.clone();
+    for other in gaps {
+        let same_place = other.origin.rel == gap.origin.rel && other.at == gap.at;
+        if !same_place || other.empty_tail == gap.empty_tail {
+            continue;
+        }
+        if gap.empty_tail {
+            return None;
+        }
+        lines.extend(other.lines.iter().cloned());
+    }
+    Some(join_lines(&lines))
+}
+
 fn join_lines(lines: &[String]) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
@@ -522,8 +549,13 @@ fn check_overlaps(plan: &mut Plan) -> Result<(), Failure> {
     plan.ranges.sort_by(|left, right| {
         (&left.origin.rel, left.start).cmp(&(&right.origin.rel, right.start))
     });
-    plan.gaps
-        .sort_by(|left, right| (&left.origin.rel, left.at).cmp(&(&right.origin.rel, right.at)));
+    plan.gaps.sort_by(|left, right| {
+        (&left.origin.rel, left.at, left.empty_tail).cmp(&(
+            &right.origin.rel,
+            right.at,
+            right.empty_tail,
+        ))
+    });
     for pair in plan.ranges.windows(2) {
         let [first, second] = pair else { continue };
         if first.origin.rel == second.origin.rel && second.start <= first.end {
@@ -538,7 +570,10 @@ fn check_overlaps(plan: &mut Plan) -> Result<(), Failure> {
     }
     for pair in plan.gaps.windows(2) {
         let [first, second] = pair else { continue };
-        if first.origin.rel == second.origin.rel && first.at == second.at {
+        if first.origin.rel == second.origin.rel
+            && first.at == second.at
+            && first.empty_tail == second.empty_tail
+        {
             let (later, earlier) = order(&first.origin, &second.origin);
             let headline = format!(
                 "{} and {} add lines at the same place, {} before line {}",
@@ -786,7 +821,8 @@ impl<S: FileStore> Workspace<S> {
             Verb::Insert { file, place, with } => {
                 let site = self.site(line, (file, line + 1), "")?;
                 let at = site.place(place, line + 2)?;
-                plan.gaps.push(site.gap_edit("insert", at, with.clone()));
+                plan.gaps
+                    .push(site.gap_edit("insert", (place, at), with.clone()));
             }
             Verb::Move {
                 file,
@@ -802,7 +838,7 @@ impl<S: FileStore> Workspace<S> {
                 let moved = from.buf.lines[start - 1..end].to_vec();
                 plan.ranges
                     .push(from.range_edit("move", (start, end), Vec::new()));
-                plan.gaps.push(to.gap_edit("move", at, moved));
+                plan.gaps.push(to.gap_edit("move", (to_place, at), moved));
             }
             Verb::Sub {
                 files,
@@ -847,7 +883,9 @@ impl<S: FileStore> Workspace<S> {
     fn build_ops(&self, plan: &Plan) -> Vec<EditOp> {
         let mut ops = Vec::new();
         for gap in plan.gaps.iter().rev() {
-            ops.push(self.gap_op(gap));
+            if let Some(op) = self.gap_op(gap, &plan.gaps) {
+                ops.push(op);
+            }
         }
         for range in plan.ranges.iter().rev() {
             if !range.claim_only {
@@ -857,7 +895,8 @@ impl<S: FileStore> Workspace<S> {
         ops
     }
 
-    fn gap_op(&self, gap: &GapEdit) -> EditOp {
+    fn gap_op(&self, gap: &GapEdit, gaps: &[GapEdit]) -> Option<EditOp> {
+        let text = gap_text(gap, gaps)?;
         let buf = &self.buffers[&gap.origin.rel];
         let line_count = buf.lines.len();
         // A gap past the last line has no line to sit before. The empty
@@ -867,14 +906,14 @@ impl<S: FileStore> Workspace<S> {
         } else {
             format!("after:{line_count}")
         };
-        EditOp::Insert {
+        Some(EditOp::Insert {
             path: gap.origin.path.clone(),
             version: buf.version,
             pos,
             r#match: None,
             raw: true,
-            text: join_lines(&gap.lines),
-        }
+            text,
+        })
     }
 
     fn range_op(&self, range: &RangeEdit) -> EditOp {

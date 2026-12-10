@@ -2351,3 +2351,31 @@ fn batch_reads_a_file_once_for_many_ops() {
     assert_eq!(response.exit_code, 0, "{}", response.output);
     assert_eq!(*reads.lock().unwrap(), [PathBuf::from("f.txt")]);
 }
+
+#[test]
+fn empty_file_takes_an_insert_before_first_and_one_after_last() {
+    let both = ["before first line", "after last line"];
+    for order in [both, [both[1], both[0]]] {
+        let (mut workspace, _) = setup(&[("f.txt", "")]);
+        let mut parts = Vec::new();
+        for place in order {
+            let word = place.split(' ').next().unwrap();
+            parts.push(format!(
+                "insert {{\n  file f.txt\n  {place}\n  with|{word}\n}}\n"
+            ));
+        }
+        run_ok(&mut workspace, &parts.join("\n"));
+        assert_eq!(text(&workspace, "f.txt"), "before\nafter\n", "{order:?}");
+    }
+}
+
+#[test]
+fn empty_file_rejects_two_inserts_at_the_same_end() {
+    for place in ["before first line", "after last line"] {
+        let (mut workspace, _) = setup(&[("f.txt", "")]);
+        let one = format!("insert {{\n  file f.txt\n  {place}\n  with|a\n}}\n");
+        let other = one.replace("with|a", "with|b");
+        let output = assert_rejected(&mut workspace, &program(&[&one, &other]), 2);
+        assert!(output.contains("add lines at the same place"), "{output}");
+    }
+}
