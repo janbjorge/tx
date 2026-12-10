@@ -975,7 +975,12 @@ impl<S: FileStore> Workspace<S> {
     fn staged_txs_on<'a>(&'a self, rel: &'a PathBuf) -> impl Iterator<Item = &'a TxRecord> {
         self.tx_log
             .iter()
-            .filter(move |tx| tx.status == TxStatus::Staged && tx.files.contains(rel))
+            // A file that a partial commit wrote holds no edits of the tx.
+            .filter(move |tx| {
+                tx.status == TxStatus::Staged
+                    && tx.files.contains(rel)
+                    && self.has_pending_delta(tx, rel)
+            })
     }
 
     /// A commit writes whole files, so writing a file that holds another

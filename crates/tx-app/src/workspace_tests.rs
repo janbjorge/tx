@@ -2504,3 +2504,26 @@ fn find_after_an_external_edit_keeps_the_version_rising() {
     let (stale, _) = ws.exec(&replace_where("f.txt", "B3", "A3"), "alice", "A3", false);
     assert_eq!(stale.exit_code, 2, "{}", stale.output);
 }
+
+#[test]
+fn bare_commits_ignore_a_staged_tx_whose_file_is_already_written() {
+    let (store, disk) = MemFileStore::with_files(&[("f.txt", "f1\nf2\n"), ("g.txt", "g1\n")]);
+    let mut ws = Workspace::new(store);
+    let xavier = program(&[
+        replace_line("f.txt", 1, 1, "f1", "F1"),
+        replace_line("g.txt", 1, 1, "g1", "G1"),
+    ]);
+    assert_eq!(ws.exec(&xavier, "x", "f g", false).0.exit_code, 0);
+    let (partial, _) = ws.commit(&["f.txt".into()], "x", false, false);
+    assert_eq!(partial.exit_code, 0, "{}", partial.output);
+    let yara = replace_where("f.txt", "f2", "F2");
+    assert_eq!(ws.exec(&yara, "y", "f2", false).0.exit_code, 0);
+
+    let (by_y, _) = ws.commit(&[], "y", false, false);
+    assert_eq!(by_y.exit_code, 0, "{}", by_y.output);
+    let (by_x, _) = ws.commit(&[], "x", false, false);
+    assert_eq!(by_x.exit_code, 0, "{}", by_x.output);
+    let written = disk.lock().unwrap();
+    assert_eq!(written[Path::new("f.txt")], b"F1\nF2\n");
+    assert_eq!(written[Path::new("g.txt")], b"G1\n");
+}
