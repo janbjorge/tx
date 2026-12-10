@@ -231,7 +231,6 @@ pub struct ConflictInfo {
 pub struct WorkspaceView {
     pub state_seq: u64,
     pub txs: Vec<TxSummary>,
-    pub files: Vec<FileSummary>,
     #[serde(default)]
     pub last_focus: Option<FocusInfo>,
     #[serde(default)]
@@ -414,7 +413,6 @@ mod tests {
         let view = WorkspaceView {
             state_seq: 42,
             txs: vec![],
-            files: vec![],
             last_focus: Some(FocusInfo {
                 actor: "alice".into(),
                 path: "src/lib.rs".into(),

@@ -1553,8 +1553,6 @@ fn state_seq_tracks_emitted_events_and_snapshot_view_filters_by_actor() {
     let full_view = ws.snapshot_view(10, None);
     assert_eq!(full_view.state_seq, expected_seq);
     assert_eq!(full_view.txs.len(), 1);
-    assert_eq!(full_view.files.len(), 1);
-    assert_eq!(full_view.files[0].path, "demo.txt");
     assert_eq!(
         full_view
             .last_focus
@@ -1568,13 +1566,11 @@ fn state_seq_tracks_emitted_events_and_snapshot_view_filters_by_actor() {
 
     let alice_view = ws.snapshot_view(10, Some("alice"));
     assert_eq!(alice_view.txs.len(), 1);
-    assert_eq!(alice_view.files.len(), 1);
     assert!(alice_view.last_focus.is_some());
     assert_eq!(alice_view.recent_conflicts.len(), 0);
 
     let bob_view = ws.snapshot_view(10, Some("bob"));
     assert_eq!(bob_view.txs.len(), 0);
-    assert_eq!(bob_view.files.len(), 0);
     assert!(bob_view.last_focus.is_none());
     assert_eq!(bob_view.recent_conflicts.len(), 1);
 

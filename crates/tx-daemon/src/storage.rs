@@ -1184,7 +1184,7 @@ mod tests {
         };
         first.upsert_client_sessions.insert(
             "default".into(),
-            serde_json::json!({"view_mode": "files", "scroll": 7}),
+            serde_json::json!({"focus": "diff", "scroll": 7}),
         );
 
         let mut second = PersistDelta {
@@ -1193,11 +1193,11 @@ mod tests {
         };
         second.upsert_client_sessions.insert(
             "default".into(),
-            serde_json::json!({"view_mode": "stream", "scroll": 12}),
+            serde_json::json!({"focus": "transactions", "scroll": 12}),
         );
         second.upsert_client_sessions.insert(
             "side".into(),
-            serde_json::json!({"view_mode": "files", "scroll": 0}),
+            serde_json::json!({"focus": "diff", "scroll": 0}),
         );
 
         first.merge(second);
@@ -1219,7 +1219,7 @@ mod tests {
         let sessions = reopened.load_client_sessions().expect("load sessions");
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions["default"]["scroll"], 12);
-        assert_eq!(sessions["side"]["view_mode"], "files");
+        assert_eq!(sessions["side"]["focus"], "diff");
 
         let _ = std::fs::remove_file(&path);
     }

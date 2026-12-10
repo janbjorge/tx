@@ -10,8 +10,6 @@ use tokio::time::Instant;
 use tx_daemon::{connect_or_spawn, send_request};
 use tx_domain::protocol::{Event, FocusInfo, Request, StreamFrame, WorkspaceView};
 
-use crate::files_view::{FileRightMode, ViewMode};
-
 const INITIAL_BACKOFF_MS: u64 = 100;
 const MAX_BACKOFF_MS: u64 = 2_000;
 const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -19,14 +17,10 @@ pub(crate) const MAX_STREAM_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TuiSessionState {
-    pub view_mode: ViewMode,
-    pub file_right_mode: FileRightMode,
     pub focus: FocusPane,
     pub follow: bool,
     pub selected_tx_id: Option<u64>,
-    pub selected_file_path: Option<String>,
     pub scroll: usize,
-    pub file_scroll: usize,
     pub search_query: String,
 }
 
@@ -429,14 +423,10 @@ fn format_focus_banner(last_focus: Option<&FocusInfo>, state: &WatchState) -> St
 impl WatchState {
     pub(crate) fn to_session_state(&self) -> TuiSessionState {
         TuiSessionState {
-            view_mode: self.view_mode,
-            file_right_mode: self.file_right_mode,
             focus: self.focus,
             follow: self.follow,
             selected_tx_id: self.txs.get(self.selected).map(|tx| tx.id),
-            selected_file_path: self.selected_file_path().map(str::to_string),
             scroll: self.scroll,
-            file_scroll: self.file_scroll,
             search_query: self.search_query.clone(),
         }
     }
@@ -478,45 +468,12 @@ impl WatchState {
     }
 
     pub(crate) fn apply_session_state(&mut self, saved: &TuiSessionState) {
-        self.view_mode = saved.view_mode;
-        self.file_right_mode = saved.file_right_mode;
         self.focus = saved.focus;
         self.follow = saved.follow;
         self.search_query.clone_from(&saved.search_query);
         self.sync_search_matcher();
 
         self.restore_stream_cursor(saved);
-
-        let mut matched_saved_file = false;
-        if let Some(path) = saved.selected_file_path.as_deref() {
-            for (idx, file) in self.files.iter().enumerate() {
-                if file.path == path {
-                    self.selected_file = idx;
-                    matched_saved_file = true;
-                    break;
-                }
-            }
-        }
-        if saved.selected_file_path.is_some() && !matched_saved_file {
-            self.selected_file = 0;
-            self.file_scroll = 0;
-            self.staged_fetch_failed = None;
-            if !self.staged_file_matches_selected() {
-                self.staged_file = None;
-            }
-            return;
-        }
-        if !self.staged_file_matches_selected() {
-            self.staged_file = None;
-        }
-        if self.files.is_empty() {
-            self.selected_file = 0;
-            self.file_scroll = 0;
-        } else if self.file_right_mode == FileRightMode::StagedFile && self.staged_file.is_none() {
-            self.file_scroll = saved.file_scroll;
-        } else {
-            self.file_scroll = saved.file_scroll.min(self.max_file_scroll());
-        }
     }
 
     pub(crate) fn apply_snapshot(
@@ -526,10 +483,8 @@ impl WatchState {
         restore_client_state: bool,
     ) {
         let live_cursor = self.to_session_state();
-        self.staged_fetch_failed = None;
         self.txs = snapshot.txs;
         self.rebuild_diff_buffer();
-        self.set_files(snapshot.files);
         self.focus_banner = format_focus_banner(snapshot.last_focus.as_ref(), self);
 
         if restore_client_state {
@@ -564,7 +519,7 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tx_daemon::{run_daemon, socket_path_for_root};
-    use tx_domain::protocol::{FileSummary, TxSummary};
+    use tx_domain::protocol::TxSummary;
 
     static SESSION_TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -579,19 +534,6 @@ mod tests {
             added: 1,
             removed: 1,
             diff: format!("+line {id}\n+more {id}\n"),
-        }
-    }
-
-    fn sample_file(path: &str) -> FileSummary {
-        FileSummary {
-            path: path.into(),
-            version: 2,
-            added: 1,
-            removed: 0,
-            tx_count: 1,
-            actors: vec!["alice".into()],
-            churn: 0,
-            diff: format!("--- a/{path}\n+++ b/{path}\n+line\n"),
         }
     }
 
@@ -646,20 +588,15 @@ mod tests {
     fn apply_snapshot_restores_saved_session_and_falls_back_on_corrupt_json() {
         let mut state = sample_state_for_tests();
         let saved = TuiSessionState {
-            view_mode: ViewMode::Files,
-            file_right_mode: FileRightMode::StagedFile,
             focus: FocusPane::Diff,
             follow: false,
             selected_tx_id: Some(2),
-            selected_file_path: Some("b.rs".into()),
             scroll: 1,
-            file_scroll: 1,
             search_query: "target".into(),
         };
         let snapshot = WorkspaceView {
             state_seq: 10,
             txs: vec![sample_tx(3, "alice"), sample_tx(2, "bob")],
-            files: vec![sample_file("a.rs"), sample_file("b.rs")],
             last_focus: Some(FocusInfo {
                 actor: "alice".into(),
                 path: "b.rs".into(),
@@ -672,12 +609,9 @@ mod tests {
         };
 
         state.apply_snapshot(snapshot, Vec::new(), true);
-        assert_eq!(state.view_mode, ViewMode::Files);
-        assert_eq!(state.file_right_mode, FileRightMode::StagedFile);
         assert_eq!(state.focus, FocusPane::Diff);
         assert!(!state.follow);
         assert_eq!(state.selected, 1);
-        assert_eq!(state.selected_file, 1);
         assert_eq!(state.search_query, "target");
         assert!(state.focus_banner.contains("b.rs:1..5"));
 
@@ -686,13 +620,12 @@ mod tests {
         let bad_snapshot = WorkspaceView {
             state_seq: 1,
             txs: vec![sample_tx(1, "alice")],
-            files: Vec::new(),
             last_focus: None,
             recent_conflicts: Vec::new(),
-            client_state: Some(serde_json::json!({"view_mode": "unknown_future_mode"})),
+            client_state: Some(serde_json::json!({"focus": "unknown_future_pane"})),
         };
         fallback.apply_snapshot(bad_snapshot, Vec::new(), true);
-        assert_eq!(fallback.view_mode, ViewMode::Stream);
+        assert_eq!(fallback.focus, FocusPane::Transactions);
         assert_eq!(fallback.selected, 0);
     }
 
@@ -909,40 +842,16 @@ mod tests {
         scroll: usize,
     ) -> TuiSessionState {
         TuiSessionState {
-            view_mode: ViewMode::Stream,
-            file_right_mode: FileRightMode::NetDiff,
             focus: FocusPane::Transactions,
             follow,
             selected_tx_id,
-            selected_file_path: None,
             scroll,
-            file_scroll: 0,
             search_query: String::new(),
         }
     }
 
     #[test]
-    fn apply_session_state_preserves_staged_file_scroll_and_syncs_stream_follow() {
-        let mut file_state = sample_state_for_tests();
-        file_state.files = vec![sample_file("a.rs")];
-        file_state.staged_file = None;
-        let saved_file = TuiSessionState {
-            view_mode: ViewMode::Files,
-            file_right_mode: FileRightMode::StagedFile,
-            focus: FocusPane::Diff,
-            follow: false,
-            selected_tx_id: None,
-            selected_file_path: Some("a.rs".into()),
-            scroll: 0,
-            file_scroll: 15,
-            search_query: String::new(),
-        };
-        file_state.apply_session_state(&saved_file);
-        assert_eq!(
-            file_state.file_scroll, 15,
-            "file_scroll must not be clobbered to 0 before staged_file loads"
-        );
-
+    fn apply_session_state_syncs_stream_follow() {
         let mut follow_state = sample_state_for_tests();
         follow_state.diff_height = 2;
         follow_state.txs = vec![sample_tx(2, "bob"), sample_tx(1, "alice")];
@@ -1060,30 +969,6 @@ mod tests {
         assert!(
             saver.next_deadline().is_some(),
             "resume_after_reconnect must re-arm save timer for unsaved state"
-        );
-    }
-
-    #[test]
-    fn apply_session_state_resets_file_scroll_when_saved_file_missing() {
-        let mut state = sample_state_for_tests();
-        state.files = vec![sample_file("a.rs")];
-        state.selected_file = 0;
-        let saved = TuiSessionState {
-            view_mode: ViewMode::Files,
-            file_right_mode: FileRightMode::StagedFile,
-            focus: FocusPane::Diff,
-            follow: false,
-            selected_tx_id: None,
-            selected_file_path: Some("deleted.rs".into()),
-            scroll: 0,
-            file_scroll: 12,
-            search_query: String::new(),
-        };
-        state.apply_session_state(&saved);
-        assert_eq!(state.selected_file, 0);
-        assert_eq!(
-            state.file_scroll, 0,
-            "missing saved file must reset file_scroll instead of leaking it onto fallback file"
         );
     }
 }

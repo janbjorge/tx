@@ -793,7 +793,6 @@ impl<S: FileStore> Workspace<S> {
                 break;
             }
         }
-        let files = self.collect_dirty_files(by);
         let last_focus = match (&self.last_focus, by) {
             (Some(focus), Some(actor)) if focus.actor != actor => None,
             (focus, _) => focus.clone(),
@@ -810,7 +809,6 @@ impl<S: FileStore> Workspace<S> {
         WorkspaceView {
             state_seq: self.state_seq,
             txs,
-            files,
             last_focus,
             recent_conflicts,
             client_state: None,

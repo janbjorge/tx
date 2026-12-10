@@ -1,5 +1,4 @@
 pub mod editor;
-mod files_view;
 mod session;
 
 use anyhow::Result;
@@ -9,10 +8,6 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode,
 };
 use crossterm::{execute, queue};
-use files_view::{
-    FileRightMode, ViewMode, refresh_files, refresh_staged_file, render_file_list,
-    render_file_right_pane, toggle_file_right_mode, toggle_view_mode,
-};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -29,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tx_daemon::send_request;
-use tx_domain::protocol::{Event, FileSummary, Request, StagedFile, TxFileDiff, TxSummary};
+use tx_domain::protocol::{Event, Request, TxFileDiff, TxSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,24 +147,15 @@ struct WatchState {
     search_query: String,
     search_matcher: Option<SearchMatcher>,
     search_match_idx: usize,
-    view_mode: ViewMode,
-    file_right_mode: FileRightMode,
-    files: Vec<FileSummary>,
-    selected_file: usize,
-    file_list_state: ListState,
-    file_scroll: usize,
-    staged_file: Option<StagedFile>,
-    staged_fetch_failed: Option<(String, u64)>,
-    files_stale: bool,
     script_view: ScriptView,
     connection: ConnectionState,
     pending: Option<Request>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum OpenTarget {
-    StagedFile(String),
-    TxDiff { tx_id: u64, path: String },
+struct OpenTarget {
+    tx_id: u64,
+    path: String,
 }
 
 impl WatchState {
@@ -207,17 +193,11 @@ impl WatchState {
     }
 
     fn selected_open_target(&self) -> Option<OpenTarget> {
-        match self.view_mode {
-            ViewMode::Files => self
-                .selected_file_path()
-                .map(|path| OpenTarget::StagedFile(path.to_string())),
-            ViewMode::Stream => self.txs.get(self.selected).and_then(|tx| {
-                tx.files.first().map(|path| OpenTarget::TxDiff {
-                    tx_id: tx.id,
-                    path: path.clone(),
-                })
-            }),
-        }
+        let tx = self.txs.get(self.selected)?;
+        tx.files.first().map(|path| OpenTarget {
+            tx_id: tx.id,
+            path: path.clone(),
+        })
     }
 
     fn clear_search(&mut self) {
@@ -352,10 +332,6 @@ impl WatchState {
         if self.search_query.is_empty() {
             return;
         }
-        if self.view_mode == ViewMode::Files {
-            self.jump_to_file_match(step);
-            return;
-        }
         match self.focus {
             FocusPane::Diff => {
                 let matches = self.diff_match_lines();
@@ -415,10 +391,6 @@ impl WatchState {
     }
 
     fn jump_top(&mut self) {
-        if self.view_mode == ViewMode::Files {
-            self.jump_files_top();
-            return;
-        }
         match self.focus {
             FocusPane::Transactions => {
                 self.follow = false;
@@ -432,10 +404,6 @@ impl WatchState {
     }
 
     fn jump_bottom(&mut self) {
-        if self.view_mode == ViewMode::Files {
-            self.jump_files_bottom();
-            return;
-        }
         match self.focus {
             FocusPane::Transactions => {
                 self.follow = false;
@@ -454,9 +422,6 @@ impl WatchState {
     }
 
     fn handle_nav_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
-        if self.view_mode == ViewMode::Files {
-            return self.handle_files_nav_key(code, modifiers);
-        }
         if modifiers.contains(KeyModifiers::CONTROL) {
             match code {
                 KeyCode::Char('d') => {
@@ -536,15 +501,6 @@ impl WatchState {
             search_query: String::new(),
             search_matcher: None,
             search_match_idx: 0,
-            view_mode: ViewMode::Stream,
-            file_right_mode: FileRightMode::NetDiff,
-            files: Vec::new(),
-            selected_file: 0,
-            file_list_state: ListState::default(),
-            file_scroll: 0,
-            staged_file: None,
-            staged_fetch_failed: None,
-            files_stale: true,
             script_view: ScriptView::Hidden,
             connection: ConnectionState::Connected,
             pending: None,
@@ -606,9 +562,6 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -
     let synced = connect_and_sync(&root, &session, filter.as_deref()).await?;
     let mut state = WatchState::new(Vec::new(), filter.clone());
     state.apply_snapshot(synced.snapshot, synced.buffered_events, true);
-    if state.needs_staged_file_fetch().is_some() {
-        refresh_staged_file(&root, &mut state).await;
-    }
 
     let mut saver = SessionSaver::new(session.clone(), state.to_session_state());
     let mut sync_rx = spawn_sync_worker(
@@ -775,13 +728,6 @@ async fn drain_pending_events(
         apply_sync_message(state, saver, msg);
         *dirty = true;
     }
-    if state.view_mode == ViewMode::Files && state.files_stale {
-        refresh_files(root, state).await;
-        *dirty = true;
-    } else if state.needs_staged_file_fetch().is_some() {
-        refresh_staged_file(root, state).await;
-        *dirty = true;
-    }
     Ok(false)
 }
 
@@ -849,18 +795,6 @@ async fn watch_loop(
     }
 }
 
-async fn fetch_staged_file(root: &Path, path: String) -> std::result::Result<StagedFile, String> {
-    let resp = send_request(root, &Request::GetStagedFile { path })
-        .await
-        .map_err(|err| format!("open failed: {err}"))?;
-    if resp.exit_code != 0 {
-        return Err(resp.output.trim().to_string());
-    }
-    resp.data
-        .and_then(|val| serde_json::from_value::<StagedFile>(val).ok())
-        .ok_or_else(|| "open failed: invalid staged file response".into())
-}
-
 async fn fetch_tx_file_diff(
     root: &Path,
     tx_id: u64,
@@ -880,7 +814,6 @@ async fn fetch_tx_file_diff(
 struct PreparedEditorOpen {
     left_path: PathBuf,
     right_path: PathBuf,
-    left_exists: bool,
     temp_paths: Vec<PathBuf>,
     label: String,
 }
@@ -889,34 +822,16 @@ async fn prepare_editor_open(
     root: &Path,
     target: OpenTarget,
 ) -> std::result::Result<PreparedEditorOpen, String> {
-    match target {
-        OpenTarget::StagedFile(path) => {
-            let staged = fetch_staged_file(root, path).await?;
-            let preview_path =
-                editor::write_preview_file(&staged).map_err(|err| format!("open failed: {err}"))?;
-            let workspace_file = root.join(&staged.path);
-            let left_exists = workspace_file.exists();
-            Ok(PreparedEditorOpen {
-                left_path: workspace_file,
-                right_path: preview_path.clone(),
-                left_exists,
-                temp_paths: vec![preview_path],
-                label: staged.path,
-            })
-        }
-        OpenTarget::TxDiff { tx_id, path } => {
-            let diff = fetch_tx_file_diff(root, tx_id, path).await?;
-            let (before_path, after_path) =
-                editor::write_tx_diff_files(&diff).map_err(|err| format!("open failed: {err}"))?;
-            Ok(PreparedEditorOpen {
-                left_path: before_path.clone(),
-                right_path: after_path.clone(),
-                left_exists: true,
-                temp_paths: vec![before_path, after_path],
-                label: format!("tx#{tx_id} {}", diff.path),
-            })
-        }
-    }
+    let OpenTarget { tx_id, path } = target;
+    let diff = fetch_tx_file_diff(root, tx_id, path).await?;
+    let (before_path, after_path) =
+        editor::write_tx_diff_files(&diff).map_err(|err| format!("open failed: {err}"))?;
+    Ok(PreparedEditorOpen {
+        left_path: before_path.clone(),
+        right_path: after_path.clone(),
+        temp_paths: vec![before_path, after_path],
+        label: format!("tx#{tx_id} {}", diff.path),
+    })
 }
 
 async fn open_selected_in_editor(
@@ -951,7 +866,7 @@ async fn open_selected_in_editor(
         &spec,
         &prepared.left_path,
         &prepared.right_path,
-        prepared.left_exists,
+        true,
         opts,
     ) {
         Ok(inv) => inv,
@@ -1088,11 +1003,7 @@ async fn handle_key(
     match code {
         KeyCode::Char('q') => return InputOutcome::Quit,
         KeyCode::Char('o') => return InputOutcome::OpenEditor,
-        KeyCode::Char('s') if state.view_mode == ViewMode::Stream => state.toggle_script(),
-        KeyCode::Char('v') => toggle_view_mode(root, state).await,
-        KeyCode::Char('e') if state.view_mode == ViewMode::Files => {
-            toggle_file_right_mode(root, state).await;
-        }
+        KeyCode::Char('s') => state.toggle_script(),
         KeyCode::Char('f') => {
             state.follow = !state.follow;
             if state.follow {
@@ -1110,12 +1021,7 @@ async fn handle_key(
 
 async fn run_request(root: &Path, state: &mut WatchState, request: &Request) {
     match send_request(root, request).await {
-        Ok(resp) => {
-            state.status_msg = resp.output.trim().to_string();
-            if state.view_mode == ViewMode::Files {
-                refresh_files(root, state).await;
-            }
-        }
+        Ok(resp) => state.status_msg = resp.output.trim().to_string(),
         Err(err) => state.status_msg = format!("request failed: {err}"),
     }
 }
@@ -1140,12 +1046,6 @@ fn apply_event(state: &mut WatchState, ev: Event) {
         }
         Event::TxApplied { tx } => {
             if !matches_filter(state.filter.as_deref(), &tx.actor) {
-                for file in &state.files {
-                    if tx.files.contains(&file.path) {
-                        state.mark_files_stale();
-                        break;
-                    }
-                }
                 return;
             }
             state.focus_banner = format!(
@@ -1157,7 +1057,6 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 tx.files.join(",")
             );
             state.prepend_tx(tx);
-            state.mark_files_stale();
         }
         Event::TxReverted { tx_id, actor } => {
             for item in &mut state.txs {
@@ -1166,7 +1065,6 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 }
             }
             state.rebuild_diff_buffer();
-            state.mark_files_stale();
             state.status_msg = format!("tx#{tx_id} reverted by {actor}");
         }
         Event::Committed {
@@ -1180,7 +1078,6 @@ fn apply_event(state: &mut WatchState, ev: Event) {
                 }
             }
             state.rebuild_diff_buffer();
-            state.mark_files_stale();
             state.status_msg = format!("committed {} files ({actor})", files.len());
         }
         Event::Conflict {
@@ -1194,24 +1091,12 @@ fn apply_event(state: &mut WatchState, ev: Event) {
 }
 
 fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
-    let (mode_label, mode_bg) = match state.view_mode {
-        ViewMode::Stream => (" STREAM ", Color::Blue),
-        ViewMode::Files => (" FILES ", Color::Magenta),
-    };
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
             " tx watch ",
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-        Span::styled(
-            mode_label,
-            Style::default()
-                .fg(Color::White)
-                .bg(mode_bg)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
@@ -1238,18 +1123,9 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
         .split(outer[1]);
 
     state.diff_height = usize::from(body[1].height.saturating_sub(2).max(1));
-    match state.view_mode {
-        ViewMode::Stream => {
-            state.scroll = state.scroll.min(state.max_diff_scroll());
-            render_tx_list(frame, body[0], state);
-            render_diff_pane(frame, body[1], state);
-        }
-        ViewMode::Files => {
-            state.clamp_file_scroll_if_ready();
-            render_file_list(frame, body[0], state);
-            render_file_right_pane(frame, body[1], state);
-        }
-    }
+    state.scroll = state.scroll.min(state.max_diff_scroll());
+    render_tx_list(frame, body[0], state);
+    render_diff_pane(frame, body[1], state);
 
     let follow_badge = if state.follow {
         "FOLLOW:ON"
@@ -1281,14 +1157,9 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
                     Color::Yellow
                 }),
             ),
-            Span::raw(match state.view_mode {
-                ViewMode::Stream => {
-                    "  [v] files  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [s] script  [o] open  [U] undo  [c] commit  [q] quit   "
-                }
-                ViewMode::Files => {
-                    "  [v] stream  [e] diff/file  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [o] open  [U] undo  [c] commit  [q] quit   "
-                }
-            }),
+            Span::raw(
+                "  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [s] script  [o] open  [U] undo  [c] commit  [q] quit   ",
+            ),
             Span::styled(&state.status_msg, Style::default().fg(Color::Magenta)),
         ]))
     };
@@ -1558,15 +1429,6 @@ mod tests {
             search_query: String::new(),
             search_matcher: None,
             search_match_idx: 0,
-            view_mode: ViewMode::Stream,
-            file_right_mode: FileRightMode::NetDiff,
-            files: Vec::new(),
-            selected_file: 0,
-            file_list_state: ListState::default(),
-            file_scroll: 0,
-            staged_file: None,
-            staged_fetch_failed: None,
-            files_stale: false,
             script_view: ScriptView::Hidden,
             connection: ConnectionState::Connected,
             pending: None,
@@ -1800,7 +1662,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn open_key_requests_editor_and_resolves_target_in_stream_and_files_views() {
+    async fn open_key_requests_editor_for_selected_tx() {
         let mut state = sample_state(None, true);
         let root = Path::new(".");
         assert_eq!(state.selected_open_target(), None);
@@ -1809,30 +1671,10 @@ mod tests {
         state.rebuild_diff_buffer();
         assert_eq!(
             state.selected_open_target(),
-            Some(OpenTarget::TxDiff {
+            Some(OpenTarget {
                 tx_id: 1,
                 path: "src/stream.rs".into(),
             })
-        );
-        assert_eq!(
-            handle_key(KeyCode::Char('o'), KeyModifiers::NONE, root, &mut state).await,
-            InputOutcome::OpenEditor
-        );
-
-        state.view_mode = ViewMode::Files;
-        state.set_files(vec![FileSummary {
-            path: "src/files.rs".into(),
-            version: 2,
-            added: 1,
-            removed: 0,
-            tx_count: 1,
-            actors: vec!["alice".into()],
-            churn: 0,
-            diff: "+line\n".into(),
-        }]);
-        assert_eq!(
-            state.selected_open_target(),
-            Some(OpenTarget::StagedFile("src/files.rs".into()))
         );
         assert_eq!(
             handle_key(KeyCode::Char('o'), KeyModifiers::NONE, root, &mut state).await,
@@ -2364,43 +2206,6 @@ mod tests {
         state.handle_nav_key(KeyCode::Char('N'), KeyModifiers::NONE);
         assert_eq!(state.search_match_idx, 1);
         assert_eq!(state.selected, 1);
-    }
-
-    #[test]
-    fn apply_event_marks_files_stale_when_other_actor_edits_tracked_file() {
-        let mut state = sample_state(Some("alice".into()), true);
-        state.set_files(vec![FileSummary {
-            path: "a.rs".into(),
-            version: 2,
-            added: 1,
-            removed: 0,
-            tx_count: 1,
-            actors: vec!["alice".into()],
-            churn: 0,
-            diff: "+alice\n".into(),
-        }]);
-        assert!(!state.files_stale);
-
-        apply_event(
-            &mut state,
-            Event::TxApplied {
-                tx: sample_tx(2, "bob", "unrelated.rs"),
-            },
-        );
-        assert!(!state.files_stale);
-        assert!(state.txs.is_empty());
-
-        apply_event(
-            &mut state,
-            Event::TxApplied {
-                tx: sample_tx(3, "bob", "a.rs"),
-            },
-        );
-        assert!(
-            state.files_stale,
-            "cross-actor edit to a tracked file must invalidate files view"
-        );
-        assert!(state.txs.is_empty());
     }
 
     #[test]

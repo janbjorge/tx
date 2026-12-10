@@ -2,7 +2,7 @@
 
 An agent can make many small edits while you review one change.
 `tx watch` shows that work as it happens, without repeated status commands.
-You can inspect each transaction or the combined result in a file.
+You can inspect each transaction as it arrives.
 Editor previews give you a familiar view before a commit writes the change
 to disk.
 
@@ -15,9 +15,6 @@ tx watch
 ```
 
 The transaction view shows who changed each file and why.
-Press `v` to see modified files instead.
-Press `e` in files view to switch from the net diff to full staged content.
-This view helps you check the result after several edits to the same file.
 
 Follow an agent named `worker-a` with a named review session:
 
@@ -26,8 +23,6 @@ tx watch --follow worker-a --session review
 ```
 
 `--follow` filters activity by the exact actor name.
-Full staged content still includes other agents' changes in the selected
-file.
 Use different session names when separate terminal panes need independent
 view state.
 The default session name is `default`.
@@ -39,9 +34,7 @@ The default session name is `default`.
 | `d` / `u`, `PageDown` / `PageUp`, `Ctrl-d` / `Ctrl-u` | Scroll the content pane a page. |
 | `g` / `G`, `Home` / `End` | Go to the start or end of the active pane. |
 | `f` | Toggle follow mode. |
-| `s` | Show or hide the script that made each transaction (transaction view). |
-| `v` | Switch between transactions and modified files. |
-| `e` | Switch between a net diff and full staged content in files view. |
+| `s` | Show or hide the script that made each transaction. |
 | `/` | Enter a search query. Press `Enter` to search. |
 | `Esc` | Clear the search. |
 | `n` / `N` | Move to the next or previous match. |
@@ -64,15 +57,12 @@ Use `tx commit src/main.rs` outside the view when you want to commit only
 that file.
 A file commit still includes every agent's staged changes in that file.
 
-With Neovim or Zed configured, `o` opens a comparison.
-In transaction view, it compares before and after snapshots for the
-transaction's first file.
-In files view, it compares the selected staged file with disk.
-Other editors open only the after snapshot or staged preview.
+With Neovim or Zed configured, `o` compares before and after snapshots of
+the selected transaction's first file.
+Other editors open only the after snapshot.
 
 Closing the view does not discard staged changes.
-The daemon saves the view mode, selection, scroll positions, search, and
-follow state.
+The daemon saves the selection, scroll position, search, and follow state.
 Reopen the same session to restore its saved view.
 After a disconnect, the client reconnects and restores the current
 workspace view from a sequenced snapshot.

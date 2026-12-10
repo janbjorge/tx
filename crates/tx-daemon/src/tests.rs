@@ -845,7 +845,7 @@ async fn snapshot_and_client_state_persist_across_daemon_restart() {
         &workspace.dir,
         &Request::PutClientState {
             session: "main".into(),
-            state: serde_json::json!({"view_mode": "files", "scroll": 9}),
+            state: serde_json::json!({"focus": "diff", "scroll": 9}),
         },
     )
     .await
@@ -897,7 +897,6 @@ async fn snapshot_and_client_state_persist_across_daemon_restart() {
         serde_json::from_value(snap_resp.data.expect("snapshot data")).expect("parse view");
     assert_eq!(view.state_seq, 1);
     assert_eq!(view.txs.len(), 1);
-    assert_eq!(view.files.len(), 1);
     assert_eq!(view.client_state.expect("client state")["scroll"], 9);
 
     let _ = send_request(&workspace.dir, &Request::Shutdown).await;
