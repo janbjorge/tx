@@ -180,8 +180,9 @@ impl WatchState {
     }
 
     fn ask_undo(&mut self) {
-        let Some(tx) = self.txs.first() else {
-            self.status_msg = "no tx to undo".into();
+        // The daemon undoes only the newest staged tx, so skip committed and reverted rows.
+        let Some(tx) = self.txs.iter().find(|tx| tx.status == "staged") else {
+            self.status_msg = "no staged tx to undo".into();
             return;
         };
         self.status_msg = format!("undo tx#{} by {}? y to confirm", tx.id, tx.actor);
@@ -1968,6 +1969,34 @@ mod tests {
             state.pending,
             Some(Request::Undo { tx_id: Some(7), .. })
         ));
+    }
+
+    #[test]
+    fn undo_prompt_skips_committed_and_reverted_txs() {
+        let mut state = sample_state(None, true);
+        let mut committed = sample_tx(6, "alice", "b.rs");
+        committed.status = "committed".into();
+        let mut reverted = sample_tx(5, "alice", "b.rs");
+        reverted.status = "reverted".into();
+        state.txs = vec![committed, reverted, sample_tx(4, "alice", "a.rs")];
+
+        state.ask_undo();
+        assert!(matches!(
+            state.pending,
+            Some(Request::Undo { tx_id: Some(4), .. })
+        ));
+    }
+
+    #[test]
+    fn undo_prompt_sends_nothing_without_a_staged_tx() {
+        let mut state = sample_state(None, true);
+        let mut committed = sample_tx(6, "alice", "b.rs");
+        committed.status = "committed".into();
+        state.txs = vec![committed];
+
+        state.ask_undo();
+        assert!(state.pending.is_none());
+        assert_eq!(state.status_msg, "no staged tx to undo");
     }
 
     fn unusable_root() -> PathBuf {

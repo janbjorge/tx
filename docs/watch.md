@@ -46,11 +46,12 @@ The default session name is `default`.
 | `Esc` | Clear the search. |
 | `n` / `N` | Move to the next or previous match. |
 | `o` | Open an editor view for the current selection. |
-| `U` | Ask to undo the newest transaction in the list. Press `y` to confirm. |
+| `U` | Ask to undo the newest staged transaction in the list. Press `y` to confirm. |
 | `c` | Ask to commit all staged buffers to disk. Press `y` to confirm. |
 | `q`, `Ctrl-c` | Close the view. |
 
-The prompt for `U` names the transaction.
+The prompt for `U` names the newest staged transaction that the current
+filter shows. It skips committed and reverted transactions.
 Any key other than `y` cancels the prompt.
 If an agent adds a newer transaction before you press `y`, the undo
 fails and the status line shows the reason.
