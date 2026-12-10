@@ -116,7 +116,7 @@ belongs in the result.
 ## A commit fails during a disk write
 
 A commit is atomic per file, not across all selected files.
-An I/O error can leave earlier files written and later files staged.
+A rename error can leave earlier files written and later files staged.
 `tx` records the completed writes, so a failed command does not mean that
 nothing reached disk.
 `tx undo` refuses that transaction, because disk already holds part of it.

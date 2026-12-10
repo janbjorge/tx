@@ -1,6 +1,6 @@
 # ADR-0005: Commit writes source files, and export writes patches
 
-Status: Accepted 2026-12-09; revised 2026-12-09
+Status: Accepted 2026-12-09; revised 2026-12-10
 
 ## Context
 
@@ -17,8 +17,8 @@ files until `tx commit`. Background persistence writes the daemon cache,
 not the staged source files.
 
 1. `tx commit [path...]` writes selected dirty buffers to disk.
-   For each file, it writes a hidden temporary file in the same directory.
-   It then replaces the target through an atomic rename.
+   It first writes a hidden temporary file for each file in its directory.
+   It then replaces each target through an atomic rename.
 2. `tx export --tar <file.tar.gz>` writes a tarball inside the workspace.
    The tarball contains numbered, `git am`-compatible `.patch` files.
    Each staged transaction produces one patch with actor and intent
@@ -27,7 +27,7 @@ not the staged source files.
 3. `tx export --patch` prints a single unified diff to stdout.
 
 Commit is atomic per file, not across all selected files. If a later
-write fails, earlier completed writes remain on disk.
+rename fails, earlier completed renames remain on disk.
 
 `tx` hashes each file on load (`sha256`). Before commit, it checks the
 selected files for external changes. If a dirty file changed on disk,

@@ -4129,3 +4129,58 @@ fn undo_reverts_multi_file_tx_when_nothing_was_committed() {
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["a"]);
     assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["b"]);
 }
+
+#[test]
+fn commit_temp_file_failure_writes_no_file() {
+    use crate::store::OsFileStore;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = std::env::temp_dir().join(format!("tx-commit-no-write-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("sub")).expect("create dirs");
+    fs::write(root.join("a.txt"), b"a\n").expect("write a");
+    fs::write(root.join("sub/b.txt"), b"b\n").expect("write b");
+    let mut ws = Workspace::new(OsFileStore::new(&root).expect("init store"));
+    let ops = vec![
+        replace_lines_op("a.txt", 1, 1, 1, "a", "A"),
+        replace_lines_op("sub/b.txt", 1, 1, 1, "b", "B"),
+    ];
+    assert_eq!(ws.apply_batch(&ops, "agent", "both", false).0.exit_code, 0);
+
+    fs::set_permissions(root.join("sub"), fs::Permissions::from_mode(0o555)).expect("lock dir");
+    let locked = fs::write(root.join("sub/probe"), b"x").is_err();
+    let (resp, _) = ws.commit(&["a.txt".into(), "sub/b.txt".into()], "human", false);
+    fs::set_permissions(root.join("sub"), fs::Permissions::from_mode(0o755)).expect("unlock dir");
+    let on_disk = fs::read(root.join("a.txt")).expect("read a");
+    let _ = fs::remove_dir_all(&root);
+
+    if !locked {
+        return; // root ignores the mode, so the failure cannot happen
+    }
+    assert_eq!(resp.exit_code, 3);
+    assert!(resp.output.contains("sub/b.txt"), "{}", resp.output);
+    assert_eq!(on_disk, b"a\n");
+    assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
+}
+
+#[test]
+fn partial_commit_error_lists_written_files() {
+    let (inner, _) = MemFileStore::with_files(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let store = FailingWriteStore::new(inner, &["b.txt"], "disk full");
+    let mut ws = Workspace::new(store);
+    let ops = vec![
+        replace_lines_op("a.txt", 1, 1, 1, "a", "A"),
+        replace_lines_op("b.txt", 1, 1, 1, "b", "B"),
+    ];
+    assert_eq!(ws.apply_batch(&ops, "agent", "both", false).0.exit_code, 0);
+
+    let (resp, _) = ws.commit(&["a.txt".into(), "b.txt".into()], "human", false);
+    assert_eq!(resp.exit_code, 3);
+    assert!(resp.output.contains("disk full"), "{}", resp.output);
+    assert!(
+        resp.output.contains("already written: a.txt"),
+        "{}",
+        resp.output
+    );
+}

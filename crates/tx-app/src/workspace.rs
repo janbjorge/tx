@@ -1,5 +1,5 @@
 use crate::export::filter_diff_for_path;
-use crate::store::FileStore;
+use crate::store::{FileStore, WriteAllError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -951,6 +951,19 @@ impl<S: FileStore> Workspace<S> {
         (committed_tx_ids, events)
     }
 
+    fn dirty_writes(&self, targets: Vec<PathBuf>) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut pending = Vec::new();
+        for rel in targets {
+            let Some(buf) = self.buffers.get(&rel) else {
+                continue;
+            };
+            if buf.is_dirty() {
+                pending.push((rel, buf.to_bytes()));
+            }
+        }
+        pending
+    }
+
     pub fn commit(&mut self, paths: &[String], actor: &str, json: bool) -> (Response, Vec<Event>) {
         let targets = match self.resolve_commit_targets(paths) {
             Ok(targets) => targets,
@@ -969,25 +982,20 @@ impl<S: FileStore> Workspace<S> {
         let mut file_stats = Vec::new();
         let mut total_added = 0u64;
         let mut total_removed = 0u64;
-        for rel in targets {
-            let Some(buf) = self.buffers.get_mut(&rel) else {
+        let pending = self.dirty_writes(targets);
+        let failure = self.store.write_all_atomic(&pending).err();
+        for (rel, bytes) in &pending {
+            if failure
+                .as_ref()
+                .is_some_and(|err| !err.written.contains(rel))
+            {
+                continue;
+            }
+            let Some(buf) = self.buffers.get_mut(rel) else {
                 continue;
             };
-            if !buf.is_dirty() {
-                continue;
-            }
             let (added, removed) = buf.diff_line_counts();
-            let bytes = buf.to_bytes();
-            if let Err(err) = self.store.write_atomic(&rel, &bytes) {
-                let events = if written.is_empty() {
-                    vec![]
-                } else {
-                    self.finalize_written_commit(actor, written, total_added, total_removed)
-                        .1
-                };
-                return (Response::err(3, format!("{err}\n")), events);
-            }
-            buf.disk_hash = sha256_hex(&bytes);
+            buf.disk_hash = sha256_hex(bytes);
             buf.base_lines = buf.lines.clone();
             buf.base_version = buf.version;
             let rel_str = rel.display().to_string();
@@ -999,6 +1007,16 @@ impl<S: FileStore> Workspace<S> {
                 lines_removed: removed,
             });
             written.push(rel_str);
+        }
+        if let Some(err) = failure {
+            let message = write_failure_message(&err);
+            let events = if written.is_empty() {
+                vec![]
+            } else {
+                self.finalize_written_commit(actor, written, total_added, total_removed)
+                    .1
+            };
+            return (Response::err(3, message), events);
         }
 
         if written.is_empty() {
@@ -1318,6 +1336,20 @@ struct CommittedFileStat {
     path: String,
     lines_added: u64,
     lines_removed: u64,
+}
+
+fn write_failure_message(err: &WriteAllError) -> String {
+    if err.written.is_empty() {
+        return format!("{}\n", err.message);
+    }
+    let mut names = String::new();
+    for path in &err.written {
+        if !names.is_empty() {
+            names.push_str(", ");
+        }
+        names.push_str(&path.display().to_string());
+    }
+    format!("{}; already written: {names}\n", err.message)
 }
 
 fn build_empty_commit_response(actor: &str, json: bool) -> Response {

@@ -139,6 +139,9 @@ Undo refuses a transaction when a commit already wrote one of its files.
 Commit writes all staged edits in each selected file, regardless of actor.
 Without paths, it writes all dirty buffers.
 A commit is atomic per file, not across multiple files.
+A commit writes every temporary file first.
+A temporary file error therefore writes nothing.
+A rename error can leave earlier files written, and the error lists them.
 
 An export without `--tar` prints a unified diff.
 The `--tar` path must stay inside the workspace.

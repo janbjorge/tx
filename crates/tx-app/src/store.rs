@@ -113,6 +113,13 @@ fn canonicalize_existing_prefix(path: &Path, raw: &str) -> Result<PathBuf, Strin
     }
 }
 
+/// A failed `FileStore::write_all_atomic`: the cause and the files that
+/// already reached disk.
+pub struct WriteAllError {
+    pub message: String,
+    pub written: Vec<PathBuf>,
+}
+
 /// Port abstracting filesystem access so `Workspace` can be tested in memory.
 pub trait FileStore: Send {
     fn root_display(&self) -> String;
@@ -136,6 +143,19 @@ pub trait FileStore: Send {
         Ok(Some(bytes))
     }
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String>;
+    /// Write all files, each atomically. An implementation may stage every
+    /// file before it replaces any target, so a failed staging step changes
+    /// nothing. The default writes the files one by one, in order.
+    fn write_all_atomic(&self, files: &[(PathBuf, Vec<u8>)]) -> Result<(), WriteAllError> {
+        let mut written = Vec::new();
+        for (rel, bytes) in files {
+            if let Err(message) = self.write_atomic(rel, bytes) {
+                return Err(WriteAllError { message, written });
+            }
+            written.push(rel.clone());
+        }
+        Ok(())
+    }
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf>;
 }
 
@@ -148,6 +168,59 @@ impl OsFileStore {
         let canonical = fs::canonicalize(root)
             .map_err(|err| format!("failed to canonicalize root {}: {err}", root.display()))?;
         Ok(Self { root: canonical })
+    }
+
+    /// Write a hidden temp file next to the target. The caller must pass it to
+    /// `finish` or delete it.
+    fn write_temp(&self, rel: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+        let abs = self.root.join(rel);
+        let base_name = abs
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("file");
+        let pid = std::process::id();
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{base_name}.{pid}.{seq}.tx-tmp");
+        let tmp_path = abs.with_file_name(tmp_name);
+        // Create the temp file private, so a 0600 file never has a wider copy.
+        let mode = fs::metadata(&abs).map_or(0o666, |meta| meta.permissions().mode());
+        let write_err =
+            |err: std::io::Error| format!("failed writing temp file for {}: {err}", rel.display());
+        let mut tmp = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&tmp_path)
+            .map_err(write_err)?;
+        if let Err(err) = tmp.write_all(bytes).and_then(|()| tmp.sync_all()) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(write_err(err));
+        }
+        if let Ok(meta) = fs::metadata(&abs)
+            && let Err(err) = fs::set_permissions(&tmp_path, meta.permissions())
+        {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "failed preserving permissions for {}: {err}",
+                rel.display()
+            ));
+        }
+        Ok(tmp_path)
+    }
+
+    /// Rename a temp file from `write_temp` over its target. It deletes the temp
+    /// file when the rename fails.
+    fn finish(&self, rel: &Path, tmp_path: &Path) -> Result<(), String> {
+        let abs = self.root.join(rel);
+        if let Err(err) = fs::rename(tmp_path, &abs) {
+            let _ = fs::remove_file(tmp_path);
+            return Err(format!("failed atomic rename for {}: {err}", rel.display()));
+        }
+        // Best effort: the rename is done, so a failed sync must not report a failed write.
+        if let Some(dir) = abs.parent() {
+            let _ = fs::File::open(dir).and_then(|handle| handle.sync_all());
+        }
+        Ok(())
     }
 }
 
@@ -223,45 +296,35 @@ impl FileStore for OsFileStore {
     }
 
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
-        let abs = self.root.join(rel);
-        let base_name = abs
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("file");
-        let pid = std::process::id();
-        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!(".{base_name}.{pid}.{seq}.tx-tmp");
-        let tmp_path = abs.with_file_name(tmp_name);
-        // Create the temp file private, so a 0600 file never has a wider copy.
-        let mode = fs::metadata(&abs).map_or(0o666, |meta| meta.permissions().mode());
-        let write_err =
-            |err: std::io::Error| format!("failed writing temp file for {}: {err}", rel.display());
-        let mut tmp = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&tmp_path)
-            .map_err(write_err)?;
-        if let Err(err) = tmp.write_all(bytes).and_then(|()| tmp.sync_all()) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(write_err(err));
+        let tmp_path = self.write_temp(rel, bytes)?;
+        self.finish(rel, &tmp_path)
+    }
+
+    fn write_all_atomic(&self, files: &[(PathBuf, Vec<u8>)]) -> Result<(), WriteAllError> {
+        let mut temps = Vec::new();
+        for (rel, bytes) in files {
+            match self.write_temp(rel, bytes) {
+                Ok(tmp_path) => temps.push(tmp_path),
+                Err(message) => {
+                    for tmp_path in &temps {
+                        let _ = fs::remove_file(tmp_path);
+                    }
+                    return Err(WriteAllError {
+                        message,
+                        written: Vec::new(),
+                    });
+                }
+            }
         }
-        if let Ok(meta) = fs::metadata(&abs)
-            && let Err(err) = fs::set_permissions(&tmp_path, meta.permissions())
-        {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!(
-                "failed preserving permissions for {}: {err}",
-                rel.display()
-            ));
-        }
-        if let Err(err) = fs::rename(&tmp_path, &abs) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("failed atomic rename for {}: {err}", rel.display()));
-        }
-        // Best effort: the rename is done, so a failed sync must not report a failed write.
-        if let Some(dir) = abs.parent() {
-            let _ = fs::File::open(dir).and_then(|handle| handle.sync_all());
+        let mut written = Vec::new();
+        for ((rel, _), tmp_path) in files.iter().zip(&temps) {
+            if let Err(message) = self.finish(rel, tmp_path) {
+                for rest in &temps[written.len() + 1..] {
+                    let _ = fs::remove_file(rest);
+                }
+                return Err(WriteAllError { message, written });
+            }
+            written.push(rel.clone());
         }
         Ok(())
     }

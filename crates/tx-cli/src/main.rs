@@ -160,7 +160,7 @@ enum Cmd {
     },
     /// Undo latest (or specified) staged transaction in RAM
     Undo { tx_id: Option<u64> },
-    /// Atomically write staged buffers to disk
+    /// Write staged buffers to disk, each file atomically
     Commit {
         paths: Vec<String>,
         /// Emit structured JSON summary (files modified, line counts, tx IDs)

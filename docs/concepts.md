@@ -123,7 +123,7 @@ A selected file can contain changes from several transactions and agents.
 This is why a filtered review does not imply a filtered commit.
 
 Atomic staging does not make a disk commit atomic across files.
-Each file write is atomic, but an I/O failure can interrupt a multi-file
+Each file write is atomic, but a rename failure can interrupt a multi-file
 commit.
 See [limits and guarantees](limits.md) for the exact boundary.
 

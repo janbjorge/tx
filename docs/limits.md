@@ -35,9 +35,10 @@ A transaction groups staged edits in memory.
 It is not a database transaction across disk files.
 A commit is atomic per file, not across the whole selection.
 
-Suppose a commit writes one file and cannot write the next file.
+Suppose a commit replaces one file and then cannot replace the next file.
 The first write remains on disk.
 `tx` records the completed write and keeps the remaining changes staged.
+The error lists the files that reached disk.
 Inspect `tx status` and the disk result before retrying the remaining
 paths.
 `tx undo` refuses a transaction when a commit already wrote one of its files.
