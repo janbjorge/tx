@@ -313,7 +313,9 @@ fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision
         let commit = format!("tx commit {}", snapshot.dirty_files.join(" "));
         let message = format!(
             "Uncommitted tx edits remain in RAM ({}). Run `{commit}` before finishing. \
-             If the commit fails as stale, run `tx reload` first.",
+             If the commit fails as stale, run `tx reload` first. \
+             If another actor has staged edits in one of these files, the commit refuses it. \
+             Let that actor commit first, or run `tx commit --all <path>` to write their edits too.",
             snapshot.dirty_files.join(", ")
         );
         let response = if is_cursor {
@@ -579,6 +581,19 @@ mod tests {
             panic!("expected block");
         };
         assert!(body.contains("tx reload"), "{body}");
+    }
+
+    #[test]
+    fn stop_block_reason_says_what_to_do_when_another_actor_shares_a_file() {
+        let payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
+        let snapshot = StopSnapshot {
+            dirty_files: vec!["src/lib.rs".into()],
+            ..Default::default()
+        };
+        let HookDecision::BlockJson(body) = evaluate_stop_event(&payload, &snapshot) else {
+            panic!("expected block");
+        };
+        assert!(body.contains("tx commit --all <path>"), "{body}");
     }
 
     #[test]

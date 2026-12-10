@@ -41,6 +41,8 @@ That actor is `TX_AGENT` or `--agent`, else the Claude Code session actor
 (`session-` and the first 8 characters of the session id), else `agent`.
 Staged edits of other actors do not block that agent.
 The message names `tx reload` for a commit that fails as stale.
+It also covers a commit that refuses a file with staged edits of other actors.
+The agent lets those actors commit first, or runs `tx commit --all <path>`.
 If the host sets `stop_hook_active`, the agent already continued once.
 The hook then allows the stop, so a failing commit cannot loop forever.
 Otherwise, it reports the files that this session committed through `tx`.
