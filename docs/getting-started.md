@@ -129,8 +129,6 @@ cat greeting.txt
 
 The diff removes `Hello, world.` and adds `Hello from tx.`.
 The disk file still contains `Hello, world.` followed by `Keep this line.`.
-This is the review boundary: the change exists, but it has not replaced
-your working file.
 
 For a live view, open a second terminal in `tx-demo` and run `tx watch`.
 The view shows staged transactions and file changes.

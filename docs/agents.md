@@ -97,7 +97,7 @@ A script can send the same group as JSON with `tx batch`.
 
 Planning also saves round trips.
 The agent reads all targets first, then sends one program for the change.
-One request replaces one request for each edit.
+That takes one request instead of one request for each edit.
 The [edit program guide](exec.md#plan-for-one-request) explains how.
 
 For a repeated text change, a `sub` statement can update several files.
@@ -138,7 +138,6 @@ change.
 It should state whether the work remains staged, reached disk, or became
 a patch.
 It should report the checks it ran and any checks it could not run.
-This gives you a clear starting point for review or further work.
 
 ## Add enforcement only if you need it
 

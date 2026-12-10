@@ -132,5 +132,3 @@ Use exported patches or Git to transfer reviewed work.
 
 People and agents use the same CLI.
 `tx` does not require an MCP server.
-An agent can support the human's workflow through ordinary shell commands
-and explain the final delivery state.

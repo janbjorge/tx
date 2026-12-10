@@ -6,9 +6,8 @@ working files.
 Versions and transactions help `tx` keep track of the work between those
 two states.
 
-You can use the basic workflow without knowing the implementation.
-This page explains the model when you need to understand a conflict,
-a review, or an undo.
+You can use the basic workflow without this model.
+Read on when you need to understand a conflict, a review, or an undo.
 
 ## Why your editor still shows the old text
 

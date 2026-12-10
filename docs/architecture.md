@@ -13,7 +13,7 @@ This design lets tests exercise rebasing, undo, and batches in memory.
 It also lets people and agents use the same editing behavior through
 different interfaces.
 
-## Six crates, separate responsibilities
+## Crate responsibilities
 
 The Rust workspace divides these responsibilities across six crates.
 The domain handles text and edit rules.

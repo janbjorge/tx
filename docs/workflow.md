@@ -25,7 +25,6 @@ tx diff
 `status` lists dirty buffers, which contain text that differs from disk.
 `log` lists transactions and their intent.
 `diff` compares staged text with the stored disk baseline.
-Together, these views show the scope, reason, and content of the work.
 
 For a larger task, narrow the review to a file, an agent, or a transaction.
 Replace these example values with values from your workspace.

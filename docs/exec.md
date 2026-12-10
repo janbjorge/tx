@@ -54,8 +54,7 @@ TX
 ## Plan for one request
 
 Each request from an agent costs one model round trip.
-A change with ten edits can take ten requests, or one.
-A planned program takes one.
+A change with ten edits can take ten requests, or one planned program.
 
 Find and read every target first, in one shell call if possible.
 Then write all edits as statements of one program.

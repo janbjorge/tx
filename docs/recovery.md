@@ -3,7 +3,7 @@
 A rejected edit often means that someone else changed the text first.
 `tx` stops the edit so you can keep both the existing work and the intended
 result in view.
-Recovery starts with the error message, not a repeated command.
+Read the error message before you repeat a command.
 An agent can handle a clear retry and explain any remaining conflict to
 the person who owns the task.
 
