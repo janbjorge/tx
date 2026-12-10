@@ -50,8 +50,10 @@ The default session name is `default`.
 | `c` | Ask to commit all staged buffers to disk. Press `y` to confirm. |
 | `q`, `Ctrl-c` | Close the view. |
 
-The prompt for `U` names the newest staged transaction that the current
-filter shows. It skips committed and reverted transactions.
+The prompt for `U` names the newest staged transaction.
+It skips committed and reverted transactions.
+With an agent filter, `U` only shows a message.
+The filter can hide the newest staged transaction, and undo targets that one.
 Any key other than `y` cancels the prompt.
 If an agent adds a newer transaction before you press `y`, the undo
 fails and the status line shows the reason.

@@ -180,6 +180,11 @@ impl WatchState {
     }
 
     fn ask_undo(&mut self) {
+        // A filter can hide the newest staged tx, which is the only one the daemon undoes.
+        if self.filter.is_some() {
+            self.status_msg = "undo needs the newest staged tx; clear the filter".into();
+            return;
+        }
         // The daemon undoes only the newest staged tx, so skip committed and reverted rows.
         let Some(tx) = self.txs.iter().find(|tx| tx.status == "staged") else {
             self.status_msg = "no staged tx to undo".into();
@@ -1997,6 +2002,20 @@ mod tests {
         state.ask_undo();
         assert!(state.pending.is_none());
         assert_eq!(state.status_msg, "no staged tx to undo");
+    }
+
+    #[test]
+    fn undo_prompt_refuses_while_a_filter_hides_the_newest_staged_tx() {
+        let mut state = sample_state(Some("alice".into()), true);
+        state.txs.push(sample_tx(4, "alice", "a.rs"));
+
+        state.ask_undo();
+        assert!(state.pending.is_none());
+        assert!(
+            state.status_msg.contains("newest staged tx"),
+            "{}",
+            state.status_msg
+        );
     }
 
     fn unusable_root() -> PathBuf {
