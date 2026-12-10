@@ -66,6 +66,8 @@ The client transport connects to the workspace's Unix socket and starts
 the daemon if needed.
 
 The daemon locks the workspace before dispatching the request.
+A long request, such as `find` or `commit`, holds that lock.
+It delays all other requests until it ends.
 `tx-app` loads the required buffers through `FileStore`.
 `tx-domain` rebases the target coordinates and verifies the intended text.
 An overlapping later edit causes a conflict instead of an overwrite.
