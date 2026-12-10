@@ -19,14 +19,14 @@ pub(crate) struct SubSpec<'a> {
 }
 
 /// One maximal run of consecutive lines that a `sub` op changes.
-struct SubRun {
+pub(crate) struct SubRun {
     /// 1-based line number of the first changed line.
-    start: usize,
-    new_lines: Vec<String>,
+    pub(crate) start: usize,
+    pub(crate) new_lines: Vec<String>,
 }
 
 impl SubRun {
-    fn last_line(&self) -> usize {
+    pub(crate) fn last_line(&self) -> usize {
         self.start + self.new_lines.len() - 1
     }
 }
@@ -217,18 +217,21 @@ fn compute_sub_runs(
         if replaced == line.as_str() {
             continue;
         }
-        let line_number = scope_start + offset;
-        match runs.last_mut() {
-            Some(run) if run.last_line() + 1 == line_number => {
-                run.new_lines.push(replaced.into_owned());
-            }
-            _ => runs.push(SubRun {
-                start: line_number,
-                new_lines: vec![replaced.into_owned()],
-            }),
-        }
+        push_changed_line(&mut runs, scope_start + offset, replaced.into_owned());
     }
     (runs, substitutions)
+}
+
+/// Add a changed line to `runs`. A line that follows the last run joins it.
+/// This is the one place that merges lines, for `batch` and for `exec`.
+pub(crate) fn push_changed_line(runs: &mut Vec<SubRun>, line_number: usize, line: String) {
+    match runs.last_mut() {
+        Some(run) if run.last_line() + 1 == line_number => run.new_lines.push(line),
+        _ => runs.push(SubRun {
+            start: line_number,
+            new_lines: vec![line],
+        }),
+    }
 }
 
 fn check_sub_outcome(

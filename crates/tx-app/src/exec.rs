@@ -16,7 +16,7 @@
 
 use crate::edit::{StagedBatch, format_conflict};
 use crate::store::FileStore;
-use crate::sub::{reference_help, undefined_reference};
+use crate::sub::{SubRun, push_changed_line, reference_help, undefined_reference};
 use crate::workspace::Workspace;
 use regex::Regex;
 use std::fmt::Write as _;
@@ -905,6 +905,8 @@ fn scan_site<'a>(
     (from, to): (usize, usize),
     edits: &mut Vec<RangeEdit>,
 ) -> FileCount<'a> {
+    let mut changed: Vec<SubRun> = Vec::new();
+    let mut claimed: Vec<SubRun> = Vec::new();
     let mut found = FileCount {
         tag: site.tag(),
         path: &site.file.path,
@@ -922,10 +924,20 @@ fn scan_site<'a>(
         }
         found.count += hits;
         found.matched.push(number);
-        let replaced = regex.replace_all(text, job.with).into_owned();
-        let mut edit = site.range_edit("sub", (number, number), vec![replaced]);
-        edit.claim_only = edit.lines[0] == *text;
-        edits.push(edit);
+        let replaced = regex.replace_all(text, job.with);
+        if replaced == text.as_str() {
+            push_changed_line(&mut claimed, number, text.clone());
+        } else {
+            push_changed_line(&mut changed, number, replaced.into_owned());
+        }
+    }
+    for (runs, claim_only) in [(changed, false), (claimed, true)] {
+        for run in runs {
+            let last = run.last_line();
+            let mut edit = site.range_edit("sub", (run.start, last), run.new_lines);
+            edit.claim_only = claim_only;
+            edits.push(edit);
+        }
     }
     found
 }

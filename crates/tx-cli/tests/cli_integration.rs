@@ -732,7 +732,7 @@ fn sub_renames_across_three_files_in_one_transaction_and_commits() {
     assert_eq!(sub_out.status.code(), Some(0));
     assert_eq!(
         stdout_str(&sub_out),
-        "OK tx#1 line 1: sub 5 substitutions in src/a.rs@v3 src/b.rs@v2 src/c.rs@v2\n"
+        "OK tx#1 line 1: sub 5 substitutions in src/a.rs@v2 src/b.rs@v2 src/c.rs@v2\n"
     );
     assert_eq!(repo.read("src/b.rs"), "use a::old_name;\n");
 
@@ -775,7 +775,7 @@ fn sub_span_capture_groups_diff_flag_and_undo() {
     assert_eq!(sub_out.status.code(), Some(0));
     let sub_text = stdout_str(&sub_out);
     assert!(
-        sub_text.starts_with("OK tx#2 line 1: sub 3 substitutions in api.txt@v4\n"),
+        sub_text.starts_with("OK tx#2 line 1: sub 3 substitutions in api.txt@v3\n"),
         "{sub_text}"
     );
     assert!(
@@ -790,7 +790,7 @@ fn sub_span_capture_groups_diff_flag_and_undo() {
     assert_eq!(hyphen.status.code(), Some(0));
     assert_eq!(
         stdout_str(&hyphen),
-        "OK tx#3 line 1: sub 1 substitution in api.txt@v5\n"
+        "OK tx#3 line 1: sub 1 substitution in api.txt@v4\n"
     );
 
     for _ in 0..3 {

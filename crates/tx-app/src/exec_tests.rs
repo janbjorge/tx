@@ -1022,8 +1022,8 @@ fn report_for_move_and_sub_on_two_files() {
     let response = run_ok(&mut workspace, &source);
     assert_eq!(
         response.output,
-        "OK tx#1 line 1: move 1 lines a.txt@v2 -> b.txt@v4 3..3\n2|y2\n3|two\n\
-         OK tx#1 line 9: sub 2 substitutions in b.txt@v4\n"
+        "OK tx#1 line 1: move 1 lines a.txt@v2 -> b.txt@v3 3..3\n2|y2\n3|two\n\
+         OK tx#1 line 9: sub 2 substitutions in b.txt@v3\n"
     );
     assert_eq!(text(&workspace, "a.txt"), "one\nthree\n");
     assert_eq!(text(&workspace, "b.txt"), "y1\ny2\ntwo\n");
@@ -1092,7 +1092,7 @@ fn report_for_sub_over_five_lines_is_one_line() {
     let response = run_ok(&mut workspace, &sub_all("f.txt", "x", "y", 5));
     assert_eq!(
         response.output,
-        "OK tx#1 line 1: sub 5 substitutions in f.txt@v6\n"
+        "OK tx#1 line 1: sub 5 substitutions in f.txt@v2\n"
     );
 }
 
@@ -1228,7 +1228,7 @@ fn sub_over_five_lines_records_one_diff_and_prints_it_with_full_diff() {
     let source = sub_all("f.txt", "x", "y", 5);
     let (response, events) = workspace.exec(&source, "agent", "five", true);
     assert_eq!(response.exit_code, 0, "{}", response.output);
-    let heads = "OK tx#1 line 1: sub 5 substitutions in f.txt@v6\n";
+    let heads = "OK tx#1 line 1: sub 5 substitutions in f.txt@v2\n";
     let diff =
         "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,5 @@\n-x\n-x\n-x\n-x\n-x\n+y\n+y\n+y\n+y\n+y\n";
     assert_eq!(response.output, format!("{heads}{diff}"));
@@ -2205,4 +2205,39 @@ fn sub_accepts_references_that_the_pattern_defines_and_plain_dollars() {
             "{find} {with}"
         );
     }
+}
+
+#[test]
+fn sub_over_many_lines_stages_one_edit_per_run() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx\nx\nx\nx\n")]);
+    run_ok(&mut workspace, &sub_all("f.txt", "x", "y", 5));
+    assert_eq!(text(&workspace, "f.txt"), "y\ny\ny\ny\ny\n");
+    let buffer = &workspace.buffers[Path::new("f.txt")];
+    assert_eq!(buffer.version, 2);
+    assert_eq!(buffer.history.len(), 1);
+}
+
+#[test]
+fn sub_runs_split_at_lines_that_do_not_change() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx\nz\nx\n")]);
+    run_ok(&mut workspace, &sub_all("f.txt", "x", "y", 3));
+    assert_eq!(text(&workspace, "f.txt"), "y\ny\nz\ny\n");
+    let buffer = &workspace.buffers[Path::new("f.txt")];
+    assert_eq!(buffer.version, 3);
+    assert_eq!(buffer.history.len(), 2);
+    let (mut other, _) = setup(&[("f.txt", "x\nX\nx\nX\n")]);
+    run_ok(&mut other, &sub_all("f.txt", "(?i)x", "x", 4));
+    assert_eq!(text(&other, "f.txt"), "x\nx\nx\nx\n");
+    assert_eq!(other.buffers[Path::new("f.txt")].version, 3);
+}
+
+#[test]
+fn sub_matches_without_change_in_a_run_still_claim_their_lines() {
+    let (mut workspace, _) = setup(&[("f.txt", "foo\nfoo2\nFOO\n")]);
+    let source = program(&[
+        &replace_line("foo2", "other"),
+        &sub_all("f.txt", "(?i)foo", "foo", 3),
+    ]);
+    let output = assert_rejected(&mut workspace, &source, 2);
+    assert!(output.contains("change the same line, f.txt:2"), "{output}");
 }
