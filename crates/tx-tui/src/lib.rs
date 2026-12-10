@@ -1038,6 +1038,10 @@ async fn handle_key(
         }
         KeyCode::Char('f') => {
             state.follow = !state.follow;
+            if state.follow {
+                state.selected = 0;
+                state.scroll = 0;
+            }
             state.status_msg = format!("follow {}", if state.follow { "ON" } else { "OFF" });
         }
         KeyCode::Char('u') => {
@@ -1064,10 +1068,6 @@ async fn handle_key(
                     actor: "human".into(),
                     json: false,
                 },
-            if state.follow {
-                state.selected = 0;
-                state.scroll = 0;
-            }
             )
             .await
             {
