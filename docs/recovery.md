@@ -112,6 +112,9 @@ staged content.
 Read the remaining files again before reapplying the required change.
 Use the new buffer versions and preserve the external work that still
 belongs in the result.
+A reload, or a read after an external change, makes every older version
+stale.
+An edit that names an older version fails with a conflict, so read again.
 
 ## A commit fails during a disk write
 

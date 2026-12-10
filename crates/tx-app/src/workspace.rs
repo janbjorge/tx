@@ -230,8 +230,8 @@ impl<S: FileStore> Workspace<S> {
                                 ),
                             ));
                         }
-                        let reloaded = Buffer::from_bytes(rel.to_path_buf(), &bytes)
-                            .map_err(|err| (3, err))?;
+                        let reloaded =
+                            reloaded_buffer(rel, &bytes, Some(&*buf)).map_err(|err| (3, err))?;
                         *buf = reloaded;
                     }
                     buf.disk_fingerprint = fingerprint;
@@ -875,8 +875,11 @@ impl<S: FileStore> Workspace<S> {
             );
         };
         if !buf.history.iter().any(|delta| delta.tx_id == tx_id) {
-            // A reload restarts versions at 1, so a first kept delta past v2 means pruning.
-            let pruned = buf.history.first().is_some_and(|delta| delta.version > 2);
+            // A kept committed delta means pruning dropped the older ones; a reload keeps none.
+            let pruned = buf
+                .history
+                .first()
+                .is_some_and(|delta| delta.version <= buf.base_version);
             let cause = if pruned {
                 "was pruned after commit"
             } else {
@@ -1224,7 +1227,7 @@ impl<S: FileStore> Workspace<S> {
                 Ok(bytes) => bytes,
                 Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
             };
-            let buf = match Buffer::from_bytes(rel.clone(), &bytes) {
+            let buf = match reloaded_buffer(&rel, &bytes, self.buffers.get(&rel)) {
                 Ok(buf) => buf,
                 Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
             };
@@ -1436,6 +1439,17 @@ fn write_failure_message(err: &WriteAllError) -> String {
         names.push_str(&path.display().to_string());
     }
     format!("{}; already written: {names}\n", err.message)
+}
+
+/// Build a buffer from fresh disk bytes. It jumps two versions past the old
+/// buffer, so `check_history_reaches` rejects every version a client holds.
+fn reloaded_buffer(rel: &Path, bytes: &[u8], old: Option<&Buffer>) -> Result<Buffer, String> {
+    let mut buf = Buffer::from_bytes(rel.to_path_buf(), bytes)?;
+    if let Some(old) = old {
+        buf.version = old.version.saturating_add(2);
+        buf.base_version = buf.version;
+    }
+    Ok(buf)
 }
 
 fn build_empty_commit_response(actor: &str, json: bool) -> Response {

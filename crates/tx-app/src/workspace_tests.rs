@@ -4410,3 +4410,51 @@ fn ensure_loaded_skips_the_disk_read_while_the_fingerprint_holds() {
     let _ = ws.peek("a.txt", Some(1), Some(1), None, "agent");
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["one"]);
 }
+
+#[test]
+fn silent_reload_rejects_an_edit_from_before_the_reload() {
+    let (store, disk) = MemFileStore::with_files(&[("f.txt", "item 1\nitem 2\n")]);
+    let mut ws = Workspace::new(store);
+    assert_eq!(
+        ws.peek("f.txt", Some(1), Some(2), None, "agent")
+            .0
+            .exit_code,
+        0
+    );
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("f.txt"), b"item 0\nitem 1\nitem 2\n".to_vec());
+
+    let op = replace_lines_op("f.txt", 1, 2, 2, "item", "item X");
+    let (resp, _) = ws.apply_batch(&[op], "agent", "stale edit", false);
+    assert_ne!(resp.exit_code, 0, "{}", resp.output);
+    assert!(resp.output.contains("v1"), "{}", resp.output);
+    assert_eq!(
+        ws.buffers[Path::new("f.txt")].lines,
+        ["item 0", "item 1", "item 2"]
+    );
+}
+
+#[test]
+fn explicit_reload_rejects_an_edit_from_before_the_reload() {
+    let (store, disk) = MemFileStore::with_files(&[("f.txt", "item 1\nitem 2\n")]);
+    let mut ws = Workspace::new(store);
+    assert_eq!(
+        ws.peek("f.txt", Some(1), Some(2), None, "agent")
+            .0
+            .exit_code,
+        0
+    );
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("f.txt"), b"item 0\nitem 1\nitem 2\n".to_vec());
+    assert_eq!(ws.reload(&["f.txt".into()]).0.exit_code, 0);
+
+    let op = replace_lines_op("f.txt", 1, 2, 2, "item", "item X");
+    let (resp, _) = ws.apply_batch(&[op], "agent", "stale edit", false);
+    assert_ne!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(
+        ws.buffers[Path::new("f.txt")].lines,
+        ["item 0", "item 1", "item 2"]
+    );
+}
