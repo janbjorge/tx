@@ -1,5 +1,5 @@
 use crate::framing::encode_frame;
-use crate::handlers::{DaemonState, dispatch};
+use crate::handlers::{DaemonState, attach_persistence_error, dispatch};
 use crate::socket::{bind_daemon_listener, db_path_for_root, socket_path_for_root};
 use crate::storage::{SqliteStore, StorageWriter};
 use anyhow::{Result, anyhow};
@@ -232,14 +232,23 @@ where
     // The daemon lock is already released; shutting_down fences new clients.
     let _ = fs::remove_file(&sock_path);
     writer.flush();
+    let flush_error = writer.last_error();
     drop(bound);
     shutdown_rx.close();
 
     if let Some(mut reply) = first_shutdown {
+        if let Some(err) = &flush_error {
+            attach_persistence_error(&mut reply.response, false, err);
+            reply.response.exit_code = 3;
+        }
         let _ = write_response(&mut reply.write_half, &reply.response).await;
     }
     while let Ok(mut extra) = shutdown_rx.try_recv() {
         let _ = write_response(&mut extra.write_half, &extra.response).await;
+    }
+    // A lost final flush means staged work is gone: exit non-zero so the caller notices.
+    if let Some(err) = flush_error {
+        return Err(anyhow!("final sqlite flush failed: {err}"));
     }
     Ok(())
 }

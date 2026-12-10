@@ -58,7 +58,8 @@ A normal shutdown flushes pending writes.
 An abrupt crash can lose recent changes that the database does not yet
 contain.
 
-Check persistence warnings in `tx status`.
+A failed save adds a persistence warning to each edit, undo, and commit
+reply.
 Use an export when you need a separate artifact:
 
 ```sh

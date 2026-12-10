@@ -147,6 +147,10 @@ tx watch --session review
 ```
 
 A persistence warning in `tx status` means that saving state failed.
+An edit, undo, or commit reply shows the same warning.
+If the final save fails, `tx shutdown` shows the warning and exits with
+code `3`.
+The daemon then exits with an error.
 Export important staged work before you stop the daemon.
 Check available disk space and permissions for its cache directory.
 The [architecture guide](architecture.md#persist-state-outside-the-workspace)

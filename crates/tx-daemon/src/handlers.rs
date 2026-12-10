@@ -337,7 +337,7 @@ fn apply_read_only_request(
     (resp, vec![], PersistDelta::default())
 }
 
-fn attach_persistence_error(resp: &mut Response, json: bool, err: &str) {
+pub(crate) fn attach_persistence_error(resp: &mut Response, json: bool, err: &str) {
     if let Some(serde_json::Value::Object(map)) = resp.data.as_mut() {
         map.insert(
             "persistence_error".into(),
@@ -451,8 +451,13 @@ pub(crate) async fn dispatch(
 ) -> (Response, bool) {
     let should_shutdown = matches!(req, Request::Shutdown);
     let is_commit = matches!(req, Request::Commit { .. });
-    let status_json = match req {
-        Request::Status { json } => Some(json),
+    // Replies of read-only requests stay clean; a state change must not hide a lost write.
+    let warn_json = match req {
+        Request::Status { json } | Request::Commit { json, .. } => Some(json),
+        Request::Batch { .. }
+        | Request::Exec { .. }
+        | Request::Undo { .. }
+        | Request::Reload { .. } => Some(false),
         _ => None,
     };
     let mut resp = {
@@ -490,7 +495,7 @@ pub(crate) async fn dispatch(
         }
         resp
     };
-    if let Some(json) = status_json
+    if let Some(json) = warn_json
         && let Some(err) = writer.last_error()
     {
         attach_persistence_error(&mut resp, json, &err);

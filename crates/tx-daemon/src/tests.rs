@@ -1841,3 +1841,72 @@ fn temp_workspace_drop_removes_database_files() {
         assert!(!sidecar.exists(), "{} must be removed", sidecar.display());
     }
 }
+
+async fn dispatch_batch_then_commit(tag: &str, sabotage: bool) -> (Response, Response) {
+    let workspace = TempWorkspace::new(tag);
+    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\n").expect("write demo");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+    let sqlite = SqliteStore::open(&db_path).expect("open sqlite");
+    if sabotage {
+        rusqlite::Connection::open(&db_path)
+            .expect("open sabotage conn")
+            .execute_batch("DROP TABLE meta;")
+            .expect("drop meta");
+    }
+    let writer = StorageWriter::spawn(sqlite);
+    let store = OsFileStore::new(&workspace.dir).expect("os store");
+    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
+        Workspace::new(store),
+        Vec::new(),
+    )));
+    let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
+    let (batch, _) = dispatch(&state, &writer, &tx_events, upper_beta_batch()).await;
+    let commit = Request::Commit {
+        paths: Vec::new(),
+        actor: "bot-a".into(),
+        json: false,
+    };
+    let (committed, _) = dispatch(&state, &writer, &tx_events, commit).await;
+    (batch, committed)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn state_changing_replies_carry_persistence_error() {
+    let (batch, committed) = dispatch_batch_then_commit("warn-failed-write", true).await;
+    assert_eq!(batch.exit_code, 0);
+    assert_eq!(committed.exit_code, 0);
+    assert!(committed.output.contains("warning: persistence failed:"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn state_changing_replies_stay_clean_without_persistence_error() {
+    let (batch, committed) = dispatch_batch_then_commit("warn-healthy-write", false).await;
+    assert!(!batch.output.contains("persistence failed"));
+    assert!(!committed.output.contains("persistence failed"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn shutdown_fails_when_final_flush_fails() {
+    let workspace = TempWorkspace::new("shutdown-flush-fails");
+    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+    let daemon_root = workspace.dir.clone();
+    let daemon = tokio::spawn(async move { run_daemon(daemon_root).await });
+    wait_for_socket(&sock_path).await;
+    rusqlite::Connection::open(&db_path)
+        .expect("open sabotage conn")
+        .execute_batch("DROP TABLE meta;")
+        .expect("drop meta");
+    send_request(&workspace.dir, &upper_beta_batch())
+        .await
+        .expect("send batch");
+
+    let stop = send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("shutdown");
+    assert!(stop.output.contains("warning: persistence failed:"));
+    assert_eq!(stop.exit_code, 3, "shutdown must report the lost flush");
+    let result = daemon.await.expect("join daemon");
+    assert!(result.is_err(), "lost final flush must fail the daemon");
+}
