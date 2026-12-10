@@ -832,6 +832,18 @@ fn sub_scope_block() {
 }
 
 #[test]
+fn sub_scope_block_of_a_method_leaves_its_siblings_alone() {
+    let code = "class A:\n    def load(self):\n        return None\n\n    def save(self):\n        if x:\n            return None\n        return 1\n\ndef top():\n    return None\n";
+    let (mut workspace, _) = setup(&[("f.txt", code)]);
+    let source = "sub {\n  file { f.txt }\n  target { block indent }\n  where { def save( }\n  find { return None }\n  with { return x }\n  expect { 1 }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "class A:\n    def load(self):\n        return None\n\n    def save(self):\n        if x:\n            return x\n        return 1\n\ndef top():\n    return None\n"
+    );
+}
+
+#[test]
 fn sub_and_replace_on_the_same_line_overlap() {
     let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
     let source = program(&[

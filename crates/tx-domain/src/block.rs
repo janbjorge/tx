@@ -491,4 +491,72 @@ mod tests {
             (2, 6)
         );
     }
+
+    #[test]
+    fn indent_block_of_a_nested_method_stops_at_its_sibling() {
+        let lines: Vec<String> = vec![
+            "class A:",
+            "    def m(self):",
+            "        if x:",
+            "            return None",
+            "",
+            "        return 1",
+            "",
+            "    def n(self):",
+            "        return None",
+            "",
+            "def top():",
+            "    return None",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(select_block(&lines, 2, BlockKind::Indent).unwrap(), (2, 6));
+    }
+
+    #[test]
+    fn indent_block_counts_a_tab_as_four_spaces() {
+        let lines: Vec<String> = vec![
+            "class A:",
+            "\tdef m(self):",
+            "\t\treturn 1",
+            "    def n(self):",
+            "        return 2",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(select_block(&lines, 2, BlockKind::Indent).unwrap(), (2, 3));
+    }
+
+    #[test]
+    fn indent_block_without_a_body_is_its_own_line() {
+        let lines: Vec<String> = vec!["def f():", "    pass", "x = 1", ""]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(select_block(&lines, 3, BlockKind::Indent).unwrap(), (3, 3));
+        assert_eq!(select_block(&lines, 1, BlockKind::Indent).unwrap(), (1, 2));
+    }
+
+    #[test]
+    fn brace_block_rejects_an_unclosed_brace() {
+        let lines: Vec<String> = vec!["fn f() {", "    x;"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            select_block(&lines, 1, BlockKind::Brace),
+            Err("unclosed '{' starting at line 1".to_string())
+        );
+    }
+
+    #[test]
+    fn brace_block_skips_an_escaped_quote_in_a_string() {
+        let lines: Vec<String> = vec!["fn f() {", "    let s = \"a\\\"}\";", "}", "fn g() {}"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(select_block(&lines, 1, BlockKind::Brace).unwrap(), (1, 3));
+    }
 }
