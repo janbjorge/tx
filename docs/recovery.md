@@ -135,6 +135,7 @@ Closing `tx watch` does not discard that content.
 A normal daemon shutdown flushes pending state to SQLite.
 The next request starts the daemon if needed and restores saved state.
 If the daemon cannot start, the error names its log file.
+A daemon refuses saved state from a newer `tx`: upgrade `tx` to read it.
 The daemon writes its stderr to `~/.cache/tx/<root-hash>.log`.
 An abrupt crash can lose changes that SQLite does not yet contain.
 

@@ -353,6 +353,12 @@ fn run_migrations(conn: &Connection) -> Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE;")?;
     let apply_result = (|| -> Result<()> {
         let current_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let newest = MIGRATIONS.last().map_or(0, |&(version, _)| version);
+        if current_version > newest {
+            anyhow::bail!(
+                "sqlite state has schema version {current_version}, but this tx knows version {newest}; upgrade tx"
+            );
+        }
         for &(version, sql) in MIGRATIONS {
             if current_version >= version {
                 continue;
@@ -909,6 +915,21 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("query version");
         assert_eq!(version_after, 5);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn open_rejects_a_database_from_a_newer_version() {
+        let path = temp_db_path("newer-db");
+        drop(SqliteStore::open(&path).expect("open first"));
+        rusqlite::Connection::open(&path)
+            .expect("open sabotage conn")
+            .execute_batch("PRAGMA user_version = 99;")
+            .expect("set newer version");
+
+        let err = SqliteStore::open(&path).err().expect("newer db must fail");
+        let text = format!("{err:#}");
+        assert!(text.contains("99") && text.contains('5'), "got: {text}");
         let _ = std::fs::remove_file(&path);
     }
 
