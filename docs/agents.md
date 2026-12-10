@@ -82,6 +82,13 @@ If another edit moves the target, `tx` adjusts the saved coordinates.
 If a later change overlaps the versioned target, `tx` rejects the edit.
 The agent should read the returned lines and check the other transaction's
 intent before preparing a new edit.
+A text anchor has no version.
+For a text anchor, `tx` checks from the last read of that agent.
+A `tx peek` or a `tx find` match counts as a read.
+If another agent changed the target after that read, `tx` rejects the
+edit with exit code `2`.
+The edits of the agent itself do not cause this conflict.
+Without a read, `tx` checks from the version that it loaded from disk.
 It should ask you only when the intended result remains unclear.
 The [buffer model](concepts.md) explains the checks behind this behavior.
 

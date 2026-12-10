@@ -716,7 +716,7 @@ impl<S: FileStore> Workspace<S> {
             Ok(program) => program,
             Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
         };
-        match self.plan_program(&program) {
+        match self.plan_program(&program, actor) {
             Ok(plan) => {
                 let ops = self.build_ops(&plan);
                 let staged = match self.stage_batch(&ops, actor, intent, source, None, true) {
@@ -796,7 +796,7 @@ impl<S: FileStore> Workspace<S> {
 
     /// Resolve every statement. Each failed statement gives one failure,
     /// and the overlap check runs only when none failed.
-    fn plan_program(&mut self, program: &Program) -> Result<Plan, Vec<Failure>> {
+    fn plan_program(&mut self, program: &Program, actor: &str) -> Result<Plan, Vec<Failure>> {
         let load_failures = self.load_program_files(program);
         let mut plan = Plan::default();
         let mut failures = Vec::new();
@@ -805,7 +805,7 @@ impl<S: FileStore> Workspace<S> {
                 failures.push(failure);
                 continue;
             }
-            match self.plan_statement(statement) {
+            match self.plan_statement(statement, actor) {
                 Ok(planned) => {
                     plan.ranges.extend(planned.ranges);
                     plan.gaps.extend(planned.gaps);
@@ -843,19 +843,21 @@ impl<S: FileStore> Workspace<S> {
         })
     }
 
-    fn plan_statement(&self, statement: &Statement) -> Result<Plan, Failure> {
+    fn plan_statement(&self, statement: &Statement, actor: &str) -> Result<Plan, Failure> {
         let line = statement.line;
         let mut plan = Plan::default();
         match &statement.verb {
             Verb::Replace { file, target, with } => {
                 let site = self.site(line, (file, line + 1), "")?;
                 let span = site.target(target, line + 2)?;
+                self.check_read(&site, target, span, actor)?;
                 plan.ranges
                     .push(site.range_edit("replace", span, with.clone()));
             }
             Verb::Delete { file, target } => {
                 let site = self.site(line, (file, line + 1), "")?;
                 let span = site.target(target, line + 2)?;
+                self.check_read(&site, target, span, actor)?;
                 plan.ranges
                     .push(site.range_edit("delete", span, Vec::new()));
             }
@@ -875,6 +877,7 @@ impl<S: FileStore> Workspace<S> {
                 let from = self.site(line, (file, line + 1), "")?;
                 let to = self.site(line, (to_file, to_line), "to ")?;
                 let (start, end) = from.target(target, line + 2)?;
+                self.check_read(&from, target, (start, end), actor)?;
                 let at = to.place(to_place, to_line + 1)?;
                 let moved = from.buf.lines[start - 1..end].to_vec();
                 plan.ranges
@@ -900,6 +903,39 @@ impl<S: FileStore> Workspace<S> {
             }
         }
         Ok(plan)
+    }
+
+    /// A text anchor carries no version, so check the edit from the version
+    /// that the actor last read. Text written from an older view would
+    /// otherwise delete the lines that another actor changed since then.
+    fn check_read(
+        &self,
+        site: &Site<'_>,
+        target: &Target,
+        (start, end): (usize, usize),
+        actor: &str,
+    ) -> Result<(), Failure> {
+        if matches!(target, Target::Lines { .. }) {
+            return Ok(());
+        }
+        let read = self
+            .reads
+            .get(&(actor.to_string(), site.rel.clone()))
+            .copied();
+        let seen = read.unwrap_or(site.buf.base_version);
+        site.buf
+            .check_others_since(seen, start, end, actor)
+            .map_err(|mut conflict| {
+                let since = match read {
+                    Some(_) => format!("your last read at v{seen}"),
+                    None => format!("the file loaded at v{seen}"),
+                };
+                conflict.reason = format!(
+                    "{} since {since}; read the lines again before you write them",
+                    conflict.reason
+                );
+                site.conflict(conflict)
+            })
     }
 
     fn plan_sub(&self, job: &SubJob<'_>) -> Result<Vec<RangeEdit>, Failure> {

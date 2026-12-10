@@ -65,6 +65,38 @@ const CONFLICT_INNER_CONTEXT: usize = 2;
 /// responsive.
 const DIFF_TIMEOUT: Duration = Duration::from_millis(200);
 
+/// Map a range one version back across an edit of the checking actor. An
+/// edit that overlaps the range widens it to the lines that the edit
+/// replaced. `None` means that the range holds only lines the edit wrote.
+fn span_before_own_edit(
+    (cur_start, cur_end): (isize, isize),
+    start: isize,
+    old_len: isize,
+    new_len: isize,
+) -> Option<(isize, isize)> {
+    let new_end = start.saturating_add(new_len).saturating_sub(1);
+    if new_end < cur_start {
+        let shift = old_len.saturating_sub(new_len);
+        return Some((
+            cur_start.saturating_add(shift),
+            cur_end.saturating_add(shift),
+        ));
+    }
+    if start > cur_end {
+        return Some((cur_start, cur_end));
+    }
+    if old_len == 0 && start <= cur_start && new_end >= cur_end {
+        return None;
+    }
+    let before_start = cur_start.min(start);
+    let before_end = cur_end
+        .saturating_add(old_len)
+        .saturating_sub(new_len)
+        .max(start.saturating_add(old_len).saturating_sub(1))
+        .max(before_start);
+    Some((before_start, before_end))
+}
+
 /// The deadline for one request. Build it once and pass it to every diff
 /// call of that request, so many files share one time limit.
 pub fn diff_deadline() -> Option<Instant> {
@@ -345,6 +377,28 @@ impl Buffer {
         start: usize,
         end: usize,
     ) -> Result<(), ConflictError> {
+        self.overlap_since(base_version, start, end, None)
+    }
+
+    /// Like `check_overlap_since`, but an edit of `own` never conflicts:
+    /// the actor knows its own edits. Such an edit only maps the range.
+    pub fn check_others_since(
+        &self,
+        base_version: u64,
+        start: usize,
+        end: usize,
+        own: &str,
+    ) -> Result<(), ConflictError> {
+        self.overlap_since(base_version, start, end, Some(own))
+    }
+
+    fn overlap_since(
+        &self,
+        base_version: u64,
+        start: usize,
+        end: usize,
+        own: Option<&str>,
+    ) -> Result<(), ConflictError> {
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
         self.check_history_reaches(base_version, start, end)?;
@@ -356,6 +410,16 @@ impl Buffer {
             let old_len = isize::try_from(delta.old_len).unwrap_or(isize::MAX);
             let new_len = isize::try_from(delta.new_len).unwrap_or(isize::MAX);
             let owner = Some((delta.tx_id, delta.actor.clone()));
+            if own.is_some_and(|actor| delta.actor == actor) {
+                let Some(before) =
+                    span_before_own_edit((cur_start, cur_end), delta_start, old_len, new_len)
+                else {
+                    // The range holds only lines that the actor wrote.
+                    return Ok(());
+                };
+                (cur_start, cur_end) = before;
+                continue;
+            }
 
             if delta.new_len == 0 {
                 if delta_start <= cur_start {
@@ -1247,6 +1311,43 @@ mod tests {
         buf_del.apply_splice(6, 2, Vec::new(), "agent-b", 11);
         let err = buf_del.check_overlap_since(1, 4, 7).unwrap_err();
         assert_eq!(err.touched_by, Some((11, "agent-b".into())));
+    }
+
+    fn ten_lines() -> Buffer {
+        let lines: Vec<String> = (1..=10).map(|n| format!("line {n}")).collect();
+        let content = lines.join("\n") + "\n";
+        Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn check_others_since_skips_own_edits_and_maps_across_them() {
+        let mut buf = ten_lines();
+        buf.apply_splice(2, 0, vec!["a".into(), "b".into()], "alice", 1);
+        buf.apply_splice(7, 1, vec!["A".into()], "alice", 2);
+        assert!(buf.check_others_since(1, 6, 9, "alice").is_ok());
+        // An edit of bob below the range does not conflict; one inside does.
+        buf.apply_splice(12, 1, vec!["far".into()], "bob", 3);
+        assert!(buf.check_others_since(1, 6, 9, "alice").is_ok());
+        buf.apply_splice(8, 1, vec!["B".into()], "bob", 4);
+        let err = buf.check_others_since(1, 6, 9, "alice").unwrap_err();
+        assert_eq!(err.touched_by, Some((4, "bob".into())));
+        // A range of only lines that alice inserted has no older edit.
+        assert!(buf.check_others_since(1, 2, 3, "alice").is_ok());
+    }
+
+    #[test]
+    fn check_others_since_finds_an_older_edit_under_an_own_edit() {
+        let mut buf = ten_lines();
+        buf.apply_splice(5, 1, vec!["B".into()], "bob", 1);
+        buf.apply_splice(2, 0, vec!["a".into()], "alice", 2);
+        let err = buf.check_others_since(1, 6, 6, "alice").unwrap_err();
+        assert_eq!(err.touched_by, Some((1, "bob".into())));
+        // A replace by alice over the line of bob still names bob.
+        buf.apply_splice(6, 1, vec!["X".into(), "Y".into()], "alice", 3);
+        let err = buf.check_others_since(1, 6, 7, "alice").unwrap_err();
+        assert_eq!(err.touched_by, Some((1, "bob".into())));
+        // Read after bob: nothing to report.
+        assert!(buf.check_others_since(2, 6, 7, "alice").is_ok());
     }
 
     #[test]

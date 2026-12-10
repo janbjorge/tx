@@ -2543,3 +2543,73 @@ fn region_until_in_no_line_is_rejected() {
         "{output}"
     );
 }
+
+const QUERY: &str = "fn query() {\n    let a = 1;\n    let b = 2;\n}\n\nfn other() {}\n";
+const BOB_ADDS_C: &str = "replace {\n  file f.rs\n  line\n  where|    let a = 1;\n  with|    let a = 1;\n  with|    let c = 3;\n}\n";
+const BODY_FROM_V1: &str = "replace {\n  file f.rs\n  block brace\n  where|fn query() {\n  with|fn query() {\n  with|    let a = 1;\n  with|    let b = 20;\n  with|}\n}\n";
+
+fn peek_all(workspace: &mut Workspace<MemStore>, actor: &str) {
+    let (response, _) = workspace.peek("f.rs", None, None, None, actor);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+}
+
+#[test]
+fn an_anchored_edit_conflicts_with_another_actors_edit_since_the_actors_read() {
+    let (mut workspace, _) = setup(&[("f.rs", QUERY)]);
+    peek_all(&mut workspace, "alice");
+    assert_eq!(workspace.exec(BOB_ADDS_C, "bob", "c", false).0.exit_code, 0);
+
+    let (stale, _) = workspace.exec(BODY_FROM_V1, "alice", "b", false);
+    assert_eq!(stale.exit_code, 2, "{}", stale.output);
+    assert!(stale.output.contains("tx#1 bob"), "{}", stale.output);
+    assert!(
+        stale.output.contains("since your last read at v1"),
+        "{}",
+        stale.output
+    );
+    assert!(text(&workspace, "f.rs").contains("    let c = 3;\n"));
+
+    // After a new read the edit is a choice, so it goes through.
+    peek_all(&mut workspace, "alice");
+    assert_eq!(
+        workspace
+            .exec(BODY_FROM_V1, "alice", "b", false)
+            .0
+            .exit_code,
+        0
+    );
+}
+
+#[test]
+fn an_anchored_edit_without_a_read_checks_from_the_loaded_version() {
+    let (mut workspace, _) = setup(&[("f.rs", QUERY)]);
+    assert_eq!(workspace.exec(BOB_ADDS_C, "bob", "c", false).0.exit_code, 0);
+    let (stale, _) = workspace.exec(BODY_FROM_V1, "alice", "b", false);
+    assert_eq!(stale.exit_code, 2, "{}", stale.output);
+    assert!(stale.output.contains("tx#1 bob"), "{}", stale.output);
+}
+
+#[test]
+fn an_anchored_edit_ignores_own_edits_and_edits_outside_the_target() {
+    let (mut workspace, _) = setup(&[("f.rs", QUERY)]);
+    peek_all(&mut workspace, "alice");
+    assert_eq!(
+        workspace.exec(BOB_ADDS_C, "alice", "c", false).0.exit_code,
+        0
+    );
+    let far = "replace {\n  file f.rs\n  line\n  where|fn other() {}\n  with|fn other() { 1 }\n}\n";
+    assert_eq!(workspace.exec(far, "bob", "far", false).0.exit_code, 0);
+
+    let (response, _) = workspace.exec(BODY_FROM_V1, "alice", "b", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+}
+
+#[test]
+fn a_find_hit_counts_as_a_read() {
+    let (mut workspace, _) = setup(&[("f.rs", QUERY)]);
+    assert_eq!(workspace.exec(BOB_ADDS_C, "bob", "c", false).0.exit_code, 0);
+    let (found, _) = workspace.find("let", &[], 50, "alice");
+    assert!(found.output.contains("f.rs@v2"), "{}", found.output);
+    let (response, _) = workspace.exec(BODY_FROM_V1, "alice", "b", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+}

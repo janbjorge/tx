@@ -118,6 +118,8 @@ Rules that models get wrong:
 - A `sub` statement always needs `expect N`.
 - A numbered span needs `@vN` from a read and never snaps to a nearby line.
 - A `where|` line must locate exactly one line.
+- Read the target before an anchored edit. If another agent changed
+  it after your read, `tx` rejects the edit with exit code 2.
 
 `tx exec --help` prints the notation.
 A rejected program stages nothing.

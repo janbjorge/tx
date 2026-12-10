@@ -93,6 +93,10 @@ pub struct Workspace<S: FileStore> {
     state_seq: u64,
     last_focus: Option<FocusInfo>,
     recent_conflicts: Vec<ConflictInfo>,
+    /// The version of each file that each actor last read with `peek` or
+    /// `find`, keyed by actor and path.
+    // shortcut: reads live in memory only; after a daemon restart an anchored edit checks from the loaded version, which can report an edit the actor did read.
+    pub(crate) reads: HashMap<(String, PathBuf), u64>,
 }
 
 impl<S: FileStore> Workspace<S> {
@@ -106,6 +110,7 @@ impl<S: FileStore> Workspace<S> {
             state_seq: 0,
             last_focus: None,
             recent_conflicts: Vec::new(),
+            reads: HashMap::new(),
         }
     }
 
@@ -264,6 +269,13 @@ impl<S: FileStore> Workspace<S> {
         Ok(self.buffers.get_mut(rel).expect("just inserted"))
     }
 
+    /// Note that `actor` read `rel` at `version`. An edit by text anchor
+    /// checks the edits of other actors from this version on.
+    pub(crate) fn note_read(&mut self, actor: &str, rel: &Path, version: u64) {
+        self.reads
+            .insert((actor.to_string(), rel.to_path_buf()), version);
+    }
+
     pub fn peek(
         &mut self,
         path: &str,
@@ -299,6 +311,7 @@ impl<S: FileStore> Workspace<S> {
 
         let full_file_bytes = buf.byte_len();
         let view = buf.viewport(view_start, view_end, 0);
+        let version = buf.version;
         let returned_bytes = view.len();
         self.metrics.record_peek(
             actor,
@@ -306,6 +319,7 @@ impl<S: FileStore> Workspace<S> {
             full_file_bytes,
             returned_bytes,
         );
+        self.note_read(actor, &rel, version);
         let events = vec![
             Event::Focus {
                 actor: actor.to_string(),

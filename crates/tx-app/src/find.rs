@@ -36,6 +36,13 @@ impl<S: FileStore> Workspace<S> {
         true
     }
 
+    /// A file with a hit counts as read: its header gave the version.
+    fn note_hit(&mut self, actor: &str, rel: &Path, version: u64, hit: bool) {
+        if hit {
+            self.note_read(actor, rel, version);
+        }
+    }
+
     pub fn find(
         &mut self,
         pattern: &str,
@@ -71,7 +78,11 @@ impl<S: FileStore> Workspace<S> {
                 }
                 let buf = &self.buffers[&rel];
                 let header = format!("{}@v{}", rel.display(), buf.version);
-                if scan_lines(&header, &buf.lines, &re, &mut remaining, &mut out) {
+                let version = buf.version;
+                let before = out.len();
+                let cut = scan_lines(&header, &buf.lines, &re, &mut remaining, &mut out);
+                self.note_hit(actor, &rel, version, out.len() > before);
+                if cut {
                     truncated = true;
                     break;
                 }
@@ -90,7 +101,11 @@ impl<S: FileStore> Workspace<S> {
                 continue;
             };
             let header = format!("{}@v1", rel.display());
-            if scan_lines(&header, text.lines(), &re, &mut remaining, &mut out) {
+            let before = out.len();
+            let cut = scan_lines(&header, text.lines(), &re, &mut remaining, &mut out);
+            // A file that is not loaded yet loads as version 1.
+            self.note_hit(actor, &rel, 1, out.len() > before);
+            if cut {
                 truncated = true;
                 break;
             }

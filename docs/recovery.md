@@ -13,6 +13,8 @@ Suppose two agents read the same function and both try to replace it.
 The first edit can succeed.
 The second edit returns `CONFLICT` with exit code `2` if its target overlaps
 the first change.
+A text-anchored edit also returns `CONFLICT` if another agent changed
+its target after your last read of the file.
 The response identifies the conflicting transaction and shows current
 lines with their buffer version.
 

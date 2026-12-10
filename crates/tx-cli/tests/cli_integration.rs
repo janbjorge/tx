@@ -234,6 +234,10 @@ fn insert_delete_move_and_env_vars() {
     assert_eq!(log_out.status.code(), Some(0));
     assert!(stdout_str(&log_out).contains("env-bot"));
 
+    // The move names a line that env-bot added, so the mover reads it first.
+    let read = repo.run(&["peek", "a.txt"], None);
+    assert_eq!(read.status.code(), Some(0));
+
     let mov = repo.run(
         &["exec"],
         Some(
