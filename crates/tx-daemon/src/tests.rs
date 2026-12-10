@@ -1751,3 +1751,52 @@ async fn exec_staged_state_and_metrics_survive_daemon_restart() {
         .expect("join second")
         .expect("second clean exit");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn commit_reply_waits_for_sqlite_write() {
+    let workspace = TempWorkspace::new("commit-durable");
+    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
+    let db_path = db_path_for_root(&workspace.dir).expect("db path");
+    let writer = StorageWriter::spawn(SqliteStore::open(&db_path).expect("open sqlite"));
+    let store = OsFileStore::new(&workspace.dir).expect("os store");
+    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
+        Workspace::new(store),
+        Vec::new(),
+    )));
+    let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
+
+    // A held write lock keeps the writer busy until the flag flips.
+    let lock = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
+    lock.execute_batch("BEGIN IMMEDIATE")
+        .expect("hold write lock");
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let released_flag = Arc::clone(&released);
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        released_flag.store(true, Ordering::SeqCst);
+        lock.execute_batch("COMMIT").expect("release write lock");
+    });
+
+    let (batch_resp, _) = dispatch(&state, &writer, &tx_events, upper_beta_batch()).await;
+    assert_eq!(batch_resp.exit_code, 0);
+    let commit = Request::Commit {
+        paths: Vec::new(),
+        actor: "bot-a".into(),
+        json: false,
+    };
+    let (commit_resp, _) = dispatch(&state, &writer, &tx_events, commit).await;
+    assert_eq!(commit_resp.exit_code, 0);
+    assert!(
+        released.load(Ordering::SeqCst),
+        "commit replied before the writer could reach SQLite"
+    );
+    holder.join().expect("join holder");
+
+    let snapshot = SqliteStore::open(&db_path)
+        .expect("reopen sqlite")
+        .load_snapshot()
+        .expect("load snapshot")
+        .expect("snapshot present");
+    assert_eq!(snapshot.tx_log.len(), 1);
+    assert_eq!(snapshot.tx_log[0].status, tx_app::TxStatus::Committed);
+}

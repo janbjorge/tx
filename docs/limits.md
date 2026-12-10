@@ -51,6 +51,7 @@ I/O failure.
 The daemon saves state asynchronously to a SQLite cache database.
 An accepted edit can reach the live buffer before its database write
 finishes.
+A `tx commit` reply comes only after its database write finishes.
 A normal shutdown flushes pending writes.
 An abrupt crash can lose recent changes that the database does not yet
 contain.

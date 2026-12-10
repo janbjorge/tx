@@ -445,6 +445,7 @@ pub(crate) async fn dispatch(
     req: Request,
 ) -> (Response, bool) {
     let should_shutdown = matches!(req, Request::Shutdown);
+    let is_commit = matches!(req, Request::Commit { .. });
     let status_json = match req {
         Request::Status { json } => Some(json),
         _ => None,
@@ -477,6 +478,10 @@ pub(crate) async fn dispatch(
         // Enqueue while holding the mutex so SQLite deltas follow exact mutation order.
         if !delta.is_empty() {
             writer.enqueue_delta(delta);
+        }
+        // A commit reply promises that the write reached SQLite.
+        if is_commit {
+            writer.flush();
         }
         resp
     };

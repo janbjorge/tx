@@ -112,6 +112,7 @@ Persistence runs asynchronously, outside the request's main processing
 path.
 A successful edit response does not guarantee that its database write has
 finished.
+A `tx commit` reply is the exception: it comes after the write finishes.
 
 With a nonempty `HOME`, the socket and database use these paths:
 
