@@ -2546,3 +2546,23 @@ fn a_partial_read_does_not_vouch_for_lines_it_did_not_show() {
     assert_eq!(changed.exit_code, 0, "{}", changed.output);
     assert_eq!(ws.exec(&alice, "alice", "foo 3", false).0.exit_code, 0);
 }
+
+#[test]
+fn a_partial_read_after_a_reload_moves_the_read_version() {
+    let (store, disk) = MemFileStore::with_files(&[("f.txt", "a1\na2\na3\n")]);
+    let mut ws = Workspace::new(store);
+    assert_eq!(
+        ws.peek("f.txt", Some(1), Some(2), None, "alice")
+            .0
+            .exit_code,
+        0
+    );
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("f.txt"), b"a1\na2\na3\na4\n".to_vec());
+    let (head, _) = ws.peek("f.txt", Some(1), Some(2), None, "alice");
+    assert_eq!(head.exit_code, 0, "{}", head.output);
+
+    let (edit, _) = ws.exec(&replace_where("f.txt", "a1", "A1"), "alice", "a1", false);
+    assert_eq!(edit.exit_code, 0, "{}", edit.output);
+}

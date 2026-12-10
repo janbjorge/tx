@@ -277,7 +277,14 @@ impl<S: FileStore> Workspace<S> {
     ) {
         let key = (actor.to_string(), rel.to_path_buf());
         if let Some(buf) = self.buffers.get(rel) {
-            let seen = self.reads.get(&key).copied().unwrap_or(buf.base_version);
+            // A commit pruned or a reload cleared the history before its
+            // oldest entry, so only the edits it still holds can be checked.
+            let oldest = buf
+                .history
+                .first()
+                .map_or(buf.version, |delta| delta.version);
+            let read = self.reads.get(&key).copied().unwrap_or(buf.base_version);
+            let seen = read.max(oldest.saturating_sub(1));
             if !shows_changes_since(buf, seen, shown, actor) {
                 return;
             }
