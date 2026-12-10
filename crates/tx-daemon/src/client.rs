@@ -12,7 +12,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tx_domain::protocol::{Request, Response};
 
-pub(crate) const MAX_CONNECT_ATTEMPTS: usize = 60;
+// About 11 s of sleeps: longer than two 5 s sqlite busy waits in a final flush.
+pub(crate) const MAX_CONNECT_ATTEMPTS: usize = 460;
 
 pub(crate) fn retry_delay_ms(attempt: usize) -> u64 {
     match attempt {
@@ -23,12 +24,14 @@ pub(crate) fn retry_delay_ms(attempt: usize) -> u64 {
     }
 }
 
-const RESPAWN_EVERY_ATTEMPTS: usize = 10;
+const RESPAWN_EARLY_ATTEMPT: usize = 10;
+const RESPAWN_EVERY_ATTEMPTS: usize = 100;
 
 // A daemon that is shutting down keeps its lock after it removes the socket.
 // A daemon spawned in that window sees the lock and exits, so spawn another.
 pub(crate) fn respawn_due(attempt: usize) -> bool {
-    attempt > 0 && attempt.is_multiple_of(RESPAWN_EVERY_ATTEMPTS)
+    attempt == RESPAWN_EARLY_ATTEMPT
+        || (attempt > 0 && attempt.is_multiple_of(RESPAWN_EVERY_ATTEMPTS))
 }
 
 fn log_path_for_socket(sock_path: &Path) -> PathBuf {

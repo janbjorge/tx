@@ -2214,3 +2214,14 @@ async fn commit_with_an_unknown_field_is_rejected_and_writes_nothing() {
         .expect("shutdown");
     daemon_task.await.expect("join daemon").expect("clean exit");
 }
+
+#[test]
+fn connect_retries_outlast_the_worst_case_final_flush() {
+    // Two sqlite busy waits of 5 s each hold the daemon lock after the socket is gone.
+    let worst_flush_ms = 2 * 5_000;
+    let total_ms: u64 = (0..MAX_CONNECT_ATTEMPTS).map(retry_delay_ms).sum();
+    assert!(
+        total_ms > worst_flush_ms,
+        "clients give up after {total_ms} ms"
+    );
+}

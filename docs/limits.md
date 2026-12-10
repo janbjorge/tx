@@ -55,6 +55,8 @@ An accepted edit can reach the live buffer before its database write
 finishes.
 A `tx commit` reply comes only after its database write finishes.
 A normal shutdown flushes pending writes.
+A busy database can slow that flush by up to 10 seconds.
+A new command waits about 11 seconds for the daemon to restart.
 An abrupt crash can lose recent changes that the database does not yet
 contain.
 

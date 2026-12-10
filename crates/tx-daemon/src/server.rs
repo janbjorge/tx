@@ -232,7 +232,8 @@ where
     daemon.shutting_down = true;
     drop(daemon);
 
-    // The daemon lock is already released; shutting_down fences new clients.
+    // The process lock stays held until the flush ends, so a new daemon cannot
+    // start yet. The client retry window must outlast the flush.
     let _ = fs::remove_file(&sock_path);
     writer.flush();
     let flush_error = writer.last_error();
