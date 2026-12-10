@@ -1,96 +1,144 @@
-# Coordinate agents
+# Work with coding agents
 
-Parallel agents need a shared view of file versions.
-`tx` gives each workspace one daemon and one transaction log.
-Non-overlapping edits can share a file without replacing each other.
+An agent should help you reach a result that you can understand and check.
+With `tx`, it can prepare edits while you keep the original files on disk.
+You can review the whole task before those files change.
+The agent can also commit and test the work when that fits your request.
 
-## Use one workspace root
+Start with one agent and your normal workflow.
+Add parallel agents when the task benefits from separate areas of work.
+`tx` coordinates edits; it does not choose tasks or resolve design questions.
 
-Set the same absolute root in each agent's shell:
+## Give the agent a clear task
+
+Describe the result you need and how you want the work delivered.
+If you want a review before disk writes, say that explicitly.
+For example, you can give an agent this instruction:
+
+> Update the timeout setting and its documentation through `tx`.
+> Keep the changes staged so I can review them before commit.
+> Explain what changed and which checks still need to run.
+
+For a complete fix, you can instead ask the agent to commit the required
+files and run the project's tests.
+The agent should follow that request without adding an unnecessary approval
+step.
+A commit makes staged text available to the tests.
+It does not prove that the change is correct.
+
+Give the agent the [bundled skill][skill] or [agent index][index].
+These describe editing, verification, and recovery.
+The agent uses the CLI directly and does not need an MCP server.
+
+## Share the same workspace
+
+All participants need the same workspace root to see the same staged work.
+Set one absolute root in the human and agent shells.
+Replace this example path with your project directory.
 
 ```sh
 export TX_ROOT=/absolute/path/to/project
 ```
 
-By default, `tx` uses the current directory.
+Without this setting, `tx` uses each shell's current directory.
 It does not search parent directories for a Git root.
-Different roots create separate daemon workspaces.
+Different roots create separate daemon workspaces, even inside one checkout.
 
-## Give each agent a name
-
-In the first agent's shell:
+Give each agent a name so you can connect its changes to its task.
+In the first agent's shell, set its identity.
 
 ```sh
 export TX_AGENT=worker-a
 ```
 
-In the second agent's shell:
+In the second agent's shell, use a different name.
 
 ```sh
 export TX_AGENT=worker-b
 ```
 
-You can also pass `--agent <name>` to a command.
-An agent name labels transactions.
-It does not grant exclusive access to a file.
+The `--agent <name>` option also sets the actor for a command.
+An agent name labels transactions; it does not reserve a file.
 
-## Keep versions with coordinates
+## Let agents handle coordinates
 
-1. Use `tx find` to locate the target.
-2. Use `tx peek` to read the required lines.
-3. Keep the returned `path@vN` with those line numbers.
-4. Submit the edit with anchors and a short `--intent`.
-5. Use the `OK` response as confirmation.
+You should not need to track line numbers for the agent.
+The agent locates the target with `tx find` and reads it with `tx peek`.
+It keeps the returned `path@vN` together with those line numbers.
+It then submits an edit with text anchors and a short `--intent`.
 
-An unrelated edit can move your target.
-`tx` rebases your coordinates through later changes.
-An overlapping edit returns a conflict instead.
-Use the returned version and viewport to prepare a new edit.
+For example, an intent such as "use the configured timeout" explains the
+reason for a change.
+An intent such as "edit lines" does not help you review it.
+The `OK` response confirms acceptance and reports the new version.
+The agent does not need another read only to confirm that success.
 
-The [buffer model](concepts.md) explains these checks.
+If another edit moves the target, `tx` adjusts the saved coordinates.
+If a later change overlaps the versioned target, `tx` rejects the edit.
+The agent should read the returned lines and check the other transaction's
+intent before preparing a new edit.
+It should ask you only when the intended result remains unclear.
+The [buffer model](concepts.md) explains the checks behind this behavior.
 
-## Group related changes
+`tx` edits existing files.
+For a new file, the agent must first create an empty disk entry.
+The [file limits](limits.md#new-files-need-an-initial-disk-entry) explain
+that setup step.
 
-Use `tx batch` when several operations must succeed together.
-All operations apply to staged buffers, or none apply.
+## Keep related changes together
 
-Use `tx sub` for a text substitution across files:
+A configuration change and its documentation often belong in one review.
+The agent can use `tx batch` to group their edit operations.
+All operations succeed together in staged buffers, or none apply.
+This does not make the later disk commit atomic across files.
+
+For a repeated text change, `tx sub` can update several files together.
+This example requires four substitutions across the two named files.
 
 ```sh
 tx sub 'old_name' 'new_name' src/main.rs src/lib.rs --expect 4 \
   --intent "use the new name"
 ```
 
-This example requires four substitutions across the two files.
 A missing match in either file rejects the transaction.
-This operation is textual. It does not resolve symbols.
-
+The substitution is textual; it does not resolve programming-language
+symbols.
 Without `--span`, `sub` searches current buffer content and ignores `@vN`.
-Use a versioned target with `--span` when you need version-based checks.
+Use a versioned target with `--span` when version-based checks are needed.
 
-## Assign the commit step
+## Review shared work and choose the commit step
 
-Choose who commits shared files.
-A file commit writes changes from every agent that edited that file.
-Agent filters on `diff` and `log` do not isolate commits.
+Use `tx watch` to follow the task as it develops.
+To follow one agent, run `tx watch --follow worker-a`.
+Use `tx agents` for a summary across agents.
+The [watch guide](watch.md) explains the view and editor previews.
 
-Use `tx watch --follow worker-a` to follow one agent.
-Use `tx agents` to see activity across agents.
+Decide who writes the shared files as part of the task.
+A file commit includes every agent's staged changes in that file.
+Filters on `diff` and `log` do not isolate commits.
+Before a commit, check that the selected files contain the work you intend
+to test.
 
-## Give an agent the instructions
+At handoff, the agent should explain the result and the reason for the
+change.
+It should state whether the work remains staged, reached disk, or became
+a patch.
+It should report the checks it ran and any checks it could not run.
+This gives you a clear starting point for review or further work.
 
-The repository includes an [agent skill][skill] and an [agent index][index].
-The skill describes the core workflow and recovery steps.
-The installed CLI also provides exact help:
+## Add enforcement only if you need it
 
-```sh
-tx --help
-tx batch --help
-```
+Instructions may be enough for your agent host.
+Optional [enforcement hooks][hooks] redirect supported existing-file edit
+tools to `tx` when `TX_ENFORCE=1`.
+Configure the hook for your host before enabling it.
 
-Optional [enforcement hooks][hooks] redirect existing-file edit tools to
-`tx`. Enable them with `TX_ENFORCE=1` after you configure your agent host.
-The hooks do not replace the workflow instructions.
+These hooks do not block every possible disk write.
+New-file creation remains allowed, and shell commands can still write files.
+The hooks support the workflow instructions; they do not replace them.
+A separately configured stop hook asks the agent to commit before finishing.
+Use edit hooks alone when the handoff must leave changes staged for review.
+Run `tx <command> --help` for the flags supported by your installed version.
 
 [skill]: https://github.com/janbjorge/tx/blob/main/.agents/skills/tx/SKILL.md
 [index]: https://github.com/janbjorge/tx/blob/main/llms.txt

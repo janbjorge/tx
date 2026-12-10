@@ -1,12 +1,16 @@
 # Install and try tx
 
-An edit does not change the source file until you commit it.
+This example lets you prepare a change without changing the original file.
+You will read a greeting, stage new text, and compare the two versions.
+You will then write the change to disk.
+No coding agent or Git repository is required.
 
 ## Install
 
 Prebuilt binaries support macOS and Linux on ARM64 and x86-64.
-Windows users need WSL2. Native Windows is not supported.
 You do not need Rust or administrator access.
+On Windows, use WSL2; native Windows is not supported.
+Run the installer in your terminal.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf \
@@ -17,17 +21,18 @@ tx --version
 ```
 
 The installer puts `tx` in `~/.local/bin` and updates your shell profile.
-The second command updates the current shell.
+The second command makes it available in the current shell.
 For fish, use `fish_add_path "$HOME/.local/bin"` instead.
+The last command prints the installed version.
 If your shell cannot find `tx`, open a new terminal.
-You can also run `~/.local/bin/tx --version` to check the installed binary.
+You can also check it with `~/.local/bin/tx --version`.
 
-You can download archives with the agent skill and Neovim plugin from
-[GitHub Releases][releases].
-SHA-256 checksum files are separate release assets.
+[GitHub Releases][releases] provides archives and separate SHA-256 checksum
+files.
+The archives include the agent skill and Neovim plugin.
 The shell installer installs only the binary and shell setup files.
 
-If no release is available yet, install from source with Rust `1.100.1`:
+If no release is available yet, install from source with Rust `1.100.1`.
 
 ```sh
 cargo install --locked --git https://github.com/janbjorge/tx tx-cli
@@ -35,24 +40,24 @@ cargo install --locked --git https://github.com/janbjorge/tx tx-cli
 
 ### Upgrade or pin a version
 
-Running daemons continue to use the old executable after an upgrade.
+An upgrade does not replace the executable of a running daemon.
 Finish staged work and run `tx shutdown` in each active workspace first.
-Run the installer again to upgrade to the latest stable release.
-Then restart `tx watch`.
+Run the installer again to get the latest stable release.
+Then restart `tx watch` if you use it.
 
-To pin a version, replace `latest/download` in the URL with `download/v0.1.0`.
-Prereleases require their exact version URL.
-They do not replace the stable URL.
+For a fixed version, replace `latest/download` in the URL with
+`download/v0.1.0`.
+Use the exact version URL for a prerelease.
+A prerelease does not replace the stable URL.
 
 For automated installs, set `TX_CLI_INSTALL_DIR` to the required directory.
 Set `TX_CLI_NO_MODIFY_PATH=1` to leave shell profiles unchanged.
 Pass these variables to `sh`, not to `curl`.
 
-[releases]: https://github.com/janbjorge/tx/releases
-
 ## Create a small workspace
 
-Run these commands in one shell:
+Use a new directory so the example does not affect your project.
+Run the following commands in one shell.
 
 ```sh
 mkdir tx-demo
@@ -61,24 +66,35 @@ printf 'Hello, world.\nKeep this line.\n' > greeting.txt
 export TX_AGENT=demo
 ```
 
-This setup writes the initial file directly to disk.
-The following `tx` commands stage edits to that existing file.
+These setup commands create the original file on disk.
+The following edits use `tx` to change that existing file.
+`TX_AGENT` gives the edits a name in the transaction log.
 
 The current directory is the default workspace root.
-The first request starts its daemon.
+The first `tx` request starts a local background process called the daemon.
+The daemon holds the staged text for this workspace.
+You do not need to start it yourself.
 
 ## Find and read the target
+
+Find the greeting, then read the file's two lines.
 
 ```sh
 tx find 'Hello' greeting.txt
 tx peek greeting.txt 1..2
 ```
 
-For this new workspace, `tx` reports `greeting.txt@v1`.
-Keep the version with the line numbers.
-Line ranges include both endpoints.
+In this new workspace, `tx` reports `greeting.txt@v1`.
+The `v1` identifies the buffer version that supplied these line numbers.
+Keep that version with the line numbers for the edit.
+The range `1..2` includes both lines.
+
+`find` helps you locate text, but it can shorten the displayed matches.
+`peek` shows the exact lines you need to edit.
 
 ## Stage a verified edit
+
+Replace the first line with a new greeting.
 
 ```sh
 tx replace greeting.txt@v1 1 --start 'Hello, world.' \
@@ -87,25 +103,33 @@ Hello from tx.
 EOF
 ```
 
-The `--start` anchor checks text on the target line.
-The `OK` response confirms the edit and reports the new buffer version.
-You do not need another read to confirm success.
+The `--start` anchor checks that the target line contains the expected text.
+The intent explains the change in the transaction log.
+The `OK` response confirms that `tx` accepted the edit.
+It also reports the new buffer version.
+The source file on disk still has its original content.
 
 ## Compare the buffer with disk
+
+Review the proposed change, then read the disk file.
 
 ```sh
 tx diff greeting.txt
 cat greeting.txt
 ```
 
-The diff shows the staged greeting.
-The disk file still contains `Hello, world.`.
+The diff removes `Hello, world.` and adds `Hello from tx.`.
+The disk file still contains `Hello, world.` followed by `Keep this line.`.
+This is the review boundary: the change exists, but it has not replaced
+your working file.
 
-You can also open a second terminal in `tx-demo` and run `tx watch`.
-It shows staged transactions and file changes.
-Press `q` to close the view without discarding changes.
+For a live view, open a second terminal in `tx-demo` and run `tx watch`.
+The view shows staged transactions and file changes.
+Press `q` to close it without discarding changes.
 
 ## Commit the file
+
+Write the reviewed change, check the result, and stop the daemon.
 
 ```sh
 tx commit greeting.txt
@@ -114,14 +138,18 @@ tx status
 tx shutdown
 ```
 
-The disk file now contains `Hello from tx.`.
-The workspace has no staged changes.
-The last command stops this workspace's daemon.
+The disk file now contains `Hello from tx.` followed by `Keep this line.`.
+The status reports `dirty: 0`, which means no buffer differs from disk.
+The final command stops this workspace's daemon.
 
-`tx commit` writes files. It does not create a Git commit.
+`tx commit` writes files; it does not create a Git commit.
+In a real project, this is when builds and tests can read the changed text.
 
-## Next steps
+## Use the same cycle in your project
 
-- Use [review and commit](workflow.md) for undo, partial commits, and export.
-- Read [coordinate agents](agents.md) before sharing a workspace.
-- Use [recovery](recovery.md) when an edit fails.
+The [workflow guide](workflow.md) explains how to undo, commit selected
+files, and export a patch.
+The [agent guide](agents.md) shows how an agent can prepare work for you.
+If an edit fails, read [recovery](recovery.md) before you retry it.
+
+[releases]: https://github.com/janbjorge/tx/releases

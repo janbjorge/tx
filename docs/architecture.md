@@ -1,15 +1,24 @@
 # Architecture
 
-The architecture keeps edit rules independent of sockets, filesystems,
-and terminal rendering.
-This separation makes rebasing, undo, and batch behavior testable in
-memory.
+Several agents and a human review terminal need one current view of a
+change.
+`tx` keeps that view in a local daemon, a background process that owns the
+staged text.
+The CLI submits requests, while `tx watch` shows the resulting activity.
+Closing a review terminal does not remove the daemon's staged work.
 
-`tx` uses a hexagonal architecture.
-The core defines behavior and ports.
-Outer adapters connect that behavior to the operating system.
+The implementation separates edit rules from sockets, filesystems, and
+terminal rendering.
+This design lets tests exercise rebasing, undo, and batches in memory.
+It also lets people and agents use the same editing behavior through
+different interfaces.
 
 ## Five crates, separate responsibilities
+
+The Rust workspace divides these responsibilities across five crates.
+The domain handles text and edit rules.
+The application layer combines those rules into workspace operations.
+The remaining crates connect the core to clients, storage, and the terminal.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -21,54 +30,84 @@ Outer adapters connect that behavior to the operating system.
 
 ## Dependencies point toward the domain
 
+`tx` uses a hexagonal architecture.
+The core defines behavior and ports, which describe the external operations
+that behavior needs.
+Adapters provide those operations without making the edit rules depend on
+a particular client or storage system.
+
 ![Outer layers depend on the domain, never the reverse.][dependencies]
 
 The arrows show the main inward direction, not every crate dependency.
 Outer layers can also use domain types directly.
-
 `tx-domain` has no filesystem, network, or Tokio dependency.
-`tx-app` remains synchronous and accesses files through `FileStore`.
-The outer layer supplies `OsFileStore` for normal operation.
-Tests can supply an in-memory implementation.
+`tx-app` remains synchronous and accesses files through its `FileStore`
+port.
 
+The daemon supplies `OsFileStore` for normal operation.
+Tests can supply an in-memory implementation of the same port.
+That substitution lets a test simulate a disk failure without changing the
+workspace rules.
 `just layers` checks the allowed crate dependencies in CI.
 
 ## Follow an edit request
 
-1. `tx-cli` parses arguments and creates a protocol request.
-2. The client transport connects to the workspace's Unix socket.
-3. If necessary, the client starts the daemon.
-4. The daemon locks the workspace and dispatches the request.
-5. `tx-app` loads buffers through `FileStore`.
-6. `tx-domain` rebases and verifies the edit target.
-7. `tx-app` accepts the transaction and updates workspace state.
-8. The daemon publishes events and schedules persistence.
-9. The client prints the response.
+Suppose an agent reads part of a file before replacing a function:
 
-The workspace lock serializes changes to shared state.
-Agents can submit requests concurrently.
-Version checks determine whether each request remains valid.
+```sh
+tx peek src/main.rs 1..40
+```
+
+The response gives the agent text, line numbers, and a buffer version.
+The agent uses that version when it submits a `tx replace` request.
+`tx-cli` parses the arguments and creates the protocol request.
+The client transport connects to the workspace's Unix socket and starts
+the daemon if needed.
+
+The daemon locks the workspace before dispatching the request.
+`tx-app` loads the required buffers through `FileStore`.
+`tx-domain` rebases the target coordinates and verifies the intended text.
+An overlapping later edit causes a conflict instead of an overwrite.
+
+If the checks pass, `tx-app` accepts the transaction and updates workspace
+state.
+The daemon publishes events and schedules persistence.
+The CLI prints the response, and a connected watch client receives the
+activity.
+The human can inspect the staged result before it reaches source files.
+
+Agents can submit requests concurrently, but the workspace lock serializes
+changes to shared state.
+Version checks determine whether each request remains valid after earlier
+requests.
+The [buffer model](concepts.md) explains how coordinates change during
+rebasing.
 
 ## Keep source writes explicit
 
 The daemon owns live buffers in RAM.
-An edit does not write those buffers over source files.
-Only commit performs those source writes.
+An accepted edit changes those buffers, not the source files on disk.
+`tx commit` writes selected dirty buffers to their source files.
+This boundary lets the human or agent choose when builds see the change.
 
-Export writes a separate patch artifact.
-Editor handoff writes a temporary preview.
-Persistence writes a cache database.
-These writes do not replace the staged source files.
+Export produces a patch artifact instead of applying the staged source
+changes.
+Editor handoff writes a temporary preview, and persistence writes a cache
+database.
+These operations do not apply staged content to its source files.
+The [limits guide](limits.md) explains atomic per-file commits and external
+writes.
 
 ## Persist state outside the workspace
 
-The daemon saves buffers, transactions, metrics, and client state in
-SQLite with write-ahead logging.
-Persistence is asynchronous.
-A successful edit response does not guarantee that its database write
-is complete.
+The daemon saves buffers, transactions, metrics, and client state in SQLite
+with write-ahead logging.
+Persistence runs asynchronously, outside the request's main processing
+path.
+A successful edit response does not guarantee that its database write has
+finished.
 
-With `HOME` set, the socket and database use these paths:
+With a nonempty `HOME`, the socket and database use these paths:
 
 ```text
 ~/.cache/tx/<root-hash>.sock
@@ -76,32 +115,59 @@ With `HOME` set, the socket and database use these paths:
 ```
 
 The hash identifies the canonical workspace path.
-Without `HOME`, the daemon uses `XDG_RUNTIME_DIR` or the temporary
-directory.
+Without `HOME`, the daemon uses a `tx` directory under `XDG_RUNTIME_DIR`
+when that variable has a nonempty value.
+Otherwise, it uses the system temporary directory with a user-specific
+subdirectory when it can identify the user.
 
 A normal shutdown flushes pending state.
-An abrupt crash can lose recent unflushed changes.
+The next daemon loads saved state before serving requests.
+An abrupt crash can lose recent changes that SQLite does not yet contain.
+The [recovery guide](recovery.md) explains persistence warnings and ways to
+preserve staged work.
 
 ## Recover a live client
 
-Events carry sequence numbers.
-A watch client subscribes before it requests a snapshot.
-It then applies only newer consecutive events.
+A disconnected review terminal needs the current workspace state, not an
+incomplete stream of later events.
+Each event carries a sequence number.
+The watch client first subscribes and receives the sequence at attachment.
+It then requests a snapshot while buffering incoming events.
 
-A sequence gap or lost connection starts recovery again.
-The snapshot restores the authoritative workspace view.
-Named sessions also restore saved view state.
+The snapshot supplies the workspace view and its sequence number.
+The client discards buffered events at or below that number.
+It applies only newer consecutive events after the snapshot.
+This order covers changes that happen while the snapshot request runs.
 
-The daemon stores session data as opaque JSON.
-It does not depend on TUI-specific types.
+A sequence gap, lost connection, or `EventsLost` frame starts recovery
+again.
+The client reconnects with bounded delays between failed attempts.
+It restores the current workspace view instead of replaying every missed
+event.
+If a subscriber falls behind, the daemon closes only that subscription.
+Other clients stay connected.
+
+Named sessions also restore saved view state when a view reopens.
+The daemon stores session data as opaque JSON and does not interpret
+TUI-specific types.
+The domain and application layers contain no TUI presentation types.
+Other clients can use the same snapshot and session contract without
+moving their rendering into the daemon.
 
 ## Explore the source
 
-- [Domain implementation][domain]
-- [Workspace use cases][app]
-- [Daemon and storage][daemon]
-- [Terminal interface][tui]
-- [CLI entry point][cli]
+Start with the [domain implementation][domain] for buffer and edit rules.
+Read the [workspace use cases][app] to see how operations combine those
+rules through `FileStore`.
+The [daemon and storage code][daemon] connects requests, events, and
+persistence.
+
+The [terminal interface][tui] contains the live review view and editor
+handoff.
+The [CLI entry point][cli] connects command-line arguments to those
+services.
+Use these boundaries when investigating behavior so a client change does
+not require changes to the edit rules.
 
 [dependencies]: images/dependency-direction.svg
 [domain]: https://github.com/janbjorge/tx/tree/main/crates/tx-domain/src

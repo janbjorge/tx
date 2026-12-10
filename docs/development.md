@@ -1,13 +1,14 @@
 # Development
 
-The crate boundaries keep changes testable.
-Read the [architecture guide](architecture.md) before you choose a crate
-for new behavior.
+A local build lets you test a change before other people use it.
+This guide covers the build, verification, and documentation work for a
+contribution.
+It stays in the repository, outside the public book.
 
-## Build from source
+## Set up a local build
 
 Install Rust `1.100.1`, [just][just], and [uv][uv].
-Then run:
+Clone the repository, then build and install the binary:
 
 ```sh
 git clone https://github.com/janbjorge/tx.git
@@ -16,16 +17,35 @@ just build
 just install
 ```
 
-`just install` installs the `tx` binary with Cargo.
-It replaces the installed version.
+`just build` builds the workspace binaries.
+`just install` uses Cargo to install `tx` and replace the installed version.
 
-## Run the checks
+## Choose where the change belongs
+
+The crate boundaries keep business logic separate from infrastructure.
+Read the [architecture guide](architecture.md) before you choose a crate
+for new behavior.
+Keep business logic in the domain and application crates.
+Do not weaken the layer check to permit an outward dependency.
+
+Read the relevant [decision record][decisions] before you change a design.
+Update that record when the decision changes.
+Add a new record for a new architectural choice.
+Keep the record and implementation in the same Git commit.
+
+The [repository guidelines][guidelines] define code and Git commit
+conventions.
+
+## Verify the change
+
+Run the complete local checks before you submit the change:
 
 ```sh
 just check
 ```
 
-This command runs five checks:
+This command runs the five checks below.
+Use individual commands while you work to get feedback on a specific part.
 
 | Command | Check |
 | --- | --- |
@@ -35,42 +55,47 @@ This command runs five checks:
 | `just docs` | Skill sync, source links, book navigation, and doc tests. |
 | `just test` | Rust workspace tests. |
 
-Use the individual commands while you work.
-Keep business logic in the domain and application crates.
-Do not weaken the layer check to permit an outward dependency.
-
 CI also runs `just audit` against the RustSec advisory database.
-Install its tool with `cargo install cargo-audit --version 0.23.0 --locked`.
-Run `just audit` after dependency changes.
+Install cargo-audit `0.23.0` and check for advisories after dependency
+changes:
 
-Run the first-edit tutorial against the built binary:
+```sh
+cargo install cargo-audit --version 0.23.0 --locked
+just audit
+```
+
+Run the first-edit tutorial against your built binary:
 
 ```sh
 just build
 just docs-examples
 ```
 
-This test executes commands from the published tutorial in a temporary
-workspace. CI runs it after the Rust tests.
+The test executes the published tutorial commands in a temporary workspace.
+CI runs this test after the Rust tests.
 
-## Build the documentation
+## Update and preview the documentation
 
-Install the same mdBook version that CI uses:
+Update related documentation whenever behavior changes.
+The [writing guide][writing] explains page structure and prose rules.
+The public site describes `main`, not a separate release version.
+
+Install mdBook `0.5.4` to match CI:
 
 ```sh
 cargo install mdbook --version 0.5.4 --locked
 ```
 
-Build the site and check its local links:
+Run the site build after `just check` when you change the site:
 
 ```sh
 just docs-build
 ```
 
-The generated site is in `book/`.
-Do not commit that directory.
+This command builds the site in `book/` and checks its local links.
+Do not include that directory in a Git commit.
 
-Preview the documentation:
+Start the live preview to inspect your changes:
 
 ```sh
 just docs-serve
@@ -79,32 +104,22 @@ just docs-serve
 Open `http://localhost:3000`.
 The preview rebuilds when source files change.
 
-The [writing guide](writing.md) explains page structure and prose rules.
+## Publish the site
 
-## Publish with GitHub Pages
+The Pages workflow builds pull requests with documentation changes and
+checks the rendered links.
+Matching pushes to `main` also deploy the generated site.
+Run the workflow manually on `main` when you need another build and
+deployment.
 
-The Pages workflow builds pull requests and checks the rendered links.
-Pushes to `main` also deploy the generated site.
-You can run the workflow manually on `main`.
-
-The repository's Pages source must be **GitHub Actions**.
+Set the repository's Pages source to **GitHub Actions**.
 The deployment uses the `github-pages` environment.
 It publishes at [janbjorge.github.io/tx][site].
 Only the deployment job receives Pages write permissions.
-
-The site describes `main`, not a separate release version.
-Update related docs with each behavior change.
-
-## Change a design decision
-
-Read the relevant [decision record](adr/).
-Update that record when the decision changes.
-Add a new record for a new architectural choice.
-Keep the record and implementation in the same commit.
-
-The [repository guidelines][guidelines] define code and commit conventions.
 
 [just]: https://github.com/casey/just
 [uv]: https://docs.astral.sh/uv/
 [site]: https://janbjorge.github.io/tx/
 [guidelines]: https://github.com/janbjorge/tx/blob/main/AGENTS.md
+[decisions]: https://github.com/janbjorge/tx/tree/main/docs/adr
+[writing]: https://github.com/janbjorge/tx/blob/main/docs/writing.md

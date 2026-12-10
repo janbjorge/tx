@@ -1,15 +1,35 @@
-# Opt-in enforcement hooks
+# Keep supported agent edits in tx
 
-Set `TX_ENFORCE=1` in your shell to block built-in file-edit tools on
-existing files and redirect agents to `tx`. Without `TX_ENFORCE=1`,
-`tx hook` exits `0` immediately (pass `tx hook --enforce` to always enforce).
+An agent host may provide direct file-edit tools alongside its shell.
+If the agent uses those tools, its changes can bypass the staging area.
+The optional hooks below redirect supported existing-file edits to `tx`.
+They help maintain the workflow without changing how you review the result.
 
-New-file creation stays allowed because `tx` edits existing files only.
-Because `tx` is on `PATH`, the same config works in project or user scope.
+## Choose when to enforce the workflow
 
-`tx hook` also answers `Stop` events, with or without `TX_ENFORCE=1`. If
-staged edits remain in RAM, it tells the agent to run `tx commit`.
-Otherwise it reports the files that the session modified.
+Configure the example for your host, then set `TX_ENFORCE=1` in its shell.
+The `tx hook` command blocks supported existing-file edit tools in that mode.
+Without the variable, edit events pass through unchanged.
+Use `tx hook --enforce` if the configured hook must always enforce edits.
+The `tx` binary must be on the host's `PATH`.
+The same configuration can work at project or user scope.
+
+New-file creation remains allowed because `tx` edits existing files only.
+These hooks do not block every possible disk write, including shell writes.
+Give the agent the editing instructions as well as the hook configuration.
+
+## Understand stop events
+
+The examples below configure edit events, not stop events.
+If you also register `tx hook` for `Stop` events, it checks for staged work.
+That check runs with or without `TX_ENFORCE=1`.
+When staged edits remain, it tells the agent to run `tx commit`.
+Otherwise, it reports the files that the session modified.
+
+A stop hook therefore conflicts with a handoff that intentionally leaves
+changes staged for human review.
+Use the edit hook alone for that workflow.
+The OpenCode example below implements only the edit guard.
 
 ## Claude Code (`.claude/settings.json` or `~/.claude/settings.json`)
 

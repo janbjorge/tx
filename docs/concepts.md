@@ -1,60 +1,80 @@
-# Buffers, versions, and transactions
+# How staged edits work
 
-`tx` needs more than a line number to apply a concurrent edit safely.
-It combines a buffer version, a target range, and optional text anchors.
+A file on disk and a staged file can contain different text.
+That separation lets you prepare a change before you accept it into your
+working files.
+Versions and transactions help `tx` keep track of the work between those
+two states.
 
-## A buffer separates staged content from disk
+You can use the basic workflow without knowing the implementation.
+This page explains the model when you need to understand a conflict,
+a review, or an undo.
 
-When `tx` loads a file, it keeps its content and disk hash.
-Edits change the buffer in memory.
-The source file remains unchanged until commit.
+## Why your editor still shows the old text
 
-A dirty buffer differs from its disk baseline.
-`tx diff` shows that difference.
-`tx status` lists dirty buffers.
+When `tx` loads a file, it keeps the text in a buffer.
+A buffer is the daemon's editable copy of that file.
+`tx` also records the disk content's hash so it can detect external changes.
+Edits change the buffer without replacing the source file on disk.
 
-## A version gives line numbers context
+A dirty buffer contains text that differs from its disk baseline.
+`tx diff` shows the difference, and `tx status` lists dirty buffers.
+Your usual editor reads the disk file unless you open a staged preview.
+The [watch and editor guide](watch.md) explains how to see both versions.
 
-The target `src/main.rs@v3` refers to coordinates from buffer version `3`.
+## Why line numbers need a version
+
+Suppose an agent reads lines `10..12`.
+Before it submits an edit, another agent inserts two lines above that range.
+The same text now sits at lines `12..14`.
+A line number alone cannot tell `tx` which text the first agent meant.
+
+The target `src/main.rs@v3` gives those coordinates a reference point.
+It means that the agent took the line numbers from buffer version `3`.
 It does not request the historical file content.
 `tx` maps those coordinates to the current buffer.
 
-Each applied change records a `LineDelta`.
-The record includes its position, old length, new length, actor, and
-transaction ID.
-
-For each change after the supplied version:
-
-- A change above the target shifts its line numbers.
-- A change below the target leaves its line numbers unchanged.
-- A change that overlaps the target rejects the edit.
-
-For example, an agent reads lines `10..12` at version `1`.
-Another agent inserts two lines above them.
-The first agent can still submit `10..12` with `@v1`.
+For example, the first agent can submit `10..12` with `@v1` after the
+insertion above.
 `tx` maps that range to `12..14`.
+This adjustment is called rebasing.
 
 ![Two inserted lines move the same target from 10..12 to 12..14.][rebasing]
 
-If the other agent changed line `11`, the first edit conflicts.
-`tx` cannot decide which code the agents intend.
+A change below the target does not move it.
+A change that overlaps the target causes a conflict instead.
+If the second agent changed line `11`, `tx` cannot choose which edit you
+want.
+The agent must inspect the current text before preparing another edit.
 
-## Anchors check text at the target
+Internally, each applied change records a `LineDelta`.
+It stores the position, old length, new length, actor, and transaction ID.
+Those records let `tx` follow the target through later changes.
+
+## How anchors check the intended text
+
+A version tells `tx` how to interpret coordinates.
+An anchor adds a text check at the target.
+For example, `--start 'timeout'` checks that the first target line contains
+`timeout`.
+It does not require the entire line to equal that word.
 
 `--start` and `--end` check the boundary lines of a span.
 `--match` checks a block or insertion anchor.
-The line must contain the supplied text.
-
 If an anchor misses, `tx` searches within two lines.
 It adjusts the target only when there is one matching line.
-The response reports the adjustment.
+The response reports that adjustment.
 
 An anchor adjustment does not override version checks.
-`tx` rejects a target that includes overlapping later edits.
+`tx` still rejects a target that includes overlapping later edits.
+The checks establish placement, not whether the replacement code is valid.
 
-## Blocks describe text structure
+## How blocks select a larger piece of text
 
-Block selectors use delimiters, indentation, or paragraph boundaries:
+A line range is useful when you know both endpoints.
+A block selector finds a boundary from delimiters, indentation, or
+paragraphs.
+For example, `brace:20` selects a brace-delimited block near line `20`.
 
 | Selector | Structure |
 | --- | --- |
@@ -64,29 +84,37 @@ Block selectors use delimiters, indentation, or paragraph boundaries:
 | `indent:N` | An indentation block at line `N`. |
 | `para:N` | A paragraph at line `N`. |
 
-These selectors do not use an abstract syntax tree.
-They do not understand names, types, or language semantics.
+These selectors work on text without an abstract syntax tree.
+They do not understand names, types, or programming-language semantics.
+Use a language-aware tool when the task needs that knowledge.
 
-## A transaction groups changes
+## What a transaction keeps together
 
-An edit command creates a transaction.
-`batch` and multi-file `sub` can group several changes in one transaction.
-The transaction records the actor, intent, affected files, and changes.
+A transaction records accepted staged changes as one unit.
+It records the actor, intent, affected files, and changes.
+A single edit creates a transaction.
+A `batch` or multi-file `sub` can group several changes in one transaction.
 
-A batch first applies operations to temporary buffer copies.
-The workspace accepts those copies only after all operations succeed.
+For a batch, `tx` first applies operations to temporary buffer copies.
+It accepts those copies only after all operations succeed.
+A failed operation therefore cannot leave half the batch staged.
+This is useful when a code change and its documentation belong together.
 
-## Undo and commit have different boundaries
+## Why undo and commit have different boundaries
 
-Undo reverses only the latest staged transaction.
-Undo newer staged transactions first, even when they affect separate files.
+Undo reverses the latest staged transaction.
+Newer staged transactions must be undone first, even if they affect
+separate files.
 Reloads and newer committed changes to the same file can also prevent undo.
 
-Commit writes the current dirty buffers to disk.
+Commit writes the current text of selected dirty buffers to disk.
 It does not write each transaction as a separate file version.
-A selected file can contain changes from several transactions.
+A selected file can contain changes from several transactions and agents.
+This is why a filtered review does not imply a filtered commit.
 
-Atomic staging does not imply an atomic multi-file disk commit.
-See [limits and guarantees](limits.md).
+Atomic staging does not make a disk commit atomic across files.
+Each file write is atomic, but an I/O failure can interrupt a multi-file
+commit.
+See [limits and guarantees](limits.md) for the exact boundary.
 
 [rebasing]: images/line-rebasing.svg

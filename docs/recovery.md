@@ -1,59 +1,92 @@
 # Recover from conflicts
 
-A rejected edit protects existing work.
-Read the error before you retry.
+A rejected edit often means that someone else changed the text first.
+`tx` stops the edit so you can keep both the existing work and the intended
+result in view.
+Recovery starts with the error message, not a repeated command.
+An agent can handle a clear retry and explain any remaining conflict to
+the person who owns the task.
 
 ## An edit overlaps another change
 
-`CONFLICT` returns exit code `2`.
+Suppose two agents read the same function and both try to replace it.
+The first edit can succeed.
+The second edit returns `CONFLICT` with exit code `2` if its target overlaps
+the first change.
 The response identifies the conflicting transaction and shows current
 lines with their buffer version.
 
-1. Read the returned viewport.
-2. Check the other transaction's intent with `tx log`.
-3. Decide whether your change still applies.
-4. Submit a new edit with the current version and anchors.
+Read those lines, then inspect the transaction log:
 
+```sh
+tx log
+```
+
+The log gives you the actor and intent behind the other change.
+Check whether your intended result still needs an edit.
+Submit a new edit with the current version and anchors if it does.
 Do not retry the same stale edit without checking its target.
-The [buffer model](concepts.md) explains overlap detection.
+The [buffer model](concepts.md) explains how `tx` detects overlaps.
+
+For agent work, preserve the other change when it fits the requested
+result.
+Explain the competing changes to the human if their intended combination
+remains unclear.
+A newer version number alone does not resolve that question.
 
 ## An anchor does not match
 
 An anchor checks text on a target line.
+For example, it can check a function name before replacing that function.
 `tx` can adjust a missed anchor to a unique match within two lines.
 The `OK` response reports this adjustment.
 
 A missing or ambiguous match rejects the edit.
-Use the returned lines to choose a more specific anchor.
+Use the returned lines to choose text that identifies the intended target.
+Then submit the corrected edit with its current version and coordinates.
 An anchor adjustment cannot bypass an overlapping change.
 
 ## A substitution fails
 
-`tx sub` rejects the full transaction in these cases:
+A substitution can match fewer files than you expect or change no text.
+`tx sub` rejects the full transaction when any target fails its checks.
+`NO MATCH` means that a target has no match.
+`MISMATCH` means that the substitution count differs from `--expect`.
+`NO CHANGE` means that matches exist but the replacement changes no line.
 
-- `NO MATCH`: a target has no match.
-- `MISMATCH`: the substitution count differs from `--expect`.
-- `NO CHANGE`: the replacement changes no line.
-
-Check the pattern, target files, and expected count.
-Do not remove `--expect` only to make a failed command succeed.
-First confirm which substitutions you intend.
+Check the pattern, target files, and expected count before another attempt.
+Keep `--expect` when it expresses the required result.
+Change the expectation only after you confirm which substitutions you
+intend.
+Removing the check does not explain why the original command failed.
 
 ## A file changed on disk
 
-`STALE` returns exit code `4`.
-Another tool changed a file while `tx` held staged edits.
-`tx` refuses to overwrite the external content.
+`STALE` returns exit code `4` when a disk file differs from its stored
+baseline during commit.
+For example, an editor can save a file while an agent holds staged edits
+for it.
+`tx` refuses to overwrite the external change.
+A deleted or unreadable disk file can also produce `STALE`.
 
-Inspect the staged change and preserve it if needed:
+Suppose the affected file is `src/main.rs`.
+Inspect its staged diff and export any work you need before reloading:
 
 ```sh
 tx diff src/main.rs
 tx export --patch > ../staged-before-reload.patch
 ```
 
-Inspect the disk file with your editor.
-For a transaction that affects only this file, reload it:
+The export saves the workspace's staged diff, not only `src/main.rs`.
+It describes changes against the saved disk baseline.
+Inspect the current disk file with your editor to compare the external
+change.
+
+Reload replaces staged content with disk content.
+It also prevents undo of older transactions that depend on the discarded
+history.
+After preserving needed work, reload a file whose staged transactions
+contain no other paths:
 
 ```sh
 tx reload src/main.rs
@@ -61,38 +94,59 @@ tx reload src/main.rs
 
 A multi-file staged transaction needs all its files in the reload request.
 `tx` rejects a partial reload of such a transaction.
-Preserve the changes first, then pass every affected path together.
+Include every file from each affected staged transaction.
+For a transaction that changed `src/main.rs` and `src/config.rs`, use:
 
-Reload discards staged content for the selected files.
-It also prevents undo of older transactions that depend on that content.
-Reapply the required change against the new buffer version.
+```sh
+tx reload src/main.rs src/config.rs
+```
+
+Reload removes a buffered file if that file no longer exists on disk.
+Without paths, `tx reload` reloads all open buffers and discards their
+staged content.
+Read the remaining files again before reapplying the required change.
+Use the new buffer versions and preserve the external work that still
+belongs in the result.
 
 ## A commit fails during a disk write
 
-An I/O error can occur after earlier file writes succeed.
-A multi-file commit is not an all-or-nothing disk transaction.
+A commit is atomic per file, not across all selected files.
+An I/O error can leave earlier files written and later files staged.
+`tx` records the completed writes, so a failed command does not mean that
+nothing reached disk.
 
-1. Read the error.
-2. Run `tx status` to inspect the remaining dirty buffers.
-3. Compare disk files with your intended result.
-4. Fix the I/O problem.
-5. Commit the remaining files.
+Read the error, then run `tx status` to find the remaining dirty buffers.
+Compare the disk files with your intended result before retrying.
+Fix the I/O problem and commit the remaining paths.
+For agent work, report which files reached disk and which still need a
+commit.
+The [limits guide](limits.md) explains this boundary.
 
 ## The daemon or watch client stops
 
-A normal daemon shutdown flushes saved state.
-The next request restores it.
+The daemon keeps the live staged content separately from your terminal.
+Closing `tx watch` does not discard that content.
+A normal daemon shutdown flushes pending state to SQLite.
+The next request starts the daemon if needed and restores saved state.
 An abrupt crash can lose changes that SQLite does not yet contain.
 
-`tx watch` reconnects and requests a complete state snapshot.
-Use the same `--session` name to restore that view's saved state.
+A running watch client reconnects and requests a complete state snapshot.
+Reopen a closed view with the same `--session` name to restore its saved
+view state:
 
-If `tx status` reports a persistence warning, preserve important staged
-work with an export before you stop the daemon.
+```sh
+tx watch --session review
+```
+
+A persistence warning in `tx status` means that saving state failed.
+Export important staged work before you stop the daemon.
 Check available disk space and permissions for its cache directory.
+The [architecture guide](architecture.md#persist-state-outside-the-workspace)
+shows where the daemon stores that cache.
 
 ## Check the exit code
 
-See the [command reference](commands.md#exit-codes).
-CLI argument errors can also return `2` before a request reaches the
-daemon. Read stderr before you treat every `2` as an edit conflict.
+Read the error text together with the exit code.
+CLI argument errors can also return `2` before a request reaches the daemon.
+Check stderr before treating every `2` as an edit conflict.
+The [command reference](commands.md#exit-codes) lists the exit codes.

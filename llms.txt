@@ -1,35 +1,48 @@
 # tx
 
-> A transactional text file editor for coding agents and humans.
-> Edits stage in daemon RAM. Source files stay unchanged until `tx commit`.
-> Export produces patches without replacing source files.
+> Prepare text changes for a person to review, test, and use.
+> `tx` stages edits in a local daemon until `tx commit` writes source files.
+> Export produces patches without replacing those source files.
 
-Run `tx --help` for the live workflow, subcommand list, block selectors, and
-exit codes. Run `tx <subcommand> --help` for exact flags, examples, and the
-`tx batch` JSON schema.
+## Help the person complete the task
 
-## Agent usage
+Follow the requested result and delivery state.
+Keep work staged when the person asks for review before disk writes.
+Commit the required files when the task includes implementation and testing.
+Do not add an approval step that the request does not require.
+Explain the result, the checks performed, and any unresolved problem.
+Distinguish staged work, disk writes, exported patches, and Git commits.
 
-- [Agent skill](.agents/skills/tx/SKILL.md): Core workflow, verification
-  rules, multi-agent identity, and recovery steps.
-- [Enforcement hooks](.agents/skills/tx/references/hooks.md): Opt-in
-  `tx hook` (`TX_ENFORCE=1`) configs for Claude Code, Cursor, Codex CLI,
-  Gemini CLI, GitHub Copilot CLI, and OpenCode.
+The [agent skill](.agents/skills/tx/SKILL.md) explains the editing workflow,
+version checks, shared work, and recovery.
+The [agent guide](docs/agents.md) explains how that workflow helps the person
+who owns the task.
+Optional [enforcement hooks](.agents/skills/tx/references/hooks.md) redirect
+supported existing-file edit tools to `tx`.
 
-## Guides
+## Find the right guide
 
-- [First edit](docs/getting-started.md): Installation and a complete example.
-- [Agent coordination](docs/agents.md): Shared roots, versions, and commits.
-- [Recovery](docs/recovery.md): Conflicts, stale files, and persistence.
-- [Buffer model](docs/concepts.md): Versions, anchors, and transactions.
-- [Limits](docs/limits.md): Disk guarantees and unsupported behavior.
+Use [the first edit](docs/getting-started.md) for installation and a complete
+example.
+Use [the workflow guide](docs/workflow.md) for review, testing, undo, and
+patch handoff.
+The [recovery guide](docs/recovery.md) explains conflicts, external disk
+changes, and persistence failures.
 
-## Architecture and contributing
+The [buffer model](docs/concepts.md) explains versions, anchors, and
+transactions.
+The [limits](docs/limits.md) describe disk guarantees and unsupported
+behavior.
+Use the [command reference](docs/commands.md) for syntax by task.
+Run `tx <command> --help` for installed flags and the `tx batch` JSON schema.
 
-- [Architecture Decision Records](docs/adr/README.md): Settled design
-  decisions for `tx`.
-- [Repository guidelines](AGENTS.md): Hexagonal crate boundaries, code style,
-  documentation rules, and verification commands.
-- [Overview](README.md): Project purpose and documentation entry point.
-- [Documentation site](https://janbjorge.github.io/tx/): Human guides,
-  command reference, and architecture.
+## Change tx itself
+
+Read [the repository guidelines](AGENTS.md) before changing this project.
+They define crate boundaries, code style, and verification commands.
+The [architecture guide](docs/architecture.md) explains responsibilities.
+The [decision records](docs/adr/README.md) hold settled design choices.
+
+The [README](README.md) introduces the project.
+The [documentation site](https://janbjorge.github.io/tx/) teaches the human
+workflow before the implementation details.

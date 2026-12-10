@@ -1,74 +1,135 @@
 # Limits and guarantees
 
-`tx` verifies edit placement and controls when source files change.
+`tx` gives you a place to prepare and inspect a change before source files
+change on disk.
+That separation helps a person review agent work without exposing each
+unfinished edit to builds.
 It does not prove that the resulting code is correct.
+An agent still needs to check the requested behavior and report what it
+verified.
 
 ## What tx guarantees
 
-- Successful staged edits leave the source files unchanged on disk.
-- A failed batch does not apply a subset of its edit operations.
-- Versioned edits reject overlapping later changes.
-- A commit checks selected files for external changes before it writes.
-- Each source file write uses a temporary file and an atomic rename.
+Successful staged edits leave the source files unchanged on disk.
+A failed batch does not apply a subset of its edit operations.
+For example, a rejected operation in a three-file batch leaves none of that
+batch's edits staged.
+Existing staged work remains in place.
 
-These guarantees apply to operations through `tx`.
-Other tools can still write directly to the same files.
+Versioned edits reject later changes that overlap their targets.
+Before a commit writes selected dirty buffers, it checks their disk files
+for external changes.
+Each source file write uses a temporary file in the same directory and an
+atomic rename.
+Readers therefore do not see a partly written target file from that write.
+
+These guarantees cover operations through `tx`.
+They do not stop another editor, script, or agent from writing directly to
+the same files.
+The [recovery guide](recovery.md) explains how to preserve work after an
+external change.
 
 ## What a transaction does not guarantee
 
 A transaction groups staged edits in memory.
 It is not a database transaction across disk files.
+A commit is atomic per file, not across the whole selection.
 
-An I/O failure during commit can leave earlier files written.
-`tx` records those completed writes and keeps remaining changes staged.
-Inspect the result before you retry.
+Suppose a commit writes one file and cannot write the next file.
+The first write remains on disk.
+`tx` records the completed write and keeps the remaining changes staged.
+Inspect `tx status` and the disk result before retrying the remaining
+paths.
 
-Disk checks do not lock out external editors.
+The disk checks do not lock out external editors.
 Avoid concurrent external writes while a commit runs.
+An agent should not report an entire change as committed after a partial
+I/O failure.
 
 ## Persistence has a crash window
 
-The daemon saves state asynchronously to SQLite.
+The daemon saves state asynchronously to a SQLite cache database.
+An accepted edit can reach the live buffer before its database write
+finishes.
 A normal shutdown flushes pending writes.
-A crash can lose recent changes that the database does not yet contain.
+An abrupt crash can lose recent changes that the database does not yet
+contain.
 
-Use export when you need a separate artifact.
 Check persistence warnings in `tx status`.
+Use an export when you need a separate artifact:
+
+```sh
+tx export --patch > ../staged-work.patch
+```
+
+This command leaves source files unchanged and saves the staged diff in
+another file.
+A failed cache write can prevent normal persistence too.
+Preserve important staged work before stopping a daemon that reports such
+an error.
 The cache database does not replace Git history or backups.
 
 ## File-agnostic does not mean binary editing
 
-`tx` operates on text lines.
-It does not parse a programming language's syntax tree.
-Text substitutions do not resolve symbols or references.
+`tx` operates on UTF-8 text lines without a programming-language syntax
+tree.
+It can edit code, configuration, and prose through the same commands.
+A text substitution does not resolve symbols or references.
+For example, replacing a function name can also change the same text in a
+comment.
 
-Search skips files larger than 8 MiB.
-It also skips files whose sampled prefix contains a NUL byte.
-A missing search result does not prove that the text is absent.
+For disk files, search skips content larger than 8 MiB and invalid UTF-8.
+It also skips content with NUL bytes.
+The disk reader checks the first 8 KiB for NUL bytes before completing the
+read.
+Search also checks the remaining content for NUL bytes.
+Dirty staged buffers supply search content directly, without those
+disk-read limits.
+A missing search result therefore does not prove that the text is absent.
 
 ## New files need an initial disk entry
 
-The current workflow edits existing files.
-Create an empty file before you insert its initial content.
-This setup step changes disk outside `tx`.
+The current editing workflow loads existing files.
+Create an empty file at a new path before inserting its initial content.
+For example, if `src` exists and `src/new.rs` does not exist, run:
 
+```sh
+touch src/new.rs
+```
+
+This setup step changes disk outside `tx`.
+The new empty file then accepts `tx insert` at `before:1`.
 Do not use a truncating shell command on an existing file.
-See your shell's file-creation options when you prepare a new path.
+An agent should distinguish this setup step from the staged content it
+prepares afterward.
 
 ## Builds and tests use disk
 
-Compilers and test runners cannot see staged buffers.
-Commit the required files before you run them.
-A path-limited commit includes every agent's changes in those files.
+Compilers and ordinary test runners do not read staged buffers.
+A passing test before commit does not validate the proposed staged change.
+Commit the required files before running those checks.
+For a change confined to an existing `src/main.rs`, use:
+
+```sh
+tx diff src/main.rs
+tx commit src/main.rs
+```
+
+The diff lets you inspect the complete staged result for that file.
+The commit writes every agent's staged changes in that file, not only your
+own.
+Run the project's build and tests after the required files reach disk.
+A `tx commit` does not create a Git commit.
 
 ## Platform and scope
 
 `tx` requires Unix domain sockets.
 Use Linux or macOS; `tx` does not support native Windows.
-
-The daemon coordinates one local workspace.
-It does not synchronize edits between machines.
+The daemon coordinates one local workspace and does not synchronize edits
+between machines.
 Use exported patches or Git to transfer reviewed work.
 
+People and agents use the same CLI.
 `tx` does not require an MCP server.
-Agents use the same CLI as human operators.
+An agent can support the human's workflow through ordinary shell commands
+and explain the final delivery state.
