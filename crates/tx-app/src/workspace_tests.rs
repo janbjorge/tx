@@ -4084,3 +4084,48 @@ fn sub_rejects_a_replacement_that_names_a_missing_group() {
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
     assert_eq!(buffer_text(&ws, "a.txt"), "foo_bar\n");
 }
+
+#[test]
+fn undo_refuses_when_one_tx_file_was_committed() {
+    let (store, disk) = MemFileStore::with_files(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let mut ws = Workspace::new(store);
+    let ops = vec![
+        replace_lines_op("a.txt", 1, 1, 1, "a", "A"),
+        replace_lines_op("b.txt", 1, 1, 1, "b", "B"),
+    ];
+    assert_eq!(ws.apply_batch(&ops, "agent", "both", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&["a.txt".into()], "human", false).0.exit_code, 0);
+    assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
+
+    let (resp, events) = ws.undo(None, "human");
+    assert_eq!(resp.exit_code, 3);
+    assert!(
+        resp.output.contains("a.txt is already on disk"),
+        "{}",
+        resp.output
+    );
+    assert!(events.is_empty());
+    assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
+    assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["A"]);
+    assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["B"]);
+    assert_eq!(
+        disk.lock().unwrap().get(Path::new("a.txt")).unwrap(),
+        b"A\n"
+    );
+}
+
+#[test]
+fn undo_reverts_multi_file_tx_when_nothing_was_committed() {
+    let (store, _) = MemFileStore::with_files(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let mut ws = Workspace::new(store);
+    let ops = vec![
+        replace_lines_op("a.txt", 1, 1, 1, "a", "A"),
+        replace_lines_op("b.txt", 1, 1, 1, "b", "B"),
+    ];
+    assert_eq!(ws.apply_batch(&ops, "agent", "both", false).0.exit_code, 0);
+
+    let (resp, _) = ws.undo(None, "human");
+    assert_eq!(resp.exit_code, 0);
+    assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["a"]);
+    assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["b"]);
+}

@@ -40,6 +40,7 @@ The first write remains on disk.
 `tx` records the completed write and keeps the remaining changes staged.
 Inspect `tx status` and the disk result before retrying the remaining
 paths.
+`tx undo` refuses a transaction when a commit already wrote one of its files.
 
 The disk checks do not lock out external editors.
 Avoid concurrent external writes while a commit runs.

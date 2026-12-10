@@ -135,6 +135,7 @@ tx shutdown
 ```
 
 Undo reverses only the latest staged transaction, even when you supply an ID.
+Undo refuses a transaction when a commit already wrote one of its files.
 Commit writes all staged edits in each selected file, regardless of actor.
 Without paths, it writes all dirty buffers.
 A commit is atomic per file, not across multiple files.

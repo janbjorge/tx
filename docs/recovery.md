@@ -119,6 +119,7 @@ A commit is atomic per file, not across all selected files.
 An I/O error can leave earlier files written and later files staged.
 `tx` records the completed writes, so a failed command does not mean that
 nothing reached disk.
+`tx undo` refuses that transaction, because disk already holds part of it.
 
 Read the error, then run `tx status` to find the remaining dirty buffers.
 Compare the disk files with your intended result before retrying.

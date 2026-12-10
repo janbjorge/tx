@@ -323,6 +323,18 @@ impl<S: FileStore> Workspace<S> {
                 }
             }
         }
+        for file in &target.files {
+            if self.buffers.contains_key(file) && !self.has_pending_delta(target, file) {
+                return Err(Response::err(
+                    3,
+                    format!(
+                        "cannot undo tx#{}: {} is already on disk\n",
+                        target.id,
+                        file.display()
+                    ),
+                ));
+            }
+        }
         // A clean committed file can be reloaded via `ensure_loaded`, clearing
         // buffer history and invalidating stored inverse splice coordinates.
         for inv in &target.inverse_ops {

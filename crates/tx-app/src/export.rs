@@ -59,16 +59,18 @@ impl<S: FileStore> Workspace<S> {
 /// What a staged tx still holds that is not on disk. A file whose buffer
 /// has no delta of the tx past `base_version` was committed already.
 impl<S: FileStore> Workspace<S> {
+    pub(crate) fn has_pending_delta(&self, tx: &TxRecord, file: &Path) -> bool {
+        self.buffers.get(file).is_some_and(|buf| {
+            buf.history
+                .iter()
+                .any(|delta| delta.tx_id == tx.id && delta.version > buf.base_version)
+        })
+    }
+
     pub(crate) fn pending_diff(&self, tx: &TxRecord) -> String {
         tx.files
             .iter()
-            .filter(|file| {
-                self.buffers.get(*file).is_some_and(|buf| {
-                    buf.history
-                        .iter()
-                        .any(|delta| delta.tx_id == tx.id && delta.version > buf.base_version)
-                })
-            })
+            .filter(|file| self.has_pending_delta(tx, file))
             .map(|file| filter_diff_for_path(&tx.diff, file))
             .collect()
     }
