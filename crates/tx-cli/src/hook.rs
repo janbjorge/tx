@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use tx_domain::buffer::Buffer;
 
 const EDIT_TOOLS: &[&str] = &[
     "Edit",
@@ -16,7 +17,13 @@ const EDIT_TOOLS: &[&str] = &[
     "replace_file_content",
 ];
 
-const PATH_KEYS: &[&str] = &["file_path", "path", "target_file", "filePath"];
+const PATH_KEYS: &[&str] = &[
+    "file_path",
+    "path",
+    "target_file",
+    "filePath",
+    "notebook_path",
+];
 
 const BLOCK_REASON: &str =
     "Blocked by TX_ENFORCE=1: use tx (tx peek, tx exec, tx commit) to edit existing files.";
@@ -43,10 +50,9 @@ pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>) -> i32 {
     }
 
     let fallback_cwd = std::env::current_dir().unwrap_or_default();
-    if let Ok(payload) = serde_json::from_str::<Value>(&raw_input)
-        && is_stop_event(&payload)
-    {
-        let root = hook_root(root, &payload, &fallback_cwd);
+    let payload = serde_json::from_str::<Value>(&raw_input).unwrap_or(Value::Null);
+    let root = hook_root(root, &payload, &fallback_cwd);
+    if is_stop_event(&payload) {
         let Some(snapshot) = query_stop_snapshot(&root) else {
             return 0;
         };
@@ -58,7 +64,24 @@ pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>) -> i32 {
         return 0;
     }
 
-    emit_decision(evaluate_payload(&raw_input, &fallback_cwd, Path::exists))
+    emit_decision(evaluate_payload(&raw_input, &fallback_cwd, |target| {
+        tx_can_edit(&root, target)
+    }))
+}
+
+// tx refuses files outside the root and files it cannot load, so the hook must not block those.
+// A path that does not resolve is also not editable: new files stay allowed.
+fn tx_can_edit(root: &Path, target: &Path) -> bool {
+    let (Ok(root), Ok(real)) = (root.canonicalize(), target.canonicalize()) else {
+        return false;
+    };
+    if !real.starts_with(&root) {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(&real) else {
+        return false;
+    };
+    Buffer::from_bytes(PathBuf::new(), &bytes).is_ok()
 }
 
 fn emit_decision(decision: HookDecision) -> i32 {
@@ -471,6 +494,13 @@ mod tests {
             StopSnapshot::default()
         );
         assert_eq!(parse_stop_snapshot(None, None), StopSnapshot::default());
+    }
+
+    #[test]
+    fn notebook_path_new_file_is_allowed() {
+        let raw = r#"{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"new.ipynb"}}"#;
+        let decision = evaluate_payload(raw, Path::new("/repo"), |_| false);
+        assert_eq!(decision, HookDecision::Allow);
     }
 
     #[test]

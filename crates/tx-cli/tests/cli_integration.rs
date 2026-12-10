@@ -1846,3 +1846,55 @@ fn hook_stop_prefers_explicit_root_over_payload_cwd() {
     );
     assert_eq!(repo.run(&["shutdown"], None).status.code(), Some(0));
 }
+
+#[test]
+fn hook_guard_allows_edits_tx_cannot_make() {
+    let repo = TestRepo::new("hook-refused");
+    let outside = TestRepo::new("hook-outside");
+    repo.write("ok.txt", "hello\n");
+    repo.write("nb.ipynb", "{}\n");
+    outside.write("far.txt", "hello\n");
+    fs::write(repo.dir.join("bin.dat"), [0xff, 0xfe, 0x00]).expect("write binary file");
+    let payload = |tool: &str, key: &str, path: &std::path::Path| {
+        format!(
+            r#"{{"tool_name":"{tool}","tool_input":{{"{key}":"{}"}}}}"#,
+            path.display()
+        )
+    };
+    let code = |body: String| {
+        repo.run_with_env(&["hook"], Some(&body), &[("TX_ENFORCE", "1")])
+            .status
+            .code()
+    };
+
+    // tx can edit these, so the hook still blocks them.
+    assert_eq!(
+        code(payload("Edit", "file_path", &repo.dir.join("ok.txt"))),
+        Some(2)
+    );
+    assert_eq!(
+        code(payload(
+            "NotebookEdit",
+            "notebook_path",
+            &repo.dir.join("nb.ipynb")
+        )),
+        Some(2)
+    );
+    // tx refuses these, so the hook lets the host edit them.
+    assert_eq!(
+        code(payload("Edit", "file_path", &outside.dir.join("far.txt"))),
+        Some(0)
+    );
+    assert_eq!(
+        code(payload("Edit", "file_path", &repo.dir.join("bin.dat"))),
+        Some(0)
+    );
+    assert_eq!(
+        code(payload(
+            "NotebookEdit",
+            "notebook_path",
+            &repo.dir.join("new.ipynb")
+        )),
+        Some(0)
+    );
+}

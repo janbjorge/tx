@@ -15,6 +15,11 @@ The `tx` binary must be on the host's `PATH`.
 The same configuration can work at project or user scope.
 
 New-file creation remains allowed because `tx` edits existing files only.
+The hook also allows a file that `tx` refuses to edit.
+This includes a file outside the workspace root.
+It also includes a file that `tx` cannot load.
+The workspace root is `--root`, `TX_ROOT`, or the `cwd` in the host payload.
+The hook reads `notebook_path` as well as the other path fields.
 These hooks do not block every possible disk write, including shell writes.
 Give the agent the editing instructions as well as the hook configuration.
 
