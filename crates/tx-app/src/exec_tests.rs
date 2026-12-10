@@ -2241,3 +2241,77 @@ fn sub_matches_without_change_in_a_run_still_claim_their_lines() {
     let output = assert_rejected(&mut workspace, &source, 2);
     assert!(output.contains("change the same line, f.txt:2"), "{output}");
 }
+
+/// A disk that logs each read. After the first read of one file, that
+/// file takes new content, as if another process wrote it.
+struct ReadLogStore {
+    inner: MemStore,
+    reads: Arc<Mutex<Vec<PathBuf>>>,
+    later: Option<(PathBuf, Vec<u8>)>,
+}
+
+impl FileStore for ReadLogStore {
+    fn root_display(&self) -> String {
+        self.inner.root_display()
+    }
+
+    fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String> {
+        self.inner.resolve_rel_path(raw)
+    }
+
+    fn exists(&self, rel: &Path) -> bool {
+        self.inner.exists(rel)
+    }
+
+    fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
+        let bytes = self.inner.read_bytes(rel)?;
+        let mut reads = self.reads.lock().unwrap();
+        reads.push(rel.to_path_buf());
+        let first = reads.iter().filter(|read| read.as_path() == rel).count() == 1;
+        match &self.later {
+            Some((path, later)) if first && path == rel => self.inner.write_atomic(rel, later)?,
+            _ => {}
+        }
+        Ok(bytes)
+    }
+
+    fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.inner.write_atomic(rel, bytes)
+    }
+
+    fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
+        self.inner.list_files(search_roots)
+    }
+}
+
+type ReadLog = Arc<Mutex<Vec<PathBuf>>>;
+
+fn logged(
+    entries: &[(&str, &str)],
+    later: Option<(&str, &str)>,
+) -> (Workspace<ReadLogStore>, ReadLog) {
+    let mut files = BTreeMap::new();
+    for (path, content) in entries {
+        files.insert(PathBuf::from(path), content.as_bytes().to_vec());
+    }
+    let reads = ReadLog::default();
+    let store = ReadLogStore {
+        inner: MemStore {
+            files: Arc::new(Mutex::new(files)),
+        },
+        reads: Arc::clone(&reads),
+        later: later.map(|(path, content)| (PathBuf::from(path), content.as_bytes().to_vec())),
+    };
+    (Workspace::new(store), reads)
+}
+
+#[test]
+fn file_changed_after_planning_is_not_edited_at_the_planned_lines() {
+    for later in [None, Some(("f.txt", "header\nx\ntarget\ny\n"))] {
+        let (mut workspace, _) = logged(&[("f.txt", "x\ntarget\ny\n")], later);
+        let (response, _) = workspace.exec(&delete_line("target"), "agent", "", false);
+        assert_eq!(response.exit_code, 0, "{}", response.output);
+        let bytes = workspace.buffers[Path::new("f.txt")].to_bytes();
+        assert_eq!(String::from_utf8(bytes).unwrap(), "x\ny\n", "{later:?}");
+    }
+}

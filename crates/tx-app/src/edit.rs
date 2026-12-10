@@ -167,9 +167,10 @@ impl<S: FileStore> Workspace<S> {
         self.finish_batch(staged, actor, out)
     }
 
-    /// Stage a batch as one transaction. With `whole_file_diff` the
-    /// transaction records one unified diff for each touched file, not
-    /// the diff of each op.
+    /// Stage a batch as one transaction. With `planned` the ops come from
+    /// `exec`, which loaded the files and planned against them. Staging
+    /// then reads no file again. It records one unified diff for each
+    /// touched file, not the diff of each op.
     pub(crate) fn stage_batch(
         &mut self,
         ops: &[EditOp],
@@ -177,13 +178,13 @@ impl<S: FileStore> Workspace<S> {
         intent: &str,
         script: &str,
         expect_subs: Option<usize>,
-        whole_file_diff: bool,
+        planned: bool,
     ) -> Result<StagedBatch, (Response, Vec<Event>)> {
         if ops.is_empty() {
             return Err((Response::err(3, "batch has 0 ops\n"), vec![]));
         }
 
-        let needed_paths = match self.preload_batch_paths(ops) {
+        let needed_paths = match self.preload_batch_paths(ops, !planned) {
             Ok(paths) => paths,
             Err((code, msg)) => return Err((Response::err(code, msg), vec![])),
         };
@@ -206,7 +207,7 @@ impl<S: FileStore> Workspace<S> {
             }
         };
 
-        let diff = if whole_file_diff {
+        let diff = if planned {
             self.whole_file_diff(&staged, &acc.touched_files)
         } else {
             acc.combined_diff
@@ -334,7 +335,11 @@ impl<S: FileStore> Workspace<S> {
         Ok(acc)
     }
 
-    fn preload_batch_paths(&mut self, ops: &[EditOp]) -> Result<BTreeSet<PathBuf>, (i32, String)> {
+    fn preload_batch_paths(
+        &mut self,
+        ops: &[EditOp],
+        reread: bool,
+    ) -> Result<BTreeSet<PathBuf>, (i32, String)> {
         let mut needed = BTreeSet::new();
         for op in ops {
             let paths: Vec<&str> = match op {
@@ -349,7 +354,9 @@ impl<S: FileStore> Workspace<S> {
                     .store
                     .resolve_rel_path(path)
                     .map_err(|err| (3, format!("{err}\n")))?;
-                self.ensure_loaded(&rel)?;
+                if reread {
+                    self.ensure_loaded(&rel)?;
+                }
                 needed.insert(rel);
             }
         }
