@@ -1323,10 +1323,11 @@ fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &mut WatchState
             "committed" => Color::Green,
             _ => Color::DarkGray,
         };
+        let files = tx.files.join(",");
         let label = if tx.intent.is_empty() {
-            tx.files.join(",")
+            files
         } else {
-            tx.intent.clone()
+            format!("{files}  {}", tx.intent)
         };
         let mut spans = vec![
             Span::styled(format!("#{} ", tx.id), Style::default().fg(Color::Cyan)),
@@ -1335,8 +1336,11 @@ fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &mut WatchState
                 Style::default().fg(status_color),
             ),
         ];
-        let summary = format!("{}: {label}", tx.actor);
-        spans.extend(highlight_spans(&summary, Style::default(), matcher));
+        spans.extend(highlight_spans(&label, Style::default(), matcher));
+        spans.push(Span::styled(
+            format!("  @{}", tx.actor),
+            Style::default().fg(Color::DarkGray),
+        ));
         items.push(ListItem::new(Line::from(spans)));
     }
     let list = List::new(items)
