@@ -184,7 +184,7 @@ impl Buffer {
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = String::new();
-        if self.bom {
+        if self.bom && !self.lines.is_empty() {
             out.push(BOM);
         }
         out.push_str(&join_lines(&self.lines, self.trailing_newline, self.crlf));
@@ -192,10 +192,10 @@ impl Buffer {
     }
 
     pub fn byte_len(&self) -> usize {
-        let bom_len = if self.bom { BOM.len_utf8() } else { 0 };
         if self.lines.is_empty() {
-            return bom_len;
+            return 0;
         }
+        let bom_len = if self.bom { BOM.len_utf8() } else { 0 };
         let sep_len = if self.crlf { 2 } else { 1 };
         let content_len: usize = self.lines.iter().map(String::len).sum();
         let newline_count = self.lines.len().saturating_sub(1) + usize::from(self.trailing_newline);
@@ -1418,8 +1418,16 @@ mod tests {
         assert_eq!(buf.to_bytes(), BOM_FILE);
         assert_eq!(buf.byte_len(), BOM_FILE.len());
         let bare = Buffer::from_bytes(PathBuf::from("a.py"), b"\xEF\xBB\xBF").unwrap();
-        assert_eq!(bare.to_bytes(), b"\xEF\xBB\xBF");
-        assert_eq!(bare.byte_len(), 3);
+        assert_eq!(bare.to_bytes(), b"");
+        assert_eq!(bare.byte_len(), 0);
+    }
+
+    #[test]
+    fn deleting_every_line_of_a_bom_file_writes_an_empty_file() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
+        buf.apply_splice(1, 2, vec![], "alice", 1);
+        assert_eq!(buf.to_bytes(), b"");
+        assert_eq!(buf.byte_len(), 0);
     }
 
     #[test]
