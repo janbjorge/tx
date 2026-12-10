@@ -1605,7 +1605,7 @@ async fn exec_rejections_use_exit_codes_and_stage_nothing() {
     .await
     .expect("send broken exec");
     assert_eq!(broken.exit_code, 3, "{}", broken.output);
-    assert!(broken.output.starts_with("line "), "{}", broken.output);
+    assert!(broken.output.starts_with("error: "), "{}", broken.output);
 
     let ambiguous_program = "\
 delete {
@@ -1624,6 +1624,36 @@ delete {
         .await
         .expect("send ambiguous exec");
     assert_eq!(ambiguous.exit_code, 2, "{}", ambiguous.output);
+    let expected = [
+        "error: `where|a` locates 3 lines of demo.txt@v1",
+        "  --> program:10",
+        "   |",
+        "10 |   where|a",
+        "   |         ^ must locate exactly 1 line",
+        "note: the lines that contain it",
+        "1|alpha",
+        "2|beta",
+        "3|gamma",
+        "help: write text that only one of these lines contains",
+        "",
+        "error: program rejected with 1 error; nothing staged",
+        "",
+    ]
+    .join("\n");
+    assert_eq!(ambiguous.output, expected);
+
+    let missing_program = "delete {\n  file nope.txt\n  line\n  where|x\n}\n";
+    let missing = send_request(&workspace.dir, &exec_request(missing_program))
+        .await
+        .expect("send missing exec");
+    assert_eq!(missing.exit_code, 3, "{}", missing.output);
+    assert!(
+        missing
+            .output
+            .starts_with("error: file nope.txt does not exist\n --> program:2\n"),
+        "{}",
+        missing.output
+    );
 
     assert_eq!(staged_lines(&workspace.dir, "demo.txt").await, None);
     assert_eq!(staged_lines(&workspace.dir, "other.txt").await, None);

@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::diagnostic::{Diagnostic, render_with_notes};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub statements: Vec<Statement>,
@@ -168,52 +170,23 @@ impl BlockKind {
     }
 }
 
-/// The help that follows an error in the text of a `ParseFailure`.
+/// The closing note that a `ParseFailure` adds for a diagnostic that has
+/// no help lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Help {
     /// The form of this verb, with the part definitions that it uses.
     Form(&'static str),
     /// The list of verbs, for an error before the verb is known.
     Verbs,
-    /// No help: the message is complete.
+    /// No closing note: the diagnostic is complete.
     None,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseError {
-    pub line: usize,
-    pub message: String,
-    pub help: Help,
-}
-
-impl ParseError {
-    pub(crate) fn new(line: usize, message: impl Into<String>) -> Self {
-        Self {
-            line,
-            message: message.into(),
-            help: Help::Verbs,
-        }
-    }
-
-    pub(crate) fn with_help(mut self, help: Help) -> Self {
-        self.help = help;
-        self
-    }
-}
-
-impl fmt::Display for ParseError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "line {}: {}", self.line, self.message)
-    }
-}
-
-impl std::error::Error for ParseError {}
 
 /// Every error that the parser found, one for each bad statement, in
 /// program order. It is never empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseFailure {
-    pub errors: Vec<ParseError>,
+    pub errors: Vec<Diagnostic>,
     /// True when a field line has the wrong indentation. The display then
     /// adds a note, so one reply carries both the error and the layout fix.
     pub layout_note: bool,
@@ -223,25 +196,22 @@ impl fmt::Display for ParseFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut forms: Vec<&str> = Vec::new();
         let mut needs_verbs = false;
-        for (index, error) in self.errors.iter().enumerate() {
-            if index > 0 {
-                formatter.write_str("\n")?;
+        for error in &self.errors {
+            if error.has_help_lines() {
+                continue;
             }
-            write!(formatter, "{error}")?;
-            match error.help {
+            match error.form {
                 Help::Form(verb) if !forms.contains(&verb) => forms.push(verb),
                 Help::Verbs => needs_verbs = true,
                 Help::Form(_) | Help::None => {}
             }
         }
+        let mut notes = Vec::new();
         if self.layout_note {
-            formatter.write_str("\nAlso write exactly two spaces before each field line.")?;
+            notes.push("note: also write exactly two spaces before each field line".to_string());
         }
-        let help = crate::reference::help(&forms, needs_verbs);
-        if help.is_empty() {
-            return Ok(());
-        }
-        write!(formatter, "\n\n{help}")
+        notes.extend(crate::reference::closing_notes(&forms, needs_verbs));
+        formatter.write_str(&render_with_notes(&self.errors, &notes))
     }
 }
 

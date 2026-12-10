@@ -9,7 +9,12 @@
 //! never conflicts with it. Ops further down the file never move ops
 //! further up. A move splits into a delete and an insert for this reason.
 
-use crate::edit::{OpErr, StagedBatch, format_conflict};
+#![expect(
+    clippy::result_large_err,
+    reason = "a failure exists only on the error path; boxing it adds noise to every planning step"
+)]
+
+use crate::edit::{StagedBatch, format_conflict};
 use crate::store::FileStore;
 use crate::workspace::Workspace;
 use regex::Regex;
@@ -18,7 +23,10 @@ use std::path::{Path, PathBuf};
 use tx_domain::block::{BlockKind as DomainKind, select_block};
 use tx_domain::buffer::{Buffer, ConflictError};
 use tx_domain::protocol::{EditOp, Event, Response};
-use tx_lang::{BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb};
+use tx_lang::{
+    BlockKind, Diagnostic, FileRef, Place, Program, Scope, Statement, Target, Verb,
+    render_rejection,
+};
 
 /// Longest list of line numbers that an error prints.
 const LISTED_LINES_CAP: usize = 10;
@@ -57,6 +65,129 @@ struct GapEdit {
 struct Plan {
     ranges: Vec<RangeEdit>,
     gaps: Vec<GapEdit>,
+}
+
+/// A failed statement. The diagnostic has no span yet when `mark` is set:
+/// `resolve` finds the marked text in the program line.
+struct Failure {
+    code: i32,
+    path: Option<String>,
+    diagnostic: Diagnostic,
+    mark: Option<Mark>,
+}
+
+/// Text of a program line that the carets mark.
+struct Mark {
+    /// Text that must precede the marked text. The carets skip it.
+    before: &'static str,
+    text: String,
+}
+
+impl Mark {
+    /// Character start and length of the first whole-word match.
+    fn find_in(&self, line: &str) -> Option<(usize, usize)> {
+        let needle = format!("{}{}", self.before, self.text);
+        for (byte, _) in line.match_indices(&needle) {
+            let after = line[byte + needle.len()..].chars().next();
+            if after.is_none_or(|letter| letter.is_whitespace() || letter == '@') {
+                let start = line[..byte].chars().count() + self.before.chars().count();
+                return Some((start, self.text.chars().count()));
+            }
+        }
+        None
+    }
+}
+
+impl Failure {
+    fn new(code: i32, path: Option<&str>, diagnostic: Diagnostic) -> Self {
+        Self {
+            code,
+            path: path.map(str::to_string),
+            diagnostic,
+            mark: None,
+        }
+    }
+
+    fn marked(mut self, before: &'static str, text: impl Into<String>) -> Self {
+        self.mark = Some(Mark {
+            before,
+            text: text.into(),
+        });
+        self
+    }
+
+    /// Mark the version of a file, or its path when it has no version.
+    fn marked_file(self, file: &FileRef) -> Self {
+        match file.version {
+            Some(version) => self.marked("", format!("@v{version}")),
+            None => self.marked_path(&file.path),
+        }
+    }
+
+    fn marked_path(self, path: &str) -> Self {
+        self.marked(" ", path)
+    }
+
+    fn resolve(self, source: &str) -> Diagnostic {
+        let Self {
+            diagnostic, mark, ..
+        } = self;
+        let text = source
+            .split('\n')
+            .nth(diagnostic.line.saturating_sub(1))
+            .unwrap_or("");
+        let span = mark.and_then(|mark| mark.find_in(text));
+        let diagnostic = match span {
+            Some((start, len)) => diagnostic.span(start, len),
+            None => diagnostic,
+        };
+        diagnostic.with_source(source)
+    }
+}
+
+/// A failure from an `edit.rs` text: its first line is the headline and
+/// the rest are lines of the file.
+fn text_failure(line: usize, (code, text, path): (i32, String, Option<String>)) -> Failure {
+    let mut rows = text.lines();
+    let headline = rows.next().unwrap_or("").trim();
+    let rest: Vec<&str> = rows.collect();
+    let mut diagnostic = Diagnostic::new(line, headline);
+    if !rest.is_empty() {
+        diagnostic = diagnostic
+            .note("the lines of the file now")
+            .note_lines(rest)
+            .help("write the statement again from these lines, with the version in the header");
+    }
+    Failure::new(code, path.as_deref(), diagnostic)
+}
+
+fn path_failure(line: usize, file: &FileRef, reason: &str) -> Failure {
+    let diagnostic = Diagnostic::new(line, reason.trim())
+        .note("a path is relative to the workspace root")
+        .help("write a path below the workspace root");
+    Failure::new(3, None, diagnostic).marked_path(&file.path)
+}
+
+fn missing_file(line: usize, file: &FileRef) -> Failure {
+    let diagnostic = Diagnostic::new(line, format!("file {} does not exist", file.path))
+        .note("a path is relative to the workspace root");
+    Failure::new(3, None, diagnostic).marked_path(&file.path)
+}
+
+fn unloadable_file(line: usize, file: &FileRef, reason: &str) -> Failure {
+    let diagnostic =
+        Diagnostic::new(line, format!("file {} cannot be loaded", file.path)).note(reason.trim());
+    Failure::new(3, None, diagnostic).marked_path(&file.path)
+}
+
+/// An anchor line (`first|` or `last|`) that is not in its file line.
+struct Anchor<'a> {
+    name: &'static str,
+    text: &'a str,
+    /// The line of the file that must contain the text.
+    number: usize,
+    /// The program line of the anchor.
+    line: usize,
 }
 
 /// One file of one statement, with the buffer before the program.
@@ -104,45 +235,62 @@ impl Site<'_> {
         }
     }
 
-    fn reject(&self, line: usize, message: &str) -> OpErr {
-        reject_at(line, &self.file.path, message)
+    fn reject(&self, diagnostic: Diagnostic) -> Failure {
+        Failure::new(2, Some(&self.file.path), diagnostic)
     }
 
-    fn conflict(&self, conflict: ConflictError) -> OpErr {
-        let (code, message, path) = format_conflict(&self.buf.rel_path, conflict);
-        (code, format!("line {}: {message}", self.file_line), path)
+    fn conflict(&self, conflict: ConflictError) -> Failure {
+        let failure = text_failure(
+            self.file_line,
+            format_conflict(&self.buf.rel_path, conflict),
+        );
+        failure.marked_file(self.file)
     }
 
     fn tag(&self) -> String {
         format!("{}@v{}", self.file.path, self.buf.version)
     }
 
-    fn locate(&self, where_text: &str, line: usize) -> Result<usize, OpErr> {
+    fn locate(&self, where_text: &str, line: usize) -> Result<usize, Failure> {
         let mut hits = Vec::new();
         for (index, text) in self.buf.lines.iter().enumerate() {
             if text.contains(where_text) {
                 hits.push(index + 1);
             }
         }
-        let head = format!(
-            "{}where|{where_text} located {} lines in {}",
-            self.prefix,
-            hits.len(),
-            self.tag()
-        );
-        let message = match hits.as_slice() {
+        let quoted = format!("`{}where|{where_text}`", self.prefix);
+        let diagnostic = match hits.as_slice() {
             [only] => return Ok(*only),
-            [] => format!("{head}; {}", self.near_hint(where_text)),
-            _ => format!(
-                "{head}; write text that only one of these lines contains:\n{}",
-                without_final_newline(&list_lines(&self.buf.lines, &hits))
-            ),
+            [] => self.no_line(&quoted, where_text, line),
+            _ => Diagnostic::new(
+                line,
+                format!("{quoted} locates {} lines of {}", hits.len(), self.tag()),
+            )
+            .label("must locate exactly 1 line")
+            .note("the lines that contain it")
+            .note_lines(list_lines(&self.buf.lines, &hits))
+            .help("write text that only one of these lines contains"),
         };
-        Err(self.reject(line, &message))
+        Err(self.reject(diagnostic).marked("where|", where_text))
     }
 
-    /// The end of the message for a `where|` that located no line.
-    fn near_hint(&self, where_text: &str) -> String {
+    /// The diagnostic for a `where|` that located no line.
+    fn no_line(&self, quoted: &str, where_text: &str, line: usize) -> Diagnostic {
+        let head = Diagnostic::new(line, format!("{quoted} locates no line of {}", self.tag()))
+            .label("no line contains this text");
+        let near = self.near_lines(where_text);
+        if near.is_empty() {
+            return head
+                .note("the text is literal and case-sensitive")
+                .help("write text that one line of the file contains");
+        }
+        head.note("these lines contain it with a different case or spacing")
+            .note_lines(list_lines(&self.buf.lines, &near))
+            .help("write the text as the line has it")
+    }
+
+    /// Numbers of the lines that match the text without case and spacing.
+    fn near_lines(&self, where_text: &str) -> Vec<usize> {
         let wanted = fold(where_text);
         let mut near = Vec::new();
         for (index, text) in self.buf.lines.iter().enumerate() {
@@ -153,14 +301,7 @@ impl Site<'_> {
                 near.push(index + 1);
             }
         }
-        if near.is_empty() {
-            return "the text is literal and case-sensitive, and one line must contain it"
-                .to_string();
-        }
-        format!(
-            "these lines contain it with a different case or spacing, write the text as the line has it:\n{}",
-            without_final_newline(&list_lines(&self.buf.lines, &near))
-        )
+        near
     }
 
     fn span(
@@ -168,7 +309,7 @@ impl Site<'_> {
         (start, end): (usize, usize),
         (first, last): (&str, &str),
         line: usize,
-    ) -> Result<(usize, usize), OpErr> {
+    ) -> Result<(usize, usize), Failure> {
         let version = self.file.version.unwrap_or(self.buf.version);
         let (from, to, _) = self
             .buf
@@ -176,32 +317,66 @@ impl Site<'_> {
             .map_err(|conflict| self.conflict(conflict))?;
         let mut failed = Vec::new();
         if !self.buf.lines[from - 1].contains(first) {
-            failed.push(format!("first|{first} is not in line {from}"));
+            failed.push(Anchor {
+                name: "first|",
+                text: first,
+                number: from,
+                line: line + 1,
+            });
         }
         if !self.buf.lines[to - 1].contains(last) {
-            failed.push(format!("last|{last} is not in line {to}"));
+            failed.push(Anchor {
+                name: "last|",
+                text: last,
+                number: to,
+                line: line + 2,
+            });
         }
-        if failed.is_empty() {
+        let mut failed = failed.into_iter();
+        let Some(head) = failed.next() else {
             return Ok((from, to));
+        };
+        Err(self.anchor_failure(&head, failed.next().as_ref(), (from, to)))
+    }
+
+    fn anchor_failure(
+        &self,
+        head: &Anchor,
+        other: Option<&Anchor>,
+        (from, to): (usize, usize),
+    ) -> Failure {
+        let shown = |anchor: &Anchor| format!("`{}{}{}`", self.prefix, anchor.name, anchor.text);
+        let mut diagnostic = Diagnostic::new(
+            head.line,
+            format!(
+                "{} is not in line {} of {}",
+                shown(head),
+                head.number,
+                self.tag()
+            ),
+        )
+        .label(format!("not in line {}", head.number));
+        if let Some(other) = other {
+            diagnostic =
+                diagnostic.note(format!("{} is not in line {}", shown(other), other.number));
         }
-        let mut message = format!(
-            "anchor mismatch in {}@v{}: {}; the checked lines read now:\n",
-            self.file.path,
-            self.buf.version,
-            failed.join(", ")
-        );
         let mut checked = vec![from];
         if to != from {
             checked.push(to);
         }
+        let mut rows = Vec::new();
         for number in checked {
-            let _ = writeln!(message, "{number}|{}", self.buf.lines[number - 1]);
+            rows.push(format!("{number}|{}", self.buf.lines[number - 1]));
         }
-        Err(self.reject(line, message.trim_end()))
+        let diagnostic = diagnostic
+            .note("the checked lines read now")
+            .note_lines(rows)
+            .help("write text from these lines, or correct the line numbers");
+        self.reject(diagnostic).marked(head.name, head.text)
     }
 
     /// `line` is the program line of the head of the target.
-    fn target(&self, target: &Target, line: usize) -> Result<(usize, usize), OpErr> {
+    fn target(&self, target: &Target, line: usize) -> Result<(usize, usize), Failure> {
         let where_line = line + target.where_offset().unwrap_or(0);
         match target {
             Target::Lines {
@@ -216,22 +391,35 @@ impl Site<'_> {
             }
             Target::Block { kind, where_text } => {
                 let found = self.locate(where_text, where_line)?;
-                select_block(&self.buf.lines, found, domain_kind(*kind)).map_err(|message| {
-                    self.reject(
-                        line,
-                        &format!(
-                            "block {} where|{where_text} in {}: {message}; the located line:\n{found}|{}",
-                            format!("{kind:?}").to_lowercase(),
-                            self.tag(),
-                            self.buf.lines[found - 1]
-                        ),
-                    )
-                })
+                select_block(&self.buf.lines, found, domain_kind(*kind))
+                    .map_err(|reason| self.block_failure(*kind, (where_text, found), &reason, line))
             }
         }
     }
 
-    fn place(&self, place: &Place, line: usize) -> Result<usize, OpErr> {
+    fn block_failure(
+        &self,
+        kind: BlockKind,
+        (where_text, found): (&str, usize),
+        reason: &str,
+        line: usize,
+    ) -> Failure {
+        let word = format!("{kind:?}").to_lowercase();
+        let diagnostic = Diagnostic::new(
+            line,
+            format!(
+                "`block {word}` finds no block for `where|{where_text}` in {}",
+                self.tag()
+            ),
+        )
+        .label(reason)
+        .note("the located line")
+        .note_lines([format!("{found}|{}", self.buf.lines[found - 1])])
+        .help("write another block kind, or `where|` text on the line that opens the block");
+        self.reject(diagnostic).marked("block ", word)
+    }
+
+    fn place(&self, place: &Place, line: usize) -> Result<usize, Failure> {
         match place {
             Place::Before(target) => Ok(self.target(target, line)?.0),
             Place::After(target) => Ok(self.target(target, line)?.1 + 1),
@@ -251,30 +439,17 @@ fn domain_kind(kind: BlockKind) -> DomainKind {
     }
 }
 
-fn reject_at(statement: usize, path: &str, message: &str) -> OpErr {
-    (
-        2,
-        format!("line {statement}: {message}\n"),
-        Some(path.to_string()),
-    )
-}
-
-/// Lines `N|text` for the numbered lines, at most `LISTED_LINES_CAP` of
-/// them, then a line that counts the rest.
-fn list_lines(lines: &[String], numbers: &[usize]) -> String {
-    let mut text = String::new();
+/// Rows `N|text` for the numbered lines, at most `LISTED_LINES_CAP` of
+/// them, then a row that counts the rest.
+fn list_lines(lines: &[String], numbers: &[usize]) -> Vec<String> {
+    let mut rows = Vec::new();
     for number in numbers.iter().take(LISTED_LINES_CAP) {
-        let _ = writeln!(text, "{number}|{}", lines[number - 1]);
+        rows.push(format!("{number}|{}", lines[number - 1]));
     }
     if numbers.len() > LISTED_LINES_CAP {
-        let _ = writeln!(text, "... and {} more", numbers.len() - LISTED_LINES_CAP);
+        rows.push(format!("... and {} more", numbers.len() - LISTED_LINES_CAP));
     }
-    text
-}
-
-/// The text of a listing, without the line end that `reject_at` adds.
-fn without_final_newline(text: &str) -> &str {
-    text.strip_suffix('\n').unwrap_or(text)
+    rows
 }
 
 /// Text without case, with each run of whitespace as one space, and with
@@ -313,43 +488,35 @@ fn files_of(statement: &Statement) -> Vec<(&FileRef, usize)> {
     }
 }
 
-/// One reply for the failed statements, in program order. The code and
-/// the path come from the first failure.
-fn join_failures(failures: Vec<OpErr>) -> OpErr {
-    let mut message = String::new();
-    let mut first = None;
-    for (code, text, path) in failures {
-        message.push_str(&text);
-        if !message.ends_with('\n') {
-            message.push('\n');
-        }
-        if first.is_none() {
-            first = Some((code, path));
-        }
-    }
-    let (code, path) = first.unwrap_or((2, None));
-    (code, message, path)
-}
-
 fn join_lines(lines: &[String]) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
 }
 
-fn describe_pair(one: &Origin, other: &Origin) -> String {
-    let (later, earlier) = if one.statement >= other.statement {
+/// The later statement of two, then the earlier one.
+fn order<'a>(one: &'a Origin, other: &'a Origin) -> (&'a Origin, &'a Origin) {
+    if one.statement >= other.statement {
         (one, other)
     } else {
         (other, one)
-    };
-    format!(
-        "line {}: {} and {} at line {}",
-        later.statement, later.verb, earlier.verb, earlier.statement
-    )
+    }
 }
 
-fn check_overlaps(plan: &mut Plan) -> Result<(), OpErr> {
+/// Two statements that collide. The diagnostic marks the header of the
+/// later statement and names the earlier one.
+fn collision(later: &Origin, earlier: &Origin, headline: String, help: &str) -> Failure {
+    let diagnostic = Diagnostic::new(later.statement, headline)
+        .label("this statement")
+        .note(format!(
+            "the other statement is the {} at program line {}",
+            earlier.verb, earlier.statement
+        ))
+        .help(help);
+    Failure::new(2, Some(&later.path), diagnostic)
+}
+
+fn check_overlaps(plan: &mut Plan) -> Result<(), Failure> {
     plan.ranges.sort_by(|left, right| {
         (&left.origin.rel, left.start).cmp(&(&right.origin.rel, right.start))
     });
@@ -358,25 +525,25 @@ fn check_overlaps(plan: &mut Plan) -> Result<(), OpErr> {
     for pair in plan.ranges.windows(2) {
         let [first, second] = pair else { continue };
         if first.origin.rel == second.origin.rel && second.start <= first.end {
-            let message = format!(
-                "{} change the same line, {}:{}\n",
-                describe_pair(&first.origin, &second.origin),
-                second.origin.path,
-                second.start
+            let (later, earlier) = order(&first.origin, &second.origin);
+            let headline = format!(
+                "{} and {} change the same line, {}:{}",
+                later.verb, earlier.verb, second.origin.path, second.start
             );
-            return Err((2, message, Some(second.origin.path.clone())));
+            let help = "write one statement for that line, or change the target of one statement";
+            return Err(collision(later, earlier, headline, help));
         }
     }
     for pair in plan.gaps.windows(2) {
         let [first, second] = pair else { continue };
         if first.origin.rel == second.origin.rel && first.at == second.at {
-            let message = format!(
-                "{} insert at the same place, {} before line {}\n",
-                describe_pair(&first.origin, &second.origin),
-                first.origin.path,
-                first.at
+            let (later, earlier) = order(&first.origin, &second.origin);
+            let headline = format!(
+                "{} and {} add lines at the same place, {} before line {}",
+                later.verb, earlier.verb, first.origin.path, first.at
             );
-            return Err((2, message, Some(first.origin.path.clone())));
+            let help = "write one statement for that place, or change the place of one statement";
+            return Err(collision(later, earlier, headline, help));
         }
     }
     for gap in &plan.gaps {
@@ -394,21 +561,28 @@ fn check_overlaps(plan: &mut Plan) -> Result<(), OpErr> {
     Ok(())
 }
 
-fn gap_inside(gap: &GapEdit, range: &RangeEdit) -> OpErr {
+fn gap_inside(gap: &GapEdit, range: &RangeEdit) -> Failure {
     let path = &gap.origin.path;
     let (start, end, at) = (range.start, range.end, gap.at);
-    let message = if gap.origin.statement == range.origin.statement {
-        format!(
-            "line {}: {} destination in {path} before line {at} is inside its own source lines {start}..{end}\n",
-            gap.origin.statement, gap.origin.verb
+    if gap.origin.statement == range.origin.statement {
+        let diagnostic = Diagnostic::new(
+            gap.origin.statement,
+            format!(
+                "{} destination in {path} before line {at} is inside its own source lines {start}..{end}",
+                gap.origin.verb
+            ),
         )
-    } else {
-        format!(
-            "{}: the place before line {at} of {path} is inside lines {start}..{end}\n",
-            describe_pair(&gap.origin, &range.origin)
-        )
-    };
-    (2, message, Some(path.clone()))
+        .label("this statement")
+        .help("write a destination outside the lines that the statement moves");
+        return Failure::new(2, Some(path), diagnostic);
+    }
+    let (later, earlier) = order(&gap.origin, &range.origin);
+    let headline = format!(
+        "the place of {} before line {at} of {path} is inside lines {start}..{end} of {}",
+        gap.origin.verb, range.origin.verb
+    );
+    let help = "write one statement for these lines, or change the place or the target";
+    collision(later, earlier, headline, help)
 }
 
 struct SubJob<'a> {
@@ -474,20 +648,37 @@ impl<S: FileStore> Workspace<S> {
                 let report = self.render_report(&program, &plan, &staged, full_diff);
                 self.finish_batch(staged, actor, report)
             }
-            Err((code, message, path)) => {
-                let events = if code == 2 {
-                    self.record_rejected_batch(actor, &message, path)
-                } else {
-                    vec![]
-                };
-                (Response::err(code, message), events)
-            }
+            Err(failures) => self.reject_program(source, actor, failures),
         }
+    }
+
+    /// The reply for the failed statements. The code and the path come
+    /// from the first failure. The event log keeps the first line of the
+    /// reply and `tx stats` counts all of it, as for every other reply.
+    fn reject_program(
+        &mut self,
+        source: &str,
+        actor: &str,
+        failures: Vec<Failure>,
+    ) -> (Response, Vec<Event>) {
+        let code = failures.first().map_or(2, |failure| failure.code);
+        let path = failures.first().and_then(|failure| failure.path.clone());
+        let mut diagnostics = Vec::new();
+        for failure in failures {
+            diagnostics.push(failure.resolve(source));
+        }
+        let text = format!("{}\n", render_rejection(&diagnostics));
+        let events = if code == 2 {
+            self.record_rejected_batch(actor, &text, path)
+        } else {
+            vec![]
+        };
+        (Response::err(code, text), events)
     }
 
     /// Load the files of each statement. A statement with a file that
     /// does not load has its failure here, and `tx` resolves it no further.
-    fn load_program_files(&mut self, program: &Program) -> Vec<Option<OpErr>> {
+    fn load_program_files(&mut self, program: &Program) -> Vec<Option<Failure>> {
         let mut failures = Vec::new();
         for statement in &program.statements {
             failures.push(self.load_statement_files(statement));
@@ -495,31 +686,30 @@ impl<S: FileStore> Workspace<S> {
         failures
     }
 
-    fn load_statement_files(&mut self, statement: &Statement) -> Option<OpErr> {
+    fn load_statement_files(&mut self, statement: &Statement) -> Option<Failure> {
         for (file, line) in files_of(statement) {
             let rel = match self.store.resolve_rel_path(&file.path) {
                 Ok(rel) => rel,
-                Err(err) => return Some((3, format!("line {line}: {err}\n"), None)),
+                Err(err) => return Some(path_failure(line, file, &err)),
             };
             let Err((code, message)) = self.ensure_loaded(&rel) else {
                 continue;
             };
-            let text = if code == 3 && !self.store.exists(&rel) {
-                format!(
-                    "line {line}: file {} does not exist; a path is relative to the workspace root\n",
-                    file.path
-                )
+            let failure = if code == 4 {
+                text_failure(line, (code, message, None)).marked_file(file)
+            } else if self.store.exists(&rel) {
+                unloadable_file(line, file, &message)
             } else {
-                format!("line {line}: file {}: {}\n", file.path, message.trim_end())
+                missing_file(line, file)
             };
-            return Some((code, text, None));
+            return Some(failure);
         }
         None
     }
 
     /// Resolve every statement. Each failed statement gives one failure,
     /// and the overlap check runs only when none failed.
-    fn plan_program(&mut self, program: &Program) -> Result<Plan, OpErr> {
+    fn plan_program(&mut self, program: &Program) -> Result<Plan, Vec<Failure>> {
         let load_failures = self.load_program_files(program);
         let mut plan = Plan::default();
         let mut failures = Vec::new();
@@ -537,9 +727,9 @@ impl<S: FileStore> Workspace<S> {
             }
         }
         if !failures.is_empty() {
-            return Err(join_failures(failures));
+            return Err(failures);
         }
-        check_overlaps(&mut plan)?;
+        check_overlaps(&mut plan).map_err(|failure| vec![failure])?;
         Ok(plan)
     }
 
@@ -548,14 +738,13 @@ impl<S: FileStore> Workspace<S> {
         statement: usize,
         (file, file_line): (&'a FileRef, usize),
         prefix: &'static str,
-    ) -> Result<Site<'a>, OpErr> {
+    ) -> Result<Site<'a>, Failure> {
         let rel = self
             .store
             .resolve_rel_path(&file.path)
-            .map_err(|err| (3, format!("line {file_line}: {err}\n"), None))?;
+            .map_err(|err| path_failure(file_line, file, &err))?;
         let Some(buf) = self.buffers.get(&rel) else {
-            let message = format!("line {file_line}: file {} is not loaded\n", file.path);
-            return Err((3, message, None));
+            return Err(unloadable_file(file_line, file, "the file is not loaded"));
         };
         Ok(Site {
             statement,
@@ -567,7 +756,7 @@ impl<S: FileStore> Workspace<S> {
         })
     }
 
-    fn plan_statement(&self, statement: &Statement) -> Result<Plan, OpErr> {
+    fn plan_statement(&self, statement: &Statement) -> Result<Plan, Failure> {
         let line = statement.line;
         let mut plan = Plan::default();
         match &statement.verb {
@@ -625,22 +814,8 @@ impl<S: FileStore> Workspace<S> {
         Ok(plan)
     }
 
-    fn plan_sub(&self, job: &SubJob<'_>) -> Result<Vec<RangeEdit>, OpErr> {
-        let regex = Regex::new(job.find).map_err(|err| {
-            let escaped = regex::escape(job.find);
-            let mut message = format!(
-                "line {}: find|{} is not a valid pattern: {err}\n",
-                job.find_line(),
-                job.find
-            );
-            if escaped != job.find {
-                let _ = writeln!(
-                    message,
-                    "find| is a regular expression; for literal text write `find|{escaped}`"
-                );
-            }
-            (3, message, None)
-        })?;
+    fn plan_sub(&self, job: &SubJob<'_>) -> Result<Vec<RangeEdit>, Failure> {
+        let regex = Regex::new(job.find).map_err(|err| invalid_pattern(job, &err))?;
         let mut edits = Vec::new();
         let mut counts = Vec::new();
         for file in job.files {
@@ -766,10 +941,22 @@ fn found_in(counts: &[FileCount<'_>]) -> String {
     listing
 }
 
-/// Lines with a match under one `PATH@vN` header for each file. The cap
+/// The paths of the files of a count, with no counts.
+fn paths_of(counts: &[FileCount<'_>]) -> String {
+    let mut paths = String::new();
+    for (index, found) in counts.iter().enumerate() {
+        if index > 0 {
+            paths.push_str(", ");
+        }
+        paths.push_str(found.path);
+    }
+    paths
+}
+
+/// Rows with a match under one `PATH@vN` header for each file. The cap
 /// is for all files together.
-fn list_matches(counts: &[FileCount<'_>]) -> String {
-    let mut text = String::new();
+fn list_matches(counts: &[FileCount<'_>]) -> Vec<String> {
+    let mut rows = Vec::new();
     let mut shown = 0;
     let mut total = 0;
     for found in counts {
@@ -777,78 +964,152 @@ fn list_matches(counts: &[FileCount<'_>]) -> String {
         if found.matched.is_empty() || shown == LISTED_LINES_CAP {
             continue;
         }
-        let _ = writeln!(text, "{}", found.tag);
+        rows.push(found.tag.clone());
         for number in &found.matched {
             if shown == LISTED_LINES_CAP {
                 break;
             }
-            let _ = writeln!(text, "{number}|{}", found.lines[number - 1]);
+            rows.push(format!("{number}|{}", found.lines[number - 1]));
             shown += 1;
         }
     }
     if total > LISTED_LINES_CAP {
-        let _ = writeln!(text, "... and {} more", total - LISTED_LINES_CAP);
+        rows.push(format!("... and {} more", total - LISTED_LINES_CAP));
     }
-    text
+    rows
 }
 
-/// What to write when the pattern found no match.
-fn zero_match_hint(find: &str, counts: &[FileCount<'_>]) -> String {
-    let escaped = regex::escape(find);
+fn invalid_pattern(job: &SubJob<'_>, err: &regex::Error) -> Failure {
+    let text = err.to_string();
+    let last = text.lines().next_back().unwrap_or("");
+    let reason = last.strip_prefix("error: ").unwrap_or(last);
+    let mut diagnostic = Diagnostic::new(
+        job.find_line(),
+        "the pattern is not a valid regular expression",
+    )
+    .label(reason);
+    let escaped = regex::escape(job.find);
+    if escaped != job.find {
+        diagnostic = diagnostic
+            .help("for literal text write")
+            .help_lines([format!("  find|{escaped}")]);
+    }
+    Failure::new(3, None, diagnostic).marked("find|", job.find)
+}
+
+/// The pattern has no match in any file.
+fn zero_match_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) -> Failure {
     let mut literal = 0;
     for found in counts {
         literal += found.literal;
     }
-    if literal == 0 || escaped == find {
-        return "find| is a regular expression and is case-sensitive".to_string();
-    }
-    let times = if literal == 1 {
-        "1 time".to_string()
+    let escaped = regex::escape(job.find);
+    let head = Diagnostic::new(
+        job.find_line(),
+        format!("the pattern has no match in {}", paths_of(counts)),
+    );
+    let diagnostic = if literal == 0 || escaped == job.find {
+        head.label("matches nothing")
+            .note("`find|` is a regular expression and is case-sensitive")
     } else {
-        format!("{literal} times")
+        let times = if literal == 1 {
+            "1 time".to_string()
+        } else {
+            format!("{literal} times")
+        };
+        head.label("matches nothing as a regular expression")
+            .note(format!("the same characters occur {times} as literal text"))
+            .help("for literal text write these two lines")
+            .help_lines([format!("  find|{escaped}"), format!("  expect {literal}")])
     };
-    format!(
-        "find| is a regular expression, and the same characters as literal text occur {times}; write `find|{escaped}` and `expect {literal}`"
-    )
+    Failure::new(2, Some(path), diagnostic).marked("find|", job.find)
 }
 
-fn expect_message(job: &SubJob<'_>, counts: &[FileCount<'_>], total: usize) -> String {
-    let head = format!(
-        "expect {}, found {total} in {}",
-        job.expect,
-        found_in(counts)
-    );
-    if total == 0 {
-        return format!("{head}; {}", zero_match_hint(job.find, counts));
-    }
-    format!(
-        "{head}; write `expect {total}`, or narrow the scope or the pattern. The lines with a match:\n{}",
-        without_final_newline(&list_matches(counts))
+/// The pattern has a count of matches that `expect` does not name.
+fn mismatch_failure(
+    job: &SubJob<'_>,
+    counts: &[FileCount<'_>],
+    total: usize,
+    path: &str,
+) -> Failure {
+    let noun = if total == 1 { "match" } else { "matches" };
+    let label = if counts.len() > 1 {
+        format!("found {total}: {}", found_in(counts))
+    } else {
+        format!("found {total} in {}", found_in(counts))
+    };
+    let wanted = if total == 1 {
+        "the match is".to_string()
+    } else {
+        format!("all {total} are")
+    };
+    let diagnostic = Diagnostic::new(
+        job.expect_line(),
+        format!("the pattern has {total} {noun}, not {}", job.expect),
     )
+    .label(label)
+    .note("the lines with a match")
+    .note_lines(list_matches(counts))
+    .help(format!(
+        "write this if {wanted} intended, or narrow the scope or the pattern"
+    ))
+    .help_lines([format!("  expect {total}")]);
+    Failure::new(2, Some(path), diagnostic).marked("expect ", job.expect.to_string())
+}
+
+/// The pattern has no match in one file of several.
+fn absent_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], absent: &FileCount<'_>) -> Failure {
+    let mut present = String::new();
+    for found in counts {
+        if found.count == 0 {
+            continue;
+        }
+        if !present.is_empty() {
+            present.push_str(", ");
+        }
+        let _ = write!(present, "{} ({})", found.path, found.count);
+    }
+    let diagnostic = Diagnostic::new(
+        job.file_line(),
+        format!("the pattern has no match in {}", absent.path),
+    )
+    .label("no match in this file")
+    .note(format!("the pattern has matches in {present}"))
+    .help("remove this path from the `file` line, or change the pattern");
+    Failure::new(2, Some(absent.path), diagnostic).marked_path(absent.path)
+}
+
+fn unchanged_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) -> Failure {
+    let diagnostic = Diagnostic::new(
+        job.find_line(),
+        format!("sub changes nothing in {}", paths_of(counts)),
+    )
+    .label("every match is replaced by the same text")
+    .note("`find|` and `with|` give the same text")
+    .help("write a `with|` text that differs from the match, or remove this statement");
+    Failure::new(2, Some(path), diagnostic).marked("find|", job.find)
 }
 
 fn check_sub_counts(
     job: &SubJob<'_>,
     counts: &[FileCount<'_>],
     edits: &[RangeEdit],
-) -> Result<(), OpErr> {
+) -> Result<(), Failure> {
     let mut total = 0;
     for found in counts {
         total += found.count;
     }
     let first_path = counts.first().map_or("", |found| found.path);
+    if total == 0 {
+        return Err(zero_match_failure(job, counts, first_path));
+    }
     if total != job.expect {
-        let message = expect_message(job, counts, total);
-        return Err(reject_at(job.expect_line(), first_path, &message));
+        return Err(mismatch_failure(job, counts, total, first_path));
     }
     if counts.len() > 1 {
         for found in counts {
             if found.count == 0 {
-                let message = format!(
-                    "find|{} has 0 matches in {}; remove the file or change the pattern",
-                    job.find, found.path
-                );
-                return Err(reject_at(job.file_line(), found.path, &message));
+                return Err(absent_failure(job, counts, found));
             }
         }
     }
@@ -857,15 +1118,7 @@ fn check_sub_counts(
         changed |= !edit.claim_only;
     }
     if !changed {
-        let mut paths = String::new();
-        for (index, found) in counts.iter().enumerate() {
-            if index > 0 {
-                paths.push_str(", ");
-            }
-            paths.push_str(found.path);
-        }
-        let message = format!("sub changes nothing in {paths}; find and with give the same text");
-        return Err(reject_at(job.find_line(), first_path, &message));
+        return Err(unchanged_failure(job, counts, first_path));
     }
     Ok(())
 }

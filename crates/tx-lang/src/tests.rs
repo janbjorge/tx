@@ -1,6 +1,6 @@
 use crate::{
-    BlockKind, FileRef, Help, ParseError, ParseFailure, Place, Program, Scope, Statement, Target,
-    Verb, parse, reference,
+    BlockKind, Diagnostic, FileRef, Help, ParseFailure, Place, Program, Scope, Statement, Target,
+    Verb, parse, reference, render_rejection,
 };
 
 const EXAMPLE_MOVE_AND_FIX: &str = "\
@@ -111,10 +111,10 @@ fn rejects(source: &str, line: usize, fragment: &str) {
     };
     let error = &failure.errors[0];
     assert_eq!(error.line, line, "wrong line for {error}\n{source}");
+    let text = error.to_string();
     assert!(
-        error.message.contains(fragment),
-        "message `{}` lacks `{fragment}`",
-        error.message
+        text.contains(fragment),
+        "diagnostic `{text}` lacks `{fragment}`"
     );
 }
 
@@ -484,19 +484,18 @@ fn round_trips_a_generated_family_of_programs() {
 }
 
 #[test]
-fn error_display_names_the_line() {
-    let error = ParseError {
-        line: 4,
-        message: "bad".to_string(),
-        help: Help::None,
-    };
-    assert_eq!(error.to_string(), "line 4: bad");
+fn diagnostic_display_has_no_summary_line() {
+    let error = Diagnostic::new(4, "bad").with_source("a\nb\nc\nd\n");
+    assert_eq!(
+        error.to_string(),
+        "error: bad\n --> program:4\n  |\n4 | d\n  | ^"
+    );
 }
 
 #[test]
 fn rejects_empty_program() {
-    rejects("", 1, "empty program");
-    rejects("\n", 1, "empty program");
+    rejects("", 1, "the program is empty");
+    rejects("\n", 1, "the program is empty");
 }
 
 #[test]
@@ -506,9 +505,9 @@ fn rejects_unknown_verb_and_stray_lines() {
         1,
         "unknown verb `frobnicate`",
     );
-    rejects("delete a.py\n", 1, "a statement starts with `delete {`");
+    rejects("delete a.py\n", 1, "a statement header has no `{`");
     rejects("}\n", 1, "`}` closes no statement");
-    rejects("with|x\n", 1, "`with|x` is outside a statement");
+    rejects("with|x\n", 1, "a text line is outside a statement");
     let ok = "delete {\n  file a.py\n  line\n  where|x\n}\n";
     rejects(&format!("{ok}}}\n"), 6, "`}` closes no statement");
     rejects(&format!("{ok}\nextra\n"), 7, "unknown verb `extra`");
@@ -526,15 +525,11 @@ fn rejects_each() {
 
 #[test]
 fn rejects_colon_and_equals_after_field_name() {
-    rejects("replace {\n  file: a.py\n}\n", 2, "write `file a.py`");
-    rejects("replace {\n  file = a.py\n}\n", 2, "write `file a.py`");
+    rejects("replace {\n  file: a.py\n}\n", 2, "  file a.py");
+    rejects("replace {\n  file = a.py\n}\n", 2, "  file a.py");
     let sub = "sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n  expect = 1\n}\n";
-    rejects(sub, 6, "write `expect 1`");
-    rejects(
-        &sub.replace("expect = 1", "expect: 1"),
-        6,
-        "write `expect 1`",
-    );
+    rejects(sub, 6, "  expect 1");
+    rejects(&sub.replace("expect = 1", "expect: 1"), 6, "  expect 1");
 }
 
 #[test]
@@ -543,7 +538,7 @@ fn rejects_quotes_and_missing_bar() {
     rejects(
         &format!("{head}  with \"text\"\n}}\n"),
         4,
-        "write `with|text`; text has no quotes",
+        "text has no quotes",
     );
     rejects(
         &format!("{head}  with \"a|b\"\n}}\n"),
@@ -553,12 +548,12 @@ fn rejects_quotes_and_missing_bar() {
     rejects(
         &format!("{head}  with text\n}}\n"),
         4,
-        "needs a `|` before its text",
+        "has no `|` before its text",
     );
     rejects(
         &format!("{head}  with\n}}\n"),
         4,
-        "needs a `|` before its text",
+        "has no `|` before its text",
     );
 }
 
@@ -587,12 +582,12 @@ fn rejects_unknown_and_misplaced_field_lines() {
     rejects(
         "delete {\n  file a.py\n  line\n  where|x\n  with|y\n}\n",
         5,
-        "delete has no with| line",
+        "delete takes no `with|` line",
     );
     rejects(
         "delete {\n  file a.py\n  to line\n  to where|x\n}\n",
         3,
-        "`to` lines are valid only in move; remove this line",
+        "a `to` line outside a move statement",
     );
     rejects(
         "insert {\n  file a.py\n  before last line\n  with|x\n}\n",
@@ -619,18 +614,18 @@ fn rejects_unknown_and_misplaced_field_lines() {
 #[test]
 fn rejects_mode_words() {
     let head = "delete {\n  file a.py\n  line\n";
+    rejects(&format!("{head}  where exact|x\n}}\n"), 4, "  where|x");
     rejects(
-        &format!("{head}  where exact|x\n}}\n"),
+        &format!("{head}  where regex|x\n}}\n"),
         4,
-        "write `where|text`",
+        "has a mode word",
     );
-    rejects(&format!("{head}  where regex|x\n}}\n"), 4, "no mode word");
     let sub = "sub {\n  file a.py\n  all lines\n  find regex|x\n  with|y\n  expect 1\n}\n";
-    rejects(sub, 4, "write `find|text`");
+    rejects(sub, 4, "  find|x");
     rejects(
         "delete {\n  file a.py\n  line\n  where|x\n  file x|y\n}\n",
         5,
-        "a statement has one `file` line",
+        "a statement has a second `file` line",
     );
 }
 
@@ -639,7 +634,7 @@ fn rejects_nested_statement_and_missing_close() {
     rejects(
         "delete {\n  file a.py\n  delete {\n}\n",
         3,
-        "a statement cannot contain a statement",
+        "a statement starts inside a delete statement",
     );
     rejects(
         "delete {\n  file a.py\n  line\n  where|x\n",
@@ -649,36 +644,32 @@ fn rejects_nested_statement_and_missing_close() {
     rejects(
         "delete {\n  file a.py\n  line\n  where|x\n\nreplace {\n  file b.py\n}\n",
         5,
-        "delete statement has no closing `}`; write `}` before this empty line",
+        "write `}` on its own line before this empty line",
     );
     rejects(
         "replace {\n  file a.py\n  line\n  where|x\n  with|y\n\n  with|z\n}\n",
         6,
-        "write `}` to close replace, or `with|` for an empty text line",
+        "write `}` to close the statement, or `with|` for an empty text line",
     );
     rejects(
         "delete {\n  file a.py\n\n  line\n  where|x\n}\n",
         3,
-        "empty line inside a statement; remove it",
+        "empty line inside a statement",
     );
 }
 
 #[test]
 fn rejects_sub_without_expect() {
     let source = "sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n}\n";
-    rejects(
-        source,
-        6,
-        "sub has no expect; write expect and the number of substitutions",
-    );
+    rejects(source, 6, "sub has no `expect` line");
 }
 
 #[test]
 fn rejects_expect_outside_sub() {
     let source = "delete {\n  file a.py\n  line\n  where|x\n  expect 1\n}\n";
-    rejects(source, 5, "expect is valid only in sub");
+    rejects(source, 5, "`expect` outside a sub statement");
     let source = "replace {\n  file a.py\n  line\n  where|x\n  with|y\n  expect 1\n}\n";
-    rejects(source, 6, "expect is valid only in sub");
+    rejects(source, 6, "`expect` outside a sub statement");
 }
 
 #[test]
@@ -693,7 +684,7 @@ fn rejects_expect_any_and_misplaced_expect() {
     rejects(
         &format!("{head}  with|z\n  expect 1\n}}\n"),
         6,
-        "exactly one with| line",
+        "sub has a second `with|` line",
     );
     rejects(
         "sub {\n  file a.py\n  all lines\n  expect 1\n}\n",
@@ -756,21 +747,21 @@ fn rejects_bad_numbers() {
     };
     rejects(&lines("0..2"), 3, "above 0");
     rejects(&lines("01..2"), 3, "no leading zero");
-    rejects(&lines("3..2"), 3, "must not be above the second");
-    rejects(&lines("1.."), 3, "write `lines A..B`");
+    rejects(
+        &lines("3..2"),
+        3,
+        "the first line number is above the second",
+    );
+    rejects(&lines("1.."), 3, "is not a span of two numbers");
     rejects(&lines("-1..2"), 3, "whole number");
-    rejects(&lines("1"), 3, "write `lines A..B`");
+    rejects(&lines("1"), 3, "is not a span of two numbers");
     rejects(&lines("99999999999999999999999..1"), 3, "whole number");
     let version = |text: &str| {
         format!("delete {{\n  file a.py@{text}\n  lines 1..2\n  first|a\n  last|b\n}}\n")
     };
     rejects(&version("v0"), 2, "above 0");
     rejects(&version("v01"), 2, "no leading zero");
-    rejects(
-        &version("3"),
-        2,
-        "a version is `@v` and a number; write `a.py@v3`",
-    );
+    rejects(&version("3"), 2, "a version is `@v` and a number");
     let sub = |count: &str| {
         format!("sub {{\n  file a.py\n  all lines\n  find|x\n  with|y\n  expect {count}\n}}\n")
     };
@@ -785,7 +776,7 @@ fn rejects_empty_locating_text() {
     rejects(
         "delete {\n  file a.py\n  line\n  where|\n}\n",
         4,
-        "text after `where|` must not be empty",
+        "text after `where|` is empty",
     );
     let lines = "delete {\n  file a.py@v1\n  lines 1..2\n";
     rejects(
@@ -804,18 +795,18 @@ fn rejects_empty_locating_text() {
 
 #[test]
 fn rejects_bad_paths() {
-    rejects("delete {\n  file\n}\n", 2, "file needs a path");
+    rejects("delete {\n  file\n}\n", 2, "a file line has no path");
     rejects(
         "delete {\n  file a.py b.py\n  line\n  where|x\n}\n",
         2,
-        "file takes one path",
+        "a file line has more than one path",
     );
     let scoped = "sub {\n  file a.py b.py\n  line\n  where|x\n  find|x\n  with|y\n  expect 1\n}\n";
-    rejects(scoped, 2, "only with `all lines`");
+    rejects(scoped, 2, "a sub with a target has several paths");
     rejects(
         "delete {\n  file @v1\n  line\n  where|x\n}\n",
         2,
-        "path must not be empty",
+        "a path is empty",
     );
 }
 
@@ -848,7 +839,7 @@ fn rejects_bad_versions_and_empty_path_with_lines_target() {
     rejects(&source("a.py@v01"), 2, "whole number above 0");
     rejects(&source("a.py@vx"), 2, "needs a version");
     rejects(&source("a.py@"), 2, "needs a version");
-    rejects(&source("@v3"), 2, "a path must not be empty");
+    rejects(&source("@v3"), 2, "a path is empty");
 }
 
 #[test]
@@ -856,12 +847,12 @@ fn rejects_missing_with_lines() {
     rejects(
         "replace {\n  file a.py\n  line\n  where|x\n}\n",
         5,
-        "replace needs one or more with| lines",
+        "replace has no `with|` line",
     );
     rejects(
         "insert {\n  file a.py\n  after last line\n}\n",
         4,
-        "insert needs one or more with| lines",
+        "insert has no `with|` line",
     );
 }
 
@@ -884,7 +875,7 @@ fn rejects_move_without_destination_parts() {
     rejects(
         &format!("{head}  to file a.py b.py\n  to after last line\n}}\n"),
         5,
-        "file takes one path, and a path cannot contain a space",
+        "a path cannot contain a space",
     );
 }
 
@@ -927,20 +918,33 @@ fn reports_layout_mistakes_with_the_canonical_line() {
 fn corrected(source: &str) -> String {
     let failure = parse(source).unwrap_err();
     assert_eq!(failure.errors.len(), 1, "{failure}");
-    assert_eq!(failure.errors[0].help, Help::None);
-    let Some((_, program)) = failure.errors[0].message.split_once('\n') else {
-        panic!("no program in `{}`", failure.errors[0].message);
+    assert_eq!(failure.errors[0].form, Help::None);
+    let Some(help) = &failure.errors[0].help else {
+        panic!("no help in `{}`", failure.errors[0]);
     };
-    format!("{program}\n")
+    format!("{}\n", help.lines.join("\n"))
 }
 
 #[test]
-fn layout_error_has_the_exact_message_and_no_help_block() {
+fn layout_error_has_the_exact_text_and_no_closing_note() {
     let source = "replace {\n  file f.txt\n    line\n  where|bravo\n  with|x\n}\n";
-    let expected = "line 3: the layout is not canonical. tx read your program as the program \
-        below. It has two spaces before each field, lowercase words, single spaces, and one \
-        empty line between statements. Send it:\nreplace {\n  file f.txt\n  line\n  \
-        where|bravo\n  with|x\n}";
+    let expected = [
+        "error: the layout is not canonical",
+        " --> program:3",
+        "  |",
+        "3 |     line",
+        "  | ^^^^^^^^ write `  line`",
+        "help: tx read your program as the program below; send it",
+        "replace {",
+        "  file f.txt",
+        "  line",
+        "  where|bravo",
+        "  with|x",
+        "}",
+        "",
+        "error: program rejected with 1 error; nothing staged",
+    ]
+    .join("\n");
     assert_eq!(parse(source).unwrap_err().to_string(), expected);
 }
 
@@ -987,7 +991,7 @@ fn rejects_single_mutations_of_canonical_programs() {
             let Err(failure) = parse(&mutant) else {
                 panic!("accepted mutant:\n{mutant}");
             };
-            if failure.errors[0].help == Help::None {
+            if failure.errors[0].form == Help::None {
                 assert_eq!(corrected(&mutant), source, "mutant:\n{mutant}");
             }
         }
@@ -1057,9 +1061,9 @@ fn reports_one_error_for_each_statement() {
     let source = format!("{BAD_BLOCK}\n{BAD_SUB}\n{BAD_REPLACE}");
     assert_eq!(error_lines(&source), vec![3, 9, 18]);
     let failure = failure_of(&source);
-    assert_eq!(failure.errors[0].help, Help::Form("delete"));
-    assert_eq!(failure.errors[1].help, Help::Form("sub"));
-    assert_eq!(failure.errors[2].help, Help::Form("replace"));
+    assert_eq!(failure.errors[0].form, Help::Form("delete"));
+    assert_eq!(failure.errors[1].form, Help::Form("sub"));
+    assert_eq!(failure.errors[2].form, Help::Form("replace"));
 }
 
 #[test]
@@ -1132,59 +1136,63 @@ fn an_indented_brace_line_is_a_close_line() {
 fn carriage_return_and_empty_program_stay_single_errors() {
     let failure = failure_of("delete {\r\n}\r\n");
     assert_eq!(failure.errors.len(), 1);
-    assert_eq!(failure.errors[0].help, Help::Verbs);
+    assert_eq!(failure.errors[0].form, Help::None);
     let failure = failure_of("\n\n");
     assert_eq!(failure.errors.len(), 1);
     assert_eq!(failure.errors[0].line, 1);
+    assert_eq!(failure.errors[0].form, Help::Verbs);
 }
 
 #[test]
 fn display_lists_errors_then_forms_then_parts() {
     let source = format!("{BAD_BLOCK}\n{BAD_SUB}");
     let text = failure_of(&source).to_string();
-    let (errors, help) = text.split_once("\n\n").unwrap();
-    assert_eq!(
-        errors,
-        "line 3: unknown block kind `function`; write indent, brace, bracket, paren or para. \
-         `indent` takes the lines below that have more indentation, and `brace` takes a `{ }` pair\n\
-         line 9: expected `all lines`, `lines N..N`, `line` or `block KIND`, found `find|x`"
+    assert!(
+        text.starts_with("error: unknown block kind `function`\n --> program:3\n"),
+        "{text}"
     );
+    let second =
+        "\n\nerror: expected `all lines`, `lines N..N`, `line` or `block KIND`\n --> program:9\n";
+    assert!(text.contains(second), "{text}");
     assert!(!text.ends_with('\n'));
-    let delete_form = text.find("The form of delete:\n  delete {\n    file PATH\n    TARGET\n  }");
-    let sub_form = text.find("The form of sub:\n  sub {\n    file PATH\n    SCOPE\n");
+    let delete_form =
+        text.find("\n\nnote: the form of delete\n  delete {\n    file PATH\n    TARGET\n  }");
+    let sub_form = text.find("\n\nnote: the form of sub\n  sub {\n    file PATH\n    SCOPE\n");
     let scope = text.find("\n\nSCOPE is one of:\n");
     let target = text.find("\n\nTARGET is one of:\n");
     let order = [delete_form, sub_form, scope, target];
-    assert!(order.iter().all(Option::is_some), "{help}");
-    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{help}");
+    assert!(order.iter().all(Option::is_some), "{text}");
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
     assert_eq!(count(&text, "PLACE is one of:"), 0);
     assert_eq!(count(&text, "SCOPE is one of:"), 1);
     assert_eq!(count(&text, "TARGET is one of:"), 1);
-    assert_eq!(count(&text, "Verbs:"), 0);
-    assert_eq!(count(&text, "The form of"), 2);
+    assert_eq!(count(&text, "the verbs are"), 0);
+    assert_eq!(count(&text, "note: the form of"), 2);
+    assert!(text.ends_with("\n\nerror: program rejected with 2 errors; nothing staged"));
 }
 
 #[test]
 fn display_shows_each_form_once_and_in_order_of_first_error() {
     let source = format!("{BAD_SUB}\n{BAD_BLOCK}\n{BAD_SUB}");
     let text = failure_of(&source).to_string();
-    assert_eq!(count(&text, "The form of sub:"), 1);
-    assert_eq!(count(&text, "The form of delete:"), 1);
-    assert!(text.find("The form of sub:") < text.find("The form of delete:"));
+    assert_eq!(count(&text, "note: the form of sub\n"), 1);
+    assert_eq!(count(&text, "note: the form of delete\n"), 1);
+    assert!(text.find("note: the form of sub") < text.find("note: the form of delete"));
     assert_eq!(count(&text, "TARGET is one of:"), 1);
+    assert!(text.ends_with("program rejected with 3 errors; nothing staged"));
 }
 
 #[test]
 fn display_shows_the_place_definition_for_insert_and_move() {
     let insert = "insert {\n  file a.py\n  at end\n  with|x\n}\n";
     let text = failure_of(insert).to_string();
-    assert_eq!(count(&text, "The form of insert:"), 1);
+    assert_eq!(count(&text, "note: the form of insert\n"), 1);
     assert_eq!(count(&text, "PLACE is one of:"), 1);
     assert_eq!(count(&text, "TARGET is one of:"), 1);
     assert_eq!(count(&text, "SCOPE is one of:"), 0);
     let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to end\n}\n";
     let text = failure_of(moved).to_string();
-    assert!(text.contains("The form of move:\n  move {\n    file PATH\n    TARGET\n"));
+    assert!(text.contains("note: the form of move\n  move {\n    file PATH\n    TARGET\n"));
     assert_eq!(count(&text, "PLACE is one of:"), 1);
     assert!(text.find("PLACE is one of:") < text.find("TARGET is one of:"));
 }
@@ -1197,47 +1205,80 @@ fn display_of_delete_has_no_place_or_scope_definition() {
     assert_eq!(count(&text, "TARGET is one of:"), 1);
 }
 
+const VERBS_NOTE: &str = "note: the verbs are replace, delete, insert, move, and sub; tx exec --help prints the notation";
+
 #[test]
-fn display_has_a_verbs_hint_when_no_verb_is_known() {
-    let hint = "Verbs: replace, delete, insert, move, sub. Run tx exec --help for the notation.";
-    for source in ["peek {\n  file a.py\n}\n", "}\n", "", "delete {\r\n}\r\n"] {
+fn display_has_a_verbs_note_for_an_unknown_verb_and_an_empty_program() {
+    for source in ["frobnicate {\n  file a.py\n}\n", "frobnicate\n", "", "\n\n"] {
         let text = failure_of(source).to_string();
-        assert!(text.ends_with(&format!("\n\n{hint}")), "{text}");
-        assert_eq!(count(&text, "The form of"), 0);
+        let tail = format!("\n\n{VERBS_NOTE}\n\nerror: program rejected with");
+        assert!(text.contains(&tail), "{text}");
+        assert_eq!(count(&text, "note: the form of"), 0);
         assert_eq!(count(&text, "is one of:"), 0);
     }
 }
 
 #[test]
-fn display_has_one_verbs_hint_for_several_unknown_verbs() {
-    let text = failure_of("peek {\n}\n\nread {\n}\n").to_string();
-    assert_eq!(count(&text, "Verbs:"), 1);
-    assert!(text.starts_with("line 1: `peek` is a tx command"));
+fn display_has_no_verbs_note_for_a_line_that_is_no_verb_at_all() {
+    let sources = [
+        "peek {\n  file a.py\n}\n",
+        "}\n",
+        "```\n",
+        "# a comment\n",
+        "[{\"op\": 1}]\n",
+        "tx peek a.py\n",
+        "where|x\n",
+        "append {\n}\n",
+        "delete {\r\n}\r\n",
+    ];
+    for source in sources {
+        let text = failure_of(source).to_string();
+        assert_eq!(count(&text, "the verbs are"), 0, "{text}");
+    }
 }
 
 #[test]
-fn display_mixes_forms_and_the_verbs_hint() {
-    let source = format!("peek {{\n}}\n\n{BAD_BLOCK}");
+fn display_has_one_verbs_note_for_several_unknown_verbs() {
+    let text = failure_of("peek {\n}\n\nread {\n}\n").to_string();
+    assert_eq!(count(&text, "note: the verbs are"), 1);
+    assert!(text.starts_with("error: `peek` is a tx command"));
+}
+
+#[test]
+fn display_mixes_forms_and_the_verbs_note() {
+    let source = format!("frobnicate {{\n}}\n\n{BAD_BLOCK}");
     let text = failure_of(&source).to_string();
-    assert_eq!(count(&text, "The form of delete:"), 1);
-    assert_eq!(count(&text, "Verbs:"), 1);
-    assert!(text.ends_with("for the notation."));
+    assert_eq!(count(&text, "note: the form of delete\n"), 1);
+    assert_eq!(count(&text, "note: the verbs are"), 1);
+    assert!(text.ends_with("\n\nerror: program rejected with 2 errors; nothing staged"));
 }
 
 #[test]
 fn display_of_a_known_verb_header_without_brace_shows_its_form() {
     let text = failure_of("delete a.py\n").to_string();
-    assert!(text.contains("The form of delete:"), "{text}");
-    assert_eq!(count(&text, "Verbs:"), 0);
+    assert!(text.contains("note: the form of delete\n"), "{text}");
+    assert_eq!(count(&text, "the verbs are"), 0);
 }
 
 #[test]
-fn layout_error_has_no_help_block() {
+fn a_diagnostic_with_help_lines_adds_no_closing_note() {
+    let text = failure_of("replace {\n  file: a.py\n}\n").to_string();
+    assert_eq!(count(&text, "note: the form of"), 0);
+    assert_eq!(count(&text, "the verbs are"), 0);
+    let text = failure_of("append {\n}\n").to_string();
+    assert_eq!(count(&text, "the verbs are"), 0);
+}
+
+#[test]
+fn layout_error_has_no_closing_note() {
     let text = parse("Delete {\n  file a.py\n  line\n  where|x\n}\n")
         .unwrap_err()
         .to_string();
-    assert!(text.ends_with("  where|x\n}"), "{text}");
-    for part in ["The form of", "is one of:", "Verbs:"] {
+    assert!(
+        text.ends_with("  where|x\n}\n\nerror: program rejected with 1 error; nothing staged"),
+        "{text}"
+    );
+    for part in ["note:", "is one of:"] {
         assert_eq!(count(&text, part), 0, "{text}");
     }
 }
@@ -1248,7 +1289,7 @@ fn tolerant_errors_come_before_the_layout_check() {
     let source = "Delete {\n file a.py\n block function\n where|x\n}\n";
     let failure = failure_of(source);
     assert_eq!(failure.errors.len(), 1);
-    assert!(failure.errors[0].message.contains("unknown block kind"));
+    assert!(failure.errors[0].to_string().contains("unknown block kind"));
 }
 
 #[test]
@@ -1264,36 +1305,53 @@ fn corrected_program_of_a_bad_layout_parses() {
 #[test]
 fn rejects_field_and_text_on_one_line() {
     let head = "delete {\n  file a.py\n";
-    let glued = "write `line` and `where|bravo` on two lines; each field has its own line";
-    rejects(&format!("{head}  line where|bravo\n}}\n"), 3, glued);
-    let after = "insert {\n  file a.py\n  after line where|x\n  with|y\n}\n";
-    rejects(
-        after,
-        3,
-        "write `after line` and `where|x` on two lines; each field has its own line",
-    );
-    rejects(
-        &format!("{head}  block indent where|def f(\n}}\n"),
-        3,
-        "write `block indent` and `where|def f(` on two lines; each field has its own line",
-    );
-    let lines = "delete {\n  file a.py@v1\n  lines 1..2 first|a\n  last|b\n}\n";
-    rejects(lines, 3, "write `lines 1..2` and `first|a` on two lines");
-    let sub = "sub {\n  file a.py\n  all lines find|x\n  with|y\n  expect 1\n}\n";
-    rejects(sub, 3, "write `all lines` and `find|x` on two lines");
-    let with = "insert {\n  file a.py\n  after last line with|x\n}\n";
-    rejects(with, 3, "write `after last line` and `with|x` on two lines");
+    let source = format!("{head}  line where|bravo\n}}\n");
+    let expected = [
+        "error: each field has its own line",
+        " --> program:3",
+        "  |",
+        "3 |   line where|bravo",
+        "  |        ^^^^^^^^^^^",
+        "help: write",
+        "  line",
+        "  where|bravo",
+    ]
+    .join("\n");
+    assert_eq!(first_text(&source), expected);
+    let cases = [
+        (
+            "insert {\n  file a.py\n  after line where|x\n  with|y\n}\n",
+            "  after line\n  where|x",
+        ),
+        (
+            "delete {\n  file a.py\n  block indent where|def f(\n}\n",
+            "  block indent\n  where|def f(",
+        ),
+        (
+            "delete {\n  file a.py@v1\n  lines 1..2 first|a\n  last|b\n}\n",
+            "  lines 1..2\n  first|a",
+        ),
+        (
+            "sub {\n  file a.py\n  all lines find|x\n  with|y\n  expect 1\n}\n",
+            "  all lines\n  find|x",
+        ),
+        (
+            "insert {\n  file a.py\n  after last line with|x\n}\n",
+            "  after last line\n  with|x",
+        ),
+    ];
+    for (source, lines) in cases {
+        assert_eq!(first_message(source), "each field has its own line");
+        assert!(first_text(source).ends_with(&format!("help: write\n{lines}")));
+    }
 }
 
 #[test]
 fn rejects_field_and_text_on_one_line_in_a_move_destination() {
     let source =
         "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after line where|y\n}\n";
-    rejects(
-        source,
-        6,
-        "write `to after line` and `to where|y` on two lines; each field has its own line",
-    );
+    assert_eq!(first_message(source), "each field has its own line");
+    assert!(first_text(source).ends_with("help: write\n  to after line\n  to where|y"));
 }
 
 #[test]
@@ -1315,32 +1373,60 @@ fn keeps_other_text_line_messages() {
 #[test]
 fn rejects_a_line_number_in_a_place() {
     let place = |text: &str| format!("insert {{\n  file a.py\n  {text}\n  with|x\n}}\n");
-    rejects(
-        &place("after line 2"),
-        3,
-        "a place has no line number; write `after line`, then `where|TEXT` on the next line, \
-         or `after lines 2..2`, then `first|TEXT` and `last|TEXT`",
-    );
-    rejects(
-        &place("before line 10"),
-        3,
-        "write `before line`, then `where|TEXT` on the next line, or `before lines 10..10`, \
-         then `first|TEXT` and `last|TEXT`",
+    let source = place("after line 2");
+    assert_eq!(first_message(&source), "a place has no line number");
+    let expected = [
+        "error: a place has no line number",
+        " --> program:3",
+        "  |",
+        "3 |   after line 2",
+        "  |              ^",
+        "note: to name a span from a read, write this instead",
+        "  after lines 2..2",
+        "  first|TEXT",
+        "  last|TEXT",
+        "help: write",
+        "  after line",
+        "  where|TEXT",
+    ]
+    .join("\n");
+    assert_eq!(first_text(&source), expected);
+    let text = first_text(&place("before line 10"));
+    assert!(text.contains("\n  before lines 10..10\n"), "{text}");
+    assert!(
+        text.ends_with("help: write\n  before line\n  where|TEXT"),
+        "{text}"
     );
     let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after line 4\n}\n";
-    rejects(moved, 6, "write `to after line`, then `to where|TEXT`");
+    let text = first_text(moved);
+    assert!(text.contains("\n  to after lines 4..4\n  to first|TEXT\n  to last|TEXT\n"));
+    assert!(
+        text.ends_with("help: write\n  to after line\n  to where|TEXT"),
+        "{text}"
+    );
     rejects(&place("after line x"), 3, "expected `before TARGET`");
     rejects(&place("after line"), 4, "expected `where|text`");
 }
 
 #[test]
 fn rejects_a_line_number_in_a_target() {
-    let wanted = "write `lines 5..5`, then `first|TEXT` and `last|TEXT`, or `line`, then \
-                  `where|TEXT`";
-    rejects("replace {\n  file a.py\n  line 5\n  with|x\n}\n", 3, wanted);
-    rejects("delete {\n  file a.py\n  line 5\n}\n", 3, wanted);
-    let scope = "sub {\n  file a.py\n  line 5\n  find|x\n  with|y\n  expect 1\n}\n";
-    rejects(scope, 3, wanted);
+    let sources = [
+        "replace {\n  file a.py\n  line 5\n  with|x\n}\n",
+        "delete {\n  file a.py\n  line 5\n}\n",
+        "sub {\n  file a.py\n  line 5\n  find|x\n  with|y\n  expect 1\n}\n",
+    ];
+    for source in sources {
+        assert_eq!(first_message(source), "`line` takes no number");
+        let text = first_text(source);
+        assert!(
+            text.contains("\n  lines 5..5\n  first|TEXT\n  last|TEXT\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("help: write\n  line\n  where|TEXT"),
+            "{text}"
+        );
+    }
     rejects(
         "delete {\n  file a.py\n  line 5x\n}\n",
         3,
@@ -1355,16 +1441,24 @@ fn rejects_a_line_number_in_a_target() {
 
 #[test]
 fn explains_lines_without_first_and_line_without_where() {
-    let lines_hint = "; `lines N..N` needs `first|TEXT` and `last|TEXT` from the first and the \
+    let lines_hint = "help: write `first|TEXT` and `last|TEXT` with text from the first and the \
                       last line of the span";
     let source = "delete {\n  file a.py@v1\n  lines 2..3\n  where|x\n}\n";
-    rejects(source, 4, "expected `first|text`, found `where|x`");
-    rejects(source, 4, lines_hint);
+    let expected = [
+        "error: expected `first|text`",
+        " --> program:4",
+        "  |",
+        "4 |   where|x",
+        "  |   ^^^^^^^ found this line",
+        lines_hint,
+    ]
+    .join("\n");
+    assert_eq!(first_text(source), expected);
     let source = "delete {\n  file a.py@v1\n  lines 2..3\n}\n";
     rejects(source, 4, lines_hint);
-    let where_hint = "; `where|TEXT` names the text that the line contains";
+    let where_hint = "help: write `where|TEXT` with the text that the line contains";
     let source = "delete {\n  file a.py\n  line\n  first|x\n}\n";
-    rejects(source, 4, "expected `where|text`, found `first|x`");
+    rejects(source, 4, "expected `where|text`");
     rejects(source, 4, where_hint);
     let source = "delete {\n  file a.py\n  block brace\n}\n";
     rejects(source, 4, where_hint);
@@ -1377,10 +1471,18 @@ fn explains_lines_without_first_and_line_without_where() {
 fn hints_are_only_on_expected_messages() {
     let source = "delete {\n  file a.py\n  line\n  where|\n}\n";
     let failure = failure_of(source);
-    assert!(!failure.errors[0].message.contains("names the text"));
+    assert!(
+        !failure.errors[0]
+            .to_string()
+            .contains("write `where|TEXT` with")
+    );
     let source = "delete {\n  file a.py\n  line\n\n}\n";
     let failure = failure_of(source);
-    assert!(!failure.errors[0].message.contains("names the text"));
+    assert!(
+        !failure.errors[0]
+            .to_string()
+            .contains("write `where|TEXT` with")
+    );
 }
 
 #[test]
@@ -1392,7 +1494,7 @@ fn keeps_the_messages_for_a_place_word_and_a_split_brace() {
     rejects(
         "delete\n{\n  file a.py\n}\n",
         1,
-        "a statement starts with `delete {`",
+        "a statement header has no `{`",
     );
 }
 
@@ -1757,8 +1859,14 @@ fn line_counts_match_the_printed_layout_of_every_verb() {
     }
 }
 
+/// The headline of the first error.
 fn first_message(source: &str) -> String {
-    failure_of(source).errors[0].message.clone()
+    failure_of(source).errors[0].headline.clone()
+}
+
+/// The full text of the first error, without the closing notes.
+fn first_text(source: &str) -> String {
+    failure_of(source).errors[0].to_string()
 }
 
 fn ok_delete_with(field: &str) -> String {
@@ -1769,16 +1877,21 @@ fn ok_delete_with(field: &str) -> String {
 fn a_version_without_v_gets_the_exact_suggestion() {
     let lines = "  lines 1..2\n  first|a\n  last|b\n";
     let source = format!("delete {{\n  file a.py@2\n{lines}}}\n");
-    assert_eq!(
-        first_message(&source),
-        "a version is `@v` and a number; write `a.py@v2`"
-    );
+    let expected = [
+        "error: a version is `@v` and a number",
+        " --> program:2",
+        "  |",
+        "2 |   file a.py@2",
+        "  |            ^^",
+        "help: write",
+        "  file a.py@v2",
+    ]
+    .join("\n");
+    assert_eq!(first_text(&source), expected);
     let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py@7\n  to after lines 1..2\n  \
                  to first|a\n  to last|b\n}\n";
-    assert_eq!(
-        first_message(moved),
-        "a version is `@v` and a number; write `b.py@v7`"
-    );
+    assert_eq!(first_message(moved), "a version is `@v` and a number");
+    assert!(first_text(moved).ends_with("help: write\n  to file b.py@v7"));
 }
 
 #[test]
@@ -1793,73 +1906,86 @@ fn a_version_without_v_stays_a_path_for_line_and_block_targets() {
     }
     let lines = "  lines 1..2\n  first|a\n  last|b\n";
     let plain = format!("delete {{\n  file a.py\n{lines}}}\n");
-    rejects(&plain, 2, "write `a.py@vN` with the version from your read");
+    rejects(&plain, 2, "  file a.py@vN");
     let word = format!("delete {{\n  file a.py@vx\n{lines}}}\n");
-    rejects(&word, 2, "write `a.py@vx@vN`");
+    rejects(&word, 2, "  file a.py@vx@vN");
 }
 
 #[test]
 fn classifies_top_level_lines_before_the_unknown_verb_message() {
+    let fence = (
+        "the program has a markdown fence",
+        "remove this line; send the program as plain text, with no markdown fence",
+    );
+    let comment = (
+        "the notation has no comments",
+        "remove this line; give the reason with `tx exec --intent TEXT`",
+    );
+    let json = (
+        "this is JSON, not a program",
+        "write statements such as `delete {`",
+    );
+    let shell = (
+        "this is a shell line, not a statement",
+        "send only the program on stdin",
+    );
+    let stray = (
+        "a text line is outside a statement",
+        "put this line before the `}` of its statement",
+    );
     let cases = [
-        (
-            "```text\n",
-            "remove this ``` line; send the program as plain text, with no markdown fence",
-        ),
+        ("```text\n", fence),
         (
             "1|delete {\n",
-            "remove the `1|` line numbers; they come from a read and are not part of a program",
+            (
+                "a line starts with a line number",
+                "remove the `1|` before the text",
+            ),
         ),
         (
             "  12|delete {\n",
-            "remove the `12|` line numbers; they come from a read and are not part of a program",
+            (
+                "a line starts with a line number",
+                "remove the `12|` before the text",
+            ),
         ),
-        ("# why\n", COMMENT_MESSAGE),
-        ("// why\n", COMMENT_MESSAGE),
-        ("-- why\n", COMMENT_MESSAGE),
-        ("/* why */\n", COMMENT_MESSAGE),
-        ("[1, 2]\n", JSON_MESSAGE),
-        ("{\"ops\": []}\n", JSON_MESSAGE),
-        ("tx exec\n", SHELL_MESSAGE),
-        ("TX\n", SHELL_MESSAGE),
-        ("EOF\n", SHELL_MESSAGE),
-        ("Tx peek a.py\n", SHELL_MESSAGE),
-        (
-            "with|x\n",
-            "`with|x` is outside a statement; put it before the `}` of its statement",
-        ),
-        (
-            "to where|x\n",
-            "`to where|x` is outside a statement; put it before the `}` of its statement",
-        ),
-        (
-            "Last|x\n",
-            "`Last|x` is outside a statement; put it before the `}` of its statement",
-        ),
+        ("# why\n", comment),
+        ("// why\n", comment),
+        ("-- why\n", comment),
+        ("/* why */\n", comment),
+        ("[1, 2]\n", json),
+        ("{\"ops\": []}\n", json),
+        ("tx exec\n", shell),
+        ("TX\n", shell),
+        ("EOF\n", shell),
+        ("Tx peek a.py\n", shell),
+        ("with|x\n", stray),
+        ("to where|x\n", stray),
+        ("Last|x\n", stray),
     ];
-    for (source, message) in cases {
-        assert_eq!(first_message(source), message, "for {source:?}");
+    for (source, (headline, help)) in cases {
+        assert_eq!(first_message(source), headline, "for {source:?}");
+        let text = first_text(source);
+        assert!(text.ends_with(&format!("help: {help}")), "{text}");
     }
 }
 
-const COMMENT_MESSAGE: &str = "the notation has no comments; remove this line and give the reason with `tx exec --intent TEXT`";
-const JSON_MESSAGE: &str =
-    "this is JSON, not a program; write statements such as `delete {`. JSON ops go to `tx batch`";
-const SHELL_MESSAGE: &str = "this is a shell line, not a statement; send only the program on stdin";
-
 #[test]
 fn top_level_classes_keep_valid_and_other_lines_as_before() {
-    let unknown =
-        "unknown verb `frobnicate`; write replace, delete, insert, move, or sub, then ` {`";
+    let unknown = "unknown verb `frobnicate`";
     assert_eq!(first_message("frobnicate {\n  file a\n}\n"), unknown);
-    assert_eq!(
-        first_message("DELETE\n"),
-        "a statement starts with `delete {`, then one field on each line"
+    let text = first_text("frobnicate {\n  file a\n}\n");
+    assert!(text.contains("^^^^^^^^^^ not a verb"), "{text}");
+    assert!(
+        text.ends_with("help: write one verb of the notation, then ` {`"),
+        "{text}"
     );
-    assert_eq!(
-        first_message("A\n"),
-        "unknown verb `a`; write replace, delete, insert, move, or sub, then ` {`"
+    assert_eq!(first_message("DELETE\n"), "a statement header has no `{`");
+    assert!(
+        first_text("DELETE\n").ends_with("help: write `delete {`, then one field on each line")
     );
-    assert!(first_message("{\n").starts_with("`{` goes on the verb line"));
+    assert_eq!(first_message("A\n"), "unknown verb `a`");
+    assert_eq!(first_message("{\n"), "`{` is not on the verb line");
     assert!(first_message("txt\n").starts_with("unknown verb `txt`"));
     assert!(first_message("1 delete {\n").starts_with("unknown verb `1 delete`"));
     assert!(first_message("#!\n").contains("no comments"));
@@ -1872,76 +1998,117 @@ fn reports_a_whole_statement_on_one_line_with_the_verb_form() {
     let source = "delete { file f.txt line where|bravo }\n";
     let failure = failure_of(source);
     assert_eq!(
-        failure.errors[0].message,
-        "write each field on its own line: `delete {`, then one field on each line, then `}`"
+        failure.errors[0].headline,
+        "a statement has more than one field on its line"
     );
-    assert_eq!(failure.errors[0].help, Help::Form("delete"));
-    assert!(failure.to_string().contains("The form of delete:"));
-    assert!(!failure.to_string().contains("Verbs:"));
-    let upper = first_message("Replace { file f.txt }\n");
+    assert_eq!(
+        failure.errors[0].help.as_ref().unwrap().text,
+        "write `delete {`, then one field on each line, then `}`"
+    );
+    assert_eq!(failure.errors[0].form, Help::Form("delete"));
+    assert!(
+        failure
+            .to_string()
+            .contains("\n\nnote: the form of delete\n")
+    );
+    assert!(!failure.to_string().contains("the verbs are"));
+    let upper = first_text("Replace { file f.txt }\n");
     assert!(upper.contains("`replace {`"));
     // A header alone, with nothing after the brace, is not a one-line statement.
     assert!(parse("sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n  expect 1\n}\n").is_ok());
     assert_eq!(
-        first_message("frobnicate { x }\n").split(';').next(),
-        Some("unknown verb `frobnicate`")
+        first_message("frobnicate { x }\n"),
+        "unknown verb `frobnicate`"
     );
 }
 
-fn assert_verb_message(line: &str, message: &str) {
+/// The line must give the headline, and no closing note.
+fn assert_verb_message(line: &str, headline: &str) {
     let failure = failure_of(&format!("{line}\n"));
-    assert_eq!(failure.errors[0].message, message, "for {line}");
-    assert_eq!(failure.errors[0].help, Help::Verbs);
-    assert!(failure.to_string().contains("Verbs: replace, delete"));
+    assert_eq!(failure.errors[0].headline, headline, "for {line}");
+    assert_eq!(failure.errors[0].form, Help::None);
 }
 
 #[test]
 fn names_the_verb_for_a_known_wrong_word() {
-    let append = "unknown verb `append`; write `insert {` with the place `after last line`";
-    assert_verb_message("append", append);
-    assert_verb_message("append {", append);
-    let prepend = "unknown verb `prepend`; write `insert {` with the place `before first line`";
-    assert_verb_message("PREPEND {", prepend);
-    assert_verb_message("add {", "unknown verb `add`; write `insert {`");
+    let append = [
+        "error: unknown verb `append`",
+        " --> program:1",
+        "  |",
+        "1 | append {",
+        "  | ^^^^^^",
+        "help: write an insert at the end of the file",
+        "insert {",
+        "  file PATH",
+        "  after last line",
+        "  with|TEXT",
+        "}",
+    ]
+    .join("\n");
+    assert_eq!(first_text("append {\n"), append);
+    assert_verb_message("append", "unknown verb `append`");
+    let prepend = first_text("PREPEND {\n");
+    assert!(
+        prepend.ends_with(
+            "help: write an insert at the start of the file\n\
+             insert {\n  file PATH\n  before first line\n  with|TEXT\n}"
+        ),
+        "{prepend}"
+    );
+    assert_verb_message("add {", "unknown verb `add`");
+    assert!(first_text("add {\n").contains("\ninsert {\n  file PATH\n  after last line\n"));
     for (line, word) in [("remove {", "remove"), ("rm", "rm"), ("Del {", "del")] {
-        assert_verb_message(line, &format!("unknown verb `{word}`; write `delete {{`"));
+        assert_verb_message(line, &format!("unknown verb `{word}`"));
+        assert!(first_text(&format!("{line}\n")).ends_with("help: write\ndelete {"));
     }
     for word in ["change", "edit", "update", "set"] {
-        assert_verb_message(word, &format!("unknown verb `{word}`; write `replace {{`"));
+        assert_verb_message(word, &format!("unknown verb `{word}`"));
+        assert!(first_text(&format!("{word}\n")).ends_with("help: write\nreplace {"));
     }
-    assert!(first_message("appendix {\n").starts_with("unknown verb `appendix`; write replace"));
+    assert!(first_message("appendix {\n").starts_with("unknown verb `appendix`"));
+    let text = first_text("appendix {\n");
+    assert!(
+        text.ends_with("help: write one verb of the notation, then ` {`"),
+        "{text}"
+    );
 }
 
 #[test]
 fn explains_verbs_that_the_notation_lacks() {
+    let sub_form = "help: write a sub to change text in files\nsub {\n  file PATH\n  all lines\n  \
+                    find|PATTERN\n  with|TEXT\n  expect N\n}";
     for word in ["rename", "substitute"] {
-        assert_verb_message(
-            &format!("{word} {{"),
-            &format!(
-                "unknown verb `{word}`; write `sub {{` to change text in files. \
-                 The notation cannot rename a file"
-            ),
-        );
+        assert_verb_message(&format!("{word} {{"), &format!("unknown verb `{word}`"));
+        let text = first_text(&format!("{word} {{\n"));
+        assert!(text.ends_with(sub_form), "{text}");
+        let note = "note: the notation cannot rename a file\n";
+        assert_eq!(text.contains(note), word == "rename", "{text}");
     }
     for word in ["copy", "create", "new", "write"] {
-        assert_verb_message(
-            word,
-            &format!(
-                "unknown verb `{word}`; the notation has no such verb. \
-                 The verbs are replace, delete, insert, move, and sub"
-            ),
+        let failure = failure_of(&format!("{word}\n"));
+        assert_eq!(failure.errors[0].headline, format!("unknown verb `{word}`"));
+        assert_eq!(failure.errors[0].form, Help::Verbs);
+        let text = first_text(&format!("{word}\n"));
+        assert!(
+            text.ends_with(&format!("{} no such verb", "^".repeat(word.len()))),
+            "{text}"
         );
+        let all = failure_of(&format!("{word}\n")).to_string();
+        assert!(all.contains(&format!("\n\n{VERBS_NOTE}\n")), "{all}");
     }
 }
 
 #[test]
 fn names_the_tx_command_for_a_command_word() {
     for word in ["find", "peek", "commit", "undo", "diff", "status"] {
-        let message = format!("`{word}` is a tx command, not a verb of a program; run `tx {word}`");
-        assert_verb_message(word, &message);
-        assert_verb_message(&format!("{word} {{"), &message);
+        let headline = format!("`{word}` is a tx command, not a verb of a program");
+        assert_verb_message(word, &headline);
+        assert_verb_message(&format!("{word} {{"), &headline);
         let (head, tail) = word.split_at(1);
-        assert_verb_message(&format!("{}{tail}", head.to_uppercase()), &message);
+        let upper = format!("{}{tail}", head.to_uppercase());
+        assert_verb_message(&upper, &headline);
+        let help = format!("help: run `tx {word}` outside the program");
+        assert!(first_text(&format!("{upper} {{\n")).ends_with(&help));
     }
 }
 
@@ -1965,12 +2132,12 @@ fn rejects_a_read_line_number_inside_a_statement() {
     rejects(
         "delete {\n2|  file a.py\n  line\n  where|x\n}\n",
         2,
-        "remove the `2|` line numbers; they come from a read and are not part of a program",
+        "remove the `2|` before the text",
     );
     rejects(
         "delete {\n  file a.py\n  14|  line\n  where|x\n}\n",
         3,
-        "remove the `14|` line numbers",
+        "remove the `14|` before the text",
     );
     // Digits in a text value are text, and so is a name that is no number.
     let text = "replace {\n  file a.py\n  line\n  where|x\n  with|1|2\n}\n";
@@ -1986,23 +2153,19 @@ fn rejects_a_read_line_number_inside_a_statement() {
 fn rejects_a_comment_after_the_close_brace() {
     for tail in ["# done", "// end", "-- end", "/* end */", "#done"] {
         let source = format!("delete {{\n  file a.py\n  line\n  where|x\n}} {tail}\n");
-        rejects(
-            &source,
-            5,
-            "write `}` alone on its line; the notation has no comments",
-        );
+        rejects(&source, 5, "a `}` line has a comment");
     }
     let source = "delete {\n  file a.py\n  line\n  where|x\n} // a|b\n";
-    rejects(source, 5, "write `}` alone on its line");
+    rejects(source, 5, "a `}` line has a comment");
     rejects(
         "delete {\n  file a.py\n  line\n  where|x\n}x\n",
         5,
-        "expected `}`, found `}x`",
+        "expected `}`\n --> program:5\n  |\n5 | }x",
     );
     rejects(
         "delete {\n  file a.py\n  line\n  where|x\n} end\n",
         5,
-        "expected `}`, found `} end`",
+        "expected `}`\n --> program:5\n  |\n5 | } end",
     );
     let text = "replace {\n  file a.py\n  line\n  where|x\n  with|} # y\n}\n";
     assert!(parse(text).is_ok());
@@ -2010,7 +2173,7 @@ fn rejects_a_comment_after_the_close_brace() {
 
 #[test]
 fn rejects_a_to_line_outside_move() {
-    let message = "`to` lines are valid only in move; remove this line";
+    let message = "a `to` line outside a move statement";
     for source in [
         "delete {\n  file a.py\n  line\n  where|x\n  to file b.py\n}\n",
         "replace {\n  file a.py\n  line\n  where|x\n  to with|y\n}\n",
@@ -2023,43 +2186,46 @@ fn rejects_a_to_line_outside_move() {
     let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after last line\n}\n";
     assert!(parse(moved).is_ok());
     let wrong = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  after last line\n}\n";
-    assert!(!first_message(wrong).contains("valid only in move"));
+    assert!(!first_message(wrong).contains("outside a move statement"));
 }
 
 #[test]
 fn rejects_a_block_with_a_line_number() {
     let cases = [
-        ("block indent:2", "write `block indent`, then `where|TEXT`"),
-        ("block indent 2", "write `block indent`, then `where|TEXT`"),
-        ("block brace:10", "write `block brace`, then `where|TEXT`"),
-        (
-            "block BRACKET 3",
-            "write `block bracket`, then `where|TEXT`",
-        ),
-        ("block paren:7", "write `block paren`, then `where|TEXT`"),
-        ("block para 1", "write `block para`, then `where|TEXT`"),
+        ("block indent:2", "  block indent\n  where|TEXT"),
+        ("block indent 2", "  block indent\n  where|TEXT"),
+        ("block brace:10", "  block brace\n  where|TEXT"),
+        ("block BRACKET 3", "  block bracket\n  where|TEXT"),
+        ("block paren:7", "  block paren\n  where|TEXT"),
+        ("block para 1", "  block para\n  where|TEXT"),
     ];
-    for (head, fragment) in cases {
+    for (head, lines) in cases {
         let source = ok_delete_with(&format!("  {head}\n  where|x"));
-        let message = first_message(&source);
-        assert!(
-            message.starts_with("a block has no line number; "),
-            "{message}"
-        );
-        assert!(message.contains(fragment), "{message}");
+        assert_eq!(first_message(&source), "a block has no line number");
+        let text = first_text(&source);
+        assert!(text.ends_with(&format!("help: write\n{lines}")), "{text}");
     }
+    let expected = [
+        "error: a block has no line number",
+        " --> program:3",
+        "  |",
+        "3 |   block indent:2",
+        "  |               ^^",
+        "help: write",
+        "  block indent",
+        "  where|TEXT",
+    ]
+    .join("\n");
+    assert_eq!(
+        first_text(&ok_delete_with("  block indent:2\n  where|x")),
+        expected
+    );
     let place = "insert {\n  file a.py\n  after block brace:10\n  where|x\n  with|y\n}\n";
-    assert_eq!(
-        first_message(place),
-        "a block has no line number; write `after block brace`, then `where|TEXT` on the next line"
-    );
+    assert!(first_text(place).ends_with("help: write\n  after block brace\n  where|TEXT"));
     let before = place.replace("after block brace:10", "before block indent 2");
-    assert!(first_message(&before).contains("write `before block indent`, then"));
+    assert!(first_text(&before).ends_with("help: write\n  before block indent\n  where|TEXT"));
     let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after block indent 2\n  to where|y\n}\n";
-    assert_eq!(
-        first_message(moved),
-        "a block has no line number; write `to after block indent`, then `to where|TEXT` on the next line"
-    );
+    assert!(first_text(moved).ends_with("help: write\n  to after block indent\n  to where|TEXT"));
 }
 
 #[test]
@@ -2079,31 +2245,37 @@ fn keeps_other_block_heads_apart_from_the_line_number_message() {
 
 #[test]
 fn rejects_a_block_without_a_kind() {
-    let message = "block needs a kind; write `block indent`, `block brace`, `block bracket`, \
-                   `block paren` or `block para`";
-    assert_eq!(
-        first_message(&ok_delete_with("  block\n  where|x")),
-        message
-    );
+    let headline = "a block has no kind";
+    let help = "help: write one of `block indent`, `block brace`, `block bracket`, \
+                `block paren` or `block para`";
+    let delete = ok_delete_with("  block\n  where|x");
     let after = "insert {\n  file a.py\n  after block\n  where|x\n  with|y\n}\n";
-    assert_eq!(first_message(after), message);
     let before = after.replace("after", "before");
-    assert_eq!(first_message(&before), message);
     let sub = "sub {\n  file a.py\n  block\n  where|x\n  find|a\n  with|b\n  expect 1\n}\n";
-    assert_eq!(first_message(sub), message);
+    for source in [delete.as_str(), after, before.as_str(), sub] {
+        assert_eq!(first_message(source), headline);
+        assert!(first_text(source).ends_with(help), "{source}");
+    }
 }
 
 #[test]
 fn explains_an_unknown_block_kind() {
-    let tail = ". `indent` takes the lines below that have more indentation, \
-                and `brace` takes a `{ }` pair";
+    let note = "note: `indent` takes the lines below that have more indentation, and `brace` \
+                takes a `{ }` pair\n";
     for kind in ["function", "class", "def"] {
         let source = ok_delete_with(&format!("  block {kind}\n  where|x"));
         assert_eq!(
             first_message(&source),
-            format!(
-                "unknown block kind `{kind}`; write indent, brace, bracket, paren or para{tail}"
-            )
+            format!("unknown block kind `{kind}`")
+        );
+        let text = first_text(&source);
+        assert!(text.contains(note), "{text}");
+        assert!(text.contains(" not a block kind\n"), "{text}");
+        assert!(
+            text.ends_with(
+                "help: write one of indent, brace, bracket, paren or para after `block`"
+            ),
+            "{text}"
         );
     }
     let valid = ok_delete_with("  block para\n  where|x");
@@ -2113,34 +2285,28 @@ fn explains_an_unknown_block_kind() {
 #[test]
 fn rejects_a_quoted_path() {
     let cases = [
-        ("file \"f.txt\"", "a path has no quotes; write `file f.txt`"),
-        ("file 'f.txt'", "a path has no quotes; write `file f.txt`"),
-        ("file \"f.txt", "a path has no quotes; write `file f.txt`"),
-        ("file f.txt'", "a path has no quotes; write `file f.txt`"),
-        (
-            "file \"f.txt@v2\"",
-            "a path has no quotes; write `file f.txt@v2`",
-        ),
-        (
-            "file \"f.txt\"@v2",
-            "a path has no quotes; write `file f.txt@v2`",
-        ),
+        ("file \"f.txt\"", "  file f.txt"),
+        ("file 'f.txt'", "  file f.txt"),
+        ("file \"f.txt", "  file f.txt"),
+        ("file f.txt'", "  file f.txt"),
+        ("file \"f.txt@v2\"", "  file f.txt@v2"),
+        ("file \"f.txt\"@v2", "  file f.txt@v2"),
     ];
-    for (field, message) in cases {
+    for (field, line) in cases {
         let source = format!("delete {{\n  {field}\n  line\n  where|x\n}}\n");
-        assert_eq!(first_message(&source), message, "for {field}");
+        assert_eq!(
+            first_message(&source),
+            "a path has no quotes",
+            "for {field}"
+        );
+        let help = format!("help: write\n{line}");
+        assert!(first_text(&source).ends_with(&help), "for {field}");
     }
     let moved =
         "move {\n  file a.py\n  line\n  where|x\n  to file \"b.py\"\n  to after last line\n}\n";
-    assert_eq!(
-        first_message(moved),
-        "a path has no quotes; write `to file b.py`"
-    );
+    assert!(first_text(moved).ends_with("help: write\n  to file b.py"));
     let sub = "sub {\n  file a.py \"b.py\"\n  all lines\n  find|x\n  with|y\n  expect 1\n}\n";
-    assert_eq!(
-        first_message(sub),
-        "a path has no quotes; write `file a.py b.py`"
-    );
+    assert!(first_text(sub).ends_with("help: write\n  file a.py b.py"));
 }
 
 #[test]
@@ -2162,8 +2328,6 @@ fn keeps_paths_with_quote_characters_inside_or_other_marks() {
 
 #[test]
 fn explains_several_words_after_file() {
-    let message = "file takes one path, and a path cannot contain a space; several paths are \
-                   valid only in sub with `all lines`";
     for source in [
         "delete {\n  file a.py b.py\n  line\n  where|x\n}\n",
         "delete {\n  file my file.py\n  line\n  where|x\n}\n",
@@ -2171,7 +2335,24 @@ fn explains_several_words_after_file() {
         "replace {\n  file a.py b.py\n  line\n  where|x\n  with|y\n}\n",
         "move {\n  file a.py\n  line\n  where|x\n  to file b.py c.py\n  to after last line\n}\n",
     ] {
-        assert_eq!(first_message(source), message, "for {source}");
+        assert_eq!(
+            first_message(source),
+            "a file line has more than one path",
+            "for {source}"
+        );
+        let text = first_text(source);
+        assert!(
+            text.contains("note: a path cannot contain a space\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(" only `sub` with `all lines` takes several paths\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("help: write one statement for each path"),
+            "{text}"
+        );
     }
     let sub = "sub {\n  file a.py b.py\n  all lines\n  find|x\n  with|y\n  expect 1\n}\n";
     assert!(parse(sub).is_ok());
@@ -2181,19 +2362,18 @@ fn note_of(source: &str) -> bool {
     failure_of(source).layout_note
 }
 
-const NOTE: &str = "\nAlso write exactly two spaces before each field line.";
+const NOTE: &str = "note: also write exactly two spaces before each field line";
 
 #[test]
 fn adds_the_layout_note_to_a_parse_error_with_bad_indent() {
     let one_space = "delete {\n file a.py\n  block function\n  where|x\n}\n";
     assert!(note_of(one_space));
     let text = failure_of(one_space).to_string();
-    let first_error = text.lines().next().unwrap();
-    assert!(first_error.starts_with("line 3: unknown block kind"));
-    let (errors, help) = text.split_once("\n\n").unwrap();
-    assert!(errors.ends_with(NOTE.trim_start()), "{errors}");
-    assert!(help.starts_with("The form of delete:"));
-    assert_eq!(count(&text, "Also write exactly"), 1);
+    assert!(text.starts_with("error: unknown block kind `function`\n --> program:3\n"));
+    assert_eq!(count(&text, NOTE), 1);
+    let (errors, notes) = text.split_once(&format!("\n\n{NOTE}\n\n")).unwrap();
+    assert!(errors.ends_with("after `block`"), "{errors}");
+    assert!(notes.starts_with("note: the form of delete\n"), "{notes}");
     let tab = "delete {\n\tfile a.py\n\tblock function\n\twhere|x\n}\n";
     assert!(note_of(tab));
     let three = "delete {\n   file a.py\n  block function\n  where|x\n}\n";
@@ -2208,7 +2388,7 @@ fn adds_the_layout_note_to_a_parse_error_with_bad_indent() {
 #[test]
 fn adds_no_layout_note_when_the_indent_is_right() {
     assert!(!note_of(BAD_BLOCK));
-    assert!(!failure_of(BAD_BLOCK).to_string().contains("Also write"));
+    assert!(!failure_of(BAD_BLOCK).to_string().contains("also write"));
     let spaces_in_text = "replace {\n  file a.py\n  line\n  where|x\n  with|    y\n  oops\n}\n";
     assert!(!note_of(spaces_in_text));
     let blank_text = "replace {\n  file a.py\n  line\n  where|x\n  with|\n  oops\n}\n";
@@ -2224,8 +2404,8 @@ fn a_layout_only_failure_has_no_layout_note() {
     let source = "delete {\n file a.py\n line\n where|x\n}\n";
     let failure = failure_of(source);
     assert!(!failure.layout_note);
-    assert!(!failure.to_string().contains("Also write"));
-    assert_eq!(failure.errors[0].help, Help::None);
+    assert!(!failure.to_string().contains("also write"));
+    assert_eq!(failure.errors[0].form, Help::None);
 }
 
 #[test]
@@ -2243,7 +2423,7 @@ fn the_layout_note_skips_a_line_that_has_the_error() {
     let end = "delete {\n  file a.py\n  line\n  where|x\nend\n";
     let failure = failure_of(end);
     assert!(!failure.layout_note);
-    assert!(!failure.to_string().contains("Also write"));
+    assert!(!failure.to_string().contains("also write"));
     let other = "delete {\n file a.py\n  line\n  where|x\nend\n";
     assert!(note_of(other));
     let unindented_field = "delete {\n  file a.py\nblock function\n  where|x\n}\n";
@@ -2254,16 +2434,20 @@ fn the_layout_note_skips_a_line_that_has_the_error() {
 
 #[test]
 fn rejects_a_lone_brace_with_the_verb_line_hint() {
-    let message = "`{` goes on the verb line; write `VERB {`, for example `delete {`";
-    assert_eq!(first_message("{\n"), message);
-    assert_eq!(first_message("  {\n"), message);
+    let headline = "`{` is not on the verb line";
+    assert_eq!(first_message("{\n"), headline);
+    assert_eq!(first_message("  {\n"), headline);
+    assert!(
+        first_text("{\n").ends_with("help: write the verb and `{` on one line, as in `delete {`")
+    );
     let split = failure_of("delete\n{\n  file a.py\n  line\n  where|x\n}\n");
     assert_eq!(split.errors.len(), 1);
     assert_eq!(split.errors[0].line, 1);
+    assert_eq!(split.errors[0].headline, "a statement header has no `{`");
     assert!(
         split.errors[0]
-            .message
-            .contains("a statement starts with `delete {`")
+            .to_string()
+            .contains("help: write `delete {`, then one field")
     );
     assert!(first_message("{}\n").contains("this is JSON"));
 }
@@ -2273,15 +2457,21 @@ fn an_empty_line_number_gets_the_two_numbers_message() {
     let lines = |range: &str| {
         format!("delete {{\n  file a.py@v1\n  lines {range}\n  first|a\n  last|b\n}}\n")
     };
-    assert_eq!(
-        first_message(&lines("2..")),
-        "write `lines A..B` with two numbers; found `lines 2..`"
-    );
+    let expected = [
+        "error: `lines 2..` is not a span of two numbers",
+        " --> program:3",
+        "  |",
+        "3 |   lines 2..",
+        "  |         ^^^ expected `N..N`",
+        "help: write `lines N..N`",
+    ]
+    .join("\n");
+    assert_eq!(first_text(&lines("2..")), expected);
     assert_eq!(
         first_message(&lines("..3")),
-        "write `lines A..B` with two numbers; found `lines ..3`"
+        "`lines ..3` is not a span of two numbers"
     );
-    assert!(first_message(&lines("..")).contains("found `lines ..`"));
+    assert!(first_message(&lines("..")).contains("`lines ..`"));
     assert!(first_message(&lines("x..3")).contains("first line number must be a whole number"));
     assert!(first_message(&lines("0..3")).contains("above 0"));
     assert!(first_message(&lines("2..x")).contains("last line number must be a whole number"));
@@ -2290,10 +2480,9 @@ fn an_empty_line_number_gets_the_two_numbers_message() {
 
 #[test]
 fn rejects_a_second_file_line_in_any_position() {
-    let one = "a statement has one `file` line; write one statement for each file";
-    let moved = "a statement has one `file` line; the destination of a move is `to file PATH`";
-    let sub =
-        "a statement has one `file` line; write the paths on that line, as in `file a.py b.py`";
+    let one = "help: write one statement for each file";
+    let moved = "help: write\n  to file b.py";
+    let sub = "help: write all paths on the first `file` line, as in `file a.py b.py`";
     let cases = [
         (
             "delete {\n  file a.py\n  file b.py\n  line\n  where|x\n}\n",
@@ -2328,14 +2517,385 @@ fn rejects_a_second_file_line_in_any_position() {
             sub,
         ),
     ];
-    for (source, message) in cases {
-        assert_eq!(first_message(source), message, "for {source}");
+    for (source, help) in cases {
+        assert_eq!(
+            first_message(source),
+            "a statement has a second `file` line",
+            "for {source}"
+        );
+        assert!(first_text(source).ends_with(help), "for {source}");
     }
     let to_file =
         "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after last line\n}\n";
     assert!(parse(to_file).is_ok());
     let wrong = "delete {\n  file a.py\n  line\n  where|x\n  to file b.py\n}\n";
-    assert!(first_message(wrong).contains("valid only in move"));
+    assert!(first_message(wrong).contains("outside a move statement"));
     let text = "replace {\n  file a.py\n  line\n  where|x\n  with|file b.py\n}\n";
     assert!(parse(text).is_ok());
+}
+
+// The renderer.
+
+fn rendered(diagnostic: Diagnostic, source: &str) -> String {
+    render_rejection(&[diagnostic.with_source(source)])
+}
+
+fn numbered_source(count: usize) -> String {
+    let mut rows = Vec::new();
+    for number in 1..=count {
+        rows.push(format!("row {number}"));
+    }
+    rows.join("\n") + "\n"
+}
+
+const SUMMARY_ONE: &str = "error: program rejected with 1 error; nothing staged";
+
+#[test]
+fn the_gutter_is_as_wide_as_the_line_number() {
+    let source = numbered_source(120);
+    let one = rendered(Diagnostic::new(3, "bad").label("here"), &source);
+    let two = rendered(Diagnostic::new(12, "bad").label("here"), &source);
+    let three = rendered(Diagnostic::new(104, "bad").label("here"), &source);
+    let expected_one = [
+        "error: bad",
+        " --> program:3",
+        "  |",
+        "3 | row 3",
+        "  | ^^^^^ here",
+    ];
+    let expected_two = [
+        "error: bad",
+        "  --> program:12",
+        "   |",
+        "12 | row 12",
+        "   | ^^^^^^ here",
+    ];
+    let expected_three = [
+        "error: bad",
+        "   --> program:104",
+        "    |",
+        "104 | row 104",
+        "    | ^^^^^^^ here",
+    ];
+    for (text, expected) in [
+        (one, &expected_one[..]),
+        (two, &expected_two[..]),
+        (three, &expected_three[..]),
+    ] {
+        let expected = format!("{}\n\n{SUMMARY_ONE}", expected.join("\n"));
+        assert_eq!(text, expected);
+    }
+}
+
+#[test]
+fn a_tab_in_the_line_becomes_a_tab_before_the_carets() {
+    let text = rendered(Diagnostic::new(1, "bad").span(5, 3), "\tfoo bar\n");
+    let expected =
+        format!("error: bad\n --> program:1\n  |\n1 | \tfoo bar\n  | \t    ^^^\n\n{SUMMARY_ONE}");
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn the_span_counts_characters_not_bytes() {
+    let source = "\u{fc}n\u{ef} x\u{2192}y\n";
+    let text = rendered(Diagnostic::new(1, "bad").span(4, 3), source);
+    assert!(text.contains("\n  |     ^^^\n"), "{text}");
+    let marked = Diagnostic::new(1, "bad").at("x").with_source(source);
+    assert_eq!(marked.span, Some((4, 1)));
+}
+
+#[test]
+fn the_default_span_is_the_line_without_its_outer_whitespace() {
+    let text = rendered(Diagnostic::new(2, "bad"), "a\n   two words  \nc\n");
+    assert!(
+        text.contains("\n2 |    two words\n  |    ^^^^^^^^^\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_missing_program_line_leaves_out_the_snippet() {
+    let text = rendered(Diagnostic::new(9, "late").label("lost"), "a\nb\n");
+    assert_eq!(
+        text,
+        format!("error: late\n --> program:9\n\n{SUMMARY_ONE}")
+    );
+    let empty = rendered(Diagnostic::new(1, "empty"), "");
+    assert_eq!(
+        empty,
+        format!("error: empty\n --> program:1\n\n{SUMMARY_ONE}")
+    );
+    let bare = Diagnostic::new(1, "no source");
+    assert_eq!(bare.to_string(), "error: no source\n --> program:1");
+}
+
+#[test]
+fn an_empty_program_line_gets_one_caret_and_no_trailing_space() {
+    let text = rendered(Diagnostic::new(2, "bad"), "a\n\nb\n");
+    assert_eq!(
+        text,
+        format!("error: bad\n --> program:2\n  |\n2 |\n  | ^\n\n{SUMMARY_ONE}")
+    );
+}
+
+#[test]
+fn no_line_of_any_reply_ends_with_a_space() {
+    let sources = [
+        "frobnicate\n",
+        "delete {\n  file a.py\n  where|\n}\n",
+        "delete {\n  file a.py\n  line\n  where|x\n}\n\n\nextra\n",
+        "delete {\n  file a.py \n  line\n  where|x\n}\n",
+        "replace {\n  file a.py\n\n  line\n}\n",
+        "append {\n}\n",
+        "# why\n",
+        "sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n  expect 0\n}\n",
+        "delete {\n  file a.py\n  block\n  where|x\n}\n",
+        "\u{fc} {\n}\n",
+    ];
+    for source in sources {
+        let text = failure_of(source).to_string();
+        for line in text.split('\n') {
+            assert_eq!(line, line.trim_end(), "trailing space in {text}");
+        }
+        assert!(!text.ends_with('\n'));
+    }
+}
+
+#[test]
+fn several_diagnostics_share_one_summary() {
+    let source = "a\nb\nc\n";
+    let first = Diagnostic::new(1, "one").with_source(source);
+    let second = Diagnostic::new(3, "three")
+        .label("last")
+        .with_source(source);
+    let text = render_rejection(&[first, second]);
+    let expected = [
+        "error: one",
+        " --> program:1",
+        "  |",
+        "1 | a",
+        "  | ^",
+        "",
+        "error: three",
+        " --> program:3",
+        "  |",
+        "3 | c",
+        "  | ^ last",
+        "",
+        "error: program rejected with 2 errors; nothing staged",
+    ]
+    .join("\n");
+    assert_eq!(text, expected);
+    assert_eq!(count(&text, "program rejected"), 1);
+}
+
+#[test]
+fn the_summary_is_singular_for_one_error_and_plural_otherwise() {
+    let one = render_rejection(&[Diagnostic::new(1, "a")]);
+    assert!(
+        one.ends_with("rejected with 1 error; nothing staged"),
+        "{one}"
+    );
+    let three = [
+        Diagnostic::new(1, "a"),
+        Diagnostic::new(2, "b"),
+        Diagnostic::new(3, "c"),
+    ];
+    let text = render_rejection(&three);
+    assert!(
+        text.ends_with("rejected with 3 errors; nothing staged"),
+        "{text}"
+    );
+    assert!(render_rejection(&[]).ends_with("rejected with 0 errors; nothing staged"));
+}
+
+#[test]
+fn a_diagnostic_prints_all_its_notes_before_the_help() {
+    let diagnostic = Diagnostic::new(1, "bad")
+        .help("fix it")
+        .note("first fact")
+        .note("second fact")
+        .note_lines(["  detail"]);
+    let text = rendered(diagnostic, "x\n");
+    let expected = [
+        "error: bad",
+        " --> program:1",
+        "  |",
+        "1 | x",
+        "  | ^",
+        "note: first fact",
+        "note: second fact",
+        "  detail",
+        "help: fix it",
+        "",
+        SUMMARY_ONE,
+    ]
+    .join("\n");
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn note_and_help_lines_print_raw_from_column_zero() {
+    let diagnostic = Diagnostic::new(1, "bad")
+        .note("a note")
+        .note_lines(["  two spaces", "none", "\ttab"])
+        .help("write")
+        .help_lines(["  block indent", "delete {", "    four"]);
+    let text = rendered(diagnostic, "x\n");
+    let tail = "note: a note\n  two spaces\nnone\n\ttab\nhelp: write\n  block indent\ndelete {\n    four\n";
+    assert!(text.contains(tail), "{text}");
+}
+
+#[test]
+fn the_form_note_needs_a_diagnostic_without_help_lines() {
+    let with_lines = "delete {\n  file: a.py\n  line\n  where|x\n}\n";
+    let text = failure_of(with_lines).to_string();
+    assert_eq!(count(&text, "note: the form of"), 0, "{text}");
+    let without_lines = "delete {\n  file a.py\n  block function\n  where|x\n}\n";
+    assert_eq!(
+        count(
+            &failure_of(without_lines).to_string(),
+            "note: the form of delete\n"
+        ),
+        1
+    );
+    let both = format!("{with_lines}\n{without_lines}");
+    assert_eq!(
+        count(&failure_of(&both).to_string(), "note: the form of delete\n"),
+        1
+    );
+    let other_verb = format!("{with_lines}\n{BAD_SUB}");
+    let text = failure_of(&other_verb).to_string();
+    assert_eq!(count(&text, "note: the form of delete\n"), 0, "{text}");
+    assert_eq!(count(&text, "note: the form of sub\n"), 1, "{text}");
+}
+
+#[test]
+fn the_verbs_note_needs_a_diagnostic_without_help_lines() {
+    let text = failure_of("append {\n}\n").to_string();
+    assert_eq!(count(&text, "the verbs are"), 0, "{text}");
+    let text = failure_of("frobnicate {\n}\n").to_string();
+    assert_eq!(count(&text, VERBS_NOTE), 1, "{text}");
+}
+
+fn assert_reply(source: &str, expected: &[&str]) {
+    assert_eq!(failure_of(source).to_string(), expected.join("\n"));
+}
+
+#[test]
+fn a_block_with_a_line_number_gets_the_exact_reply() {
+    assert_reply(
+        "delete {\n  file f.txt\n  block indent 2\n  where|x\n}\n",
+        &[
+            "error: a block has no line number",
+            " --> program:3",
+            "  |",
+            "3 |   block indent 2",
+            "  |                ^",
+            "help: write",
+            "  block indent",
+            "  where|TEXT",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
+}
+
+#[test]
+fn a_version_on_a_wrong_file_form_gets_the_exact_reply() {
+    assert_reply(
+        "delete {\n  file f.txt@v2\n  line\n  where|x\n}\n",
+        &[
+            "error: a version is valid only with `lines N..N`",
+            " --> program:2",
+            "  |",
+            "2 |   file f.txt@v2",
+            "  |             ^^^",
+            "help: write",
+            "  file f.txt",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
+}
+
+#[test]
+fn quoted_text_gets_the_exact_reply() {
+    assert_reply(
+        "delete {\n  file f.txt\n  line\n  where \"x\"\n}\n",
+        &[
+            "error: text has no quotes",
+            " --> program:4",
+            "  |",
+            "4 |   where \"x\"",
+            "  |         ^^^",
+            "help: write",
+            "  where|x",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
+}
+
+#[test]
+fn an_unknown_verb_gets_the_exact_reply_with_the_verbs_note() {
+    assert_reply(
+        "frobnicate {\n}\n",
+        &[
+            "error: unknown verb `frobnicate`",
+            " --> program:1",
+            "  |",
+            "1 | frobnicate {",
+            "  | ^^^^^^^^^^ not a verb",
+            "help: write one verb of the notation, then ` {`",
+            "",
+            "note: the verbs are replace, delete, insert, move, and sub; tx exec --help prints the notation",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
+}
+
+#[test]
+fn append_gets_the_exact_reply_with_the_insert_to_send() {
+    assert_reply(
+        "append {\n  file f.txt\n}\n",
+        &[
+            "error: unknown verb `append`",
+            " --> program:1",
+            "  |",
+            "1 | append {",
+            "  | ^^^^^^",
+            "help: write an insert at the end of the file",
+            "insert {",
+            "  file PATH",
+            "  after last line",
+            "  with|TEXT",
+            "}",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
+}
+
+#[test]
+fn a_layout_failure_gets_the_exact_reply_without_a_closing_note() {
+    assert_reply(
+        "delete {\n    file f.txt\n  line\n  where|x\n}\n",
+        &[
+            "error: the layout is not canonical",
+            " --> program:2",
+            "  |",
+            "2 |     file f.txt",
+            "  | ^^^^^^^^^^^^^^ write `  file f.txt`",
+            "help: tx read your program as the program below; send it",
+            "delete {",
+            "  file f.txt",
+            "  line",
+            "  where|x",
+            "}",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
 }

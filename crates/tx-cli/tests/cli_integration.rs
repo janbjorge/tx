@@ -208,7 +208,10 @@ fn external_disk_modification_returns_stale_exit_code_4() {
         )),
     );
     assert_eq!(stale.status.code(), Some(4));
-    assert!(stdout_str(&stale).contains("STALE"));
+    let text = stdout_str(&stale);
+    assert!(text.starts_with("error: STALE config.toml ("), "{text}");
+    assert!(text.contains(" --> program:2\n"), "{text}");
+    assert!(text.contains("^^^"), "{text}");
 }
 
 #[test]
@@ -1620,13 +1623,27 @@ fn exec_broken_program_exits_3_with_line_message_and_stages_nothing() {
     let out = repo.run(&["exec"], Some("replace {\n  file a.txt\n  Line\n}\n"));
     assert_eq!(out.status.code(), Some(3));
     assert!(
-        stdout_str(&out).starts_with("line "),
+        stdout_str(&out).starts_with("error: "),
         "{}",
         stdout_str(&out)
     );
 
     let missing = "delete {\n  file nope.txt\n  line\n  where|x\n}\n";
-    assert_eq!(repo.run(&["exec"], Some(missing)).status.code(), Some(3));
+    let out = repo.run(&["exec"], Some(missing));
+    assert_eq!(out.status.code(), Some(3));
+    let expected = [
+        "error: file nope.txt does not exist",
+        " --> program:2",
+        "  |",
+        "2 |   file nope.txt",
+        "  |        ^^^^^^^^",
+        "note: a path is relative to the workspace root",
+        "",
+        "error: program rejected with 1 error; nothing staged",
+        "",
+    ]
+    .join("\n");
+    assert_eq!(stdout_str(&out), expected);
 
     let status = stdout_str(&repo.run(&["status"], None));
     assert!(status.contains("staged_tx: 0"), "{status}");
@@ -1640,6 +1657,17 @@ fn exec_expect_mismatch_exits_2_and_stages_nothing() {
     let program = "sub {\n  file a.txt\n  all lines\n  find|foo\n  with|baz\n  expect 3\n}\n";
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(2), "{}", stdout_str(&out));
+    let text = stdout_str(&out);
+    assert!(
+        text.starts_with("error: the pattern has 2 matches, not 3\n --> program:6\n"),
+        "{text}"
+    );
+    assert!(text.contains("^ found 2 in a.txt\n"), "{text}");
+    assert!(
+        text.contains("help: write this if all 2 are intended"),
+        "{text}"
+    );
+    assert!(text.contains("\n  expect 2\n"), "{text}");
 
     let status = stdout_str(&repo.run(&["status"], None));
     assert!(status.contains("staged_tx: 0"), "{status}");
@@ -1764,9 +1792,29 @@ delete {
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(2), "{}", stdout_str(&out));
     let text = stdout_str(&out);
-    let first = text.find("line 4: where|zulu located 0 lines in a.txt@v1;");
-    let second = text.find("line 10: where|yankee located 0 lines in a.txt@v1;");
-    assert!(first.is_some() && second > first, "{text}");
+    let expected = [
+        "error: `where|zulu` locates no line of a.txt@v1",
+        " --> program:4",
+        "  |",
+        "4 |   where|zulu",
+        "  |         ^^^^ no line contains this text",
+        "note: the text is literal and case-sensitive",
+        "help: write text that one line of the file contains",
+        "",
+        "error: `where|yankee` locates no line of a.txt@v1",
+        "  --> program:10",
+        "   |",
+        "10 |   where|yankee",
+        "   |         ^^^^^^ no line contains this text",
+        "note: the text is literal and case-sensitive",
+        "help: write text that one line of the file contains",
+        "",
+        "error: program rejected with 2 errors; nothing staged",
+        "",
+    ]
+    .join("\n");
+    assert_eq!(text, expected);
+    assert!(!text.contains('\u{1b}'), "{text}");
 
     let status = stdout_str(&repo.run(&["status"], None));
     assert!(status.contains("staged_tx: 0"), "{status}");

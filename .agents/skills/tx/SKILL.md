@@ -97,7 +97,9 @@ Rules that models get wrong:
 
 `tx exec --help` prints the notation.
 A rejected program stages nothing.
-The reply lists each error with its program line and what to write.
+The reply looks like a Rust compiler error, with one error for each
+failing statement. It shows the program line, a caret, and `help:`.
+The lines below `help:` are program text. Copy them exactly.
 Correct those lines and send the program again. Do not read the file first.
 A layout error returns the corrected program. Send that program.
 The `OK` response confirms acceptance and reports the new version.

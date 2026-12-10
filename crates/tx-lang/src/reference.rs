@@ -116,15 +116,18 @@ pub(crate) fn verb_entry(name: &str) -> Option<&'static VerbEntry> {
     VERB_TABLE.iter().find(|entry| entry.name == name)
 }
 
-/// `last_or` writes `or` before the last name, as in a sentence.
-pub(crate) fn verb_list(last_or: bool) -> String {
+/// `conjunction` goes before the last name, as in a sentence.
+pub(crate) fn verb_list(conjunction: Option<&str>) -> String {
     let mut text = String::new();
     for (index, entry) in VERB_TABLE.iter().enumerate() {
         if index > 0 {
             text.push_str(", ");
         }
-        if last_or && index == VERB_TABLE.len() - 1 {
-            text.push_str("or ");
+        if let Some(word) = conjunction
+            && index == VERB_TABLE.len() - 1
+        {
+            text.push_str(word);
+            text.push(' ');
         }
         text.push_str(entry.name);
     }
@@ -173,16 +176,20 @@ pub fn reference() -> String {
     text
 }
 
-/// The help block of a parse failure: the form of each failed verb, the
-/// part definitions that the forms use, and the verb hint.
-pub(crate) fn help(failed: &[&str], needs_verbs: bool) -> String {
-    let mut blocks = Vec::new();
+/// The closing notes of a parse failure: the form of each failed verb with
+/// the part definitions that the forms use, and the verb hint. Each note
+/// is a complete `note:` block.
+pub(crate) fn closing_notes(failed: &[&str], needs_verbs: bool) -> Vec<String> {
+    let mut notes = Vec::new();
     let mut used: Vec<&str> = Vec::new();
     for name in failed {
         let Some(entry) = verb_entry(name) else {
             continue;
         };
-        blocks.push(format!("The form of {name}:\n{}", indented(entry.form)));
+        notes.push(format!(
+            "note: the form of {name}\n{}",
+            indented(entry.form)
+        ));
         for part in entry.parts {
             if !used.contains(part) {
                 used.push(part);
@@ -194,15 +201,18 @@ pub(crate) fn help(failed: &[&str], needs_verbs: bool) -> String {
         used.push("TARGET");
     }
     for part in ["SCOPE", "PLACE", "TARGET"] {
-        if used.contains(&part) {
-            blocks.push(definition(part).to_string());
+        if used.contains(&part)
+            && let Some(last) = notes.last_mut()
+        {
+            last.push_str("\n\n");
+            last.push_str(definition(part));
         }
     }
     if needs_verbs {
-        blocks.push(format!(
-            "Verbs: {}. Run tx exec --help for the notation.",
-            verb_list(false)
+        notes.push(format!(
+            "note: the verbs are {}; tx exec --help prints the notation",
+            verb_list(Some("and"))
         ));
     }
-    blocks.join("\n\n")
+    notes
 }

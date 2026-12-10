@@ -1,7 +1,8 @@
-//! Messages for lines that no valid program holds. Each check reads one
+//! Diagnostics for lines that no valid program holds. Each check reads one
 //! line and names the exact text that the agent must write instead.
 
-use crate::ast::{Help, ParseError};
+use crate::ast::Help;
+use crate::diagnostic::Diagnostic;
 use crate::lines::Line;
 use crate::parse::is_header;
 use crate::reference::verb_entry;
@@ -9,6 +10,29 @@ use crate::reference::verb_entry;
 const COMMENT_MARKERS: [&str; 4] = ["#", "//", "--", "/*"];
 const TEXT_PREFIXES: [&str; 5] = ["where|", "first|", "last|", "find|", "with|"];
 const DIGITS: [char; 10] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+const INSERT_END: [&str; 5] = [
+    "insert {",
+    "  file PATH",
+    "  after last line",
+    "  with|TEXT",
+    "}",
+];
+const INSERT_START: [&str; 5] = [
+    "insert {",
+    "  file PATH",
+    "  before first line",
+    "  with|TEXT",
+    "}",
+];
+const SUB_FORM: [&str; 7] = [
+    "sub {",
+    "  file PATH",
+    "  all lines",
+    "  find|PATTERN",
+    "  with|TEXT",
+    "  expect N",
+    "}",
+];
 
 pub(crate) fn starts_comment(text: &str) -> bool {
     for marker in COMMENT_MARKERS {
@@ -19,24 +43,24 @@ pub(crate) fn starts_comment(text: &str) -> bool {
     false
 }
 
-pub(crate) fn comment_error(number: usize) -> ParseError {
-    ParseError::new(
-        number,
-        "the notation has no comments; remove this line and give the reason with \
-         `tx exec --intent TEXT`",
-    )
+pub(crate) fn comment_error(number: usize) -> Diagnostic {
+    Diagnostic::new(number, "the notation has no comments")
+        .help("remove this line; give the reason with `tx exec --intent TEXT`")
 }
 
 /// A `}` that a comment follows, as in `} # done`.
-pub(crate) fn close_comment_error(number: usize, text: &str) -> Option<ParseError> {
-    let rest = text.strip_prefix('}')?;
-    if !starts_comment(rest.trim_start()) {
+pub(crate) fn close_comment_error(number: usize, text: &str) -> Option<Diagnostic> {
+    let rest = text.strip_prefix('}')?.trim_start();
+    if !starts_comment(rest) {
         return None;
     }
-    Some(ParseError::new(
-        number,
-        "write `}` alone on its line; the notation has no comments",
-    ))
+    Some(
+        Diagnostic::new(number, "a `}` line has a comment")
+            .at(rest)
+            .note("the notation has no comments")
+            .help("write")
+            .help_lines(["}"]),
+    )
 }
 
 /// The digits of a leading `12|`, as `tx peek` prints them.
@@ -49,22 +73,23 @@ pub(crate) fn number_prefix(text: &str) -> Option<&str> {
     Some(&text[..digits])
 }
 
-pub(crate) fn line_number_error(number: usize, digits: &str) -> ParseError {
-    ParseError::new(
-        number,
-        format!(
-            "remove the `{digits}|` line numbers; they come from a read and are not part of \
-             a program"
-        ),
-    )
+pub(crate) fn line_number_error(number: usize, digits: &str) -> Diagnostic {
+    Diagnostic::new(number, "a line starts with a line number")
+        .at(format!("{digits}|"))
+        .note("line numbers come from a read; they are not part of a program")
+        .help(format!("remove the `{digits}|` before the text"))
+}
+
+pub(crate) fn each_error(number: usize) -> Diagnostic {
+    Diagnostic::new(number, "`each` is not in v0").help("write one statement for each target")
 }
 
 /// Classify a line at the top level that is not a statement header.
 /// A valid header returns `None`.
-pub(crate) fn top_level(number: usize, raw: &str) -> Option<ParseError> {
+pub(crate) fn top_level(number: usize, raw: &str) -> Option<Diagnostic> {
     let text = raw.trim();
-    if let Some(message) = punctuation_message(text) {
-        return Some(ParseError::new(number, message));
+    if let Some(error) = punctuation_error(number, text) {
+        return Some(error);
     }
     if let Some(digits) = number_prefix(text) {
         return Some(line_number_error(number, digits));
@@ -72,39 +97,40 @@ pub(crate) fn top_level(number: usize, raw: &str) -> Option<ParseError> {
     if starts_comment(text) {
         return Some(comment_error(number));
     }
-    if let Some(message) = json_or_shell_message(text) {
-        return Some(ParseError::new(number, message));
+    if let Some(error) = json_or_shell_error(number, text) {
+        return Some(error);
     }
-    if let Some(message) = stray_text_message(text) {
-        return Some(ParseError::new(number, message));
+    if let Some(error) = stray_text_error(number, text) {
+        return Some(error);
     }
     if let Some(error) = one_line_statement(number, text) {
         return Some(error);
     }
-    verb_message(text).map(|message| ParseError::new(number, message))
+    verb_error(number, text)
 }
 
-fn punctuation_message(text: &str) -> Option<String> {
+fn punctuation_error(number: usize, text: &str) -> Option<Diagnostic> {
     if text == "{" {
         return Some(
-            "`{` goes on the verb line; write `VERB {`, for example `delete {`".to_string(),
+            Diagnostic::new(number, "`{` is not on the verb line")
+                .help("write the verb and `{` on one line, as in `delete {`"),
         );
     }
     if text.starts_with("```") {
         return Some(
-            "remove this ``` line; send the program as plain text, with no markdown fence"
-                .to_string(),
+            Diagnostic::new(number, "the program has a markdown fence")
+                .help("remove this line; send the program as plain text, with no markdown fence"),
         );
     }
     None
 }
 
-fn json_or_shell_message(text: &str) -> Option<String> {
+fn json_or_shell_error(number: usize, text: &str) -> Option<Diagnostic> {
     if text.starts_with('[') || (text.starts_with('{') && text.len() > 1) {
         return Some(
-            "this is JSON, not a program; write statements such as `delete {`. \
-             JSON ops go to `tx batch`"
-                .to_string(),
+            Diagnostic::new(number, "this is JSON, not a program")
+                .note("JSON ops go to `tx batch`")
+                .help("write statements such as `delete {`"),
         );
     }
     let first = text.split_whitespace().next()?;
@@ -115,13 +141,14 @@ fn json_or_shell_message(text: &str) -> Option<String> {
         && verb_entry(&first.to_ascii_lowercase()).is_none();
     if first.eq_ignore_ascii_case("tx") || heredoc_delimiter {
         return Some(
-            "this is a shell line, not a statement; send only the program on stdin".to_string(),
+            Diagnostic::new(number, "this is a shell line, not a statement")
+                .help("send only the program on stdin"),
         );
     }
     None
 }
 
-fn stray_text_message(text: &str) -> Option<String> {
+fn stray_text_error(number: usize, text: &str) -> Option<Diagnostic> {
     let first = text.split_whitespace().next()?;
     let body = if first.eq_ignore_ascii_case("to") {
         text[first.len()..].trim_start()
@@ -131,78 +158,84 @@ fn stray_text_message(text: &str) -> Option<String> {
     let lower = body.to_ascii_lowercase();
     for prefix in TEXT_PREFIXES {
         if lower.starts_with(prefix) {
-            return Some(format!(
-                "`{text}` is outside a statement; put it before the `}}` of its statement"
-            ));
+            return Some(
+                Diagnostic::new(number, "a text line is outside a statement")
+                    .help("put this line before the `}` of its statement"),
+            );
         }
     }
     None
 }
 
 /// `delete { file f.txt line where|x }`: a verb, a `{`, then more text.
-fn one_line_statement(number: usize, text: &str) -> Option<ParseError> {
+fn one_line_statement(number: usize, text: &str) -> Option<Diagnostic> {
     let rest = text.trim_start_matches(|letter: char| letter.is_ascii_alphabetic());
     let word = text[..text.len() - rest.len()].to_ascii_lowercase();
     let entry = verb_entry(&word)?;
-    let after = rest.trim_start().strip_prefix('{')?;
-    if after.trim().is_empty() {
+    let after = rest.trim_start().strip_prefix('{')?.trim();
+    if after.is_empty() {
         return None;
     }
     Some(
-        ParseError::new(
-            number,
-            format!(
-                "write each field on its own line: `{} {{`, then one field on each line, \
-                 then `}}`",
+        Diagnostic::new(number, "a statement has more than one field on its line")
+            .at(after)
+            .help(format!(
+                "write `{} {{`, then one field on each line, then `}}`",
                 entry.name
-            ),
-        )
-        .with_help(Help::Form(entry.name)),
+            ))
+            .with_form(Help::Form(entry.name)),
     )
 }
 
 /// A word that is no verb but has a known meaning.
-fn verb_message(text: &str) -> Option<String> {
-    let first = text.split_whitespace().next()?;
-    let word = first.trim_end_matches('{').to_ascii_lowercase();
-    let message = match word.as_str() {
-        "append" => {
-            format!("unknown verb `{word}`; write `insert {{` with the place `after last line`")
-        }
-        "prepend" => {
-            format!("unknown verb `{word}`; write `insert {{` with the place `before first line`")
-        }
-        "add" => format!("unknown verb `{word}`; write `insert {{`"),
-        "remove" | "rm" | "del" => format!("unknown verb `{word}`; write `delete {{`"),
-        "change" | "edit" | "update" | "set" => {
-            format!("unknown verb `{word}`; write `replace {{`")
-        }
-        "substitute" | "rename" => format!(
-            "unknown verb `{word}`; write `sub {{` to change text in files. \
-             The notation cannot rename a file"
-        ),
-        "copy" | "create" | "new" | "write" => format!(
-            "unknown verb `{word}`; the notation has no such verb. \
-             The verbs are replace, delete, insert, move, and sub"
-        ),
-        "find" | "peek" | "commit" | "undo" | "diff" | "status" => {
-            format!("`{word}` is a tx command, not a verb of a program; run `tx {word}`")
-        }
+fn verb_error(number: usize, text: &str) -> Option<Diagnostic> {
+    let shown = text.split_whitespace().next()?.trim_end_matches('{');
+    let word = shown.to_ascii_lowercase();
+    let unknown = Diagnostic::new(number, format!("unknown verb `{word}`")).at(shown);
+    let error = match word.as_str() {
+        "append" => unknown
+            .help("write an insert at the end of the file")
+            .help_lines(INSERT_END),
+        "prepend" => unknown
+            .help("write an insert at the start of the file")
+            .help_lines(INSERT_START),
+        "add" => unknown
+            .help("write an insert; `after last line` adds at the end of the file")
+            .help_lines(INSERT_END),
+        "remove" | "rm" | "del" => unknown.help("write").help_lines(["delete {"]),
+        "change" | "edit" | "update" | "set" => unknown.help("write").help_lines(["replace {"]),
+        "substitute" => unknown
+            .help("write a sub to change text in files")
+            .help_lines(SUB_FORM),
+        "rename" => unknown
+            .note("the notation cannot rename a file")
+            .help("write a sub to change text in files")
+            .help_lines(SUB_FORM),
+        "copy" | "create" | "new" | "write" => unknown.label("no such verb").with_form(Help::Verbs),
+        "find" | "peek" | "commit" | "undo" | "diff" | "status" => Diagnostic::new(
+            number,
+            format!("`{word}` is a tx command, not a verb of a program"),
+        )
+        .at(shown)
+        .help(format!("run `tx {word}` outside the program")),
         _ => return None,
     };
-    Some(message)
+    Some(error)
 }
 
 /// Check the path words of a `file` line or a `to file` line.
-pub(crate) fn check_path_words(line: &Line, verb: &str) -> Result<(), ParseError> {
+pub(crate) fn check_path_words(line: &Line, verb: &str) -> Result<(), Diagnostic> {
     let words = &line.words()[1..];
     let prefix = if line.to { "to " } else { "" };
     if words.len() > 1 && verb != "sub" {
-        return Err(ParseError::new(
-            line.number,
-            "file takes one path, and a path cannot contain a space; several paths are valid \
-             only in sub with `all lines`",
-        ));
+        let mut error = Diagnostic::new(line.number, "a file line has more than one path")
+            .label("only `sub` with `all lines` takes several paths")
+            .note("a path cannot contain a space")
+            .help("write one statement for each path");
+        if let Some((start, len)) = line.words_span(2) {
+            error = error.span(start, len);
+        }
+        return Err(error);
     }
     let mut quoted = false;
     let mut plain = Vec::new();
@@ -219,27 +252,29 @@ pub(crate) fn check_path_words(line: &Line, verb: &str) -> Result<(), ParseError
         }
     }
     if quoted && !plain.is_empty() {
-        return Err(ParseError::new(
-            line.number,
-            format!(
-                "a path has no quotes; write `{prefix}file {}`",
-                plain.join(" ")
-            ),
-        ));
+        let mut error = Diagnostic::new(line.number, "a path has no quotes")
+            .help("write")
+            .help_lines([format!("  {prefix}file {}", plain.join(" "))]);
+        if let Some((start, len)) = line.words_span(1) {
+            error = error.span(start, len);
+        }
+        return Err(error);
     }
     Ok(())
 }
 
-pub(crate) fn block_kind_missing(number: usize) -> ParseError {
-    ParseError::new(
-        number,
-        "block needs a kind; write `block indent`, `block brace`, `block bracket`, \
-         `block paren` or `block para`",
-    )
+pub(crate) fn block_kind_missing(number: usize) -> Diagnostic {
+    Diagnostic::new(number, "a block has no kind")
+        .at("block")
+        .help(
+            "write one of `block indent`, `block brace`, `block bracket`, `block paren` \
+         or `block para`",
+        )
 }
 
 /// `kind` is a valid kind that a line number followed, as in `block indent 2`.
-pub(crate) fn block_number_error(line: &Line, kind: &str) -> ParseError {
+/// `mark` is the text of the number in the line, with its `:` if it has one.
+pub(crate) fn block_number_error(line: &Line, kind: &str, mark: &str) -> Diagnostic {
     let prefix = if line.to { "to " } else { "" };
     let lower = line.lower();
     let place = match lower.first() {
@@ -247,26 +282,32 @@ pub(crate) fn block_number_error(line: &Line, kind: &str) -> ParseError {
         Some(&"after") => "after ",
         _ => "",
     };
-    ParseError::new(
-        line.number,
-        format!(
-            "a block has no line number; write `{prefix}{place}block {kind}`, then \
-             `{prefix}where|TEXT` on the next line"
-        ),
-    )
+    Diagnostic::new(line.number, "a block has no line number")
+        .at(mark)
+        .help("write")
+        .help_lines([
+            format!("  {prefix}{place}block {kind}"),
+            format!("  {prefix}where|TEXT"),
+        ])
 }
 
-pub(crate) fn unknown_kind_message(word: &str) -> String {
-    format!(
-        "unknown block kind `{word}`; write {}. `indent` takes the lines below that have more \
-         indentation, and `brace` takes a `{{ }}` pair",
-        crate::ast::BlockKind::KEYWORDS
-    )
+pub(crate) fn unknown_kind_error(number: usize, word: &str) -> Diagnostic {
+    Diagnostic::new(number, format!("unknown block kind `{word}`"))
+        .at(word)
+        .label("not a block kind")
+        .note(
+            "`indent` takes the lines below that have more indentation, and `brace` takes a \
+             `{ }` pair",
+        )
+        .help(format!(
+            "write one of {} after `block`",
+            crate::ast::BlockKind::KEYWORDS
+        ))
 }
 
 /// True when a field line inside a statement lacks exactly two spaces.
 /// A numbered or a comment line has its own message, so it does not count.
-pub(crate) fn has_bad_field_indent(source: &str, errors: &[ParseError]) -> bool {
+pub(crate) fn has_bad_field_indent(source: &str, errors: &[Diagnostic]) -> bool {
     let mut inside = false;
     for (index, raw) in source.split('\n').enumerate() {
         let text = raw.trim();
@@ -297,7 +338,7 @@ pub(crate) fn has_bad_field_indent(source: &str, errors: &[ParseError]) -> bool 
     false
 }
 
-fn carries_error(errors: &[ParseError], number: usize) -> bool {
+fn carries_error(errors: &[Diagnostic], number: usize) -> bool {
     for error in errors {
         if error.line == number {
             return true;
@@ -306,13 +347,18 @@ fn carries_error(errors: &[ParseError], number: usize) -> bool {
     false
 }
 
-pub(crate) fn second_file_message(verb: &str) -> &'static str {
+pub(crate) fn second_file_error(line: &Line, verb: &str) -> Diagnostic {
+    let error = Diagnostic::new(line.number, "a statement has a second `file` line");
     match verb {
-        "move" => "a statement has one `file` line; the destination of a move is `to file PATH`",
-        "sub" => {
-            "a statement has one `file` line; write the paths on that line, as in \
-             `file a.py b.py`"
+        "move" => {
+            let paths = line.words().get(1..).unwrap_or(&[]).join(" ");
+            let path = if paths.is_empty() { "PATH" } else { &paths };
+            error
+                .note("the destination of a move is `to file PATH`")
+                .help("write")
+                .help_lines([format!("  to file {path}")])
         }
-        _ => "a statement has one `file` line; write one statement for each file",
+        "sub" => error.help("write all paths on the first `file` line, as in `file a.py b.py`"),
+        _ => error.help("write one statement for each file"),
     }
 }

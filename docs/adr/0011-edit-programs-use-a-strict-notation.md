@@ -33,11 +33,13 @@ for agents and people. `batch` stays for scripts.
 The notation has one spelling for each meaning. `parse` accepts a program
 only if the canonical print of the result equals the input byte for byte.
 
-An error is written for the repair. It names the program line and says
-what to write. One reply lists an error for each statement that fails. A
-parse error shows the form of the verb. A selection error shows the file
-lines that the repair needs. A layout mistake returns the canonical print
-of the program.
+An error is written for the repair. It has the shape of a Rust compiler
+diagnostic, because agents know that shape: a headline, the program line
+with a caret, notes, and help. The help holds the text to write, as raw
+program lines. One reply lists an error for each statement that fails. A
+selection error shows the file lines that the repair needs. A layout
+mistake returns the canonical print of the program. Colour and error
+codes are not used (ADR-0004).
 
 A statement is a brace group with one fact on each line. Text follows the
 first `|` as raw characters to the line end. It has no quotes and no

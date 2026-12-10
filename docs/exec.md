@@ -257,47 +257,83 @@ One problem rejects the full program, and `tx` stages nothing.
 The reply lets you correct the program in one more request.
 You do not need a second read of the file.
 
-- Each error starts with the program line that you must change.
-- The reply has one error for each statement that fails.
-- A parse error shows the form of the verb.
-- A selection error shows the file lines that the repair needs.
-- A layout mistake returns the corrected program.
-- A line that is not the notation gets a message of its own.
-  Examples are a markdown fence, a comment, JSON, and a line number
-  from a read.
-- A verb that the notation does not have gets the verb to write: `append`
-  gives `insert` with `after last line`.
-
-A parse error names the line and what `tx` expected.
-The form of the verb follows, with each part that the form uses.
-`tx exec --help` prints the same text for all verbs.
+An error has the shape of a Rust compiler diagnostic.
 
 ```text
-line 3: expected `all lines`, `lines N..N`, `line` or `block KIND`, found `find|bravo`
-
-The form of sub:
-  sub {
-    file PATH
-    SCOPE
-    find|PATTERN
-    with|TEXT
-    expect N
-  }
-
-SCOPE is one of:
-  all lines            the file line can then name several paths
-  TARGET
-
-TARGET is one of:
-  line                 the one line that contains TEXT
+error: a block has no line number
+ --> program:3
+  |
+3 |   block indent:2
+  |               ^^
+help: write
+  block indent
   where|TEXT
 
-  block KIND           the block that starts at the one line that contains TEXT
-  where|TEXT           KIND: indent, brace, bracket, paren, para
+error: program rejected with 1 error; nothing staged
+```
 
-  lines N..N           a span from a read; write the file as PATH@vN
-  first|TEXT           TEXT is in the first line of the span
-  last|TEXT            TEXT is in the last line of the span
+| Part | Meaning |
+| --- | --- |
+| `error:` | What is wrong. |
+| `-->` | The line of the program that you must change. |
+| `^` | The part of that line that is wrong, with a short label. |
+| `note:` | A fact for the repair, such as lines of the file. |
+| `help:` | What to do. The lines below it are program text. |
+
+Copy the lines below `help:` into the program exactly as they are.
+The two spaces before a field are part of the text.
+A word in capitals, such as `TEXT`, is a value that you supply.
+The reply has one error for each statement that fails.
+The last line gives the number of errors.
+
+A selection error shows the lines of the file that the repair needs.
+The version lets you use `lines N..N` if no text is unique.
+
+```text
+error: `where|a` locates 4 lines of f.txt@v1
+ --> program:4
+  |
+4 |   where|a
+  |         ^ must locate exactly 1 line
+note: the lines that contain it
+1|alpha
+2|bravo
+3|charlie
+4|delta
+help: write text that only one of these lines contains
+```
+
+A count error shows the lines that have a match, and the line to write.
+
+```text
+error: the pattern has 5 matches, not 1
+ --> program:6
+  |
+6 |   expect 1
+  |          ^ found 5 in f.txt
+note: the lines with a match
+f.txt@v1
+1|alpha
+2|bravo
+3|charlie
+4|delta
+help: write this if all 5 are intended, or narrow the scope or the pattern
+  expect 5
+```
+
+A pattern can match nothing while its characters occur as literal text.
+The reply then gives the escaped pattern.
+
+```text
+error: the pattern has no match in h.txt
+ --> program:4
+  |
+4 |   find|foo(bar)
+  |        ^^^^^^^^ matches nothing as a regular expression
+note: the same characters occur 2 times as literal text
+help: for literal text write these two lines
+  find|foo\(bar\)
+  expect 2
 ```
 
 A layout mistake is a program that `tx` can read, but with a different
@@ -306,7 +342,12 @@ The reply holds the program in the one accepted layout.
 Send that program.
 
 ```text
-line 2: the layout is not canonical. tx read your program as the program below. It has two spaces before each field, lowercase words, single spaces, and one empty line between statements. Send it:
+error: the layout is not canonical
+ --> program:2
+  |
+2 |     file f.txt
+  | ^^^^^^^^^^^^^^ write `  file f.txt`
+help: tx read your program as the program below; send it
 replace {
   file f.txt
   line
@@ -315,40 +356,44 @@ replace {
 }
 ```
 
-A selection error shows the lines that the text located.
-The version lets you use `lines N..N` if no text is unique.
+A field in the wrong place has no single correction.
+The reply then shows the form of the verb after the errors.
+`tx exec --help` prints the same text for all verbs.
 
 ```text
-line 4: where|a located 4 lines in f.txt@v1; write text that only one of these lines contains:
-1|alpha
-2|bravo
-3|charlie
-4|delta
-line 4: where|BRAVO located 0 lines in f.txt@v1; these lines contain it with a different case or spacing, write the text as the line has it:
-2|bravo
+error: expected `all lines`, `lines N..N`, `line` or `block KIND`
+ --> program:3
+  |
+3 |   find|bravo
+  |   ^^^^^^^^^^ found this line
+
+note: the form of sub
+  sub {
+    file PATH
+    SCOPE
+    find|PATTERN
+    with|TEXT
+    expect N
+  }
 ```
 
-A count error shows the lines that have a match.
-A pattern can match nothing while its characters occur as literal text.
-The reply then gives the escaped pattern.
+A line that is not the notation gets a message of its own.
+Examples are a markdown fence, a comment, JSON, and a line number from a
+read.
+A verb that the notation does not have gets the statement to write.
 
 ```text
-line 6: expect 1, found 5 in f.txt; write `expect 5`, or narrow the scope or the pattern. The lines with a match:
-f.txt@v1
-1|alpha
-2|bravo
-3|charlie
-4|delta
-line 6: expect 1, found 0 in h.txt; find| is a regular expression, and the same characters as literal text occur 2 times; write `find|foo\(bar\)` and `expect 2`
-```
-
-The other errors have the same shape.
-
-```text
-line 3: anchor mismatch in f.txt@v1: first|delta is not in line 3, last|delta is not in line 3; the checked lines read now:
-3|charlie
-line 8: delete and replace at line 1 change the same line, f.txt:2
-line 2: file nope.txt does not exist; a path is relative to the workspace root
+error: unknown verb `append`
+ --> program:1
+  |
+1 | append {
+  | ^^^^^^
+help: write an insert at the end of the file
+insert {
+  file PATH
+  after last line
+  with|TEXT
+}
 ```
 
 ## Exit codes
