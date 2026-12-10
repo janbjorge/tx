@@ -998,6 +998,7 @@ impl<S: FileStore> Workspace<S> {
             buf.disk_hash = sha256_hex(bytes);
             buf.base_lines = buf.lines.clone();
             buf.base_version = buf.version;
+            buf.prune_history();
             let rel_str = rel.display().to_string();
             total_added = total_added.saturating_add(added);
             total_removed = total_removed.saturating_add(removed);

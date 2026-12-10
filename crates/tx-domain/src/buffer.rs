@@ -151,6 +151,7 @@ impl Buffer {
             ));
         }
 
+        self.check_history_reaches(base_version, start, end)?;
         let (cur_start, cur_end, total_shift) = self.walk_deltas(base_version, start, end)?;
 
         if cur_start == 0 || cur_end > self.lines.len() {
@@ -166,6 +167,38 @@ impl Buffer {
         }
 
         Ok((cur_start, cur_end, total_shift))
+    }
+
+    /// Drop the oldest committed deltas, but keep the newest 256 so a client a
+    /// few commits behind still rebases. Staged deltas always stay.
+    pub fn prune_history(&mut self) {
+        const KEEP: usize = 256;
+        let committed = self
+            .history
+            .partition_point(|delta| delta.version <= self.base_version);
+        self.history.drain(..committed.saturating_sub(KEEP));
+    }
+
+    /// Pruned deltas cannot rebase an old `base_version`; fail instead of guessing.
+    fn check_history_reaches(
+        &self,
+        base_version: u64,
+        start: usize,
+        end: usize,
+    ) -> Result<(), ConflictError> {
+        let oldest = self
+            .history
+            .first()
+            .map_or(self.version, |delta| delta.version);
+        if base_version.saturating_add(1) < oldest {
+            return Err(self.conflict(
+                format!("version v{base_version} was pruned after commit; read the file again"),
+                None,
+                start,
+                end,
+            ));
+        }
+        Ok(())
     }
 
     fn checked_isize_span(
@@ -259,6 +292,7 @@ impl Buffer {
     ) -> Result<(), ConflictError> {
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
+        self.check_history_reaches(base_version, start, end)?;
         for delta in self.history.iter().rev() {
             if delta.version <= base_version {
                 continue;
@@ -862,6 +896,23 @@ mod tests {
         }
         let capped = buf.rebase_span(9, 51, 63).unwrap_err();
         assert!(capped.viewport.contains("  ... (7 lines)\n"));
+    }
+
+    #[test]
+    fn prune_history_keeps_newest_committed_deltas_and_rejects_stale_versions() {
+        let mut buf = distinct_buffer(10);
+        for round in 0..300 {
+            buf.apply_splice(1, 1, vec![format!("r{round}")], "agent-a", 1);
+        }
+        buf.base_version = buf.version;
+        buf.apply_splice(2, 1, vec!["staged".into()], "agent-a", 2);
+        buf.prune_history();
+        assert_eq!(buf.history.len(), 257);
+        assert_eq!(buf.history.last().map(|delta| delta.tx_id), Some(2));
+        let err = buf.rebase_span(1, 3, 3).unwrap_err();
+        assert!(err.reason.contains("pruned"), "{}", err.reason);
+        assert!(buf.check_overlap_since(1, 3, 3).is_err());
+        assert!(buf.rebase_span(buf.version - 257, 3, 3).is_ok());
     }
 
     #[test]

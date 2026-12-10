@@ -4184,3 +4184,31 @@ fn partial_commit_error_lists_written_files() {
         resp.output
     );
 }
+
+#[test]
+fn commit_prunes_history_and_old_version_conflicts() {
+    let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\nl2\nl3\n")]);
+    let mut ws = Workspace::new(store);
+    for round in 1..=300 {
+        let version = ws
+            .buffers
+            .get(Path::new("a.txt"))
+            .map_or(1, |buf| buf.version);
+        let op = replace_lines_op(
+            "a.txt",
+            version,
+            1,
+            1,
+            &format!("x{}", round - 1),
+            &format!("x{round}"),
+        );
+        assert_eq!(ws.apply_batch(&[op], "agent", "edit", false).0.exit_code, 0);
+    }
+    assert_eq!(ws.commit(&[], "human", false).0.exit_code, 0);
+    assert!(ws.buffers[Path::new("a.txt")].history.len() <= 256);
+
+    let stale = replace_lines_op("a.txt", 1, 2, 2, "l2", "L2");
+    let (resp, _) = ws.apply_batch(&[stale], "agent", "stale", false);
+    assert_ne!(resp.exit_code, 0);
+    assert!(resp.output.contains("pruned"), "{}", resp.output);
+}

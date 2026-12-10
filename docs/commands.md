@@ -119,6 +119,10 @@ tx diff [path] [--tx <id>] [--by <agent>] [--qf]
 provider's bill.
 The `--qf` option produces editor quickfix output.
 `diff --qf` cannot combine with `--tx`.
+`diff --tx` shows a committed transaction only while the daemon
+keeps its history.
+A commit drops the oldest history, so an old committed transaction
+has no diff.
 
 ## Finish or recover
 

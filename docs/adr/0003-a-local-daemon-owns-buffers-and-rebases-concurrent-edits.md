@@ -1,6 +1,6 @@
 # ADR-0003: A local daemon owns buffers and rebases concurrent edits
 
-Status: Accepted 2026-12-09; revised 2026-12-09
+Status: Accepted 2026-12-09; revised 2026-12-10
 
 ## Context
 
@@ -20,9 +20,11 @@ The CLI starts the daemon when a command first needs it.
 
 Clients use a Unix domain socket, normally
 `~/.cache/tx/<root-hash>.sock`. The hash identifies the canonical root.
-Each buffer tracks a monotonic `version` and an append-only history of
+Each buffer tracks a monotonic `version` and a history of
 `LineDelta` records. Each record contains `version`, `start`, `old_len`,
 `new_len`, `actor`, and `tx_id`.
+A commit keeps only the newest 256 committed records.
+An edit that names an older version is a `CONFLICT`.
 
 For an edit with an older `base_version`, the daemon checks later deltas:
 
