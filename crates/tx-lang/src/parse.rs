@@ -18,7 +18,11 @@ const TARGETS: &str = "`lines N..N`, `line` or `block KIND`";
 
 /// Read a program. The text must equal the canonical print of the result.
 /// The parser reports one error for each bad statement.
+/// One leading byte order mark is dropped, because editors add it and
+/// `trim` keeps it. The canonical print never has one, so a program
+/// that starts with it still round-trips.
 pub fn parse(source: &str) -> Result<Program, ParseFailure> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     if let Err(error) = check_line_ends(source) {
         return Err(failure(source, vec![error], false));
     }

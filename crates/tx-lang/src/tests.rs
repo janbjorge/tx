@@ -2922,3 +2922,18 @@ fn a_layout_failure_gets_the_exact_reply_without_a_closing_note() {
         ],
     );
 }
+
+const BOM_PROGRAM: &str = "delete {\n  file a.py\n  line\n  where|x\n}\n";
+
+#[test]
+fn a_leading_byte_order_mark_is_dropped() {
+    let program = parse(&format!("\u{feff}{BOM_PROGRAM}")).unwrap();
+    assert_eq!(program.to_string(), BOM_PROGRAM);
+}
+
+#[test]
+fn a_second_or_inner_byte_order_mark_is_kept() {
+    rejects(&format!("\u{feff}\u{feff}{BOM_PROGRAM}"), 1, "unknown verb");
+    let inner = BOM_PROGRAM.replace("where|x", "where|x\u{feff}");
+    assert_eq!(parse(&inner).unwrap().to_string(), inner);
+}
