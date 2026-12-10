@@ -13,11 +13,13 @@ The [notation research][research] reports three findings. A short syntax
 reference with worked examples teaches a new notation best. A strict check
 helps when the error carries the repair. A compact notation loses accuracy.
 
-The cost evidence in the draft corpus does not support the notation today.
-The owner decided on 2026-12-10 to build it anyway. The bet is this: if
+The cost evidence in the draft [task corpus][corpus] does not support
+the notation today.
+The [turn model][model] holds the cost reasoning. It is a model, and no
+agent trial tested it. The owner decided on 2026-12-10 to build the
+notation anyway, and then to adopt it without a trial. The bet is this: if
 many agents use `tx`, later models learn the notation in training, and the
-teaching cost goes away. The measurements stay planned, and they no longer
-block the runtime.
+teaching cost goes away. No measurement gates the notation.
 
 ## Decision
 
@@ -84,8 +86,9 @@ Rejected alternatives:
 - An agent that writes a wrong layout gets an error with the repair.
 - Teaching cost is real today. The notation is longer than a flag where no
   read turn goes away, and the evidence does not yet show a net gain.
-- The bet can fail. The planned measurements can show no gain. A later
-  decision then settles the future of the notation.
+- The bet can fail. No agent trial measured the notation before adoption.
+  A later measurement can show no gain. A later decision then settles the
+  future of the notation.
 - `exec` is the edit interface for agents and people. `batch` stays for
   scripts, with JSON ops that are unchanged.
 - Three conveniences left the CLI with the removed commands. A `sub`
@@ -94,4 +97,54 @@ Rejected alternatives:
   snaps to a nearby line. `batch` still offers all three.
 - A block does not include the lines above it, such as a decorator.
 
+## Design rules
+
+The Zen of Python guided each choice. These rules follow from it.
+
+1. One meaning. The first word of a line gives its role.
+2. One spelling. No aliases, abbreviations, or optional keywords exist.
+3. Fixed order. The lines of a statement have one order.
+4. Required or forbidden. No line is optional.
+5. No hidden state. Each statement names its file.
+6. No guesses. A target with zero or several matches is an error.
+7. Flat. A statement is one brace group, and statements do not nest.
+8. Words for operations. Symbols only delimit statements and text.
+9. Raw text. Text has no escape sequences.
+10. Useful rejection. An error gives the line, the problem, and the text
+    to write.
+
+The round-trip check enforces rules 2, 3, 4, and 7.
+
+## Choices and their alternatives
+
+Each row is one choice of version 0 and the alternative that lost.
+No agent trial compared them. Change a row only with new evidence.
+
+| Choice | Alternative |
+| --- | --- |
+| A brace group with one fact on each line | One statement line with text lines below it |
+| Text lines with a name and `\|` | Quoted text with escape rules |
+| A name on each text line | A name on the first line only |
+| `all lines` as a necessary scope line | No scope line for a full file |
+| One empty line between statements | No empty lines |
+| Exactly two spaces before each line | Free indentation |
+| No anchor snapping | The snap within two lines that `tx batch` keeps |
+| Statements see the content before the program | Statements see earlier results |
+| `PATH@vN` as `tx` prints it | A `version N` line |
+| Reads and `commit` as commands | Statements for them |
+| A located line or block as the scope of `sub` | `all lines` and `lines N..N` only |
+| Errors in the shape of a Rust compiler diagnostic | One sentence for each error |
+
+The row on reads is open. The owner asked on 2026-12-10 if `find` and
+`peek` belong in a program, and no decision followed.
+
+## History
+
+The owner adopted the notation on 2026-12-10 and closed the working plan.
+The plan and the design notes are in the git history, as `plan.md` and
+`notation.md` at commit `5c76f35`.
+The [task corpus][corpus] and the [turn model][model] hold the evidence.
+
 [research]: https://github.com/janbjorge/tx/blob/main/research/AGENT_NOTATIONS.md
+[model]: https://github.com/janbjorge/tx/blob/main/research/TURN_MODEL_2026-12-10.md
+[corpus]: https://github.com/janbjorge/tx/blob/main/research/TASK_CORPUS_2026-12-10.md

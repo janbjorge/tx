@@ -1,7 +1,12 @@
 # Task corpus for the notation trial
 
-Status: draft, 2026-12-10. This is phase 1 of [the plan](plan.md).
-Gate: the corpus represents work that agents do frequently.
+Status: draft, 2026-12-10. The trial did not run. The owner adopted the
+notation on 2026-12-10 without it (ADR-0011).
+The tasks marked New have no fixture.
+This note records evidence and makes no decision.
+
+The counts are **[R]**: they come from the `tx` log and the git history
+of this workspace. The expected result is **[I]**.
 
 ## Evidence
 
@@ -47,7 +52,7 @@ transactions are a rename or a move.
 
 The measured benchmark has three tasks. Two of them are from that 3%.
 A corpus with equal weights makes the notation look better than it is.
-Phase 3 must report a total with these shares as weights.
+A total must use these shares as weights.
 
 ## Tasks
 
@@ -83,9 +88,9 @@ Why each group is there:
 Not in the corpus: a repeated insert or delete. The log has one in 309
 transactions. `each` gets a task if a different workspace shows more.
 
-## Expected result, before phase 3 measures it
+## Expected result
 
-This is a prediction. Phase 3 replaces it with numbers.
+This is a prediction. No measurement replaced it.
 
 - Tasks 1, 2, 5, 6, 9, 10, and 11 need a read with each tool. The
   notation is about 20 tokens longer, so it ties or loses by a few

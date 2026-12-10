@@ -40,6 +40,12 @@ explosion or CRDT complexity. `docs/adr/` holds the settled decisions.
   `teep`, `hunk`, Zed `DeltaDB`). Gives findings and makes no decision.
 - [Edit API benchmark](API_BENCHMARK_2026-12-10.md): verified CLI
   transcript costs for existing workflows and projected API changes.
+- [Turn cost model](TURN_MODEL_2026-12-10.md): the modelled cost of an
+  edit workflow as a function of model turns. It is the reasoning behind
+  targets that a text line locates. No agent trial tested it.
+- [Task corpus](TASK_CORPUS_2026-12-10.md): what 309 committed `tx`
+  transactions of this workspace change, and 13 tasks for a trial of the
+  notation. The trial did not run.
 - [AGENT_NOTATIONS.md](AGENT_NOTATIONS.md): findings on how language
   models write a new notation: teaching cost, compact formats, strict
   checks, code for composition, and edit tools that address text.
