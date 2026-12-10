@@ -1,0 +1,713 @@
+//! The meaning of the fields of one statement. The reader takes the
+//! fields in the order of the form, and every other order is an error.
+
+use std::collections::VecDeque;
+use std::str::FromStr;
+
+use crate::ast::{BlockKind, FileRef, Place, Scope, Target, Verb};
+use crate::diagnose::{block_kind_missing, block_number_error, unknown_kind_error};
+use crate::diagnostic::Diagnostic;
+use crate::lines::Field;
+use crate::print::{field_lines, pad_lines};
+
+const LINES_HINT: &str = "write `first { TEXT }` and `last { TEXT }` with text from the first and \
+                          the last line of the span";
+const WHERE_HINT: &str = "write `where { TEXT }` with the text that the line contains";
+const REGION_HINT: &str = "write `from { TEXT }`, then `until { TEXT }`, below `target { region }`";
+const TARGETS: &str = "`lines N..N`, `line`, `block KIND` or `region`";
+const PLACES: &str = "`before TARGET`, `after TARGET`, `before first line` or `after last line`";
+const LOCATORS: [&str; 5] = ["where", "first", "last", "from", "until"];
+
+/// The fields of one statement, or of the `to` field of a move.
+pub(crate) struct Reader {
+    items: VecDeque<Field>,
+    seen: Vec<&'static str>,
+    verb: &'static str,
+    nested: bool,
+    close: usize,
+}
+
+/// A path, with the program line that names it.
+type Path = (FileRef, usize);
+
+impl Reader {
+    pub fn new(items: Vec<Field>, verb: &'static str, nested: bool, close: usize) -> Self {
+        Self {
+            items: items.into(),
+            seen: Vec::new(),
+            verb,
+            nested,
+            close,
+        }
+    }
+
+    fn allowed(&self, name: &str) -> bool {
+        if name == "file" || LOCATORS.contains(&name) {
+            return true;
+        }
+        if self.nested {
+            return name == "place";
+        }
+        matches!(
+            (self.verb, name),
+            ("replace", "target" | "with")
+                | ("delete", "target")
+                | ("insert", "place" | "with")
+                | ("move", "target" | "to")
+                | ("sub", "target" | "find" | "with" | "expect")
+        )
+    }
+
+    fn owner(&self) -> String {
+        if self.nested {
+            "the `to` field".to_string()
+        } else {
+            format!("{} statement", self.verb)
+        }
+    }
+
+    pub fn finish(&mut self) -> Result<(), Diagnostic> {
+        match self.items.front() {
+            Some(found) => Err(self.wrong(found, None, "")),
+            None => Ok(()),
+        }
+    }
+
+    fn take(&mut self, name: &'static str, hint: &str) -> Result<Field, Diagnostic> {
+        match self.items.pop_front() {
+            Some(field) if field.name == name => {
+                self.seen.push(name);
+                Ok(field)
+            }
+            Some(field) => Err(self.wrong(&field, Some(name), hint)),
+            None => Err(self.missing(name, hint)),
+        }
+    }
+
+    fn missing(&self, name: &str, hint: &str) -> Diagnostic {
+        let help = if hint.is_empty() {
+            format!("write the `{name}` field before the `}}`")
+        } else {
+            hint.to_string()
+        };
+        let error = Diagnostic::new(
+            self.close,
+            format!("{} has no `{name}` field", self.owner()),
+        )
+        .label("the statement ends here")
+        .help(help);
+        let sample = match name {
+            "where" | "first" | "last" | "with" => "TEXT",
+            "from" => "FROM",
+            "until" => "UNTIL",
+            "find" => "PATTERN",
+            "expect" => "N",
+            _ => return error,
+        };
+        error.help_lines(pad_lines(field_lines(name, &[sample])))
+    }
+
+    /// An error for a field that is not the one that the form wants next.
+    fn wrong(&self, found: &Field, wanted: Option<&str>, hint: &str) -> Diagnostic {
+        let name = found.name;
+        let number = found.line;
+        if self.seen.contains(&name) {
+            let error = Diagnostic::new(number, format!("`{name}` is given twice")).at(name);
+            return match name {
+                "file" if self.verb == "move" && !self.nested => error
+                    .note("the destination of a move is in the `to` field")
+                    .help("list all paths in one `file` field, one on each line"),
+                "file" => error.help("list all paths in one `file` field, one on each line"),
+                "with" => error.help("write all lines of the text in one `with` block"),
+                _ => error.help("write each field once"),
+            };
+        }
+        if !self.allowed(name) {
+            let error = Diagnostic::new(
+                number,
+                format!("`{name}` is not a field of {}", self.owner_with_article()),
+            )
+            .at(name)
+            .help("remove this field");
+            return match (self.verb, name) {
+                ("move", "place") if !self.nested => {
+                    error.note("the place of a move goes in the `to` field")
+                }
+                _ => error,
+            };
+        }
+        let headline = match wanted {
+            Some(field) => format!("expected `{field}`"),
+            None => format!("`{name}` is out of order"),
+        };
+        let error = Diagnostic::new(number, headline)
+            .at(name)
+            .label(format!("found `{name}`"));
+        if hint.is_empty() {
+            return error;
+        }
+        error.help(hint)
+    }
+
+    fn owner_with_article(&self) -> String {
+        if self.nested {
+            self.owner()
+        } else {
+            format!("a {}", self.owner())
+        }
+    }
+
+    fn files(&mut self) -> Result<Vec<Path>, Diagnostic> {
+        let field = self.take("file", "")?;
+        paths(&field, self.nested)
+    }
+
+    fn check_versions(&self, files: &[Path], needs: bool) -> Result<(), Diagnostic> {
+        let lone = files.len() == 1;
+        for (file, number) in files {
+            check_version(*number, file, needs, self.nested, lone)?;
+        }
+        Ok(())
+    }
+
+    pub fn replace(&mut self) -> Result<Verb, Diagnostic> {
+        let files = self.files()?;
+        let target = self.target()?;
+        self.check_versions(&files, is_lines(&target))?;
+        let with = self.with_lines()?;
+        Ok(Verb::Replace {
+            files: refs(files),
+            target,
+            with,
+        })
+    }
+
+    pub fn delete(&mut self) -> Result<Verb, Diagnostic> {
+        let files = self.files()?;
+        let target = self.target()?;
+        self.check_versions(&files, is_lines(&target))?;
+        Ok(Verb::Delete {
+            files: refs(files),
+            target,
+        })
+    }
+
+    pub fn insert(&mut self) -> Result<Verb, Diagnostic> {
+        let files = self.files()?;
+        let place = self.place()?;
+        self.check_versions(&files, place_is_lines(&place))?;
+        let with = self.with_lines()?;
+        Ok(Verb::Insert {
+            files: refs(files),
+            place,
+            with,
+        })
+    }
+
+    pub fn move_verb(&mut self) -> Result<Verb, Diagnostic> {
+        let files = self.files()?;
+        if let Some((_, number)) = files.get(1) {
+            return Err(
+                Diagnostic::new(*number, "a move has more than one source file")
+                    .help("write one statement for each file"),
+            );
+        }
+        let target = self.target()?;
+        self.check_versions(&files, is_lines(&target))?;
+        let to = self.take("to", "")?;
+        let mut inner = Self::new(to.inner, "move", true, to.close);
+        let mut to_files = inner.files()?;
+        if let Some((_, number)) = to_files.get(1) {
+            return Err(
+                Diagnostic::new(*number, "a move has more than one destination file")
+                    .help("write one statement for each destination"),
+            );
+        }
+        let to_place = inner.place()?;
+        inner.check_versions(&to_files, place_is_lines(&to_place))?;
+        inner.finish()?;
+        let (to_file, _) = to_files.remove(0);
+        Ok(Verb::Move {
+            files: refs(files),
+            target,
+            to_file,
+            to_place,
+        })
+    }
+
+    pub fn sub(&mut self) -> Result<Verb, Diagnostic> {
+        let files = self.files()?;
+        let scope = self.scope()?;
+        let needs = matches!(&scope, Scope::Target(target) if is_lines(target));
+        self.check_versions(&files, needs)?;
+        let find = self.text("find", "")?;
+        let with = self.take("with", "")?;
+        if with.values.len() > 1 {
+            return Err(Diagnostic::new(
+                with.value_line(1),
+                "sub has a second line of `with` text",
+            )
+            .note("sub takes exactly one line of `with` text")
+            .help("remove this line"));
+        }
+        let expect = self.expect()?;
+        Ok(Verb::Sub {
+            files: refs(files),
+            scope,
+            find,
+            with: with.values.into_iter().next().unwrap_or_default(),
+            expect,
+        })
+    }
+
+    fn with_lines(&mut self) -> Result<Vec<String>, Diagnostic> {
+        Ok(self.take("with", "")?.values)
+    }
+
+    fn expect(&mut self) -> Result<usize, Diagnostic> {
+        let field = self.take("expect", "")?;
+        let text = one_line(&field)?;
+        if text == "any" {
+            return Err(Diagnostic::new(field.line, "`expect any` is not in v0")
+                .at("any")
+                .help("write the exact number of substitutions")
+                .help_lines(pad_lines(field_lines("expect", &["N"]))));
+        }
+        whole_number(field.line, text, "the number in `expect`", text)
+    }
+
+    fn text(&mut self, name: &'static str, hint: &str) -> Result<String, Diagnostic> {
+        let field = self.take(name, hint)?;
+        let text = one_line(&field)?;
+        if text.is_empty() {
+            return Err(
+                Diagnostic::new(field.line, format!("the text of `{name}` is empty"))
+                    .at(name)
+                    .help(format!("write the text that the line contains in `{name}`")),
+            );
+        }
+        Ok(text.to_string())
+    }
+
+    fn pad(&self) -> &'static str {
+        if self.nested { "    " } else { "  " }
+    }
+
+    fn target(&mut self) -> Result<Target, Diagnostic> {
+        let field = self.take("target", "")?;
+        let text = one_line(&field)?;
+        let words = lowered(text);
+        let head = target_head(&field, &as_strs(&words), TARGETS, (self.pad(), ""))?;
+        self.locate(head)
+    }
+
+    fn scope(&mut self) -> Result<Scope, Diagnostic> {
+        let field = self.take("target", "")?;
+        let text = one_line(&field)?;
+        let words = lowered(text);
+        let names = as_strs(&words);
+        if names == ["all", "lines"] {
+            return Ok(Scope::AllLines);
+        }
+        let wanted = "`all lines`, `lines N..N`, `line`, `block KIND` or `region`";
+        let head = target_head(&field, &names, wanted, (self.pad(), ""))?;
+        Ok(Scope::Target(self.locate(head)?))
+    }
+
+    fn place(&mut self) -> Result<Place, Diagnostic> {
+        let field = self.take("place", "")?;
+        let text = one_line(&field)?;
+        let words = lowered(text);
+        let names = as_strs(&words);
+        let pad = self.pad();
+        match names.as_slice() {
+            ["before", "first", "line"] => Ok(Place::BeforeFirstLine),
+            ["after", "last", "line"] => Ok(Place::AfterLastLine),
+            [word @ ("before" | "after"), "line", digits] if is_number(digits) => {
+                Err(place_number_error(field.line, word, digits, pad))
+            }
+            [word @ ("before" | "after"), rest @ ..] => {
+                let head = target_head(&field, rest, PLACES, (pad, &format!("{word} ")))?;
+                let target = self.locate(head)?;
+                Ok(if *word == "before" {
+                    Place::Before(target)
+                } else {
+                    Place::After(target)
+                })
+            }
+            _ => Err(not_wanted(&field, text, PLACES)),
+        }
+    }
+
+    fn locate(&mut self, head: TargetHead) -> Result<Target, Diagnostic> {
+        Ok(match head {
+            TargetHead::Lines(start, end) => Target::Lines {
+                start,
+                end,
+                first: self.text("first", LINES_HINT)?,
+                last: self.text("last", "")?,
+            },
+            TargetHead::Line => Target::Line {
+                where_text: self.text("where", WHERE_HINT)?,
+            },
+            TargetHead::Block(kind) => Target::Block {
+                kind,
+                where_text: self.text("where", WHERE_HINT)?,
+            },
+            TargetHead::Region => Target::Region {
+                from: self.text("from", REGION_HINT)?,
+                until: self.text("until", "")?,
+            },
+        })
+    }
+}
+
+fn as_strs(words: &[String]) -> Vec<&str> {
+    let mut names = Vec::new();
+    for word in words {
+        names.push(word.as_str());
+    }
+    names
+}
+
+fn refs(files: Vec<Path>) -> Vec<FileRef> {
+    let mut plain = Vec::new();
+    for (file, _) in files {
+        plain.push(file);
+    }
+    plain
+}
+
+fn lowered(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for word in text.split_whitespace() {
+        words.push(word.to_ascii_lowercase());
+    }
+    words
+}
+
+/// The one value line of a field that takes exactly one line.
+fn one_line(field: &Field) -> Result<&str, Diagnostic> {
+    if field.values.len() > 1 {
+        return Err(Diagnostic::new(
+            field.value_line(1),
+            format!("`{}` takes one line", field.name),
+        )
+        .help(format!("write `{} {{ VALUE }}`", field.name)));
+    }
+    Ok(field.values.first().map_or("", String::as_str))
+}
+
+fn not_wanted(field: &Field, text: &str, wanted: &str) -> Diagnostic {
+    Diagnostic::new(field.line, format!("expected {wanted}"))
+        .at(text)
+        .label(format!("found `{text}`"))
+}
+
+#[derive(Clone, Copy)]
+enum TargetHead {
+    Lines(usize, usize),
+    Line,
+    Block(BlockKind),
+    Region,
+}
+
+fn target_head(
+    field: &Field,
+    names: &[&str],
+    wanted: &str,
+    (pad, place): (&str, &str),
+) -> Result<TargetHead, Diagnostic> {
+    let number = field.line;
+    match names {
+        ["lines", range] => lines_head(number, range),
+        ["line"] => Ok(TargetHead::Line),
+        ["region"] => Ok(TargetHead::Region),
+        ["line", digits] if is_number(digits) => Err(line_number_error(number, digits, pad)),
+        ["block"] => Err(block_kind_missing(number)),
+        ["block", word] => block_head(number, word, pad, place),
+        ["block", word, digits] if is_number(digits) && BlockKind::from_keyword(word).is_some() => {
+            Err(block_number_error(number, pad, place, word, digits))
+        }
+        _ => Err(not_wanted(field, &names.join(" "), wanted)),
+    }
+}
+
+fn block_head(number: usize, word: &str, pad: &str, place: &str) -> Result<TargetHead, Diagnostic> {
+    if let Some(kind) = BlockKind::from_keyword(word) {
+        return Ok(TargetHead::Block(kind));
+    }
+    if let Some((kind, digits)) = word.split_once(':')
+        && BlockKind::from_keyword(kind).is_some()
+        && is_number(digits)
+    {
+        return Err(block_number_error(
+            number,
+            pad,
+            place,
+            kind,
+            &format!(":{digits}"),
+        ));
+    }
+    Err(unknown_kind_error(number, word))
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit())
+}
+
+/// The fields that name a span from a read, with a number as the span.
+fn span_lines(pad: &str, place: &str, number: &str) -> Vec<String> {
+    let field = if place.is_empty() { "target" } else { "place" };
+    let mut lines = Vec::new();
+    lines.extend(field_lines(
+        field,
+        &[format!("{place}lines {number}..{number}")],
+    ));
+    lines.extend(field_lines("first", &["TEXT"]));
+    lines.extend(field_lines("last", &["TEXT"]));
+    indented(lines, pad)
+}
+
+fn indented(lines: Vec<String>, pad: &str) -> Vec<String> {
+    let mut padded = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            padded.push(line);
+        } else {
+            padded.push(format!("{pad}{line}"));
+        }
+    }
+    padded
+}
+
+fn place_number_error(number: usize, word: &str, digits: &str, pad: &str) -> Diagnostic {
+    let mut write = field_lines("place", &[format!("{word} line")]);
+    write.extend(field_lines("where", &["TEXT"]));
+    Diagnostic::new(number, "a place has no line number")
+        .at(digits)
+        .note("to name a span from a read, write this instead")
+        .note_lines(span_lines(pad, &format!("{word} "), digits))
+        .help("write")
+        .help_lines(indented(write, pad))
+}
+
+fn line_number_error(number: usize, digits: &str, pad: &str) -> Diagnostic {
+    let mut write = field_lines("target", &["line"]);
+    write.extend(field_lines("where", &["TEXT"]));
+    Diagnostic::new(number, "`line` takes no number")
+        .at(digits)
+        .note("to name a span from a read, write this instead")
+        .note_lines(span_lines(pad, "", digits))
+        .help("write")
+        .help_lines(indented(write, pad))
+}
+
+fn lines_head(number: usize, range: &str) -> Result<TargetHead, Diagnostic> {
+    let Some((first, last)) = range.split_once("..") else {
+        return Err(span_error(number, range));
+    };
+    if first.is_empty() || last.is_empty() {
+        return Err(span_error(number, range));
+    }
+    let start: usize = whole_number(number, first, "the first line number", first)?;
+    let end: usize = whole_number(number, last, "the last line number", last)?;
+    if start > end {
+        return Err(
+            Diagnostic::new(number, "the first line number is above the second")
+                .at(range)
+                .label(format!("{start} is above {end}"))
+                .help(format!(
+                    "write the lower number first, as `lines {end}..{start}`"
+                )),
+        );
+    }
+    Ok(TargetHead::Lines(start, end))
+}
+
+fn span_error(number: usize, range: &str) -> Diagnostic {
+    let suggestion = if is_number(range) {
+        format!("{range}..{range}")
+    } else {
+        "N..N".to_string()
+    };
+    Diagnostic::new(
+        number,
+        format!("`lines {range}` is not a span of two numbers"),
+    )
+    .at(range)
+    .label("expected `N..N`")
+    .help(format!("write `lines {suggestion}`"))
+}
+
+fn whole_number<T: FromStr>(
+    number: usize,
+    text: &str,
+    what: &str,
+    mark: &str,
+) -> Result<T, Diagnostic> {
+    let valid =
+        !text.is_empty() && !text.starts_with('0') && text.chars().all(|ch| ch.is_ascii_digit());
+    if let (true, Ok(value)) = (valid, text.parse()) {
+        return Ok(value);
+    }
+    Err(
+        Diagnostic::new(number, format!("{what} must be a whole number above 0"))
+            .at(mark)
+            .label(format!("found `{text}`"))
+            .help("write a whole number above 0 with no leading zero"),
+    )
+}
+
+/// The paths of a `file` field, one on each value line.
+fn paths(field: &Field, nested: bool) -> Result<Vec<Path>, Diagnostic> {
+    let pad = if nested { "    " } else { "  " };
+    let mut files: Vec<Path> = Vec::new();
+    for (index, text) in field.values.iter().enumerate() {
+        let number = field.value_line(index);
+        check_path_text(number, text, pad)?;
+        let file = file_ref(number, text)?;
+        if files.iter().any(|(seen, _)| seen.path == file.path) {
+            return Err(Diagnostic::new(number, "path named twice")
+                .at(text.as_str())
+                .help("write each path once"));
+        }
+        files.push((file, number));
+    }
+    Ok(files)
+}
+
+fn check_path_text(number: usize, text: &str, pad: &str) -> Result<(), Diagnostic> {
+    if text.is_empty() {
+        return Err(Diagnostic::new(number, "a path is empty")
+            .help("write one path on each line of the block"));
+    }
+    let mut bare = String::new();
+    for ch in text.chars() {
+        if !matches!(ch, '"' | '\'') {
+            bare.push(ch);
+        }
+    }
+    let quoted = text.starts_with(['"', '\'']) || text.ends_with(['"', '\'']);
+    if quoted && !bare.is_empty() && !bare.contains(char::is_whitespace) {
+        return Err(Diagnostic::new(number, "a path has no quotes")
+            .at(text)
+            .help("write")
+            .help_lines(indented(field_lines("file", &[bare.as_str()]), pad)));
+    }
+    if text.contains(char::is_whitespace) {
+        let mut words = Vec::new();
+        for word in text.split_whitespace() {
+            words.push(word);
+        }
+        return Err(
+            Diagnostic::new(number, "list several files one per line in a block")
+                .at(text)
+                .note("a path cannot contain a space")
+                .help("write")
+                .help_lines(indented(field_lines("file", &words), pad)),
+        );
+    }
+    Ok(())
+}
+
+fn file_ref(number: usize, word: &str) -> Result<FileRef, Diagnostic> {
+    let mut path = word;
+    let mut version = None;
+    // Only a trailing `@v` plus digits is a version; any other `@` belongs
+    // to the path, as in `packages/@scope/lib/index.ts`.
+    if let Some((head, suffix)) = word.rsplit_once('@')
+        && let Some(digits) = suffix.strip_prefix(['v', 'V'])
+        && !digits.is_empty()
+        && digits.chars().all(|ch| ch.is_ascii_digit())
+    {
+        path = head;
+        version = Some(whole_number(
+            number,
+            digits,
+            "the version in @vN",
+            &word[head.len()..],
+        )?);
+    }
+    if path.is_empty() {
+        return Err(Diagnostic::new(number, "a path is empty")
+            .at(word)
+            .help(format!("write a path before `{word}`")));
+    }
+    Ok(FileRef {
+        path: path.to_string(),
+        version,
+    })
+}
+
+/// `lone` is false for a `file` field with several paths, where one line
+/// cannot name the fix.
+fn check_version(
+    number: usize,
+    file: &FileRef,
+    needs: bool,
+    nested: bool,
+    lone: bool,
+) -> Result<(), Diagnostic> {
+    let pad = if nested { "    " } else { "  " };
+    match (needs, file.version) {
+        (true, None) => Err(missing_version(number, file, pad, lone)),
+        (false, Some(version)) => {
+            let error = Diagnostic::new(number, "a version is valid only with `lines N..N`")
+                .at(format!("@v{version}"));
+            Err(if lone {
+                error
+                    .help("write")
+                    .help_lines(indented(field_lines("file", &[file.path.as_str()]), pad))
+            } else {
+                error.help(format!("write `{}` without a version", file.path))
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+fn missing_version(number: usize, file: &FileRef, pad: &str, lone: bool) -> Diagnostic {
+    if let Some((head, digits)) = file.path.rsplit_once('@')
+        && !head.is_empty()
+        && is_number(digits)
+    {
+        let error =
+            Diagnostic::new(number, "a version is `@v` and a number").at(format!("@{digits}"));
+        return if lone {
+            error.help("write").help_lines(indented(
+                field_lines("file", &[format!("{head}@v{digits}")]),
+                pad,
+            ))
+        } else {
+            error.help(format!("write `{head}@v{digits}`"))
+        };
+    }
+    let error = Diagnostic::new(number, "`lines N..N` needs a version")
+        .at(file.path.as_str())
+        .label("no version");
+    if lone {
+        return error
+            .note("write the version from your read of the file in place of N")
+            .help("write")
+            .help_lines(indented(
+                field_lines("file", &[format!("{}@vN", file.path)]),
+                pad,
+            ));
+    }
+    error.help(format!(
+        "write `{}@vN` with the version from your read",
+        file.path
+    ))
+}
+
+fn is_lines(target: &Target) -> bool {
+    matches!(target, Target::Lines { .. })
+}
+
+fn place_is_lines(place: &Place) -> bool {
+    match place {
+        Place::Before(target) | Place::After(target) => is_lines(target),
+        Place::BeforeFirstLine | Place::AfterLastLine => false,
+    }
+}

@@ -116,11 +116,14 @@ This example requires four substitutions across the two named files.
 ```sh
 tx exec --intent "use the new name" <<'TX'
 sub {
-  file src/main.rs src/lib.rs
-  all lines
-  find|old_name
-  with|new_name
-  expect 4
+  file {
+    src/main.rs
+    src/lib.rs
+  }
+  target { all lines }
+  find { old_name }
+  with { new_name }
+  expect { 4 }
 }
 TX
 ```

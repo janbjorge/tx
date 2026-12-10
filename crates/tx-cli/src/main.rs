@@ -14,11 +14,11 @@ Workflow:
   2. tx peek path 40..80               # narrow span as LINE|TEXT
   3. tx exec <<'TX'                    # stage a program in RAM as one transaction
      sub {
-       file a.rs
-       all lines
-       find|old_name
-       with|new_name
-       expect 1
+       file { a.rs }
+       target { all lines }
+       find { old_name }
+       with { new_name }
+       expect { 1 }
      }
      TX
   4. tx commit                         # write staged buffers to disk

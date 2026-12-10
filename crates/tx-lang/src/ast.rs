@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::diagnostic::{Diagnostic, render_with_notes};
+use crate::print::is_inline;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -17,21 +18,22 @@ pub struct Statement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verb {
     Replace {
-        file: FileRef,
+        files: Vec<FileRef>,
         target: Target,
         with: Vec<String>,
     },
     Delete {
-        file: FileRef,
+        files: Vec<FileRef>,
         target: Target,
     },
     Insert {
-        file: FileRef,
+        files: Vec<FileRef>,
         place: Place,
         with: Vec<String>,
     },
+    /// `files` holds exactly one path: the parser rejects several.
     Move {
-        file: FileRef,
+        files: Vec<FileRef>,
         target: Target,
         to_file: FileRef,
         to_place: Place,
@@ -92,18 +94,26 @@ pub enum Scope {
 // The canonical layout fixes the program line of each field. These
 // helpers give the offsets, so no reader of the tree needs the printer.
 
+/// Program lines of a field with a value of one line: one for the
+/// one-line form, three for the block form.
+fn field_height(text: &str) -> usize {
+    if is_inline(text) { 1 } else { 3 }
+}
+
 impl Target {
-    /// Program lines that the target takes: its head and its locators.
+    /// Program lines that the target takes: its `target` field and the
+    /// fields of its locators.
     #[must_use]
     pub fn line_count(&self) -> usize {
-        match self {
-            Self::Lines { .. } | Self::Region { .. } => 3,
-            Self::Line { .. } | Self::Block { .. } => 2,
+        1 + match self {
+            Self::Lines { first, last, .. } => field_height(first) + field_height(last),
+            Self::Line { where_text } | Self::Block { where_text, .. } => field_height(where_text),
+            Self::Region { from, until } => field_height(from) + field_height(until),
         }
     }
 
-    /// Lines from the head of the target to its `where|` line, or `None`
-    /// for `lines N..N` and `region`, which have no `where|` line.
+    /// Lines from the head of the target to its `where` field, or `None`
+    /// for `lines N..N` and `region`, which have no `where` field.
     #[must_use]
     pub fn where_offset(&self) -> Option<usize> {
         match self {
@@ -123,8 +133,8 @@ impl Place {
         }
     }
 
-    /// Program lines that the place takes. The place word shares the
-    /// head line of its target.
+    /// Program lines that the place takes. The `place` field takes the
+    /// position of the `target` field.
     #[must_use]
     pub fn line_count(&self) -> usize {
         self.target().map_or(1, Target::line_count)
@@ -214,7 +224,10 @@ impl fmt::Display for ParseFailure {
         }
         let mut notes = Vec::new();
         if self.layout_note {
-            notes.push("note: also write exactly two spaces before each field line".to_string());
+            notes.push(
+                "note: also write two spaces before each field line, and two more for each level"
+                    .to_string(),
+            );
         }
         notes.extend(crate::reference::closing_notes(&forms, needs_verbs));
         formatter.write_str(&render_with_notes(&self.errors, &notes))

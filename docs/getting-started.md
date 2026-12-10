@@ -102,19 +102,20 @@ Write the change as a short program.
 ```sh
 tx exec --intent "change the greeting" <<'TX'
 replace {
-  file greeting.txt@v1
-  lines 1..1
-  first|Hello, world.
-  last|Hello, world.
-  with|Hello from tx.
+  file { greeting.txt@v1 }
+  target { lines 1..1 }
+  first { Hello, world. }
+  last { Hello, world. }
+  with { Hello from tx. }
 }
 TX
 ```
 
 The statement names the file and the version from your read.
-The `lines` row selects the span that you read.
-The `first|` and `last|` rows check that the span contains the expected text.
-The `with|` row gives the new text.
+The `target` field selects the span that you read.
+The `first` and `last` fields check that the span contains the expected
+text.
+The `with` field gives the new text.
 The intent explains the change in the transaction log.
 The `OK` response confirms that `tx` accepted the program.
 It also reports the new buffer version.

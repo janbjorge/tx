@@ -143,7 +143,7 @@ fn atomic_program_rolls_back_on_second_statement_conflict() {
 fn undo_and_commit_preserve_disk_boundary() {
     let (store, disk) = MemFileStore::with_files(&[("app.py", "def f():\n    return 1\n")]);
     let mut ws = Workspace::new(store);
-    let op = "replace {\n  file app.py\n  block indent\n  where|def f():\n  with|def f():\n  with|    return 2\n}\n";
+    let op = "replace {\n  file { app.py }\n  target { block indent }\n  where { def f(): }\n  with {\n    def f():\n        return 2\n  }\n}\n";
     let (resp, _) = ws.exec(op, "agent-1", "return 2", false);
     assert_eq!(resp.exit_code, 0);
 
@@ -245,13 +245,26 @@ fn reload_invalidates_staged_txs_for_reloaded_file() {
     assert_eq!(ws.buffers[Path::new("notes.txt")].lines, vec!["fresh"]);
 }
 
-/// The `with|` lines of a statement, one for each line of `text`.
+/// The `with` field of a statement, with one value line for each line of `text`.
 fn with_lines(text: &str) -> String {
     let text = text.strip_suffix('\n').unwrap_or(text);
-    text.split('\n').fold(String::new(), |mut out, line| {
-        let _ = writeln!(out, "  with|{line}");
-        out
-    })
+    let lines: Vec<&str> = text.split('\n').collect();
+    if let [only] = lines[..]
+        && !only.is_empty()
+        && !only.contains(['{', '}'])
+    {
+        return format!("  with {{ {only} }}\n");
+    }
+    let mut out = String::from("  with {\n");
+    for line in lines {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            let _ = writeln!(out, "    {line}");
+        }
+    }
+    out.push_str("  }\n");
+    out
 }
 
 /// A statement that replaces lines `start..end` of `path`, read at `version`.
@@ -265,7 +278,7 @@ fn replace_lines(
     text: &str,
 ) -> String {
     format!(
-        "replace {{\n  file {path}@v{version}\n  lines {start}..{end}\n  first|{first}\n  last|{last}\n{}}}\n",
+        "replace {{\n  file {{ {path}@v{version} }}\n  target {{ lines {start}..{end} }}\n  first {{ {first} }}\n  last {{ {last} }}\n{}}}\n",
         with_lines(text)
     )
 }
@@ -285,14 +298,15 @@ fn delete_lines(
     last: &str,
 ) -> String {
     format!(
-        "delete {{\n  file {path}@v{version}\n  lines {start}..{end}\n  first|{first}\n  last|{last}\n}}\n"
+        "delete {{\n  file {{ {path}@v{version} }}\n  target {{ lines {start}..{end} }}\n  first {{ {first} }}\n  last {{ {last} }}\n}}\n"
     )
 }
 
-/// A statement that inserts `text` at `place` in `path`.
+/// A statement that inserts `text` at `place` in `path`. A `place` with a
+/// locator closes its own field: `after line }\n  where { x`.
 fn insert_at(path: &str, place: &str, text: &str) -> String {
     format!(
-        "insert {{\n  file {path}\n  {place}\n{}}}\n",
+        "insert {{\n  file {{ {path} }}\n  place {{ {place} }}\n{}}}\n",
         with_lines(text)
     )
 }
@@ -986,7 +1000,7 @@ fn stats_tracks_move_and_insert_savings() {
 
     // Move line 1 ("gamma line with plenty of text\n", 31 bytes): the removed
     // source line is not echoed back, so the move saves 31 bytes.
-    let move_op = "move {\n  file src.txt@v1\n  lines 1..1\n  first|gamma\n  last|gamma\n  to file dst.txt\n  to after line\n  to where|target\n}\n";
+    let move_op = "move {\n  file { src.txt@v1 }\n  target { lines 1..1 }\n  first { gamma }\n  last { gamma }\n  to {\n    file { dst.txt }\n    place { after line }\n    where { target }\n  }\n}\n";
     assert_eq!(ws.exec(move_op, "agent-b", "move", false).0.exit_code, 0);
     assert_eq!(
         ws.metrics
@@ -997,7 +1011,7 @@ fn stats_tracks_move_and_insert_savings() {
     );
 
     // Insert saves 0 bytes.
-    let insert_op = insert_at("dst.txt", "after line\n  where|target", "inserted");
+    let insert_op = insert_at("dst.txt", "after line }\n  where { target", "inserted");
     assert_eq!(
         ws.exec(&insert_op, "agent-b", "insert", false).0.exit_code,
         0
@@ -1190,7 +1204,7 @@ fn block_replace_conflicts_when_interior_line_changed() {
         0
     );
 
-    let block_replace_op = "replace {\n  file lib.rs\n  block brace\n  where|fn compute()\n  with|fn compute() {\n  with|    let replaced = 0;\n  with|}\n}\n";
+    let block_replace_op = "replace {\n  file { lib.rs }\n  target { block brace }\n  where { fn compute() }\n  with {\n    fn compute() {\n        let replaced = 0;\n    }\n  }\n}\n";
     let (resp, _) = ws.exec(block_replace_op, "agent-a", "replace block", false);
     assert_eq!(resp.exit_code, 2);
     assert!(resp.output.contains("CONFLICT"));
@@ -1239,7 +1253,7 @@ fn diff_by_actor_filters_to_requested_path_and_rejects_invalid_path() {
 fn same_file_move_and_undo_restores_original_buffer() {
     let (store, _) = MemFileStore::with_files(&[("list.txt", "one\ntwo\nthree\nfour\n")]);
     let mut ws = Workspace::new(store);
-    let move_op = "move {\n  file list.txt@v1\n  lines 1..1\n  first|one\n  last|one\n  to file list.txt\n  to after line\n  to where|three\n}\n";
+    let move_op = "move {\n  file { list.txt@v1 }\n  target { lines 1..1 }\n  first { one }\n  last { one }\n  to {\n    file { list.txt }\n    place { after line }\n    where { three }\n  }\n}\n";
     assert_eq!(ws.exec(move_op, "agent-a", "reorder", false).0.exit_code, 0);
     assert_eq!(
         ws.buffers[Path::new("list.txt")].lines,
@@ -1879,7 +1893,7 @@ fn get_tx_file_diff_reconstructs_earlier_tx_across_later_edits() {
     let mut ws = workspace_with_files(&[("notes.txt", "alpha\nbeta\ngamma\ndelta\n")]);
     let tx1_op = insert_at(
         "notes.txt",
-        "after line\n  where|alpha",
+        "after line }\n  where { alpha",
         "inserted_1\ninserted_2",
     );
     let tx2_op = replace_lines("notes.txt", 2, 5, 6, "gamma", "delta", "GAMMA_DELTA");

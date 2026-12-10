@@ -33,7 +33,7 @@ use tx_lang::{
 /// Longest list of line numbers that an error prints.
 const LISTED_LINES_CAP: usize = 10;
 
-/// Most lines that a `where|` near match lists.
+/// Most lines that a `where` near match lists.
 const NEAR_LINES_CAP: usize = 5;
 
 #[derive(Clone)]
@@ -84,19 +84,22 @@ struct Failure {
 /// Text of a program line that the carets mark.
 struct Mark {
     /// Text that must precede the marked text. The carets skip it.
-    before: &'static str,
+    before: String,
     text: String,
 }
 
 impl Mark {
     /// Character start and length of the first whole-word match.
     fn find_in(&self, line: &str) -> Option<(usize, usize)> {
-        let needle = format!("{}{}", self.before, self.text);
-        for (byte, _) in line.match_indices(&needle) {
-            let after = line[byte + needle.len()..].chars().next();
-            if after.is_none_or(|letter| letter.is_whitespace() || letter == '@') {
-                let start = line[..byte].chars().count() + self.before.chars().count();
-                return Some((start, self.text.chars().count()));
+        // The value of a block field is alone on its line: no text precedes it.
+        for before in [self.before.as_str(), ""] {
+            let needle = format!("{before}{}", self.text);
+            for (byte, _) in line.match_indices(&needle) {
+                let after = line[byte + needle.len()..].chars().next();
+                if after.is_none_or(|letter| letter.is_whitespace() || letter == '@') {
+                    let start = line[..byte].chars().count() + before.chars().count();
+                    return Some((start, self.text.chars().count()));
+                }
             }
         }
         None
@@ -113,12 +116,17 @@ impl Failure {
         }
     }
 
-    fn marked(mut self, before: &'static str, text: impl Into<String>) -> Self {
+    fn marked(mut self, before: impl Into<String>, text: impl Into<String>) -> Self {
         self.mark = Some(Mark {
-            before,
+            before: before.into(),
             text: text.into(),
         });
         self
+    }
+
+    /// Mark the value of a field, in its one-line form or its block form.
+    fn marked_field(self, name: &str, text: impl Into<String>) -> Self {
+        self.marked(format!("{name} {{ "), text)
     }
 
     /// Mark the version of a file, or its path when it has no version.
@@ -185,7 +193,7 @@ fn unloadable_file(line: usize, file: &FileRef, reason: &str) -> Failure {
     Failure::new(3, None, diagnostic).marked_path(&file.path)
 }
 
-/// An anchor line (`first|` or `last|`) that is not in its file line.
+/// An anchor field (`first` or `last`) whose text is not in its file line.
 struct Anchor<'a> {
     name: &'static str,
     text: &'a str,
@@ -193,6 +201,60 @@ struct Anchor<'a> {
     number: usize,
     /// The program line of the anchor.
     line: usize,
+}
+
+/// The program lines of the fields of one statement. The printed form of
+/// a statement is its source, so its rows give the program line of each
+/// field, for the one-line form and for the block form.
+struct Layout {
+    first: usize,
+    rows: Vec<String>,
+}
+
+impl Layout {
+    fn new(statement: &Statement) -> Self {
+        let one = Program {
+            statements: vec![statement.clone()],
+        };
+        Self {
+            first: statement.line,
+            rows: one.to_string().lines().map(str::to_string).collect(),
+        }
+    }
+
+    /// The program line of the field `name` that has `indent` spaces, from
+    /// the program line `from` on.
+    fn field(&self, name: &str, indent: usize, from: usize) -> usize {
+        let head = format!("{:indent$}{name} {{", "");
+        for (offset, row) in self.rows.iter().enumerate() {
+            if self.first + offset >= from && row.starts_with(&head) {
+                return self.first + offset;
+            }
+        }
+        from
+    }
+
+    fn is_block(&self, line: usize) -> bool {
+        let row = self.rows.get(line - self.first);
+        row.is_some_and(|row| row.ends_with('{'))
+    }
+
+    /// The program line of the one value of a field: the field line in the
+    /// one-line form, the line below it in the block form.
+    fn value(&self, name: &str, indent: usize, from: usize) -> usize {
+        let line = self.field(name, indent, from);
+        if self.is_block(line) { line + 1 } else { line }
+    }
+
+    /// The program line of path `index` of the `file` field.
+    fn path(&self, indent: usize, from: usize, index: usize) -> usize {
+        let line = self.field("file", indent, from);
+        if self.is_block(line) {
+            line + 1 + index
+        } else {
+            line
+        }
+    }
 }
 
 /// One file of one statement, with the buffer before the program.
@@ -203,6 +265,7 @@ struct Site<'a> {
     file: &'a FileRef,
     file_line: usize,
     prefix: &'static str,
+    layout: &'a Layout,
     rel: PathBuf,
     buf: &'a Buffer,
 }
@@ -262,6 +325,26 @@ impl Site<'_> {
         format!("{}@v{}", self.file.path, self.buf.version)
     }
 
+    /// The spaces before the fields of the statement: a `to` block is deeper.
+    fn indent(&self) -> usize {
+        if self.prefix.is_empty() { 2 } else { 4 }
+    }
+
+    /// The program line of the value of a field below the head `head`.
+    fn field_line(&self, name: &str, head: usize) -> usize {
+        self.layout.value(name, self.indent(), head)
+    }
+
+    /// A field as an error shows it, with its block when it is in `to`.
+    fn quote(&self, name: &str, text: &str) -> String {
+        let to = if self.prefix.is_empty() {
+            ""
+        } else {
+            " of `to`"
+        };
+        format!("`{name} {{ {text} }}`{to}")
+    }
+
     fn locate(&self, name: &'static str, where_text: &str, line: usize) -> Result<usize, Failure> {
         let mut hits = Vec::new();
         for (index, text) in self.buf.lines.iter().enumerate() {
@@ -269,7 +352,7 @@ impl Site<'_> {
                 hits.push(index + 1);
             }
         }
-        let quoted = format!("`{}{name}{where_text}`", self.prefix);
+        let quoted = self.quote(name, where_text);
         let diagnostic = match hits.as_slice() {
             [only] => return Ok(*only),
             [] => self.no_line(&quoted, where_text, line),
@@ -282,10 +365,10 @@ impl Site<'_> {
             .note_lines(list_lines(&self.buf.lines, &hits))
             .help("write text that only one of these lines contains"),
         };
-        Err(self.reject(diagnostic).marked(name, where_text))
+        Err(self.reject(diagnostic).marked_field(name, where_text))
     }
 
-    /// The diagnostic for a `where|` that located no line.
+    /// The diagnostic for a `where` that located no line.
     fn no_line(&self, quoted: &str, where_text: &str, line: usize) -> Diagnostic {
         let head = Diagnostic::new(line, format!("{quoted} locates no line of {}", self.tag()))
             .label("no line contains this text");
@@ -315,20 +398,20 @@ impl Site<'_> {
         near
     }
 
-    /// The lines from the one line that `from|` locates down to the line
-    /// above the first line below it that contains the `until|` text.
-    fn region(&self, (from, until): (&str, &str), line: usize) -> Result<(usize, usize), Failure> {
-        let start = self.locate("from|", from, line + 1)?;
+    /// The lines from the one line that `from` locates down to the line
+    /// above the first line below it that contains the `until` text.
+    fn region(&self, (from, until): (&str, &str), head: usize) -> Result<(usize, usize), Failure> {
+        let start = self.locate("from", from, self.field_line("from", head))?;
         for (index, text) in self.buf.lines.iter().enumerate().skip(start) {
             if text.contains(until) {
                 return Ok((start, index));
             }
         }
-        Err(self.no_region_end(until, start, line + 2))
+        Err(self.no_region_end(until, start, self.field_line("until", head)))
     }
 
     fn no_region_end(&self, until: &str, start: usize, line: usize) -> Failure {
-        let quoted = format!("`{}until|{until}`", self.prefix);
+        let quoted = self.quote("until", until);
         let mut above = Vec::new();
         for (index, text) in self.buf.lines.iter().take(start).enumerate() {
             if text.contains(until) {
@@ -342,7 +425,7 @@ impl Site<'_> {
                 self.tag()
             ),
         )
-        .label("no line below the `from|` line contains this text");
+        .label("no line below the `from` line contains this text");
         let diagnostic = if above.is_empty() {
             head.note("the text is literal and case-sensitive")
         } else {
@@ -352,14 +435,15 @@ impl Site<'_> {
             .note_lines(list_lines(&self.buf.lines, &above))
         };
         let help = format!("write text that a line below line {start} contains");
-        self.reject(diagnostic.help(help)).marked("until|", until)
+        self.reject(diagnostic.help(help))
+            .marked_field("until", until)
     }
 
     fn span(
         &self,
         (start, end): (usize, usize),
         (first, last): (&str, &str),
-        line: usize,
+        head: usize,
     ) -> Result<(usize, usize), Failure> {
         let version = self.file.version.unwrap_or(self.buf.version);
         let (from, to, _) = self
@@ -369,18 +453,18 @@ impl Site<'_> {
         let mut failed = Vec::new();
         if !self.buf.lines[from - 1].contains(first) {
             failed.push(Anchor {
-                name: "first|",
+                name: "first",
                 text: first,
                 number: from,
-                line: line + 1,
+                line: self.field_line("first", head),
             });
         }
         if !self.buf.lines[to - 1].contains(last) {
             failed.push(Anchor {
-                name: "last|",
+                name: "last",
                 text: last,
                 number: to,
-                line: line + 2,
+                line: self.field_line("last", head),
             });
         }
         let mut failed = failed.into_iter();
@@ -396,7 +480,7 @@ impl Site<'_> {
         other: Option<&Anchor>,
         (from, to): (usize, usize),
     ) -> Failure {
-        let shown = |anchor: &Anchor| format!("`{}{}{}`", self.prefix, anchor.name, anchor.text);
+        let shown = |anchor: &Anchor| self.quote(anchor.name, anchor.text);
         let mut diagnostic = Diagnostic::new(
             head.line,
             format!(
@@ -423,29 +507,28 @@ impl Site<'_> {
             .note("the checked lines read now")
             .note_lines(rows)
             .help("write text from these lines, or correct the line numbers");
-        self.reject(diagnostic).marked(head.name, head.text)
+        self.reject(diagnostic).marked_field(head.name, head.text)
     }
 
-    /// `line` is the program line of the head of the target.
-    fn target(&self, target: &Target, line: usize) -> Result<(usize, usize), Failure> {
-        let where_line = line + target.where_offset().unwrap_or(0);
+    /// `head` is the program line of the head of the target.
+    fn target(&self, target: &Target, head: usize) -> Result<(usize, usize), Failure> {
         match target {
             Target::Lines {
                 start,
                 end,
                 first,
                 last,
-            } => self.span((*start, *end), (first, last), line),
+            } => self.span((*start, *end), (first, last), head),
             Target::Line { where_text } => {
-                let found = self.locate("where|", where_text, where_line)?;
+                let found = self.locate("where", where_text, self.field_line("where", head))?;
                 Ok((found, found))
             }
             Target::Block { kind, where_text } => {
-                let found = self.locate("where|", where_text, where_line)?;
+                let found = self.locate("where", where_text, self.field_line("where", head))?;
                 select_block(&self.buf.lines, found, domain_kind(*kind))
-                    .map_err(|reason| self.block_failure(*kind, (where_text, found), &reason, line))
+                    .map_err(|reason| self.block_failure(*kind, (where_text, found), &reason, head))
             }
-            Target::Region { from, until } => self.region((from, until), line),
+            Target::Region { from, until } => self.region((from, until), head),
         }
     }
 
@@ -460,21 +543,22 @@ impl Site<'_> {
         let diagnostic = Diagnostic::new(
             line,
             format!(
-                "`block {word}` finds no block for `where|{where_text}` in {}",
+                "`block {word}` finds no block for {} in {}",
+                self.quote("where", where_text),
                 self.tag()
             ),
         )
         .label(reason)
         .note("the located line")
         .note_lines([format!("{found}|{}", self.buf.lines[found - 1])])
-        .help("write another block kind, or `where|` text on the line that opens the block");
+        .help("write another block kind, or `where` text on the line that opens the block");
         self.reject(diagnostic).marked("block ", word)
     }
 
-    fn place(&self, place: &Place, line: usize) -> Result<usize, Failure> {
+    fn place(&self, place: &Place, head: usize) -> Result<usize, Failure> {
         match place {
-            Place::Before(target) => Ok(self.target(target, line)?.0),
-            Place::After(target) => Ok(self.target(target, line)?.1 + 1),
+            Place::Before(target) => Ok(self.target(target, head)?.0),
+            Place::After(target) => Ok(self.target(target, head)?.1 + 1),
             Place::BeforeFirstLine => Ok(1),
             Place::AfterLastLine => Ok(self.buf.lines.len() + 1),
         }
@@ -518,25 +602,42 @@ fn fold(text: &str) -> String {
 }
 
 /// Each file of a statement, with the program line that names it.
-fn files_of(statement: &Statement) -> Vec<(&FileRef, usize)> {
+fn files_of<'a>(statement: &'a Statement, layout: &Layout) -> Vec<(&'a FileRef, usize)> {
     let line = statement.line;
-    match &statement.verb {
-        Verb::Replace { file, .. } | Verb::Delete { file, .. } | Verb::Insert { file, .. } => {
-            vec![(file, line + 1)]
-        }
-        Verb::Move {
-            file,
-            target,
-            to_file,
-            ..
-        } => vec![(file, line + 1), (to_file, line + 2 + target.line_count())],
-        Verb::Sub { files, .. } => {
-            let mut named = Vec::new();
-            for file in files {
-                named.push((file, line + 1));
-            }
-            named
-        }
+    let (files, to_file) = match &statement.verb {
+        Verb::Replace { files, .. }
+        | Verb::Delete { files, .. }
+        | Verb::Insert { files, .. }
+        | Verb::Sub { files, .. } => (files, None),
+        Verb::Move { files, to_file, .. } => (files, Some(to_file)),
+    };
+    let mut named = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        named.push((file, layout.path(2, line, index)));
+    }
+    if let Some(to_file) = to_file {
+        named.push((to_file, layout.path(4, line, 0)));
+    }
+    named
+}
+
+/// A path that one statement names twice.
+fn path_twice(line: usize, file: &FileRef) -> Failure {
+    let diagnostic = Diagnostic::new(line, "path named twice").help("write each path once");
+    Failure::new(3, Some(&file.path), diagnostic).marked_file(file)
+}
+
+/// The lines of a field as a help shows it: the one-line form when the
+/// value allows it, else the block form.
+fn field_example(name: &str, value: &str) -> Vec<String> {
+    if value.is_empty() || value.contains(['{', '}']) {
+        vec![
+            format!("  {name} {{"),
+            format!("    {value}"),
+            "  }".to_string(),
+        ]
+    } else {
+        vec![format!("  {name} {{ {value} }}")]
     }
 }
 
@@ -666,6 +767,7 @@ fn gap_inside(gap: &GapEdit, range: &RangeEdit) -> Failure {
 struct SubJob<'a> {
     /// Program line of the statement.
     statement: usize,
+    layout: &'a Layout,
     files: &'a [FileRef],
     scope: &'a Scope,
     find: &'a str,
@@ -674,20 +776,20 @@ struct SubJob<'a> {
 }
 
 impl SubJob<'_> {
-    fn file_line(&self) -> usize {
-        self.statement + 1
-    }
-
     fn scope_line(&self) -> usize {
-        self.statement + 2
+        self.layout.field("target", 2, self.statement)
     }
 
     fn find_line(&self) -> usize {
-        self.scope_line() + self.scope.line_count()
+        self.layout.value("find", 2, self.statement)
+    }
+
+    fn with_line(&self) -> usize {
+        self.layout.value("with", 2, self.statement)
     }
 
     fn expect_line(&self) -> usize {
-        self.find_line() + 2
+        self.layout.value("expect", 2, self.statement)
     }
 }
 
@@ -695,6 +797,8 @@ impl SubJob<'_> {
 struct FileCount<'a> {
     tag: String,
     path: &'a str,
+    /// The program line of the path.
+    line: usize,
     lines: &'a [String],
     count: usize,
     /// Numbers of the lines that have a match.
@@ -770,7 +874,8 @@ impl<S: FileStore> Workspace<S> {
         statement: &Statement,
         loaded: &mut BTreeSet<PathBuf>,
     ) -> Option<Failure> {
-        for (file, line) in files_of(statement) {
+        let layout = Layout::new(statement);
+        for (file, line) in files_of(statement, &layout) {
             let rel = match self.store.resolve_rel_path(&file.path) {
                 Ok(rel) => rel,
                 Err(err) => return Some(path_failure(line, file, &err)),
@@ -822,6 +927,7 @@ impl<S: FileStore> Workspace<S> {
 
     fn site<'a>(
         &'a self,
+        layout: &'a Layout,
         statement: usize,
         (file, file_line): (&'a FileRef, usize),
         prefix: &'static str,
@@ -838,52 +944,68 @@ impl<S: FileStore> Workspace<S> {
             file,
             file_line,
             prefix,
+            layout,
             rel,
             buf,
         })
     }
 
+    /// The site of each file of a statement. A path may occur only once.
+    fn sites<'a>(
+        &'a self,
+        layout: &'a Layout,
+        statement: usize,
+        files: &'a [FileRef],
+    ) -> Result<Vec<Site<'a>>, Failure> {
+        let mut seen = BTreeSet::new();
+        let mut sites = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            let at = layout.path(2, statement, index);
+            let site = self.site(layout, statement, (file, at), "")?;
+            if !seen.insert(site.rel.clone()) {
+                return Err(path_twice(at, file));
+            }
+            sites.push(site);
+        }
+        Ok(sites)
+    }
+
     fn plan_statement(&self, statement: &Statement, actor: &str) -> Result<Plan, Failure> {
         let line = statement.line;
+        let layout = Layout::new(statement);
         let mut plan = Plan::default();
         match &statement.verb {
-            Verb::Replace { file, target, with } => {
-                let site = self.site(line, (file, line + 1), "")?;
-                let span = site.target(target, line + 2)?;
-                self.check_read(&site, target, span, actor)?;
-                plan.ranges
-                    .push(site.range_edit("replace", span, with.clone()));
-            }
-            Verb::Delete { file, target } => {
-                let site = self.site(line, (file, line + 1), "")?;
-                let span = site.target(target, line + 2)?;
-                self.check_read(&site, target, span, actor)?;
-                plan.ranges
-                    .push(site.range_edit("delete", span, Vec::new()));
-            }
-            Verb::Insert { file, place, with } => {
-                let site = self.site(line, (file, line + 1), "")?;
-                let at = site.place(place, line + 2)?;
-                plan.gaps
-                    .push(site.gap_edit("insert", (place, at), with.clone()));
-            }
-            Verb::Move {
-                file,
+            Verb::Replace {
+                files,
                 target,
-                to_file,
-                to_place,
+                with,
             } => {
-                let to_line = line + 2 + target.line_count();
-                let from = self.site(line, (file, line + 1), "")?;
-                let to = self.site(line, (to_file, to_line), "to ")?;
-                let (start, end) = from.target(target, line + 2)?;
-                self.check_read(&from, target, (start, end), actor)?;
-                let at = to.place(to_place, to_line + 1)?;
-                let moved = from.buf.lines[start - 1..end].to_vec();
-                plan.ranges
-                    .push(from.range_edit("move", (start, end), Vec::new()));
-                plan.gaps.push(to.gap_edit("move", (to_place, at), moved));
+                let head = layout.field("target", 2, line);
+                for site in self.sites(&layout, line, files)? {
+                    let span = site.target(target, head)?;
+                    self.check_read(&site, target, span, actor)?;
+                    plan.ranges
+                        .push(site.range_edit("replace", span, with.clone()));
+                }
             }
+            Verb::Delete { files, target } => {
+                let head = layout.field("target", 2, line);
+                for site in self.sites(&layout, line, files)? {
+                    let span = site.target(target, head)?;
+                    self.check_read(&site, target, span, actor)?;
+                    plan.ranges
+                        .push(site.range_edit("delete", span, Vec::new()));
+                }
+            }
+            Verb::Insert { files, place, with } => {
+                let head = layout.field("place", 2, line);
+                for site in self.sites(&layout, line, files)? {
+                    let at = site.place(place, head)?;
+                    plan.gaps
+                        .push(site.gap_edit("insert", (place, at), with.clone()));
+                }
+            }
+            Verb::Move { .. } => self.plan_move(statement, &layout, actor, &mut plan)?,
             Verb::Sub {
                 files,
                 scope,
@@ -893,6 +1015,7 @@ impl<S: FileStore> Workspace<S> {
             } => {
                 let job = SubJob {
                     statement: line,
+                    layout: &layout,
                     files,
                     scope,
                     find,
@@ -903,6 +1026,37 @@ impl<S: FileStore> Workspace<S> {
             }
         }
         Ok(plan)
+    }
+
+    /// A `move` has exactly one source file: the parser rejects several.
+    fn plan_move(
+        &self,
+        statement: &Statement,
+        layout: &Layout,
+        actor: &str,
+        plan: &mut Plan,
+    ) -> Result<(), Failure> {
+        let Verb::Move {
+            files,
+            target,
+            to_file,
+            to_place,
+        } = &statement.verb
+        else {
+            return Ok(());
+        };
+        let line = statement.line;
+        let from = self.site(layout, line, (&files[0], layout.path(2, line, 0)), "")?;
+        let to_at = layout.path(4, line, 0);
+        let to = self.site(layout, line, (to_file, to_at), "to ")?;
+        let (start, end) = from.target(target, layout.field("target", 2, line))?;
+        self.check_read(&from, target, (start, end), actor)?;
+        let at = to.place(to_place, layout.field("place", 4, line))?;
+        let moved = from.buf.lines[start - 1..end].to_vec();
+        plan.ranges
+            .push(from.range_edit("move", (start, end), Vec::new()));
+        plan.gaps.push(to.gap_edit("move", (to_place, at), moved));
+        Ok(())
     }
 
     /// A text anchor carries no version, so check the edit from the version
@@ -945,14 +1099,7 @@ impl<S: FileStore> Workspace<S> {
         }
         let mut edits = Vec::new();
         let mut counts = Vec::new();
-        let mut seen = BTreeSet::new();
-        for file in job.files {
-            let site = self.site(job.statement, (file, job.file_line()), "")?;
-            if !seen.insert(site.rel.clone()) {
-                let diagnostic = Diagnostic::new(job.file_line(), "path named twice")
-                    .help("write each path once");
-                return Err(Failure::new(3, Some(&file.path), diagnostic).marked_file(file));
-            }
+        for site in self.sites(job.layout, job.statement, job.files)? {
             let (from, to) = match job.scope {
                 Scope::AllLines => (1, site.buf.lines.len()),
                 Scope::Target(target) => site.target(target, job.scope_line())?,
@@ -1022,6 +1169,7 @@ fn scan_site<'a>(
     let mut found = FileCount {
         tag: site.tag(),
         path: &site.file.path,
+        line: site.file_line,
         lines: &site.buf.lines,
         count: 0,
         matched: Vec::new(),
@@ -1110,12 +1258,12 @@ fn list_matches(counts: &[FileCount<'_>]) -> Vec<String> {
 /// A replacement that uses a group the pattern does not define.
 fn undefined_group(job: &SubJob<'_>, reference: &str) -> Failure {
     let diagnostic = Diagnostic::new(
-        job.find_line() + 1,
+        job.with_line(),
         "the replacement uses a group that the pattern does not define",
     )
     .label(format!("no group `{reference}`"))
     .help(reference_help(reference));
-    Failure::new(3, None, diagnostic).marked("with|", job.with)
+    Failure::new(3, None, diagnostic).marked_field("with", job.with)
 }
 
 fn invalid_pattern(job: &SubJob<'_>, err: &regex::Error) -> Failure {
@@ -1131,9 +1279,9 @@ fn invalid_pattern(job: &SubJob<'_>, err: &regex::Error) -> Failure {
     if escaped != job.find {
         diagnostic = diagnostic
             .help("for literal text write")
-            .help_lines([format!("  find|{escaped}")]);
+            .help_lines(field_example("find", &escaped));
     }
-    Failure::new(3, None, diagnostic).marked("find|", job.find)
+    Failure::new(3, None, diagnostic).marked_field("find", job.find)
 }
 
 /// The pattern has no match in any file.
@@ -1149,7 +1297,7 @@ fn zero_match_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) ->
     );
     let diagnostic = if literal == 0 || escaped == job.find {
         head.label("matches nothing")
-            .note("`find|` is a regular expression and is case-sensitive")
+            .note("`find` is a regular expression and is case-sensitive")
     } else {
         let times = if literal == 1 {
             "1 time".to_string()
@@ -1158,10 +1306,14 @@ fn zero_match_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) ->
         };
         head.label("matches nothing as a regular expression")
             .note(format!("the same characters occur {times} as literal text"))
-            .help("for literal text write these two lines")
-            .help_lines([format!("  find|{escaped}"), format!("  expect {literal}")])
+            .help("for literal text write these two fields")
+            .help_lines(
+                field_example("find", &escaped)
+                    .into_iter()
+                    .chain([format!("  expect {{ {literal} }}")]),
+            )
     };
-    Failure::new(2, Some(path), diagnostic).marked("find|", job.find)
+    Failure::new(2, Some(path), diagnostic).marked_field("find", job.find)
 }
 
 /// The pattern has a count of matches that `expect` does not name.
@@ -1192,12 +1344,12 @@ fn mismatch_failure(
     .help(format!(
         "write this if {wanted} intended, or narrow the scope or the pattern"
     ))
-    .help_lines([format!("  expect {total}")]);
-    Failure::new(2, Some(path), diagnostic).marked("expect ", job.expect.to_string())
+    .help_lines([format!("  expect {{ {total} }}")]);
+    Failure::new(2, Some(path), diagnostic).marked_field("expect", job.expect.to_string())
 }
 
 /// The pattern has no match in one file of several.
-fn absent_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], absent: &FileCount<'_>) -> Failure {
+fn absent_failure(counts: &[FileCount<'_>], absent: &FileCount<'_>) -> Failure {
     let mut present = String::new();
     for found in counts {
         if found.count == 0 {
@@ -1209,12 +1361,12 @@ fn absent_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], absent: &FileCount
         let _ = write!(present, "{} ({})", found.path, found.count);
     }
     let diagnostic = Diagnostic::new(
-        job.file_line(),
+        absent.line,
         format!("the pattern has no match in {}", absent.path),
     )
     .label("no match in this file")
     .note(format!("the pattern has matches in {present}"))
-    .help("remove this path from the `file` line, or change the pattern");
+    .help("remove this path from the `file` field, or change the pattern");
     Failure::new(2, Some(absent.path), diagnostic).marked_path(absent.path)
 }
 
@@ -1224,9 +1376,9 @@ fn unchanged_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) -> 
         format!("sub changes nothing in {}", paths_of(counts)),
     )
     .label("every match is replaced by the same text")
-    .note("`find|` and `with|` give the same text")
-    .help("write a `with|` text that differs from the match, or remove this statement");
-    Failure::new(2, Some(path), diagnostic).marked("find|", job.find)
+    .note("`find` and `with` give the same text")
+    .help("write a `with` text that differs from the match, or remove this statement");
+    Failure::new(2, Some(path), diagnostic).marked_field("find", job.find)
 }
 
 fn check_sub_counts(
@@ -1248,7 +1400,7 @@ fn check_sub_counts(
     if counts.len() > 1 {
         for found in counts {
             if found.count == 0 {
-                return Err(absent_failure(job, counts, found));
+                return Err(absent_failure(counts, found));
             }
         }
     }
@@ -1320,13 +1472,12 @@ impl<S: FileStore> Workspace<S> {
     ) -> String {
         let mut out = String::new();
         for statement in &program.statements {
-            let Some((header, view)) = self.statement_report(statement, plan) else {
-                continue;
-            };
-            let tx_id = staged.tx_id;
-            let _ = writeln!(out, "OK tx#{tx_id} line {}: {header}", statement.line);
-            if !full_diff {
-                out.push_str(&view);
+            for (header, view) in self.statement_report(statement, plan) {
+                let tx_id = staged.tx_id;
+                let _ = writeln!(out, "OK tx#{tx_id} line {}: {header}", statement.line);
+                if !full_diff {
+                    out.push_str(&view);
+                }
             }
         }
         if full_diff {
@@ -1339,20 +1490,31 @@ impl<S: FileStore> Workspace<S> {
         format!("{}@v{}", origin.path, self.buffers[&origin.rel].version)
     }
 
-    fn statement_report(&self, statement: &Statement, plan: &Plan) -> Option<(String, String)> {
+    /// The report lines of a statement: one for each file it edits.
+    fn statement_report(&self, statement: &Statement, plan: &Plan) -> Vec<(String, String)> {
         let line = statement.line;
-        let range = plan
+        let mut ranges = plan
             .ranges
             .iter()
-            .find(|edit| edit.origin.statement == line);
-        let gap = plan.gaps.iter().find(|edit| edit.origin.statement == line);
+            .filter(|edit| edit.origin.statement == line);
+        let mut gaps = plan
+            .gaps
+            .iter()
+            .filter(|edit| edit.origin.statement == line);
         match &statement.verb {
             Verb::Sub { files, expect, .. } => {
-                Some((self.sub_report(files, *expect), String::new()))
+                vec![(self.sub_report(files, *expect), String::new())]
             }
-            Verb::Replace { .. } | Verb::Delete { .. } => Some(self.range_report(plan, range?)),
-            Verb::Insert { .. } => Some(self.gap_report(plan, gap?, None)),
-            Verb::Move { .. } => Some(self.gap_report(plan, gap?, Some(range?))),
+            Verb::Replace { .. } | Verb::Delete { .. } => {
+                ranges.map(|range| self.range_report(plan, range)).collect()
+            }
+            Verb::Insert { .. } => gaps.map(|gap| self.gap_report(plan, gap, None)).collect(),
+            Verb::Move { .. } => {
+                let (Some(gap), Some(range)) = (gaps.next(), ranges.next()) else {
+                    return Vec::new();
+                };
+                vec![self.gap_report(plan, gap, Some(range))]
+            }
         }
     }
 

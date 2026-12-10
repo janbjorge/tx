@@ -39,14 +39,14 @@ A newer version number alone does not resolve that question.
 ## A check does not match
 
 A program checks text on each target line.
-A `where|` line must locate exactly one line.
-The `first|` and `last|` lines must match the ends of a numbered span.
+A `where` field must locate exactly one line.
+The `first` and `last` fields must match the ends of a numbered span.
 A missing or ambiguous match rejects the full program.
 A numbered span never snaps to a nearby line.
 
 The error names the program line and says what to write.
 The reply has one error for each statement that fails.
-A `where|` error lists the lines that the text located.
+A `where` error lists the lines that the text located.
 An anchor mismatch shows the lines as they read now.
 Use those lines to choose text that identifies the intended target.
 Then submit the corrected program with the current version and coordinates.

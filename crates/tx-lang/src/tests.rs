@@ -5,103 +5,116 @@ use crate::{
 
 const EXAMPLE_MOVE_AND_FIX: &str = "\
 move {
-  file pipeline.py
-  block indent
-  where|def parse_kv_pairs(
-  to file parsers.py
-  to after last line
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
 }
 
 sub {
-  file pipeline.py
-  all lines
-  find|^(from parsers import .*)$
-  with|$1, parse_kv_pairs
-  expect 1
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
 }
 ";
 
 const EXAMPLE_MORE: &str = "\
 replace {
-  file pricing.py@v1
-  lines 147..149
-  first|taxed =
-  last|return discounted
-  with|    clamped_discount = min(max(discount_pct, 0.0), 100.0)
-  with|    discounted = subtotal * (1.0 - clamped_discount / 100.0)
-  with|    total = discounted * (1.0 + tax_rate)
-  with|    return round(total, 2)
+  file { pricing.py@v1 }
+  target { lines 147..149 }
+  first { taxed = }
+  last { return discounted }
+  with {
+        clamped_discount = min(max(discount_pct, 0.0), 100.0)
+        discounted = subtotal * (1.0 - clamped_discount / 100.0)
+        total = discounted * (1.0 + tax_rate)
+        return round(total, 2)
+  }
 }
 
 delete {
-  file legacy.py
-  block indent
-  where|def _old_helper(
+  file { legacy.py }
+  target { block indent }
+  where { def _old_helper( }
 }
 
 insert {
-  file parsers.py
-  after line
-  where|import csv
-  with|import json
+  file { parsers.py }
+  place { after line }
+  where { import csv }
+  with { import json }
 }
 
 sub {
-  file normalize.py catalog.py routes.py
-  all lines
-  find|\\bnormalize_slug\\b
-  with|canonicalize_slug
-  expect 7
+  file {
+    normalize.py
+    catalog.py
+    routes.py
+  }
+  target { all lines }
+  find { \\bnormalize_slug\\b }
+  with { canonicalize_slug }
+  expect { 7 }
 }
 
 sub {
-  file client.py
-  block indent
-  where|def fetch_user(
-  find|timeout=5
-  with|timeout=15
-  expect 1
+  file { client.py }
+  target { block indent }
+  where { def fetch_user( }
+  find { timeout=5 }
+  with { timeout=15 }
+  expect { 1 }
 }
 ";
 
 const ALL_VERBS: &str = "\
 replace {
-  file a.py@v1
-  lines 1..2
-  first|x
-  last|y
-  with|z
+  file { a.py@v1 }
+  target { lines 1..2 }
+  first { x }
+  last { y }
+  with { z }
 }
 
 delete {
-  file a.py
-  block brace
-  where|fn main
+  file { a.py }
+  target { block brace }
+  where { fn main }
 }
 
 insert {
-  file a.py
-  after line
-  where|import os
-  with|import sys
+  file { a.py }
+  place { after line }
+  where { import os }
+  with { import sys }
 }
 
 move {
-  file a.py@v2
-  lines 3..4
-  first|p
-  last|q
-  to file b.py
-  to before block para
-  to where|hello
+  file { a.py@v2 }
+  target { lines 3..4 }
+  first { p }
+  last { q }
+  to {
+    file { b.py }
+    place { before block para }
+    where { hello }
+  }
 }
 
 sub {
-  file a.py b.py
-  all lines
-  find|a|b
-  with|$1
-  expect 2
+  file {
+    a.py
+    b.py
+  }
+  target { all lines }
+  find { a|b }
+  with { $1 }
+  expect { 2 }
 }
 ";
 
@@ -192,17 +205,17 @@ fn generated_verbs() -> Vec<Verb> {
     for target in all_targets() {
         let needs = matches!(target, Target::Lines { .. });
         verbs.push(Verb::Replace {
-            file: versioned("a.py", needs),
+            files: vec![versioned("a.py", needs)],
             target: target.clone(),
             with: with.clone(),
         });
         verbs.push(Verb::Delete {
-            file: versioned("a.py", needs),
+            files: vec![versioned("a.py", needs)],
             target: target.clone(),
         });
         for place in all_places() {
             verbs.push(Verb::Move {
-                file: versioned("a.py", needs),
+                files: vec![versioned("a.py", needs)],
                 target: target.clone(),
                 to_file: versioned("b/c.py", place_needs_version(&place)),
                 to_place: place,
@@ -213,7 +226,7 @@ fn generated_verbs() -> Vec<Verb> {
     }
     for place in all_places() {
         verbs.push(Verb::Insert {
-            file: versioned("a.py", place_needs_version(&place)),
+            files: vec![versioned("a.py", place_needs_version(&place))],
             place,
             with: with.clone(),
         });
@@ -246,12 +259,10 @@ fn program_of(verbs: Vec<Verb>) -> Program {
     };
     let printed = program.to_string();
     let mut headers = Vec::new();
-    let mut after_blank = true;
     for (index, text) in printed.lines().enumerate() {
-        if after_blank {
+        if text.ends_with(" {") && !text.starts_with(' ') {
             headers.push(index + 1);
         }
-        after_blank = text.is_empty();
     }
     for (statement, header) in program.statements.iter_mut().zip(headers) {
         statement.line = header;
@@ -262,12 +273,12 @@ fn program_of(verbs: Vec<Verb>) -> Program {
 #[test]
 fn parses_replace_with_lines_target() {
     let verb = only_verb(
-        "replace {\n  file a.py@v3\n  lines 5..5\n  first|f\n  last|l\n  with|one\n  with|\n}\n",
+        "replace {\n  file { a.py@v3 }\n  target { lines 5..5 }\n  first { f }\n  last { l }\n  with {\n    one\n\n  }\n}\n",
     );
     assert_eq!(
         verb,
         Verb::Replace {
-            file: file("a.py", Some(3)),
+            files: vec![file("a.py", Some(3))],
             target: Target::Lines {
                 start: 5,
                 end: 5,
@@ -281,11 +292,11 @@ fn parses_replace_with_lines_target() {
 
 #[test]
 fn parses_delete_line_and_block_targets() {
-    let verb = only_verb("delete {\n  file a.py\n  line\n  where|x\n}\n");
+    let verb = only_verb("delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n");
     assert_eq!(
         verb,
         Verb::Delete {
-            file: file("a.py", None),
+            files: vec![file("a.py", None)],
             target: Target::Line {
                 where_text: "x".to_string()
             },
@@ -298,7 +309,9 @@ fn parses_delete_line_and_block_targets() {
         ("paren", BlockKind::Paren),
         ("para", BlockKind::Para),
     ] {
-        let source = format!("delete {{\n  file a.py\n  block {word}\n  where|x\n}}\n");
+        let source = format!(
+            "delete {{\n  file {{ a.py }}\n  target {{ block {word} }}\n  where {{ x }}\n}}\n"
+        );
         let Verb::Delete { target, .. } = only_verb(&source) else {
             panic!("not a delete");
         };
@@ -315,17 +328,21 @@ fn parses_delete_line_and_block_targets() {
 #[test]
 fn parses_every_insert_place() {
     let cases = [
-        ("before first line\n", Place::BeforeFirstLine, None),
-        ("after last line\n", Place::AfterLastLine, None),
         (
-            "before line\n  where|a\n",
+            "place { before first line }\n",
+            Place::BeforeFirstLine,
+            None,
+        ),
+        ("place { after last line }\n", Place::AfterLastLine, None),
+        (
+            "place { before line }\n  where { a }\n",
             Place::Before(Target::Line {
                 where_text: "a".to_string(),
             }),
             None,
         ),
         (
-            "after block brace\n  where|a\n",
+            "place { after block brace }\n  where { a }\n",
             Place::After(Target::Block {
                 kind: BlockKind::Brace,
                 where_text: "a".to_string(),
@@ -333,7 +350,7 @@ fn parses_every_insert_place() {
             None,
         ),
         (
-            "after lines 2..3\n  first|a\n  last|b\n",
+            "place { after lines 2..3 }\n  first { a }\n  last { b }\n",
             Place::After(Target::Lines {
                 start: 2,
                 end: 3,
@@ -345,11 +362,11 @@ fn parses_every_insert_place() {
     ];
     for (place_text, place, version) in cases {
         let path = version.map_or("a.py".to_string(), |number| format!("a.py@v{number}"));
-        let source = format!("insert {{\n  file {path}\n  {place_text}  with|x\n}}\n");
+        let source = format!("insert {{\n  file {{ {path} }}\n  {place_text}  with {{ x }}\n}}\n");
         assert_eq!(
             only_verb(&source),
             Verb::Insert {
-                file: file("a.py", version),
+                files: vec![file("a.py", version)],
                 place,
                 with: vec!["x".to_string()],
             }
@@ -360,12 +377,12 @@ fn parses_every_insert_place() {
 #[test]
 fn parses_move_with_located_and_end_destinations() {
     let verb = only_verb(
-        "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to before line\n  to where|y\n}\n",
+        "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { before line }\n    where { y }\n  }\n}\n",
     );
     assert_eq!(
         verb,
         Verb::Move {
-            file: file("a.py", None),
+            files: vec![file("a.py", None)],
             target: Target::Line {
                 where_text: "x".to_string()
             },
@@ -376,7 +393,7 @@ fn parses_move_with_located_and_end_destinations() {
         }
     );
     let Verb::Move { to_place, .. } = only_verb(
-        "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after last line\n}\n",
+        "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after last line }\n  }\n}\n",
     ) else {
         panic!("not a move");
     };
@@ -385,8 +402,18 @@ fn parses_move_with_located_and_end_destinations() {
 
 #[test]
 fn parses_move_to_lines_destination_with_version() {
-    let source = "move {\n  file a.py\n  line\n  where|x\n  to file b.py@v2\n  \
-                  to after lines 1..2\n  to first|p\n  to last|q\n}\n";
+    let source = "move {
+  file { a.py }
+  target { line }
+  where { x }
+  to {
+    file { b.py@v2 }
+    place { after lines 1..2 }
+    first { p }
+    last { q }
+  }
+}
+";
     let Verb::Move { to_file, .. } = only_verb(source) else {
         panic!("not a move");
     };
@@ -395,8 +422,9 @@ fn parses_move_to_lines_destination_with_version() {
 
 #[test]
 fn parses_sub_with_all_lines_and_many_files() {
-    let verb =
-        only_verb("sub {\n  file a.py b.py c.py\n  all lines\n  find|x\n  with|y\n  expect 3\n}\n");
+    let verb = only_verb(
+        "sub {\n  file {\n    a.py\n    b.py\n    c.py\n  }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 3 }\n}\n",
+    );
     assert_eq!(
         verb,
         Verb::Sub {
@@ -412,14 +440,18 @@ fn parses_sub_with_all_lines_and_many_files() {
 #[test]
 fn parses_sub_scoped_to_each_target_form() {
     let scopes = [
-        ("line\n  where|w\n", None),
-        ("block para\n  where|w\n", None),
-        ("lines 1..9\n  first|a\n  last|b\n", Some(1)),
+        ("target { line }\n  where { w }\n", None),
+        ("target { block para }\n  where { w }\n", None),
+        (
+            "target { lines 1..9 }\n  first { a }\n  last { b }\n",
+            Some(1),
+        ),
     ];
     for (scope_text, version) in scopes {
         let path = version.map_or("a.py".to_string(), |number| format!("a.py@v{number}"));
-        let source =
-            format!("sub {{\n  file {path}\n  {scope_text}  find|x\n  with|\n  expect 1\n}}\n");
+        let source = format!(
+            "sub {{\n  file {{ {path} }}\n  {scope_text}  find {{ x }}\n  with {{\n\n  }}\n  expect {{ 1 }}\n}}\n"
+        );
         let Verb::Sub { scope, with, .. } = only_verb(&source) else {
             panic!("not a sub");
         };
@@ -431,7 +463,9 @@ fn parses_sub_scoped_to_each_target_form() {
 #[test]
 fn keeps_special_characters_in_text_exactly() {
     let text = "  a | b } \"q\" 'r' $1 ${name} $$ \\n \\\\ {  ";
-    let source = format!("replace {{\n  file a.py\n  line\n  where|{text}\n  with|{text}\n}}\n");
+    let source = format!(
+        "replace {{\n  file {{ a.py }}\n  target {{ line }}\n  where {{\n    {text}\n  }}\n  with {{\n    {text}\n  }}\n}}\n"
+    );
     let Verb::Replace { target, with, .. } = only_verb(&source) else {
         panic!("not a replace");
     };
@@ -447,7 +481,7 @@ fn keeps_special_characters_in_text_exactly() {
 #[test]
 fn accepts_empty_with_text() {
     let Verb::Insert { with, .. } =
-        only_verb("insert {\n  file a.py\n  after last line\n  with|\n}\n")
+        only_verb("insert {\n  file { a.py }\n  place { after last line }\n  with {\n\n  }\n}\n")
     else {
         panic!("not an insert");
     };
@@ -462,7 +496,7 @@ fn records_statement_lines() {
         .iter()
         .map(|statement| statement.line)
         .collect();
-    assert_eq!(lines, vec![1, 9, 15, 22, 32]);
+    assert_eq!(lines, vec![1, 9, 15, 22, 34]);
 }
 
 #[test]
@@ -505,23 +539,23 @@ fn rejects_empty_program() {
 #[test]
 fn rejects_unknown_verb_and_stray_lines() {
     rejects(
-        "frobnicate {\n  file a\n}\n",
+        "frobnicate {\n  file { a }\n}\n",
         1,
         "unknown verb `frobnicate`",
     );
     rejects("delete a.py\n", 1, "a statement header has no `{`");
     rejects("}\n", 1, "`}` closes no statement");
-    rejects("with|x\n", 1, "a text line is outside a statement");
-    let ok = "delete {\n  file a.py\n  line\n  where|x\n}\n";
+    rejects("with { x }\n", 1, "a field is outside a statement");
+    let ok = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n";
     rejects(&format!("{ok}}}\n"), 6, "`}` closes no statement");
     rejects(&format!("{ok}\nextra\n"), 7, "unknown verb `extra`");
 }
 
 #[test]
 fn rejects_each() {
-    rejects("each {\n  file a.py\n}\n", 1, "`each` is not in v0");
+    rejects("each {\n  file { a.py }\n}\n", 1, "`each` is not in v0");
     rejects(
-        "delete {\n  file a.py\n  each line\n}\n",
+        "delete {\n  file { a.py }\n  each line\n}\n",
         3,
         "`each` is not in v0",
     );
@@ -529,16 +563,16 @@ fn rejects_each() {
 
 #[test]
 fn rejects_colon_and_equals_after_field_name() {
-    rejects("replace {\n  file: a.py\n}\n", 2, "  file a.py");
-    rejects("replace {\n  file = a.py\n}\n", 2, "  file a.py");
-    let sub = "sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n  expect = 1\n}\n";
-    rejects(sub, 6, "  expect 1");
-    rejects(&sub.replace("expect = 1", "expect: 1"), 6, "  expect 1");
+    rejects("replace {\n  file: a.py\n}\n", 2, "  file { a.py }");
+    rejects("replace {\n  file = a.py\n}\n", 2, "  file { a.py }");
+    let sub = "sub {\n  file { a.py }\n  target { all lines }\n  find { x }\n  with { y }\n  expect = 1\n}\n";
+    rejects(sub, 6, "  expect { 1 }");
+    rejects(&sub.replace("expect = 1", "expect: 1"), 6, "  expect { 1 }");
 }
 
 #[test]
 fn rejects_quotes_and_missing_bar() {
-    let head = "insert {\n  file a.py\n  after last line\n";
+    let head = "insert {\n  file { a.py }\n  place { after last line }\n";
     rejects(
         &format!("{head}  with \"text\"\n}}\n"),
         4,
@@ -552,202 +586,206 @@ fn rejects_quotes_and_missing_bar() {
     rejects(
         &format!("{head}  with text\n}}\n"),
         4,
-        "has no `|` before its text",
+        "`with` has no braces around its value",
     );
     rejects(
         &format!("{head}  with\n}}\n"),
         4,
-        "has no `|` before its text",
+        "`with` has no braces around its value",
     );
 }
 
 #[test]
 fn rejects_unknown_and_misplaced_field_lines() {
     rejects(
-        "delete {\n  file a.py\n  colour red\n}\n",
+        "delete {\n  file { a.py }\n  colour red\n}\n",
         3,
-        "expected `lines N..N`, `line`, `block KIND` or `region`",
+        "unknown field `colour`",
     );
     rejects(
-        "delete {\n  line\n  file a.py\n}\n",
+        "delete {\n  target { line }\n  file { a.py }\n}\n",
         2,
-        "expected `file PATH`",
+        "expected `file`",
     );
     rejects(
-        "replace {\n  file a.py\n  line\n  where|x\n  line\n}\n",
+        "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  target { line }\n}\n",
         5,
-        "expected `with|text`",
+        "`target` is given twice",
     );
     rejects(
-        "delete {\n  file a.py\n  line\n  first|x\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n  first { x }\n}\n",
         4,
-        "expected `where|text`",
+        "expected `where`",
     );
     rejects(
-        "delete {\n  file a.py\n  line\n  where|x\n  with|y\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  with { y }\n}\n",
         5,
-        "delete takes no `with|` line",
+        "`with` is not a field of a delete statement",
     );
     rejects(
-        "delete {\n  file a.py\n  to line\n  to where|x\n}\n",
+        "delete {\n  file { a.py }\n  to {\n    target { line }\n    where { x }\n  }\n}\n",
         3,
-        "a `to` line outside a move statement",
+        "`to` is not a field of a delete statement",
     );
     rejects(
-        "insert {\n  file a.py\n  before last line\n  with|x\n}\n",
+        "insert {\n  file { a.py }\n  place { before last line }\n  with { x }\n}\n",
         3,
         "expected `before TARGET`",
     );
     rejects(
-        "insert {\n  file a.py\n  before first line\n  where|x\n  with|y\n}\n",
+        "insert {\n  file { a.py }\n  place { before first line }\n  where { x }\n  with { y }\n}\n",
         4,
-        "expected `with|text`",
+        "expected `with`",
     );
     rejects(
-        "delete {\n  file a.py\n  block func\n  where|x\n}\n",
+        "delete {\n  file { a.py }\n  target { block func }\n  where { x }\n}\n",
         3,
         "unknown block kind `func`",
     );
     rejects(
-        "delete {\n  file a.py\n  line\n  where|x\n  where|y\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  where { y }\n}\n",
         5,
-        "expected `}`",
+        "`where` is given twice",
     );
 }
-
 #[test]
 fn rejects_mode_words() {
-    let head = "delete {\n  file a.py\n  line\n";
-    rejects(&format!("{head}  where exact|x\n}}\n"), 4, "  where|x");
+    let head = "delete {\n  file { a.py }\n  target { line }\n";
     rejects(
-        &format!("{head}  where regex|x\n}}\n"),
+        &format!("{head}  where exact {{ x }}\n}}\n"),
+        4,
+        "  where { x }",
+    );
+    rejects(
+        &format!("{head}  where regex {{ x }}\n}}\n"),
         4,
         "has a mode word",
     );
-    let sub = "sub {\n  file a.py\n  all lines\n  find regex|x\n  with|y\n  expect 1\n}\n";
-    rejects(sub, 4, "  find|x");
+    let sub = "sub {\n  file { a.py }\n  target { all lines }\n  find regex { x }\n  with { y }\n  expect { 1 }\n}\n";
+    rejects(sub, 4, "  find { x }");
     rejects(
-        "delete {\n  file a.py\n  line\n  where|x\n  file x|y\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  file { x|y }\n}\n",
         5,
-        "a statement has a second `file` line",
+        "`file` is given twice",
     );
 }
 
 #[test]
 fn rejects_nested_statement_and_missing_close() {
     rejects(
-        "delete {\n  file a.py\n  delete {\n}\n",
+        "delete {\n  file { a.py }\n  delete {\n}\n",
         3,
         "a statement starts inside a delete statement",
     );
     rejects(
-        "delete {\n  file a.py\n  line\n  where|x\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n",
         1,
         "delete statement has no closing `}`",
     );
     rejects(
-        "delete {\n  file a.py\n  line\n  where|x\n\nreplace {\n  file b.py\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n\nreplace {\n  file { b.py }\n}\n",
         5,
-        "write `}` on its own line before this empty line",
+        "empty line inside a delete statement",
     );
     rejects(
-        "replace {\n  file a.py\n  line\n  where|x\n  with|y\n\n  with|z\n}\n",
+        "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with { y }\n\n  with { z }\n}\n",
         6,
-        "write `}` to close the statement, or `with|` for an empty text line",
+        "empty line inside a replace statement",
     );
     rejects(
-        "delete {\n  file a.py\n\n  line\n  where|x\n}\n",
+        "delete {\n  file { a.py }\n\n  target { line }\n  where { x }\n}\n",
         3,
-        "empty line inside a statement",
+        "empty line inside a delete statement",
     );
 }
 
 #[test]
 fn rejects_sub_without_expect() {
-    let source = "sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n}\n";
-    rejects(source, 6, "sub has no `expect` line");
+    let source = "sub {\n  file { a.py }\n  target { all lines }\n  find { x }\n  with { y }\n}\n";
+    rejects(source, 6, "sub statement has no `expect` field");
 }
 
 #[test]
 fn rejects_expect_outside_sub() {
-    let source = "delete {\n  file a.py\n  line\n  where|x\n  expect 1\n}\n";
-    rejects(source, 5, "`expect` outside a sub statement");
-    let source = "replace {\n  file a.py\n  line\n  where|x\n  with|y\n  expect 1\n}\n";
-    rejects(source, 6, "`expect` outside a sub statement");
+    let source = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  expect { 1 }\n}\n";
+    rejects(source, 5, "`expect` is not a field of a delete statement");
+    let source = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with { y }\n  expect { 1 }\n}\n";
+    rejects(source, 6, "`expect` is not a field of a replace statement");
 }
 
 #[test]
 fn rejects_expect_any_and_misplaced_expect() {
-    let head = "sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n";
+    let head = "sub {\n  file { a.py }\n  target { all lines }\n  find { x }\n  with { y }\n";
     rejects(
-        &format!("{head}  expect any\n}}\n"),
+        &format!("{head}  expect {{ any }}\n}}\n"),
         6,
         "`expect any` is not in v0",
     );
-    rejects(&format!("{head}  expect\n}}\n"), 6, "expected `expect N`");
     rejects(
-        &format!("{head}  with|z\n  expect 1\n}}\n"),
+        &format!("{head}  expect\n}}\n"),
         6,
-        "sub has a second `with|` line",
+        "`expect` has no braces around its value",
     );
     rejects(
-        "sub {\n  file a.py\n  all lines\n  expect 1\n}\n",
+        &format!("{head}  with {{ z }}\n  expect {{ 1 }}\n}}\n"),
+        6,
+        "`with` is given twice",
+    );
+    rejects(
+        "sub {\n  file { a.py }\n  target { all lines }\n  expect { 1 }\n}\n",
         4,
-        "expected `find|text`",
+        "expected `find`",
     );
 }
 
 #[test]
 fn rejects_missing_and_unexpected_versions() {
-    let lines = "  lines 1..2\n  first|a\n  last|b\n";
+    let lines = "  target { lines 1..2 }\n  first { a }\n  last { b }\n";
     rejects(
-        &format!("replace {{\n  file a.py\n{lines}  with|x\n}}\n"),
+        &format!("replace {{\n  file {{ a.py }}\n{lines}  with {{ x }}\n}}\n"),
         2,
         "needs a version",
     );
     rejects(
-        &format!("delete {{\n  file a.py\n{lines}}}\n"),
+        &format!("delete {{\n  file {{ a.py }}\n{lines}}}\n"),
         2,
         "needs a version",
     );
     rejects(
-        "delete {\n  file a.py@v1\n  line\n  where|x\n}\n",
+        "delete {\n  file { a.py@v1 }\n  target { line }\n  where { x }\n}\n",
         2,
         "valid only with `lines N..N`",
     );
     rejects(
-        &format!(
-            "insert {{\n  file a.py\n  before {}  with|x\n}}\n",
-            lines.trim_start()
-        ),
+        "insert {\n  file { a.py }\n  place { before lines 1..2 }\n  first { a }\n  last { b }\n  with { x }\n}\n",
         2,
         "needs a version",
     );
     rejects(
-        "insert {\n  file a.py@v1\n  after last line\n  with|x\n}\n",
+        "insert {\n  file { a.py@v1 }\n  place { after last line }\n  with { x }\n}\n",
         2,
         "valid only with",
     );
-    let moved =
-        "move {\n  file a.py@v1\n  line\n  where|x\n  to file b.py\n  to after last line\n}\n";
+    let moved = "move {\n  file { a.py@v1 }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after last line }\n  }\n}\n";
     rejects(moved, 2, "valid only with");
-    let moved =
-        "move {\n  file a.py\n  line\n  where|x\n  to file b.py@v1\n  to after last line\n}\n";
-    rejects(moved, 5, "valid only with");
-    let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after lines 1..2\n  to first|a\n  to last|b\n}\n";
-    rejects(moved, 5, "needs a version");
-    let moved = "move {\n  file a.py\n  lines 1..2\n  first|a\n  last|b\n  to file b.py\n  to after last line\n}\n";
+    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py@v1 }\n    place { after last line }\n  }\n}\n";
+    rejects(moved, 6, "valid only with");
+    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after lines 1..2 }\n    first { a }\n    last { b }\n  }\n}\n";
+    rejects(moved, 6, "needs a version");
+    let moved = "move {\n  file { a.py }\n  target { lines 1..2 }\n  first { a }\n  last { b }\n  to {\n    file { b.py }\n    place { after last line }\n  }\n}\n";
     rejects(moved, 2, "needs a version");
-    let scoped = "sub {\n  file a.py\n  lines 1..2\n  first|a\n  last|b\n  find|x\n  with|y\n  expect 1\n}\n";
+    let scoped = "sub {\n  file { a.py }\n  target { lines 1..2 }\n  first { a }\n  last { b }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
     rejects(scoped, 2, "needs a version");
-    let all = "sub {\n  file a.py@v1\n  all lines\n  find|x\n  with|y\n  expect 1\n}\n";
+    let all = "sub {\n  file { a.py@v1 }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
     rejects(all, 2, "valid only with");
 }
 
 #[test]
 fn rejects_bad_numbers() {
     let lines = |range: &str| {
-        format!("delete {{\n  file a.py@v1\n  lines {range}\n  first|a\n  last|b\n}}\n")
+        format!(
+            "delete {{\n  file {{ a.py@v1 }}\n  target {{ lines {range} }}\n  first {{ a }}\n  last {{ b }}\n}}\n"
+        )
     };
     rejects(&lines("0..2"), 3, "above 0");
     rejects(&lines("01..2"), 3, "no leading zero");
@@ -761,13 +799,17 @@ fn rejects_bad_numbers() {
     rejects(&lines("1"), 3, "is not a span of two numbers");
     rejects(&lines("99999999999999999999999..1"), 3, "whole number");
     let version = |text: &str| {
-        format!("delete {{\n  file a.py@{text}\n  lines 1..2\n  first|a\n  last|b\n}}\n")
+        format!(
+            "delete {{\n  file {{ a.py@{text} }}\n  target {{ lines 1..2 }}\n  first {{ a }}\n  last {{ b }}\n}}\n"
+        )
     };
     rejects(&version("v0"), 2, "above 0");
     rejects(&version("v01"), 2, "no leading zero");
     rejects(&version("3"), 2, "a version is `@v` and a number");
     let sub = |count: &str| {
-        format!("sub {{\n  file a.py\n  all lines\n  find|x\n  with|y\n  expect {count}\n}}\n")
+        format!(
+            "sub {{\n  file {{ a.py }}\n  target {{ all lines }}\n  find {{ x }}\n  with {{ y }}\n  expect {{ {count} }}\n}}\n"
+        )
     };
     rejects(&sub("0"), 6, "above 0");
     rejects(&sub("01"), 6, "no leading zero");
@@ -778,37 +820,37 @@ fn rejects_bad_numbers() {
 #[test]
 fn rejects_empty_locating_text() {
     rejects(
-        "delete {\n  file a.py\n  line\n  where|\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where {\n\n  }\n}\n",
         4,
-        "text after `where|` is empty",
+        "the text of `where` is empty",
     );
-    let lines = "delete {\n  file a.py@v1\n  lines 1..2\n";
+    let lines = "delete {\n  file { a.py@v1 }\n  target { lines 1..2 }\n";
     rejects(
-        &format!("{lines}  first|\n  last|b\n}}\n"),
+        &format!("{lines}  first {{\n\n  }}\n  last {{ b }}\n}}\n"),
         4,
-        "text after `first|`",
+        "the text of `first` is empty",
     );
     rejects(
-        &format!("{lines}  first|a\n  last|\n}}\n"),
+        &format!("{lines}  first {{ a }}\n  last {{\n\n  }}\n}}\n"),
         5,
-        "text after `last|`",
+        "the text of `last` is empty",
     );
-    let sub = "sub {\n  file a.py\n  all lines\n  find|\n  with|y\n  expect 1\n}\n";
-    rejects(sub, 4, "text after `find|`");
+    let sub = "sub {\n  file { a.py }\n  target { all lines }\n  find {\n\n  }\n  with { y }\n  expect { 1 }\n}\n";
+    rejects(sub, 4, "the text of `find` is empty");
 }
 
 #[test]
 fn rejects_bad_paths() {
-    rejects("delete {\n  file\n}\n", 2, "a file line has no path");
     rejects(
-        "delete {\n  file a.py b.py\n  line\n  where|x\n}\n",
+        "delete {\n  file\n}\n",
         2,
-        "a file line has more than one path",
+        "`file` has no braces around its value",
     );
-    let scoped = "sub {\n  file a.py b.py\n  line\n  where|x\n  find|x\n  with|y\n  expect 1\n}\n";
-    rejects(scoped, 2, "a sub with a target has several paths");
+    rejects("delete {\n  file {\n  }\n}\n", 2, "has no value");
+    let scoped = "sub {\n  file {\n    a.py\n    b.py\n  }\n  target { line }\n  where { x }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
+    assert!(parse(scoped).is_ok());
     rejects(
-        "delete {\n  file @v1\n  line\n  where|x\n}\n",
+        "delete {\n  file { @v1 }\n  target { line }\n  where { x }\n}\n",
         2,
         "a path is empty",
     );
@@ -817,28 +859,31 @@ fn rejects_bad_paths() {
 #[test]
 fn keeps_at_signs_in_paths() {
     let scoped = "packages/@scope/lib/index.ts";
-    let Verb::Delete { file: parsed, .. } = only_verb(&format!(
-        "delete {{\n  file {scoped}\n  line\n  where|x\n}}\n"
+    let Verb::Delete { files: parsed, .. } = only_verb(&format!(
+        "delete {{\n  file {{ {scoped} }}\n  target {{ line }}\n  where {{ x }}\n}}\n"
     )) else {
         panic!("not a delete");
     };
-    assert_eq!(parsed, file(scoped, None));
+    assert_eq!(parsed, vec![file(scoped, None)]);
 
     let source = format!(
-        "replace {{\n  file {scoped}@v3\n  lines 1..2\n  first|a\n  last|b\n  with|z\n}}\n"
+        "replace {{\n  file {{ {scoped}@v3 }}\n  target {{ lines 1..2 }}\n  first {{ a }}\n  last {{ b }}\n  with {{ z }}\n}}\n"
     );
     let program = parse(&source).unwrap();
-    let Verb::Replace { file: parsed, .. } = &program.statements[0].verb else {
+    let Verb::Replace { files: parsed, .. } = &program.statements[0].verb else {
         panic!("not a replace");
     };
-    assert_eq!(*parsed, file(scoped, Some(3)));
+    assert_eq!(*parsed, vec![file(scoped, Some(3))]);
     assert_eq!(parse(&program.to_string()), Ok(program));
 }
 
 #[test]
 fn rejects_bad_versions_and_empty_path_with_lines_target() {
-    let source =
-        |path: &str| format!("delete {{\n  file {path}\n  lines 1..2\n  first|a\n  last|b\n}}\n");
+    let source = |path: &str| {
+        format!(
+            "delete {{\n  file {{ {path} }}\n  target {{ lines 1..2 }}\n  first {{ a }}\n  last {{ b }}\n}}\n"
+        )
+    };
     rejects(&source("a.py@v0"), 2, "whole number above 0");
     rejects(&source("a.py@v01"), 2, "whole number above 0");
     rejects(&source("a.py@vx"), 2, "needs a version");
@@ -849,40 +894,48 @@ fn rejects_bad_versions_and_empty_path_with_lines_target() {
 #[test]
 fn rejects_missing_with_lines() {
     rejects(
-        "replace {\n  file a.py\n  line\n  where|x\n}\n",
+        "replace {\n  file { a.py }\n  target { line }\n  where { x }\n}\n",
         5,
-        "replace has no `with|` line",
+        "replace statement has no `with` field",
     );
     rejects(
-        "insert {\n  file a.py\n  after last line\n}\n",
+        "insert {\n  file { a.py }\n  place { after last line }\n}\n",
         4,
-        "insert has no `with|` line",
+        "insert statement has no `with` field",
     );
 }
 
 #[test]
 fn rejects_move_without_destination_parts() {
-    let head = "move {\n  file a.py\n  line\n  where|x\n";
-    rejects(&format!("{head}}}\n"), 5, "expected `to file PATH`");
+    let head = "move {\n  file { a.py }\n  target { line }\n  where { x }\n";
+    rejects(&format!("{head}}}\n"), 5, "has no `to` field");
     rejects(
         &format!("{head}  to file b.py\n}}\n"),
-        6,
-        "expected `before TARGET`",
-    );
-    rejects(
-        &format!("{head}  to file b.py\n  after last line\n}}\n"),
-        6,
-        "expected `before TARGET`",
-    );
-    let located = format!("{head}  to file b.py\n  to after line\n  where|y\n}}\n");
-    rejects(&located, 7, "expected `to where|text`");
-    rejects(
-        &format!("{head}  to file a.py b.py\n  to after last line\n}}\n"),
         5,
+        "a `to` field is a block of fields",
+    );
+    let nested = |inner: &str| format!("{head}  to {{\n{inner}  }}\n}}\n");
+    rejects(
+        &nested("    file { b.py }\n"),
+        7,
+        "the `to` field has no `place` field",
+    );
+    rejects(
+        &nested("    file { b.py }\n    after last line\n"),
+        7,
+        "`after` is the old form; write a `place` field",
+    );
+    rejects(
+        &nested("    file { b.py }\n    place { after line }\n"),
+        8,
+        "the `to` field has no `where` field",
+    );
+    rejects(
+        &nested("    file { a.py b.py }\n    place { after last line }\n"),
+        6,
         "a path cannot contain a space",
     );
 }
-
 #[test]
 fn rejects_carriage_return() {
     rejects(
@@ -890,24 +943,59 @@ fn rejects_carriage_return() {
         1,
         "LF",
     );
-    rejects("delete {\n  file a.py\n  line\n  where|x\r\n}\n", 4, "LF");
-    rejects("delete {\n  file a.py\n  line\n  where|x\n}\r", 5, "LF");
+    rejects(
+        "delete {\n  file { a.py }\n  target { line }\n  where|x\r\n}\n",
+        4,
+        "LF",
+    );
+    rejects(
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\r",
+        5,
+        "LF",
+    );
 }
 
 #[test]
 fn reports_layout_mistakes_with_the_canonical_line() {
-    let delete = "delete {\n  file a.py\n  line\n  where|x\n}\n";
+    let delete = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n";
     let two = format!("{delete}{delete}");
     let cases = [
-        ("Delete {\n  file a.py\n  line\n  where|x\n}\n", 1),
-        ("delete {\n\tfile a.py\n  line\n  where|x\n}\n", 2),
-        ("delete {\n  file a.py\n  line\n  where|x\n}", 5),
-        ("delete {\n  file a.py\n  line\n  where|x\n}\n\n", 6),
-        ("\ndelete {\n  file a.py\n  line\n  where|x\n}\n", 1),
-        ("delete {\n  file  a.py\n  line\n  where|x\n}\n", 2),
-        ("delete {\n  file a.py\n  line\n  where |x\n}\n", 4),
-        ("delete {\n  file a.py\n  line\n  where|x\n }\n", 5),
-        ("delete {\n  file a.py \n  line\n  where|x\n}\n", 2),
+        (
+            "Delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n",
+            1,
+        ),
+        (
+            "delete {\n\tfile { a.py }\n  target { line }\n  where { x }\n}\n",
+            2,
+        ),
+        (
+            "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}",
+            5,
+        ),
+        (
+            "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n\n",
+            6,
+        ),
+        (
+            "\ndelete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n",
+            1,
+        ),
+        (
+            "delete {\n    file { a.py }\n  target { line }\n  where { x }\n}\n",
+            2,
+        ),
+        (
+            "delete {\n  file { a.py }\n  target { line }\n  WHERE { x }\n}\n",
+            4,
+        ),
+        (
+            "delete {\n  file { a.py }\n  target { line }\n  where { x }\n }\n",
+            5,
+        ),
+        (
+            "delete {\n  file { a.py } \n  target { line }\n  where { x }\n}\n",
+            2,
+        ),
         (two.as_str(), 6),
     ];
     for (source, line) in cases {
@@ -931,19 +1019,20 @@ fn corrected(source: &str) -> String {
 
 #[test]
 fn layout_error_has_the_exact_text_and_no_closing_note() {
-    let source = "replace {\n  file f.txt\n    line\n  where|bravo\n  with|x\n}\n";
+    let source =
+        "replace {\n  file { f.txt }\n    target { line }\n  where { bravo }\n  with { x }\n}\n";
     let expected = [
         "error: the layout is not canonical",
         " --> program:3",
         "  |",
-        "3 |     line",
-        "  | ^^^^^^^^ write `  line`",
+        "3 |     target { line }",
+        "  | ^^^^^^^^^^^^^^^^^^^ write `  target { line }`",
         "help: tx read your program as the program below; send it",
         "replace {",
-        "  file f.txt",
-        "  line",
-        "  where|bravo",
-        "  with|x",
+        "  file { f.txt }",
+        "  target { line }",
+        "  where { bravo }",
+        "  with { x }",
         "}",
         "",
         "error: program rejected with 1 error; nothing staged",
@@ -964,19 +1053,17 @@ fn mutate_each_line(source: &str) -> Vec<String> {
         }
     };
     for (index, line) in lines.iter().enumerate() {
-        if line.is_empty() {
+        // A line without a brace is a value line: any change of it is another valid program.
+        if !line.contains(['{', '}']) {
             continue;
         }
-        let is_text = line.contains('|');
         replace_line(index, format!(" {line}"));
         if let Some(rest) = line.strip_prefix("  ") {
             replace_line(index, format!("\t{rest}"));
             replace_line(index, rest.to_string());
         }
-        if !is_text {
-            replace_line(index, format!("{line} "));
-            replace_line(index, line.replacen(' ', "  ", 1));
-        }
+        replace_line(index, format!("{line} "));
+        replace_line(index, line.replacen(' ', "  ", 1));
         let mut chars = line.trim_start().chars();
         let leading = line.len() - line.trim_start().len();
         if let Some(first) = chars.next().filter(|first| first.is_alphabetic()) {
@@ -1053,10 +1140,11 @@ fn count(text: &str, part: &str) -> usize {
     text.matches(part).count()
 }
 
-const GOOD: &str = "delete {\n  file a.py\n  line\n  where|x\n}\n";
-const BAD_BLOCK: &str = "delete {\n  file a.py\n  block function\n  where|x\n}\n";
-const BAD_SUB: &str = "sub {\n  file a.py\n  find|x\n  with|y\n  expect 1\n}\n";
-const BAD_REPLACE: &str = "replace {\n  file a.py\n  line\n  where|x\n}\n";
+const GOOD: &str = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n";
+const BAD_BLOCK: &str =
+    "delete {\n  file { a.py }\n  target { block function }\n  where { x }\n}\n";
+const BAD_SUB: &str = "sub {\n  file { a.py }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
+const BAD_REPLACE: &str = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n}\n";
 
 #[test]
 fn reports_one_error_for_each_statement() {
@@ -1072,7 +1160,8 @@ fn reports_one_error_for_each_statement() {
 
 #[test]
 fn reports_one_error_for_a_statement_with_two_mistakes() {
-    let source = "delete {\n  file a.py\n  block function\n  where|x\n  with|y\n}\n";
+    let source =
+        "delete {\n  file { a.py }\n  target { block function }\n  where { x }\n  with { y }\n}\n";
     assert_eq!(error_lines(source), vec![3]);
 }
 
@@ -1093,22 +1182,33 @@ fn recovers_after_an_error_on_the_close_line() {
 
 #[test]
 fn recovers_at_the_next_header_when_the_close_line_is_missing() {
-    let source = "delete {\n  file a.py\n  line\n  where|x\n\
-                  delete {\n  file b.py\n  line\n  where|y\n  with|z\n}\n";
+    let source = "delete {
+  file { a.py }
+  target { line }
+  where { x }
+delete {
+  file { b.py }
+  target { line }
+  where { y }
+  with { z }
+}
+";
     assert_eq!(error_lines(source), vec![5, 9]);
-    let source = format!("delete {{\n  file a.py\n  line\n  where|x\n{BAD_SUB}");
+    let source =
+        format!("delete {{\n  file {{ a.py }}\n  target {{ line }}\n  where {{ x }}\n{BAD_SUB}");
     assert_eq!(error_lines(&source), vec![5, 7]);
 }
 
 #[test]
 fn recovers_at_a_header_after_a_skipped_stray_line() {
-    let source = "delete {\n  file a.py\n  colour red\n  where|x\nsub {\n  file a.py\n}\n";
+    let source =
+        "delete {\n  file { a.py }\n  colour red\n  where { x }\nsub {\n  file { a.py }\n}\n";
     assert_eq!(error_lines(source), vec![3, 7]);
 }
 
 #[test]
 fn recovers_after_an_error_in_the_header() {
-    let source = format!("frobnicate {{\n  file a.py\n}}\n\n{BAD_SUB}");
+    let source = format!("frobnicate {{\n  file {{ a.py }}\n}}\n\n{BAD_SUB}");
     assert_eq!(error_lines(&source), vec![1, 7]);
     let source = format!("{GOOD}}}\n{BAD_SUB}");
     assert_eq!(error_lines(&source), vec![6, 9]);
@@ -1122,17 +1222,21 @@ fn a_split_header_brace_is_not_a_header() {
 
 #[test]
 fn a_with_text_of_a_brace_is_not_a_close_line() {
-    // `with|}` trims to `with|}`, so the scan goes on to the real `}`.
-    let source = format!("delete {{\n  file a.py\n  line\n  where|x\n  with|}}\n}}\n{BAD_SUB}");
-    assert_eq!(error_lines(&source), vec![5, 9]);
+    // A `}` at a deeper indent is text, so the scan goes on to the real `}`.
+    let source = format!(
+        "delete {{\n  file {{ a.py }}\n  target {{ line }}\n  where {{ x }}\n  with {{\n    }}\n  }}\n}}\n{BAD_SUB}"
+    );
+    assert_eq!(error_lines(&source), vec![5, 11]);
     // A real close line directly before the error line ends the scan.
-    let source = format!("replace {{\n  file a.py\n  line\n  where|}}\n}}\n{BAD_SUB}");
-    assert_eq!(error_lines(&source), vec![5, 8]);
+    let source = format!(
+        "replace {{\n  file {{ a.py }}\n  target {{ line }}\n  where {{\n    }}\n  }}\n}}\n{BAD_SUB}"
+    );
+    assert_eq!(error_lines(&source), vec![7, 10]);
 }
 
 #[test]
 fn an_indented_brace_line_is_a_close_line() {
-    let source = format!("delete {{\n  file a.py\n  colour\n  }}\n{BAD_SUB}");
+    let source = format!("delete {{\n  file {{ a.py }}\n  target {{ colour }}\n  }}\n{BAD_SUB}");
     assert_eq!(error_lines(&source), vec![3, 7]);
 }
 
@@ -1155,12 +1259,12 @@ fn display_lists_errors_then_forms_then_parts() {
         text.starts_with("error: unknown block kind `function`\n --> program:3\n"),
         "{text}"
     );
-    let second = "\n\nerror: expected `all lines`, `lines N..N`, `line`, `block KIND` or `region`\n --> program:9\n";
+    let second = "\n\nerror: expected `target`\n --> program:9\n";
     assert!(text.contains(second), "{text}");
     assert!(!text.ends_with('\n'));
     let delete_form =
-        text.find("\n\nnote: the form of delete\n  delete {\n    file PATH\n    TARGET\n  }");
-    let sub_form = text.find("\n\nnote: the form of sub\n  sub {\n    file PATH\n    SCOPE\n");
+        text.find("\n\nnote: the form of delete\n  delete {\n    file { PATH }\n    TARGET\n  }");
+    let sub_form = text.find("\n\nnote: the form of sub\n  sub {\n    file { PATH }\n    SCOPE\n");
     let scope = text.find("\n\nSCOPE is one of:\n");
     let target = text.find("\n\nTARGET is one of:\n");
     let order = [delete_form, sub_form, scope, target];
@@ -1187,15 +1291,15 @@ fn display_shows_each_form_once_and_in_order_of_first_error() {
 
 #[test]
 fn display_shows_the_place_definition_for_insert_and_move() {
-    let insert = "insert {\n  file a.py\n  at end\n  with|x\n}\n";
+    let insert = "insert {\n  file { a.py }\n  place { at end }\n  with { x }\n}\n";
     let text = failure_of(insert).to_string();
     assert_eq!(count(&text, "note: the form of insert\n"), 1);
     assert_eq!(count(&text, "PLACE is one of:"), 1);
     assert_eq!(count(&text, "TARGET is one of:"), 1);
     assert_eq!(count(&text, "SCOPE is one of:"), 0);
-    let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to end\n}\n";
+    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { end }\n  }\n}\n";
     let text = failure_of(moved).to_string();
-    assert!(text.contains("note: the form of move\n  move {\n    file PATH\n    TARGET\n"));
+    assert!(text.contains("note: the form of move\n  move {\n    file { PATH }\n    TARGET\n"));
     assert_eq!(count(&text, "PLACE is one of:"), 1);
     assert!(text.find("PLACE is one of:") < text.find("TARGET is one of:"));
 }
@@ -1212,7 +1316,12 @@ const VERBS_NOTE: &str = "note: the verbs are replace, delete, insert, move, and
 
 #[test]
 fn display_has_a_verbs_note_for_an_unknown_verb_and_an_empty_program() {
-    for source in ["frobnicate {\n  file a.py\n}\n", "frobnicate\n", "", "\n\n"] {
+    for source in [
+        "frobnicate {\n  file { a.py }\n}\n",
+        "frobnicate\n",
+        "",
+        "\n\n",
+    ] {
         let text = failure_of(source).to_string();
         let tail = format!("\n\n{VERBS_NOTE}\n\nerror: program rejected with");
         assert!(text.contains(&tail), "{text}");
@@ -1224,7 +1333,7 @@ fn display_has_a_verbs_note_for_an_unknown_verb_and_an_empty_program() {
 #[test]
 fn display_has_no_verbs_note_for_a_line_that_is_no_verb_at_all() {
     let sources = [
-        "peek {\n  file a.py\n}\n",
+        "peek {\n  file { a.py }\n}\n",
         "}\n",
         "```\n",
         "# a comment\n",
@@ -1274,11 +1383,11 @@ fn a_diagnostic_with_help_lines_adds_no_closing_note() {
 
 #[test]
 fn layout_error_has_no_closing_note() {
-    let text = parse("Delete {\n  file a.py\n  line\n  where|x\n}\n")
+    let text = parse("Delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n")
         .unwrap_err()
         .to_string();
     assert!(
-        text.ends_with("  where|x\n}\n\nerror: program rejected with 1 error; nothing staged"),
+        text.ends_with("  where { x }\n}\n\nerror: program rejected with 1 error; nothing staged"),
         "{text}"
     );
     for part in ["note:", "is one of:"] {
@@ -1289,7 +1398,7 @@ fn layout_error_has_no_closing_note() {
 #[test]
 fn tolerant_errors_come_before_the_layout_check() {
     // The layout is also bad, but the parse error is the one to fix.
-    let source = "Delete {\n file a.py\n block function\n where|x\n}\n";
+    let source = "Delete {\n file { a.py }\n target { block function }\n where { x }\n}\n";
     let failure = failure_of(source);
     assert_eq!(failure.errors.len(), 1);
     assert!(failure.errors[0].to_string().contains("unknown block kind"));
@@ -1297,8 +1406,23 @@ fn tolerant_errors_come_before_the_layout_check() {
 
 #[test]
 fn corrected_program_of_a_bad_layout_parses() {
-    let source = "SUB {\n    file a.py   b.py\n all lines\n  find|x\n\twith|y\n  EXPECT  2\n}\n\n\n\
-                  delete {\n  file a.py\n  line\n  where|x\n}";
+    let source = "SUB {
+    file {
+      a.py
+      b.py
+    }
+ target { all lines }
+  find { x }
+\twith { y }
+  EXPECT { 2 }
+}
+
+
+delete {
+  file { a.py }
+  target { line }
+  where { x }
+}";
     let fixed = corrected(source);
     let program = parse(&fixed).unwrap();
     assert_eq!(program.statements.len(), 2);
@@ -1307,136 +1431,137 @@ fn corrected_program_of_a_bad_layout_parses() {
 
 #[test]
 fn rejects_field_and_text_on_one_line() {
-    let head = "delete {\n  file a.py\n";
+    let head = "delete {\n  file { a.py }\n";
     let source = format!("{head}  line where|bravo\n}}\n");
     let expected = [
-        "error: each field has its own line",
+        "error: `line` is the old form; write a `target` field",
         " --> program:3",
         "  |",
         "3 |   line where|bravo",
-        "  |        ^^^^^^^^^^^",
+        "  |   ^^^^",
         "help: write",
-        "  line",
-        "  where|bravo",
+        "  target { line where|bravo }",
     ]
     .join("\n");
     assert_eq!(first_text(&source), expected);
-    let cases = [
-        (
-            "insert {\n  file a.py\n  after line where|x\n  with|y\n}\n",
-            "  after line\n  where|x",
-        ),
-        (
-            "delete {\n  file a.py\n  block indent where|def f(\n}\n",
-            "  block indent\n  where|def f(",
-        ),
-        (
-            "delete {\n  file a.py@v1\n  lines 1..2 first|a\n  last|b\n}\n",
-            "  lines 1..2\n  first|a",
-        ),
-        (
-            "sub {\n  file a.py\n  all lines find|x\n  with|y\n  expect 1\n}\n",
-            "  all lines\n  find|x",
-        ),
-        (
-            "insert {\n  file a.py\n  after last line with|x\n}\n",
-            "  after last line\n  with|x",
-        ),
-    ];
-    for (source, lines) in cases {
-        assert_eq!(first_message(source), "each field has its own line");
-        assert!(first_text(source).ends_with(&format!("help: write\n{lines}")));
+    // A field and its text on one line is the old form of two fields.
+    for old in [
+        "block indent where|def f(",
+        "lines 1..2 first|a",
+        "all lines find|x",
+    ] {
+        let source = format!("{head}  {old}\n}}\n");
+        assert!(first_message(&source).ends_with("is the old form; write a `target` field"));
     }
 }
-
 #[test]
 fn rejects_field_and_text_on_one_line_in_a_move_destination() {
-    let source =
-        "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after line where|y\n}\n";
-    assert_eq!(first_message(source), "each field has its own line");
-    assert!(first_text(source).ends_with("help: write\n  to after line\n  to where|y"));
+    let source = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after line where|y }\n  }\n}\n";
+    assert_eq!(
+        first_message(source),
+        "expected `before TARGET`, `after TARGET`, `before first line` or `after last line`"
+    );
+    assert_eq!(failure_of(source).errors[0].line, 7);
 }
 
 #[test]
-fn keeps_other_text_line_messages() {
-    let head = "delete {\n  file a.py\n";
+fn keeps_other_field_line_messages() {
+    let head = "delete {\n  file { a.py }\n  target { line }\n";
     rejects(
-        &format!("{head}  line where x|bravo\n}}\n"),
-        3,
-        "is not a text line",
+        &format!("{head}  wher {{ bravo }}\n}}\n"),
+        4,
+        "unknown field `wher`",
     );
     rejects(
-        &format!("{head}  line wher|bravo\n}}\n"),
-        3,
-        "is not a text line",
+        &format!("{head}  where bravo\n}}\n"),
+        4,
+        "`where` has no braces around its value",
     );
-    rejects(&format!("{head}  line| x\n}}\n"), 3, "is not a text line");
+    rejects(
+        &format!("{head}  where{{ bravo }}\n}}\n"),
+        4,
+        "`where` has a bad value in braces",
+    );
+    rejects(
+        &format!("{head}  where {{ bravo\n}}\n"),
+        4,
+        "`where` has a bad value in braces",
+    );
 }
-
 #[test]
 fn rejects_a_line_number_in_a_place() {
-    let place = |text: &str| format!("insert {{\n  file a.py\n  {text}\n  with|x\n}}\n");
-    let source = place("after line 2");
+    let place =
+        |text: &str| format!("insert {{\n  file {{ a.py }}\n  {text}\n  with {{ x }}\n}}\n");
+    let source = place("place { after line 2 }");
     assert_eq!(first_message(&source), "a place has no line number");
     let expected = [
         "error: a place has no line number",
         " --> program:3",
         "  |",
-        "3 |   after line 2",
-        "  |              ^",
+        "3 |   place { after line 2 }",
+        "  |                      ^",
         "note: to name a span from a read, write this instead",
-        "  after lines 2..2",
-        "  first|TEXT",
-        "  last|TEXT",
+        "  place { after lines 2..2 }",
+        "  first { TEXT }",
+        "  last { TEXT }",
         "help: write",
-        "  after line",
-        "  where|TEXT",
+        "  place { after line }",
+        "  where { TEXT }",
     ]
     .join("\n");
     assert_eq!(first_text(&source), expected);
-    let text = first_text(&place("before line 10"));
-    assert!(text.contains("\n  before lines 10..10\n"), "{text}");
+    let text = first_text(&place("place { before line 10 }"));
     assert!(
-        text.ends_with("help: write\n  before line\n  where|TEXT"),
+        text.contains("\n  place { before lines 10..10 }\n"),
         "{text}"
     );
-    let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after line 4\n}\n";
+    assert!(
+        text.ends_with("help: write\n  place { before line }\n  where { TEXT }"),
+        "{text}"
+    );
+    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after line 4 }\n  }\n}\n";
     let text = first_text(moved);
-    assert!(text.contains("\n  to after lines 4..4\n  to first|TEXT\n  to last|TEXT\n"));
     assert!(
-        text.ends_with("help: write\n  to after line\n  to where|TEXT"),
+        text.contains("\n    place { after lines 4..4 }\n    first { TEXT }\n    last { TEXT }\n")
+    );
+    assert!(
+        text.ends_with("help: write\n    place { after line }\n    where { TEXT }"),
         "{text}"
     );
-    rejects(&place("after line x"), 3, "expected `before TARGET`");
-    rejects(&place("after line"), 4, "expected `where|text`");
+    rejects(
+        &place("place { after line x }"),
+        3,
+        "expected `before TARGET`",
+    );
+    rejects(&place("place { after line }"), 4, "expected `where`");
 }
 
 #[test]
 fn rejects_a_line_number_in_a_target() {
     let sources = [
-        "replace {\n  file a.py\n  line 5\n  with|x\n}\n",
-        "delete {\n  file a.py\n  line 5\n}\n",
-        "sub {\n  file a.py\n  line 5\n  find|x\n  with|y\n  expect 1\n}\n",
+        "replace {\n  file { a.py }\n  target { line 5 }\n  with { x }\n}\n",
+        "delete {\n  file { a.py }\n  target { line 5 }\n}\n",
+        "sub {\n  file { a.py }\n  target { line 5 }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n",
     ];
     for source in sources {
         assert_eq!(first_message(source), "`line` takes no number");
         let text = first_text(source);
         assert!(
-            text.contains("\n  lines 5..5\n  first|TEXT\n  last|TEXT\n"),
+            text.contains("\n  target { lines 5..5 }\n  first { TEXT }\n  last { TEXT }\n"),
             "{text}"
         );
         assert!(
-            text.ends_with("help: write\n  line\n  where|TEXT"),
+            text.ends_with("help: write\n  target { line }\n  where { TEXT }"),
             "{text}"
         );
     }
     rejects(
-        "delete {\n  file a.py\n  line 5x\n}\n",
+        "delete {\n  file { a.py }\n  target { line 5x }\n}\n",
         3,
         "expected `lines N..N`",
     );
     rejects(
-        "delete {\n  file a.py\n  line five\n}\n",
+        "delete {\n  file { a.py }\n  target { line five }\n}\n",
         3,
         "expected `lines N..N`",
     );
@@ -1444,42 +1569,41 @@ fn rejects_a_line_number_in_a_target() {
 
 #[test]
 fn explains_lines_without_first_and_line_without_where() {
-    let lines_hint = "help: write `first|TEXT` and `last|TEXT` with text from the first and the \
+    let lines_hint = "help: write `first { TEXT }` and `last { TEXT }` with text from the first and the \
                       last line of the span";
-    let source = "delete {\n  file a.py@v1\n  lines 2..3\n  where|x\n}\n";
+    let source = "delete {\n  file { a.py@v1 }\n  target { lines 2..3 }\n  where { x }\n}\n";
     let expected = [
-        "error: expected `first|text`",
+        "error: expected `first`",
         " --> program:4",
         "  |",
-        "4 |   where|x",
-        "  |   ^^^^^^^ found this line",
+        "4 |   where { x }",
+        "  |   ^^^^^ found `where`",
         lines_hint,
     ]
     .join("\n");
     assert_eq!(first_text(source), expected);
-    let source = "delete {\n  file a.py@v1\n  lines 2..3\n}\n";
+    let source = "delete {\n  file { a.py@v1 }\n  target { lines 2..3 }\n}\n";
     rejects(source, 4, lines_hint);
-    let where_hint = "help: write `where|TEXT` with the text that the line contains";
-    let source = "delete {\n  file a.py\n  line\n  first|x\n}\n";
-    rejects(source, 4, "expected `where|text`");
+    let where_hint = "help: write `where { TEXT }` with the text that the line contains";
+    let source = "delete {\n  file { a.py }\n  target { line }\n  first { x }\n}\n";
+    rejects(source, 4, "expected `where`");
     rejects(source, 4, where_hint);
-    let source = "delete {\n  file a.py\n  block brace\n}\n";
+    let source = "delete {\n  file { a.py }\n  target { block brace }\n}\n";
     rejects(source, 4, where_hint);
-    let moved =
-        "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after line\n  where|y\n}\n";
-    rejects(moved, 7, where_hint);
+    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after line }\n  }\n}\n";
+    rejects(moved, 8, where_hint);
 }
 
 #[test]
 fn hints_are_only_on_expected_messages() {
-    let source = "delete {\n  file a.py\n  line\n  where|\n}\n";
+    let source = "delete {\n  file { a.py }\n  target { line }\n  where {\n\n  }\n}\n";
     let failure = failure_of(source);
     assert!(
         !failure.errors[0]
             .to_string()
             .contains("write `where|TEXT` with")
     );
-    let source = "delete {\n  file a.py\n  line\n\n}\n";
+    let source = "delete {\n  file { a.py }\n  target { line }\n\n}\n";
     let failure = failure_of(source);
     assert!(
         !failure.errors[0]
@@ -1491,11 +1615,12 @@ fn hints_are_only_on_expected_messages() {
 #[test]
 fn keeps_the_messages_for_a_place_word_and_a_split_brace() {
     for word in ["at end", "end", "append", "top"] {
-        let source = format!("insert {{\n  file a.py\n  {word}\n  with|x\n}}\n");
+        let source =
+            format!("insert {{\n  file {{ a.py }}\n  place {{ {word} }}\n  with {{ x }}\n}}\n");
         rejects(&source, 3, "expected `before TARGET`");
     }
     rejects(
-        "delete\n{\n  file a.py\n}\n",
+        "delete\n{\n  file { a.py }\n}\n",
         1,
         "a statement header has no `{`",
     );
@@ -1566,45 +1691,48 @@ fn the_reference_names_every_verb_and_block_kind() {
 
 fn target_alternatives() -> Vec<(Vec<&'static str>, bool)> {
     let mut targets = vec![
-        (vec!["line", "where|x"], false),
-        (vec!["lines 2..3", "first|a", "last|b"], true),
+        (vec!["target { line }", "where { x }"], false),
+        (
+            vec!["target { lines 2..3 }", "first { a }", "last { b }"],
+            true,
+        ),
     ];
     for kind in ["indent", "brace", "bracket", "paren", "para"] {
-        targets.push((vec![kind_line(kind), "where|x"], false));
+        targets.push((vec![kind_line(kind), "where { x }"], false));
     }
     targets
 }
-
 fn kind_line(kind: &str) -> &'static str {
     match kind {
-        "indent" => "block indent",
-        "brace" => "block brace",
-        "bracket" => "block bracket",
-        "paren" => "block paren",
-        _ => "block para",
+        "indent" => "target { block indent }",
+        "brace" => "target { block brace }",
+        "bracket" => "target { block bracket }",
+        "paren" => "target { block paren }",
+        _ => "target { block para }",
     }
 }
-
-fn place_alternatives(to: bool) -> Vec<(Vec<String>, bool)> {
-    let prefix = if to { "to " } else { "" };
+fn place_alternatives() -> Vec<(Vec<String>, bool)> {
     let mut places = Vec::new();
     for fixed in ["before first line", "after last line"] {
-        places.push((vec![format!("{prefix}{fixed}")], false));
+        places.push((vec![format!("place {{ {fixed} }}")], false));
     }
     for word in ["before", "after"] {
         for (target, versioned) in target_alternatives() {
-            let mut lines = vec![format!("{prefix}{word} {}", target[0])];
+            let head = target[0]
+                .strip_prefix("target { ")
+                .and_then(|text| text.strip_suffix(" }"))
+                .unwrap();
+            let mut lines = vec![format!("place {{ {word} {head} }}")];
             for line in &target[1..] {
-                lines.push(format!("{prefix}{line}"));
+                lines.push((*line).to_string());
             }
             places.push((lines, versioned));
         }
     }
     places
 }
-
 fn scope_alternatives() -> Vec<(Vec<String>, bool)> {
-    let mut scopes = vec![(vec!["all lines".to_string()], false)];
+    let mut scopes = vec![(vec!["target { all lines }".to_string()], false)];
     for (target, versioned) in target_alternatives() {
         let mut lines = Vec::new();
         for line in target {
@@ -1614,7 +1742,6 @@ fn scope_alternatives() -> Vec<(Vec<String>, bool)> {
     }
     scopes
 }
-
 fn path_for(versioned: bool) -> &'static str {
     if versioned { "a.py@v1" } else { "a.py" }
 }
@@ -1632,30 +1759,28 @@ fn fill_form(form: &str, fill: &Fill) -> String {
     let mut program = String::new();
     for (index, line) in lines.iter().enumerate() {
         let field = line.trim();
+        let indent = &line[..line.len() - line.trim_start().len()];
         let next = lines.get(index + 1).map_or("", |next| next.trim());
         let versioned = match next {
             "TARGET" => fill.target.1,
-            "PLACE" | "to PLACE" => fill.place.1,
+            "PLACE" => fill.place.1,
             "SCOPE" => fill.scope.1,
             _ => false,
         };
         let replacement: Vec<String> = match field {
-            "file PATH" => vec![format!("file {}", path_for(versioned))],
-            "to file PATH" => vec![format!("to file b/{}", path_for(versioned))],
+            "file { PATH }" if indent.len() > 2 => {
+                vec![format!("file {{ b/{} }}", path_for(versioned))]
+            }
+            "file { PATH }" => vec![format!("file {{ {} }}", path_for(versioned))],
             "TARGET" => fill.target.0.clone(),
-            "PLACE" | "to PLACE" => fill.place.0.clone(),
+            "PLACE" => fill.place.0.clone(),
             "SCOPE" => fill.scope.0.clone(),
-            "with|TEXT" => vec!["with|x".to_string()],
-            "find|PATTERN" => vec!["find|a.c".to_string()],
-            "expect N" => vec!["expect 1".to_string()],
+            "with { TEXT }" => vec!["with { x }".to_string()],
+            "find { PATTERN }" => vec!["find { a.c }".to_string()],
+            "expect { N }" => vec!["expect { 1 }".to_string()],
             other => vec![other.to_string()],
         };
         for text in replacement {
-            let indent = if field == "VERB {" || !line.starts_with(' ') {
-                ""
-            } else {
-                "  "
-            };
             program.push_str(indent);
             program.push_str(&text);
             program.push('\n');
@@ -1663,7 +1788,6 @@ fn fill_form(form: &str, fill: &Fill) -> String {
     }
     program
 }
-
 fn owned(alternatives: Vec<(Vec<&'static str>, bool)>) -> Vec<(Vec<String>, bool)> {
     let mut result = Vec::new();
     for (lines, versioned) in alternatives {
@@ -1691,7 +1815,7 @@ fn every_form_with_every_alternative_parses() {
             vec![unused()]
         };
         let places = if uses("PLACE") {
-            place_alternatives(entry.name == "move")
+            place_alternatives()
         } else {
             vec![unused()]
         };
@@ -1769,25 +1893,24 @@ fn the_reference_shows_each_form_of_the_table() {
 
 #[test]
 fn target_line_counts_follow_the_form() {
-    assert_eq!(lines_target().line_count(), 3);
+    assert_eq!(lines_target().line_count(), 5);
     assert_eq!(lines_target().where_offset(), None);
     for target in all_targets().into_iter().skip(1) {
-        if matches!(target, Target::Region { .. }) {
-            assert_eq!(target.line_count(), 3, "{target:?}");
-            assert_eq!(target.where_offset(), None, "{target:?}");
-            continue;
-        }
-        assert_eq!(target.line_count(), 2, "{target:?}");
-        assert_eq!(target.where_offset(), Some(1), "{target:?}");
+        let (count, offset) = match &target {
+            Target::Region { .. } => (5, None),
+            Target::Line { .. } => (2, Some(1)),
+            _ => (4, Some(1)),
+        };
+        assert_eq!(target.line_count(), count, "{target:?}");
+        assert_eq!(target.where_offset(), offset, "{target:?}");
     }
 }
-
 #[test]
 fn place_and_scope_line_counts_follow_the_form() {
     assert_eq!(Place::BeforeFirstLine.line_count(), 1);
     assert_eq!(Place::AfterLastLine.line_count(), 1);
     assert_eq!(Place::BeforeFirstLine.target(), None);
-    assert_eq!(Place::After(lines_target()).line_count(), 3);
+    assert_eq!(Place::After(lines_target()).line_count(), 5);
     assert_eq!(
         Place::Before(lines_target()).target(),
         Some(&lines_target())
@@ -1798,78 +1921,99 @@ fn place_and_scope_line_counts_follow_the_form() {
     assert_eq!(Place::Before(located.clone()).line_count(), 2);
     assert_eq!(Scope::AllLines.line_count(), 1);
     assert_eq!(Scope::Target(located).line_count(), 2);
-    assert_eq!(Scope::Target(lines_target()).line_count(), 3);
+    assert_eq!(Scope::Target(lines_target()).line_count(), 5);
 }
 
 /// Check the lines of a target that starts at index `head` of the print.
-fn assert_target_layout(printed: &[&str], head: usize, target: &Target, prefix: &str) {
-    let locator = |index: usize| printed[index].trim_start().trim_start_matches(prefix);
-    if let Some(offset) = target.where_offset() {
-        assert!(locator(head + offset).starts_with("where|"));
-    } else if let Target::Region { .. } = target {
-        assert!(locator(head + 1).starts_with("from|"));
-        assert!(locator(head + 2).starts_with("until|"));
-    } else {
-        assert!(locator(head + 1).starts_with("first|"));
-        assert!(locator(head + 2).starts_with("last|"));
+fn assert_target_layout(printed: &[&str], head: usize, target: &Target) {
+    let indent = |index: usize| printed[index].len() - printed[index].trim_start().len();
+    let name = |index: usize| printed[index].trim_start().split(' ').next().unwrap_or("");
+    let wanted: &[&str] = match target {
+        Target::Lines { .. } => &["first", "last"],
+        Target::Region { .. } => &["from", "until"],
+        Target::Line { .. } | Target::Block { .. } => &["where"],
+    };
+    let mut found = Vec::new();
+    for index in head + 1..head + target.line_count() {
+        if indent(index) == indent(head) && printed[index].trim() != "}" {
+            found.push(name(index));
+        }
     }
-    let next = printed[head + target.line_count()].trim_start();
-    for name in ["where|", "first|", "last|", "from|", "until|"] {
-        assert!(!next.starts_with(name), "{next}");
+    assert_eq!(found, wanted, "{target:?}");
+    let next = head + target.line_count();
+    for locator in ["where", "first", "last", "from", "until"] {
+        assert_ne!(name(next), locator, "{target:?}");
     }
 }
-
-fn assert_place_layout(printed: &[&str], head: usize, place: &Place, prefix: &str) {
+fn assert_place_layout(printed: &[&str], head: usize, place: &Place) {
     if let Some(target) = place.target() {
-        assert_target_layout(printed, head, target, prefix);
+        assert_target_layout(printed, head, target);
     } else {
         let edge = printed[head];
         assert!(edge.contains(" first line") || edge.contains(" last line"));
     }
 }
-
 #[test]
 fn line_counts_match_the_printed_layout_of_every_verb() {
     let program = program_of(generated_verbs());
     let text = program.to_string();
     let printed: Vec<&str> = text.lines().collect();
+    let name = |index: usize| printed[index].trim_start().split(' ').next().unwrap_or("");
+    // The index after the field that starts at `start`.
+    let field_end = |start: usize| {
+        if !printed[start].ends_with(" {") {
+            return start + 1;
+        }
+        let indent = printed[start].len() - printed[start].trim_start().len();
+        let closer = format!("{}}}", " ".repeat(indent));
+        let mut at = start + 1;
+        while printed[at] != closer {
+            at += 1;
+        }
+        at + 1
+    };
     for statement in &program.statements {
         let top = statement.line - 1;
-        assert_eq!(
-            printed[top + 1].trim_start().split(' ').next(),
-            Some("file")
-        );
+        assert_eq!(name(top + 1), "file");
+        let at = field_end(top + 1);
         match &statement.verb {
             Verb::Replace { target, .. } | Verb::Delete { target, .. } => {
-                assert_target_layout(&printed, top + 2, target, "");
+                assert_eq!(name(at), "target");
+                assert_target_layout(&printed, at, target);
+                if matches!(statement.verb, Verb::Replace { .. }) {
+                    assert_eq!(name(at + target.line_count()), "with");
+                }
             }
             Verb::Insert { place, .. } => {
-                assert_place_layout(&printed, top + 2, place, "");
-                let next = printed[top + 2 + place.line_count()].trim_start();
-                assert!(next.starts_with("with|"), "{next}");
+                assert_eq!(name(at), "place");
+                assert_place_layout(&printed, at, place);
+                assert_eq!(name(at + place.line_count()), "with");
             }
             Verb::Move {
                 target, to_place, ..
             } => {
-                assert_target_layout(&printed, top + 2, target, "");
-                let to_file = top + 2 + target.line_count();
-                assert!(printed[to_file].trim_start().starts_with("to file "));
-                assert_place_layout(&printed, to_file + 1, to_place, "to ");
-                assert_eq!(printed[to_file + 1 + to_place.line_count()], "}");
+                assert_target_layout(&printed, at, target);
+                let to_at = at + target.line_count();
+                assert_eq!(printed[to_at], "  to {");
+                assert_eq!(name(to_at + 1), "file");
+                let place_at = field_end(to_at + 1);
+                assert_eq!(name(place_at), "place");
+                assert_place_layout(&printed, place_at, to_place);
+                assert_eq!(printed[place_at + to_place.line_count()], "  }");
             }
             Verb::Sub { scope, .. } => {
+                assert_eq!(name(at), "target");
                 if let Scope::Target(target) = scope {
-                    assert_target_layout(&printed, top + 2, target, "");
+                    assert_target_layout(&printed, at, target);
                 }
-                let find = top + 2 + scope.line_count();
-                assert!(printed[find].trim_start().starts_with("find|"));
-                assert!(printed[find + 1].trim_start().starts_with("with|"));
-                assert!(printed[find + 2].trim_start().starts_with("expect "));
+                let find = at + scope.line_count();
+                assert_eq!(name(find), "find");
+                assert_eq!(name(find + 1), "with");
+                assert_eq!(name(find + 2), "expect");
             }
         }
     }
 }
-
 /// The headline of the first error.
 fn first_message(source: &str) -> String {
     failure_of(source).errors[0].headline.clone()
@@ -1881,45 +2025,57 @@ fn first_text(source: &str) -> String {
 }
 
 fn ok_delete_with(field: &str) -> String {
-    format!("delete {{\n  file a.py\n{field}\n}}\n")
+    format!("delete {{\n  file {{ a.py }}\n{field}\n}}\n")
 }
 
 #[test]
 fn a_version_without_v_gets_the_exact_suggestion() {
-    let lines = "  lines 1..2\n  first|a\n  last|b\n";
-    let source = format!("delete {{\n  file a.py@2\n{lines}}}\n");
+    let lines = "  target { lines 1..2 }\n  first { a }\n  last { b }\n";
+    let source = format!("delete {{\n  file {{ a.py@2 }}\n{lines}}}\n");
     let expected = [
         "error: a version is `@v` and a number",
         " --> program:2",
         "  |",
-        "2 |   file a.py@2",
-        "  |            ^^",
+        "2 |   file { a.py@2 }",
+        "  |              ^^",
         "help: write",
-        "  file a.py@v2",
+        "  file { a.py@v2 }",
     ]
     .join("\n");
     assert_eq!(first_text(&source), expected);
-    let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py@7\n  to after lines 1..2\n  \
-                 to first|a\n  to last|b\n}\n";
+    let moved = "move {
+  file { a.py }
+  target { line }
+  where { x }
+  to {
+    file { b.py@7 }
+    place { after lines 1..2 }
+    first { a }
+    last { b }
+  }
+}
+";
     assert_eq!(first_message(moved), "a version is `@v` and a number");
-    assert!(first_text(moved).ends_with("help: write\n  to file b.py@v7"));
+    assert!(first_text(moved).ends_with("help: write\n    file { b.py@v7 }"));
 }
 
 #[test]
 fn a_version_without_v_stays_a_path_for_line_and_block_targets() {
     for target in ["line", "block indent"] {
-        let source = format!("delete {{\n  file a.py@2\n  {target}\n  where|x\n}}\n");
+        let source = format!(
+            "delete {{\n  file {{ a.py@2 }}\n  target {{ {target} }}\n  where {{ x }}\n}}\n"
+        );
         let program = parse(&source).unwrap();
-        let Verb::Delete { file: parsed, .. } = &program.statements[0].verb else {
+        let Verb::Delete { files: parsed, .. } = &program.statements[0].verb else {
             panic!("not a delete");
         };
-        assert_eq!(*parsed, file("a.py@2", None));
+        assert_eq!(*parsed, vec![file("a.py@2", None)]);
     }
-    let lines = "  lines 1..2\n  first|a\n  last|b\n";
-    let plain = format!("delete {{\n  file a.py\n{lines}}}\n");
-    rejects(&plain, 2, "  file a.py@vN");
-    let word = format!("delete {{\n  file a.py@vx\n{lines}}}\n");
-    rejects(&word, 2, "  file a.py@vx@vN");
+    let lines = "  target { lines 1..2 }\n  first { a }\n  last { b }\n";
+    let plain = format!("delete {{\n  file {{ a.py }}\n{lines}}}\n");
+    rejects(&plain, 2, "  file { a.py@vN }");
+    let word = format!("delete {{\n  file {{ a.py@vx }}\n{lines}}}\n");
+    rejects(&word, 2, "  file { a.py@vx@vN }");
 }
 
 #[test]
@@ -1941,8 +2097,8 @@ fn classifies_top_level_lines_before_the_unknown_verb_message() {
         "send only the program on stdin",
     );
     let stray = (
-        "a text line is outside a statement",
-        "put this line before the `}` of its statement",
+        "a field is outside a statement",
+        "put this field before the `}` of its statement",
     );
     let cases = [
         ("```text\n", fence),
@@ -1970,9 +2126,9 @@ fn classifies_top_level_lines_before_the_unknown_verb_message() {
         ("TX\n", shell),
         ("EOF\n", shell),
         ("Tx peek a.py\n", shell),
-        ("with|x\n", stray),
-        ("to where|x\n", stray),
-        ("Last|x\n", stray),
+        ("with { x }\n", stray),
+        ("to {\n", stray),
+        ("Last { x }\n", stray),
     ];
     for (source, (headline, help)) in cases {
         assert_eq!(first_message(source), headline, "for {source:?}");
@@ -1984,8 +2140,8 @@ fn classifies_top_level_lines_before_the_unknown_verb_message() {
 #[test]
 fn top_level_classes_keep_valid_and_other_lines_as_before() {
     let unknown = "unknown verb `frobnicate`";
-    assert_eq!(first_message("frobnicate {\n  file a\n}\n"), unknown);
-    let text = first_text("frobnicate {\n  file a\n}\n");
+    assert_eq!(first_message("frobnicate {\n  file { a }\n}\n"), unknown);
+    let text = first_text("frobnicate {\n  file { a }\n}\n");
     assert!(text.contains("^^^^^^^^^^ not a verb"), "{text}");
     assert!(
         text.ends_with("help: write one verb of the notation, then ` {`"),
@@ -2001,7 +2157,7 @@ fn top_level_classes_keep_valid_and_other_lines_as_before() {
     assert!(first_message("1 delete {\n").starts_with("unknown verb `1 delete`"));
     assert!(first_message("#!\n").contains("no comments"));
     assert!(parse("DELETE {\n  file a.py\n  line\n  where|x\n}\n").is_err());
-    assert!(parse("delete {\n  file a.py\n  line\n  where|x\n}\n").is_ok());
+    assert!(parse("delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n").is_ok());
 }
 
 #[test]
@@ -2026,7 +2182,7 @@ fn reports_a_whole_statement_on_one_line_with_the_verb_form() {
     let upper = first_text("Replace { file f.txt }\n");
     assert!(upper.contains("`replace {`"));
     // A header alone, with nothing after the brace, is not a one-line statement.
-    assert!(parse("sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n  expect 1\n}\n").is_ok());
+    assert!(parse("sub {\n  file { a.py }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n").is_ok());
     assert_eq!(
         first_message("frobnicate { x }\n"),
         "unknown verb `frobnicate`"
@@ -2050,9 +2206,9 @@ fn names_the_verb_for_a_known_wrong_word() {
         "  | ^^^^^^",
         "help: write an insert at the end of the file",
         "insert {",
-        "  file PATH",
-        "  after last line",
-        "  with|TEXT",
+        "  file { PATH }",
+        "  place { after last line }",
+        "  with { TEXT }",
         "}",
     ]
     .join("\n");
@@ -2061,13 +2217,20 @@ fn names_the_verb_for_a_known_wrong_word() {
     let prepend = first_text("PREPEND {\n");
     assert!(
         prepend.ends_with(
-            "help: write an insert at the start of the file\n\
-             insert {\n  file PATH\n  before first line\n  with|TEXT\n}"
+            "help: write an insert at the start of the file
+insert {
+  file { PATH }
+  place { before first line }
+  with { TEXT }
+}"
         ),
         "{prepend}"
     );
     assert_verb_message("add {", "unknown verb `add`");
-    assert!(first_text("add {\n").contains("\ninsert {\n  file PATH\n  after last line\n"));
+    assert!(
+        first_text("add {\n")
+            .contains("\ninsert {\n  file { PATH }\n  place { after last line }\n")
+    );
     for (line, word) in [("remove {", "remove"), ("rm", "rm"), ("Del {", "del")] {
         assert_verb_message(line, &format!("unknown verb `{word}`"));
         assert!(first_text(&format!("{line}\n")).ends_with("help: write\ndelete {"));
@@ -2086,8 +2249,14 @@ fn names_the_verb_for_a_known_wrong_word() {
 
 #[test]
 fn explains_verbs_that_the_notation_lacks() {
-    let sub_form = "help: write a sub to change text in files\nsub {\n  file PATH\n  all lines\n  \
-                    find|PATTERN\n  with|TEXT\n  expect N\n}";
+    let sub_form = "help: write a sub to change text in files
+sub {
+  file { PATH }
+  target { all lines }
+  find { PATTERN }
+  with { TEXT }
+  expect { N }
+}";
     for word in ["rename", "substitute"] {
         assert_verb_message(&format!("{word} {{"), &format!("unknown verb `{word}`"));
         let text = first_text(&format!("{word} {{\n"));
@@ -2129,10 +2298,9 @@ fn rejects_a_comment_inside_a_statement_but_keeps_comment_like_text() {
         let source = ok_delete_with(&format!("  {comment}\n  line\n  where|x"));
         rejects(&source, 3, "the notation has no comments");
     }
-    let replace =
-        "replace {\n  file a.py\n  line\n  where|// x\n  with|# text\n  with|-- more\n}\n";
+    let replace = "replace {\n  file { a.py }\n  target { line }\n  where { // x }\n  with {\n    # text\n    -- more\n  }\n}\n";
     assert!(parse(replace).is_ok());
-    let hash_path = "delete {\n  file a#b.py\n  line\n  where|x\n}\n";
+    let hash_path = "delete {\n  file { a#b.py }\n  target { line }\n  where { x }\n}\n";
     assert!(parse(hash_path).is_ok());
     let comment_with_bar = ok_delete_with("  # a|b\n  line\n  where|x");
     rejects(&comment_with_bar, 3, "the notation has no comments");
@@ -2141,77 +2309,95 @@ fn rejects_a_comment_inside_a_statement_but_keeps_comment_like_text() {
 #[test]
 fn rejects_a_read_line_number_inside_a_statement() {
     rejects(
-        "delete {\n2|  file a.py\n  line\n  where|x\n}\n",
+        "delete {\n2|  file a.py\n  target { line }\n  where { x }\n}\n",
         2,
         "remove the `2|` before the text",
     );
     rejects(
-        "delete {\n  file a.py\n  14|  line\n  where|x\n}\n",
+        "delete {\n  file { a.py }\n  14|  target { line }\n  where { x }\n}\n",
         3,
         "remove the `14|` before the text",
     );
     // Digits in a text value are text, and so is a name that is no number.
-    let text = "replace {\n  file a.py\n  line\n  where|x\n  with|1|2\n}\n";
+    let text = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with { 1|2 }\n}\n";
     assert!(parse(text).is_ok());
     rejects(
-        "delete {\n  file a.py\n  a1|b\n}\n",
+        "delete {\n  file { a.py }\n  a1|b\n}\n",
         3,
-        "`a1|` is not a text line",
+        "unknown field `a1|b`",
     );
 }
 
 #[test]
 fn rejects_a_comment_after_the_close_brace() {
     for tail in ["# done", "// end", "-- end", "/* end */", "#done"] {
-        let source = format!("delete {{\n  file a.py\n  line\n  where|x\n}} {tail}\n");
+        let source = format!(
+            "delete {{\n  file {{ a.py }}\n  target {{ line }}\n  where {{ x }}\n}} {tail}\n"
+        );
         rejects(&source, 5, "a `}` line has a comment");
     }
-    let source = "delete {\n  file a.py\n  line\n  where|x\n} // a|b\n";
+    let source = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n} // a|b\n";
     rejects(source, 5, "a `}` line has a comment");
     rejects(
-        "delete {\n  file a.py\n  line\n  where|x\n}x\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}x\n",
         5,
         "expected `}`\n --> program:5\n  |\n5 | }x",
     );
     rejects(
-        "delete {\n  file a.py\n  line\n  where|x\n} end\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n} end\n",
         5,
         "expected `}`\n --> program:5\n  |\n5 | } end",
     );
-    let text = "replace {\n  file a.py\n  line\n  where|x\n  with|} # y\n}\n";
+    let text = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n    } # y\n  }\n}\n";
     assert!(parse(text).is_ok());
 }
 
 #[test]
 fn rejects_a_to_line_outside_move() {
-    let message = "a `to` line outside a move statement";
+    let message = "`to` is not a field of";
     for source in [
-        "delete {\n  file a.py\n  line\n  where|x\n  to file b.py\n}\n",
-        "replace {\n  file a.py\n  line\n  where|x\n  to with|y\n}\n",
-        "insert {\n  file a.py\n  after last line\n  to with|y\n}\n",
-        "sub {\n  file a.py\n  all lines\n  to find|x\n  with|y\n  expect 1\n}\n",
-        "delete {\n  file a.py\n  to line\n  to where|x\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n  }\n}\n",
+        "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    with { y }\n  }\n}\n",
+        "insert {\n  file { a.py }\n  place { after last line }\n  to {\n    with { y }\n  }\n}\n",
+        "sub {\n  file { a.py }\n  target { all lines }\n  find { z }\n  with { y }\n  expect { 1 }\n  to {\n    find { x }\n  }\n}\n",
+        "delete {\n  file { a.py }\n  to {\n    target { line }\n    where { x }\n  }\n}\n",
     ] {
         assert!(first_message(source).contains(message), "for {source}");
     }
-    let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after last line\n}\n";
+    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after last line }\n  }\n}\n";
     assert!(parse(moved).is_ok());
-    let wrong = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  after last line\n}\n";
-    assert!(!first_message(wrong).contains("outside a move statement"));
+    let wrong = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  place { after last line }\n  to {\n    file { b.py }\n  }\n}\n";
+    assert!(first_message(wrong).contains("`place` is not a field of a move statement"));
+    assert!(first_text(wrong).contains("note: the place of a move goes in the `to` field"));
 }
 
 #[test]
 fn rejects_a_block_with_a_line_number() {
     let cases = [
-        ("block indent:2", "  block indent\n  where|TEXT"),
-        ("block indent 2", "  block indent\n  where|TEXT"),
-        ("block brace:10", "  block brace\n  where|TEXT"),
-        ("block BRACKET 3", "  block bracket\n  where|TEXT"),
-        ("block paren:7", "  block paren\n  where|TEXT"),
-        ("block para 1", "  block para\n  where|TEXT"),
+        (
+            "block indent:2",
+            "  target { block indent }\n  where { TEXT }",
+        ),
+        (
+            "block indent 2",
+            "  target { block indent }\n  where { TEXT }",
+        ),
+        (
+            "block brace:10",
+            "  target { block brace }\n  where { TEXT }",
+        ),
+        (
+            "block BRACKET 3",
+            "  target { block bracket }\n  where { TEXT }",
+        ),
+        (
+            "block paren:7",
+            "  target { block paren }\n  where { TEXT }",
+        ),
+        ("block para 1", "  target { block para }\n  where { TEXT }"),
     ];
     for (head, lines) in cases {
-        let source = ok_delete_with(&format!("  {head}\n  where|x"));
+        let source = ok_delete_with(&format!("  target {{ {head} }}\n  where {{ x }}"));
         assert_eq!(first_message(&source), "a block has no line number");
         let text = first_text(&source);
         assert!(text.ends_with(&format!("help: write\n{lines}")), "{text}");
@@ -2220,37 +2406,47 @@ fn rejects_a_block_with_a_line_number() {
         "error: a block has no line number",
         " --> program:3",
         "  |",
-        "3 |   block indent:2",
-        "  |               ^^",
+        "3 |   target { block indent:2 }",
+        "  |                        ^^",
         "help: write",
-        "  block indent",
-        "  where|TEXT",
+        "  target { block indent }",
+        "  where { TEXT }",
     ]
     .join("\n");
     assert_eq!(
-        first_text(&ok_delete_with("  block indent:2\n  where|x")),
+        first_text(&ok_delete_with(
+            "  target { block indent:2 }\n  where { x }"
+        )),
         expected
     );
-    let place = "insert {\n  file a.py\n  after block brace:10\n  where|x\n  with|y\n}\n";
-    assert!(first_text(place).ends_with("help: write\n  after block brace\n  where|TEXT"));
+    let place = "insert {\n  file { a.py }\n  place { after block brace:10 }\n  where { x }\n  with { y }\n}\n";
+    assert!(
+        first_text(place).ends_with("help: write\n  place { after block brace }\n  where { TEXT }")
+    );
     let before = place.replace("after block brace:10", "before block indent 2");
-    assert!(first_text(&before).ends_with("help: write\n  before block indent\n  where|TEXT"));
-    let moved = "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after block indent 2\n  to where|y\n}\n";
-    assert!(first_text(moved).ends_with("help: write\n  to after block indent\n  to where|TEXT"));
+    assert!(
+        first_text(&before)
+            .ends_with("help: write\n  place { before block indent }\n  where { TEXT }")
+    );
+    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after block indent 2 }\n    where { y }\n  }\n}\n";
+    assert!(
+        first_text(moved)
+            .ends_with("help: write\n    place { after block indent }\n    where { TEXT }")
+    );
 }
 
 #[test]
 fn keeps_other_block_heads_apart_from_the_line_number_message() {
-    let valid = "delete {\n  file a.py\n  block indent\n  where|x\n}\n";
+    let valid = "delete {\n  file { a.py }\n  target { block indent }\n  where { x }\n}\n";
     assert!(parse(valid).is_ok());
     // A number after an unknown kind, or a word after a valid kind, is not a line number.
-    let unknown = ok_delete_with("  block func 2\n  where|x");
+    let unknown = ok_delete_with("  target { block func 2 }\n  where { x }");
     assert!(first_message(&unknown).starts_with("expected "));
-    let word = ok_delete_with("  block indent two\n  where|x");
+    let word = ok_delete_with("  target { block indent two }\n  where { x }");
     assert!(first_message(&word).starts_with("expected "));
-    let empty = ok_delete_with("  block indent:\n  where|x");
+    let empty = ok_delete_with("  target { block indent: }\n  where { x }");
     assert!(first_message(&empty).starts_with("unknown block kind `indent:`"));
-    let letters = ok_delete_with("  block indent:x\n  where|x");
+    let letters = ok_delete_with("  target { block indent:x }\n  where { x }");
     assert!(first_message(&letters).starts_with("unknown block kind `indent:x`"));
 }
 
@@ -2259,10 +2455,11 @@ fn rejects_a_block_without_a_kind() {
     let headline = "a block has no kind";
     let help = "help: write one of `block indent`, `block brace`, `block bracket`, \
                 `block paren` or `block para`";
-    let delete = ok_delete_with("  block\n  where|x");
-    let after = "insert {\n  file a.py\n  after block\n  where|x\n  with|y\n}\n";
+    let delete = ok_delete_with("  target { block }\n  where { x }");
+    let after =
+        "insert {\n  file { a.py }\n  place { after block }\n  where { x }\n  with { y }\n}\n";
     let before = after.replace("after", "before");
-    let sub = "sub {\n  file a.py\n  block\n  where|x\n  find|a\n  with|b\n  expect 1\n}\n";
+    let sub = "sub {\n  file { a.py }\n  target { block }\n  where { x }\n  find { a }\n  with { b }\n  expect { 1 }\n}\n";
     for source in [delete.as_str(), after, before.as_str(), sub] {
         assert_eq!(first_message(source), headline);
         assert!(first_text(source).ends_with(help), "{source}");
@@ -2274,7 +2471,7 @@ fn explains_an_unknown_block_kind() {
     let note = "note: `indent` takes the lines below that have more indentation, and `brace` \
                 takes a `{ }` pair\n";
     for kind in ["function", "class", "def"] {
-        let source = ok_delete_with(&format!("  block {kind}\n  where|x"));
+        let source = ok_delete_with(&format!("  target {{ block {kind} }}\n  where {{ x }}"));
         assert_eq!(
             first_message(&source),
             format!("unknown block kind `{kind}`")
@@ -2289,22 +2486,22 @@ fn explains_an_unknown_block_kind() {
             "{text}"
         );
     }
-    let valid = ok_delete_with("  block para\n  where|x");
+    let valid = ok_delete_with("  target { block para }\n  where { x }");
     assert!(parse(&valid).is_ok());
 }
 
 #[test]
 fn rejects_a_quoted_path() {
     let cases = [
-        ("file \"f.txt\"", "  file f.txt"),
-        ("file 'f.txt'", "  file f.txt"),
-        ("file \"f.txt", "  file f.txt"),
-        ("file f.txt'", "  file f.txt"),
-        ("file \"f.txt@v2\"", "  file f.txt@v2"),
-        ("file \"f.txt\"@v2", "  file f.txt@v2"),
+        ("file { \"f.txt\" }", "  file { f.txt }"),
+        ("file { 'f.txt' }", "  file { f.txt }"),
+        ("file { \"f.txt }", "  file { f.txt }"),
+        ("file { f.txt' }", "  file { f.txt }"),
+        ("file { \"f.txt@v2\" }", "  file { f.txt@v2 }"),
+        ("file { \"f.txt\"@v2 }", "  file { f.txt@v2 }"),
     ];
     for (field, line) in cases {
-        let source = format!("delete {{\n  {field}\n  line\n  where|x\n}}\n");
+        let source = format!("delete {{\n  {field}\n  target {{ line }}\n  where {{ x }}\n}}\n");
         assert_eq!(
             first_message(&source),
             "a path has no quotes",
@@ -2313,11 +2510,10 @@ fn rejects_a_quoted_path() {
         let help = format!("help: write\n{line}");
         assert!(first_text(&source).ends_with(&help), "for {field}");
     }
-    let moved =
-        "move {\n  file a.py\n  line\n  where|x\n  to file \"b.py\"\n  to after last line\n}\n";
-    assert!(first_text(moved).ends_with("help: write\n  to file b.py"));
-    let sub = "sub {\n  file a.py \"b.py\"\n  all lines\n  find|x\n  with|y\n  expect 1\n}\n";
-    assert!(first_text(sub).ends_with("help: write\n  file a.py b.py"));
+    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { \"b.py\" }\n    place { after last line }\n  }\n}\n";
+    assert!(first_text(moved).ends_with("help: write\n    file { b.py }"));
+    let sub = "sub {\n  file {\n    a.py\n    \"b.py\"\n  }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
+    assert!(first_text(sub).ends_with("help: write\n  file { b.py }"));
 }
 
 #[test]
@@ -2329,26 +2525,26 @@ fn keeps_paths_with_quote_characters_inside_or_other_marks() {
         "a\"b.txt",
         "-x.py",
     ] {
-        let source = format!("delete {{\n  file {path}\n  line\n  where|x\n}}\n");
+        let source =
+            format!("delete {{\n  file {{ {path} }}\n  target {{ line }}\n  where {{ x }}\n}}\n");
         assert!(parse(&source).is_ok(), "for {path}");
     }
-    let moved =
-        "move {\n  file a.py\n  line\n  where|x\n  to file b#c.py\n  to after last line\n}\n";
+    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b#c.py }\n    place { after last line }\n  }\n}\n";
     assert!(parse(moved).is_ok());
 }
 
 #[test]
-fn explains_several_words_after_file() {
+fn explains_several_words_in_a_path() {
     for source in [
-        "delete {\n  file a.py b.py\n  line\n  where|x\n}\n",
-        "delete {\n  file my file.py\n  line\n  where|x\n}\n",
-        "delete {\n  file \"my file.py\"\n  line\n  where|x\n}\n",
-        "replace {\n  file a.py b.py\n  line\n  where|x\n  with|y\n}\n",
-        "move {\n  file a.py\n  line\n  where|x\n  to file b.py c.py\n  to after last line\n}\n",
+        "delete {\n  file { a.py b.py }\n  target { line }\n  where { x }\n}\n",
+        "delete {\n  file { my file.py }\n  target { line }\n  where { x }\n}\n",
+        "delete {\n  file { \"my file.py\" }\n  target { line }\n  where { x }\n}\n",
+        "replace {\n  file { a.py b.py }\n  target { line }\n  where { x }\n  with { y }\n}\n",
+        "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py c.py }\n    place { after last line }\n  }\n}\n",
     ] {
         assert_eq!(
             first_message(source),
-            "a file line has more than one path",
+            "list several files one per line in a block",
             "for {source}"
         );
         let text = first_text(source);
@@ -2356,28 +2552,39 @@ fn explains_several_words_after_file() {
             text.contains("note: a path cannot contain a space\n"),
             "{text}"
         );
-        assert!(
-            text.contains(" only `sub` with `all lines` takes several paths\n"),
-            "{text}"
-        );
-        assert!(
-            text.ends_with("help: write one statement for each path"),
-            "{text}"
-        );
+        assert!(text.contains("help: write\n"), "{text}");
     }
-    let sub = "sub {\n  file a.py b.py\n  all lines\n  find|x\n  with|y\n  expect 1\n}\n";
+    let text = first_text("delete {\n  file { a.py b.py }\n  target { line }\n  where { x }\n}\n");
+    assert!(
+        text.ends_with("help: write\n  file {\n    a.py\n    b.py\n  }"),
+        "{text}"
+    );
+    for verb in ["delete", "replace"] {
+        let with = if verb == "replace" {
+            "  with { y }\n"
+        } else {
+            ""
+        };
+        let source = format!(
+            "{verb} {{\n  file {{\n    a.py\n    b.py\n  }}\n  target {{ line }}\n  where {{ x }}\n{with}}}\n"
+        );
+        assert!(parse(&source).is_ok(), "{source}");
+    }
+    let sub = "sub {\n  file {\n    a.py\n    b.py\n  }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
     assert!(parse(sub).is_ok());
+    let moved = "move {\n  file {\n    a.py\n    b.py\n  }\n  target { line }\n  where { x }\n  to {\n    file { c.py }\n    place { after last line }\n  }\n}\n";
+    rejects(moved, 4, "a move has more than one source file");
 }
-
 fn note_of(source: &str) -> bool {
     failure_of(source).layout_note
 }
 
-const NOTE: &str = "note: also write exactly two spaces before each field line";
+const NOTE: &str =
+    "note: also write two spaces before each field line, and two more for each level";
 
 #[test]
 fn adds_the_layout_note_to_a_parse_error_with_bad_indent() {
-    let one_space = "delete {\n file a.py\n  block function\n  where|x\n}\n";
+    let one_space = "delete {\n file { a.py }\n  target { block function }\n  where { x }\n}\n";
     assert!(note_of(one_space));
     let text = failure_of(one_space).to_string();
     assert!(text.starts_with("error: unknown block kind `function`\n --> program:3\n"));
@@ -2385,14 +2592,24 @@ fn adds_the_layout_note_to_a_parse_error_with_bad_indent() {
     let (errors, notes) = text.split_once(&format!("\n\n{NOTE}\n\n")).unwrap();
     assert!(errors.ends_with("after `block`"), "{errors}");
     assert!(notes.starts_with("note: the form of delete\n"), "{notes}");
-    let tab = "delete {\n\tfile a.py\n\tblock function\n\twhere|x\n}\n";
+    let tab = "delete {\n\tfile { a.py }\n\ttarget { block function }\n\twhere { x }\n}\n";
     assert!(note_of(tab));
-    let three = "delete {\n   file a.py\n  block function\n  where|x\n}\n";
+    let three = "delete {\n   file { a.py }\n  target { block function }\n  where { x }\n}\n";
     assert!(note_of(three));
-    let flush = "delete {\nfile a.py\n  block function\n  where|x\n}\n";
+    let flush = "delete {\nfile { a.py }\n  target { block function }\n  where { x }\n}\n";
     assert!(note_of(flush));
-    let late = "delete {\n  file a.py\n  line\n  where|x\n}\n\n\
-                delete {\n    file a.py\n    block function\n    where|x\n}\n";
+    let late = "delete {
+  file { a.py }
+  target { line }
+  where { x }
+}
+
+delete {
+    file { a.py }
+    target { block function }
+    where { x }
+}
+";
     assert!(note_of(late));
 }
 
@@ -2400,19 +2617,18 @@ fn adds_the_layout_note_to_a_parse_error_with_bad_indent() {
 fn adds_no_layout_note_when_the_indent_is_right() {
     assert!(!note_of(BAD_BLOCK));
     assert!(!failure_of(BAD_BLOCK).to_string().contains("also write"));
-    let spaces_in_text = "replace {\n  file a.py\n  line\n  where|x\n  with|    y\n  oops\n}\n";
+    let spaces_in_text = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {     y }\n  oops\n}\n";
     assert!(!note_of(spaces_in_text));
-    let blank_text = "replace {\n  file a.py\n  line\n  where|x\n  with|\n  oops\n}\n";
+    let blank_text = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n\n  }\n  oops\n}\n";
     assert!(!note_of(blank_text));
-    let outside =
-        "oops\n  indented stray\ndelete {\n  file a.py\n  block function\n  where|x\n}\n  stray\n";
+    let outside = "oops\n  indented stray\ndelete {\n  file { a.py }\n  target { block function }\n  where { x }\n}\n  stray\n";
     assert!(!note_of(outside));
     assert!(!note_of("frobnicate\n"));
 }
 
 #[test]
 fn a_layout_only_failure_has_no_layout_note() {
-    let source = "delete {\n file a.py\n line\n where|x\n}\n";
+    let source = "delete {\n file { a.py }\n target { line }\n where { x }\n}\n";
     let failure = failure_of(source);
     assert!(!failure.layout_note);
     assert!(!failure.to_string().contains("also write"));
@@ -2423,23 +2639,23 @@ fn a_layout_only_failure_has_no_layout_note() {
 fn the_layout_note_skips_lines_that_have_their_own_message() {
     let numbered = "1|delete {\n2|  file a.py\n3|  line\n4|  where|x\n5|}\n";
     assert!(!note_of(numbered));
-    let comment = "delete {\n  file a.py\n# why\n  line\n  where|x\n}\n";
+    let comment = "delete {\n  file { a.py }\n# why\n  target { line }\n  where { x }\n}\n";
     assert!(!note_of(comment));
-    let after_close = "delete {\n  file a.py\n  line\n  where|x\n} # done\n";
+    let after_close = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n} # done\n";
     assert!(!note_of(after_close));
 }
 
 #[test]
 fn the_layout_note_skips_a_line_that_has_the_error() {
-    let end = "delete {\n  file a.py\n  line\n  where|x\nend\n";
+    let end = "delete {\n  file { a.py }\n  target { line }\n  where { x }\nend\n";
     let failure = failure_of(end);
     assert!(!failure.layout_note);
     assert!(!failure.to_string().contains("also write"));
-    let other = "delete {\n file a.py\n  line\n  where|x\nend\n";
+    let other = "delete {\n file { a.py }\n  target { line }\n  where { x }\nend\n";
     assert!(note_of(other));
-    let unindented_field = "delete {\n  file a.py\nblock function\n  where|x\n}\n";
+    let unindented_field = "delete {\n  file { a.py }\nblock function\n  where { x }\n}\n";
     assert!(!note_of(unindented_field));
-    let two = "delete {\n  file a.py\nblock function\n where|x\n}\n";
+    let two = "delete {\n  file { a.py }\nblock function\n where { x }\n}\n";
     assert!(note_of(two));
 }
 
@@ -2466,14 +2682,16 @@ fn rejects_a_lone_brace_with_the_verb_line_hint() {
 #[test]
 fn an_empty_line_number_gets_the_two_numbers_message() {
     let lines = |range: &str| {
-        format!("delete {{\n  file a.py@v1\n  lines {range}\n  first|a\n  last|b\n}}\n")
+        format!(
+            "delete {{\n  file {{ a.py@v1 }}\n  target {{ lines {range} }}\n  first {{ a }}\n  last {{ b }}\n}}\n"
+        )
     };
     let expected = [
         "error: `lines 2..` is not a span of two numbers",
         " --> program:3",
         "  |",
-        "3 |   lines 2..",
-        "  |         ^^^ expected `N..N`",
+        "3 |   target { lines 2.. }",
+        "  |                  ^^^ expected `N..N`",
         "help: write `lines N..N`",
     ]
     .join("\n");
@@ -2491,80 +2709,86 @@ fn an_empty_line_number_gets_the_two_numbers_message() {
 
 #[test]
 fn rejects_a_second_file_line_in_any_position() {
-    let one = "help: write one statement for each file";
-    let moved = "help: write\n  to file b.py";
-    let sub = "help: write all paths on the first `file` line, as in `file a.py b.py`";
+    let one = "help: list all paths in one `file` field, one on each line";
+    let moved = one;
+    let sub = one;
     let cases = [
         (
-            "delete {\n  file a.py\n  file b.py\n  line\n  where|x\n}\n",
+            "delete {\n  file { a.py }\n  file { b.py }\n  target { line }\n  where { x }\n}\n",
             one,
         ),
         (
-            "delete {\n  file a.py\n  line\n  where|x\n  file b.py\n}\n",
+            "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  file { b.py }\n}\n",
             one,
         ),
         (
-            "replace {\n  file a.py\n  line\n  where|x\n  file b.py\n  with|y\n}\n",
+            "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  file { b.py }\n  with { y }\n}\n",
             one,
         ),
         (
-            "insert {\n  file a.py\n  file b.py\n  after last line\n  with|y\n}\n",
+            "insert {\n  file { a.py }\n  file { b.py }\n  place { after last line }\n  with { y }\n}\n",
             one,
         ),
         (
-            "move {\n  file a.py\n  line\n  where|x\n  file b.py\n  to after last line\n}\n",
+            "move {\n  file { a.py }\n  target { line }\n  where { x }\n  file { b.py }\n  to {\n    place { after last line }\n  }\n}\n",
             moved,
         ),
         (
-            "move {\n  file a.py\n  file b.py\n  line\n  where|x\n}\n",
+            "move {\n  file { a.py }\n  file { b.py }\n  target { line }\n  where { x }\n}\n",
             moved,
         ),
         (
-            "sub {\n  file a.py\n  file b.py\n  all lines\n  find|x\n  with|y\n  expect 1\n}\n",
+            "sub {\n  file { a.py }\n  file { b.py }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n",
             sub,
         ),
         (
-            "sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n  file b.py\n  expect 1\n}\n",
+            "sub {\n  file { a.py }\n  target { all lines }\n  find { x }\n  with { y }\n  file { b.py }\n  expect { 1 }\n}\n",
             sub,
         ),
     ];
     for (source, help) in cases {
         assert_eq!(
             first_message(source),
-            "a statement has a second `file` line",
+            "`file` is given twice",
             "for {source}"
         );
         assert!(first_text(source).ends_with(help), "for {source}");
     }
-    let to_file =
-        "move {\n  file a.py\n  line\n  where|x\n  to file b.py\n  to after last line\n}\n";
+    let to_file = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after last line }\n  }\n}\n";
     assert!(parse(to_file).is_ok());
-    let wrong = "delete {\n  file a.py\n  line\n  where|x\n  to file b.py\n}\n";
-    assert!(first_message(wrong).contains("outside a move statement"));
-    let text = "replace {\n  file a.py\n  line\n  where|x\n  with|file b.py\n}\n";
+    let wrong = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n  }\n}\n";
+    assert!(first_message(wrong).contains("`to` is not a field of a delete statement"));
+    let text =
+        "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with { file b.py }\n}\n";
     assert!(parse(text).is_ok());
 }
 
 #[test]
-fn rejects_a_to_file_line_with_no_path() {
-    let source = "move {\n  file a.py\n  line\n  where|x\n  to file\n  to after last line\n}\n";
-    assert_eq!(first_message(source), "a file line has no path");
-    assert_eq!(failure_of(source).errors[0].line, 5);
-    assert!(first_text(source).ends_with("help: write\n  to file PATH"));
+fn rejects_a_to_field_without_a_file() {
+    let empty = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n  }\n}\n";
+    assert_eq!(first_message(empty), "the `to` field has no `file` field");
+    assert_eq!(failure_of(empty).errors[0].line, 6);
+    let other = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    place { after last line }\n  }\n}\n";
+    assert_eq!(first_message(other), "expected `file`");
+    assert_eq!(failure_of(other).errors[0].line, 6);
+    let inline =
+        "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to { file { b.py } }\n}\n";
+    assert_eq!(first_message(inline), "a `to` field is a block of fields");
+    let old = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to file b.py\n  to after last line\n}\n";
+    assert_eq!(first_message(old), "a `to` field is a block of fields");
 }
-
 #[test]
 fn rejects_a_path_named_twice() {
     for second in ["b.txt", "b.txt@v1"] {
         let source = format!(
-            "sub {{\n  file b.txt {second}\n  all lines\n  find|b\n  with|c\n  expect 2\n}}\n"
+            "sub {{\n  file {{\n    b.txt\n    {second}\n  }}\n  target {{ all lines }}\n  find {{ b }}\n  with {{ c }}\n  expect {{ 2 }}\n}}\n"
         );
         let error = &failure_of(&source).errors[0];
         assert_eq!(error.headline, "path named twice");
-        assert_eq!(error.line, 2);
-        assert_eq!(error.span, Some((13, second.chars().count())));
+        assert_eq!(error.line, 4);
+        assert_eq!(error.span, Some((4, second.chars().count())));
     }
-    let sub = "sub {\n  file a.txt b.txt\n  all lines\n  find|b\n  with|c\n  expect 2\n}\n";
+    let sub = "sub {\n  file {\n    a.txt\n    b.txt\n  }\n  target { all lines }\n  find { b }\n  with { c }\n  expect { 2 }\n}\n";
     assert!(parse(sub).is_ok());
 }
 
@@ -2676,14 +2900,14 @@ fn an_empty_program_line_gets_one_caret_and_no_trailing_space() {
 fn no_line_of_any_reply_ends_with_a_space() {
     let sources = [
         "frobnicate\n",
-        "delete {\n  file a.py\n  where|\n}\n",
-        "delete {\n  file a.py\n  line\n  where|x\n}\n\n\nextra\n",
-        "delete {\n  file a.py \n  line\n  where|x\n}\n",
-        "replace {\n  file a.py\n\n  line\n}\n",
+        "delete {\n  file { a.py }\n  where {\n\n  }\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n\n\nextra\n",
+        "delete {\n  file { a.py } \n  target { line }\n  where { x }\n}\n",
+        "replace {\n  file { a.py }\n\n  target { line }\n}\n",
         "append {\n}\n",
         "# why\n",
-        "sub {\n  file a.py\n  all lines\n  find|x\n  with|y\n  expect 0\n}\n",
-        "delete {\n  file a.py\n  block\n  where|x\n}\n",
+        "sub {\n  file { a.py }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 0 }\n}\n",
+        "delete {\n  file { a.py }\n  target { block }\n  where { x }\n}\n",
         "\u{fc} {\n}\n",
     ];
     for source in sources {
@@ -2782,10 +3006,11 @@ fn note_and_help_lines_print_raw_from_column_zero() {
 
 #[test]
 fn the_form_note_needs_a_diagnostic_without_help_lines() {
-    let with_lines = "delete {\n  file: a.py\n  line\n  where|x\n}\n";
+    let with_lines = "delete {\n  file: a.py\n  target { line }\n  where { x }\n}\n";
     let text = failure_of(with_lines).to_string();
     assert_eq!(count(&text, "note: the form of"), 0, "{text}");
-    let without_lines = "delete {\n  file a.py\n  block function\n  where|x\n}\n";
+    let without_lines =
+        "delete {\n  file { a.py }\n  target { block function }\n  where { x }\n}\n";
     assert_eq!(
         count(
             &failure_of(without_lines).to_string(),
@@ -2819,16 +3044,16 @@ fn assert_reply(source: &str, expected: &[&str]) {
 #[test]
 fn a_block_with_a_line_number_gets_the_exact_reply() {
     assert_reply(
-        "delete {\n  file f.txt\n  block indent 2\n  where|x\n}\n",
+        "delete {\n  file { f.txt }\n  target { block indent 2 }\n  where { x }\n}\n",
         &[
             "error: a block has no line number",
             " --> program:3",
             "  |",
-            "3 |   block indent 2",
-            "  |                ^",
+            "3 |   target { block indent 2 }",
+            "  |                         ^",
             "help: write",
-            "  block indent",
-            "  where|TEXT",
+            "  target { block indent }",
+            "  where { TEXT }",
             "",
             "error: program rejected with 1 error; nothing staged",
         ],
@@ -2838,15 +3063,15 @@ fn a_block_with_a_line_number_gets_the_exact_reply() {
 #[test]
 fn a_version_on_a_wrong_file_form_gets_the_exact_reply() {
     assert_reply(
-        "delete {\n  file f.txt@v2\n  line\n  where|x\n}\n",
+        "delete {\n  file { f.txt@v2 }\n  target { line }\n  where { x }\n}\n",
         &[
             "error: a version is valid only with `lines N..N`",
             " --> program:2",
             "  |",
-            "2 |   file f.txt@v2",
-            "  |             ^^^",
+            "2 |   file { f.txt@v2 }",
+            "  |               ^^^",
             "help: write",
-            "  file f.txt",
+            "  file { f.txt }",
             "",
             "error: program rejected with 1 error; nothing staged",
         ],
@@ -2856,15 +3081,16 @@ fn a_version_on_a_wrong_file_form_gets_the_exact_reply() {
 #[test]
 fn quoted_text_gets_the_exact_reply() {
     assert_reply(
-        "delete {\n  file f.txt\n  line\n  where \"x\"\n}\n",
+        "delete {\n  file { f.txt }\n  target { line }\n  where \"x\"\n}\n",
         &[
-            "error: text has no quotes",
+            "error: `where` has no braces around its value",
             " --> program:4",
             "  |",
             "4 |   where \"x\"",
-            "  |         ^^^",
+            "  |   ^^^^^",
+            "note: text has no quotes",
             "help: write",
-            "  where|x",
+            "  where { x }",
             "",
             "error: program rejected with 1 error; nothing staged",
         ],
@@ -2893,7 +3119,7 @@ fn an_unknown_verb_gets_the_exact_reply_with_the_verbs_note() {
 #[test]
 fn append_gets_the_exact_reply_with_the_insert_to_send() {
     assert_reply(
-        "append {\n  file f.txt\n}\n",
+        "append {\n  file { f.txt }\n}\n",
         &[
             "error: unknown verb `append`",
             " --> program:1",
@@ -2902,9 +3128,9 @@ fn append_gets_the_exact_reply_with_the_insert_to_send() {
             "  | ^^^^^^",
             "help: write an insert at the end of the file",
             "insert {",
-            "  file PATH",
-            "  after last line",
-            "  with|TEXT",
+            "  file { PATH }",
+            "  place { after last line }",
+            "  with { TEXT }",
             "}",
             "",
             "error: program rejected with 1 error; nothing staged",
@@ -2915,18 +3141,18 @@ fn append_gets_the_exact_reply_with_the_insert_to_send() {
 #[test]
 fn a_layout_failure_gets_the_exact_reply_without_a_closing_note() {
     assert_reply(
-        "delete {\n    file f.txt\n  line\n  where|x\n}\n",
+        "delete {\n    file { f.txt }\n  target { line }\n  where { x }\n}\n",
         &[
             "error: the layout is not canonical",
             " --> program:2",
             "  |",
-            "2 |     file f.txt",
-            "  | ^^^^^^^^^^^^^^ write `  file f.txt`",
+            "2 |     file { f.txt }",
+            "  | ^^^^^^^^^^^^^^^^^^ write `  file { f.txt }`",
             "help: tx read your program as the program below; send it",
             "delete {",
-            "  file f.txt",
-            "  line",
-            "  where|x",
+            "  file { f.txt }",
+            "  target { line }",
+            "  where { x }",
             "}",
             "",
             "error: program rejected with 1 error; nothing staged",
@@ -2934,7 +3160,7 @@ fn a_layout_failure_gets_the_exact_reply_without_a_closing_note() {
     );
 }
 
-const BOM_PROGRAM: &str = "delete {\n  file a.py\n  line\n  where|x\n}\n";
+const BOM_PROGRAM: &str = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n";
 
 #[test]
 fn a_leading_byte_order_mark_is_dropped() {
@@ -2951,23 +3177,23 @@ fn a_second_or_inner_byte_order_mark_is_kept() {
 
 #[test]
 fn a_trailing_space_gets_its_own_layout_label() {
-    let source = "delete {\n  file a.txt \n  line\n  where|x\n}\n";
+    let source = "delete {\n  file { a.txt } \n  target { line }\n  where { x }\n}\n";
     rejects(source, 2, "remove the spaces at the end of this line");
 }
 
 #[test]
 fn another_layout_error_keeps_the_write_label() {
-    let source = "delete {\n    file a.txt\n  line\n  where|x\n}\n";
-    rejects(source, 2, "write `  file a.txt`");
+    let source = "delete {\n    file { a.txt }\n  target { line }\n  where { x }\n}\n";
+    rejects(source, 2, "write `  file { a.txt }`");
 }
 
 #[test]
 fn region_parses_from_then_until() {
-    let source = "delete {\n  file a.md\n  region\n  from|## Old\n  until|## Next\n}\n";
+    let source = "delete {\n  file { a.md }\n  target { region }\n  from { ## Old }\n  until { ## Next }\n}\n";
     assert_eq!(
         only_verb(source),
         Verb::Delete {
-            file: file("a.md", None),
+            files: vec![file("a.md", None)],
             target: Target::Region {
                 from: "## Old".to_string(),
                 until: "## Next".to_string(),
@@ -2979,20 +3205,490 @@ fn region_parses_from_then_until() {
 
 #[test]
 fn region_rejects_a_wrong_form() {
-    let region = |body: &str| format!("delete {{\n  file a.md\n  region\n{body}}}\n");
-    rejects(&region("  until|b\n  from|a\n"), 4, "from|");
-    rejects(&region("  from|a\n"), 5, "until|");
+    let region =
+        |body: &str| format!("delete {{\n  file {{ a.md }}\n  target {{ region }}\n{body}}}\n");
     rejects(
-        &region("  from|\n  until|b\n"),
+        &region("  until { b }\n  from { a }\n"),
         4,
-        "text after `from|` is empty",
+        "expected `from`",
     );
-    rejects(&region("  where|a\n"), 4, "from|");
-    let versioned = "delete {\n  file a.md@v1\n  region\n  from|a\n  until|b\n}\n";
+    rejects(&region("  from { a }\n"), 5, "has no `until` field");
+    rejects(
+        &region("  from {\n\n  }\n  until { b }\n"),
+        4,
+        "the text of `from` is empty",
+    );
+    rejects(&region("  where { a }\n"), 4, "expected `from`");
+    let versioned =
+        "delete {\n  file { a.md@v1 }\n  target { region }\n  from { a }\n  until { b }\n}\n";
     rejects(versioned, 2, "a version is valid only with `lines N..N`");
 }
 
 #[test]
 fn an_unknown_target_names_region() {
-    rejects("delete {\n  file a.md\n  section\n}\n", 3, "`region`");
+    rejects(
+        "delete {\n  file { a.md }\n  target { section }\n}\n",
+        3,
+        "`region`",
+    );
+}
+
+fn replace_with(field: &str) -> String {
+    format!("replace {{\n  file {{ a.py }}\n  target {{ line }}\n  where {{ x }}\n{field}\n}}\n")
+}
+
+#[test]
+fn a_one_line_value_with_braces_needs_a_block() {
+    let source = replace_with("  with { with { x } }");
+    assert_eq!(
+        first_message(&source),
+        "a value with braces goes in a block"
+    );
+    assert_eq!(failure_of(&source).errors[0].line, 5);
+    let text = first_text(&source);
+    assert!(
+        text.ends_with("help: write\n  with {\n    with { x }\n  }"),
+        "{text}"
+    );
+    let source = "delete {\n  file { a.py }\n  target { line }\n  where { a } }\n}\n";
+    rejects(source, 4, "a value with braces goes in a block");
+    rejects(
+        &replace_with("  with { { }"),
+        5,
+        "a value with braces goes in a block",
+    );
+    rejects(
+        &replace_with("  with { } }"),
+        5,
+        "a value with braces goes in a block",
+    );
+}
+
+#[test]
+fn braces_stuck_to_a_one_line_value_are_errors() {
+    for field in [
+        "  with {with { x }}",
+        "  with { with { x }}",
+        "  with {x}",
+        "  with { x }}",
+        "  with{ x }",
+        "  with { x",
+    ] {
+        let source = replace_with(field);
+        rejects(&source, 5, "has a bad value in braces");
+        assert!(first_text(&source).contains("note: write `with { VALUE }`"));
+    }
+    let text = first_text(&replace_with("  with {with { x }}"));
+    assert!(text.contains("note: a value with braces goes in a block"));
+    assert!(
+        text.ends_with("help: write\n  with {\n    with { x }\n  }"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_block_holds_field_names_and_braces_as_text() {
+    let source = "replace {\n  file { a.py }\n  target { line }\n  where {\n    where { a }\n  }\n  with {\n    with { x }\n    }\n    where|\n      { y\n  }\n}\n";
+    let Verb::Replace { target, with, .. } = only_verb(source) else {
+        panic!("not a replace");
+    };
+    assert_eq!(
+        target,
+        Target::Line {
+            where_text: "where { a }".to_string()
+        }
+    );
+    let lines: Vec<&str> = with.iter().map(String::as_str).collect();
+    assert_eq!(lines, ["with { x }", "}", "where|", "  { y"]);
+    assert_eq!(parse(source).unwrap().to_string(), source);
+}
+
+#[test]
+fn a_block_closes_only_at_the_indent_of_its_field() {
+    let source = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n      }\n    }\n  }\n}\n";
+    let Verb::Replace { with, .. } = only_verb(source) else {
+        panic!("not a replace");
+    };
+    assert_eq!(with, vec!["  }".to_string(), "}".to_string()]);
+    let lone = replace_with("  with {\n    }\n  }");
+    let Verb::Replace { with, .. } = only_verb(&lone) else {
+        panic!("not a replace");
+    };
+    assert_eq!(with, vec!["}".to_string()]);
+    assert_eq!(parse(&lone).unwrap().to_string(), lone);
+}
+
+#[test]
+fn the_notation_in_the_reference_example_round_trips() {
+    let source = "replace {\n  file { src/lib.rs }\n  target { block brace }\n  where {\n    fn main() {\n  }\n  with {\n    fn main() {\n        run();\n    }\n  }\n}\n";
+    let Verb::Replace { target, with, .. } = only_verb(source) else {
+        panic!("not a replace");
+    };
+    assert_eq!(
+        target,
+        Target::Block {
+            kind: BlockKind::Brace,
+            where_text: "fn main() {".to_string()
+        }
+    );
+    let lines: Vec<&str> = with.iter().map(String::as_str).collect();
+    assert_eq!(lines, ["fn main() {", "    run();", "}"]);
+    assert_eq!(parse(source).unwrap().to_string(), source);
+    let multi = "sub {\n  file {\n    src/a.rs\n    src/b.rs\n  }\n  target { all lines }\n  find { old_name }\n  with { new_name }\n  expect { 2 }\n}\n";
+    assert_eq!(parse(multi).unwrap().to_string(), multi);
+}
+
+#[test]
+fn the_bar_form_names_the_brace_form() {
+    let source = replace_with("  with|with|x");
+    assert_eq!(first_message(&source), "the `|` form is gone");
+    assert_eq!(failure_of(&source).errors[0].line, 5);
+    assert!(first_text(&source).ends_with("help: write\n  with { with|x }"));
+    let braces = replace_with("  with|a { b }");
+    assert!(first_text(&braces).ends_with("help: write\n  with {\n    a { b }\n  }"));
+    let empty = replace_with("  with|");
+    assert!(first_text(&empty).ends_with("help: write\n  with {\n\n  }"));
+    rejects(
+        "delete {\n  file { a.py }\n  target { line }\n  where|x\n}\n",
+        4,
+        "the `|` form is gone",
+    );
+}
+
+#[test]
+fn a_bare_line_of_the_old_notation_names_the_brace_form() {
+    let cases = [
+        ("  file a.py", "  file { a.py }"),
+        ("  file a.py b.py", "  file {\n    a.py\n    b.py\n  }"),
+        ("  line", "  target { line }"),
+        ("  block indent", "  target { block indent }"),
+        ("  lines 1..2", "  target { lines 1..2 }"),
+        ("  all lines", "  target { all lines }"),
+        ("  region", "  target { region }"),
+        ("  after line", "  place { after line }"),
+        ("  before first line", "  place { before first line }"),
+        ("  expect 3", "  expect { 3 }"),
+        ("  with x", "  with { x }"),
+    ];
+    for (old, new) in cases {
+        let source = replace_with(old);
+        assert_eq!(failure_of(&source).errors[0].line, 5, "for {old}");
+        let text = first_text(&source);
+        assert!(text.ends_with(&format!("help: write\n{new}")), "{text}");
+    }
+    let to = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to file b.py\n  to after last line\n}\n";
+    let text = first_text(to);
+    assert!(text.contains("a `to` field is a block of fields"), "{text}");
+    assert!(text.ends_with("    place { PLACE }\n  }"), "{text}");
+}
+
+#[test]
+fn a_field_given_twice_is_an_error() {
+    let cases = [
+        (
+            "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with { y }\n  with { z }\n}\n",
+            "`with` is given twice",
+            6,
+        ),
+        (
+            "delete {\n  file { a.py }\n  file { b.py }\n  target { line }\n  where { x }\n}\n",
+            "`file` is given twice",
+            3,
+        ),
+        (
+            "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  where { y }\n}\n",
+            "`where` is given twice",
+            5,
+        ),
+        (
+            "sub {\n  file { a.py }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n  expect { 2 }\n}\n",
+            "`expect` is given twice",
+            7,
+        ),
+        (
+            "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after last line }\n    file { c.py }\n  }\n}\n",
+            "`file` is given twice",
+            8,
+        ),
+    ];
+    for (source, headline, line) in cases {
+        assert_eq!(first_message(source), headline, "for {source}");
+        assert_eq!(failure_of(source).errors[0].line, line, "for {source}");
+    }
+    let text = first_text(cases[0].0);
+    assert!(text.ends_with("help: write all lines of the text in one `with` block"));
+}
+
+#[test]
+fn a_value_has_one_canonical_spelling() {
+    let simple = replace_with("  with {\n    y\n  }");
+    assert_eq!(first_message(&simple), "a value of one line has no block");
+    assert_eq!(failure_of(&simple).errors[0].line, 5);
+    assert!(first_text(&simple).ends_with("help: write\n  with { y }"));
+    let empty = replace_with("  with {  }");
+    assert_eq!(first_message(&empty), "an empty value goes in a block");
+    assert!(first_text(&empty).ends_with("help: write\n  with {\n\n  }"));
+    let none = replace_with("  with {\n  }");
+    rejects(&none, 5, "`with {` has no value");
+    let blank = replace_with("  with {\n\n  }");
+    let Verb::Replace { with, .. } = only_verb(&blank) else {
+        panic!("not a replace");
+    };
+    assert_eq!(with, vec![String::new()]);
+    assert_eq!(parse(&blank).unwrap().to_string(), blank);
+    let two = "delete {\n  file { a.py }\n  target { line }\n  where {\n    a\n    b\n  }\n}\n";
+    rejects(two, 6, "`where` takes one line");
+    let one = "delete {\n  file { a.py }\n  target { line }\n  where {\n    a\n  }\n}\n";
+    rejects(one, 4, "a value of one line has no block");
+    let target = "delete {\n  file { a.py }\n  target {\n    line\n  }\n  where { x }\n}\n";
+    rejects(target, 3, "a value of one line has no block");
+}
+
+#[test]
+fn a_block_needs_its_indent_and_its_close() {
+    let shallow = replace_with("  with {\n  y\n  }");
+    rejects(&shallow, 6, "has too little indent");
+    assert!(failure_of(&shallow).layout_note);
+    let unclosed = replace_with("  with {\n    y");
+    assert_eq!(first_message(&unclosed), "`with {` has no closing `}`");
+    assert_eq!(failure_of(&unclosed).errors[0].line, 5);
+    let eof = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n    y\n";
+    rejects(eof, 5, "`with {` has no closing `}`");
+    let next = format!("{}\n{}", &unclosed[..unclosed.len() - 3], GOOD);
+    assert_eq!(error_lines(&next), vec![5]);
+}
+
+#[test]
+fn a_file_field_holds_one_path_on_each_line() {
+    let one = "delete {\n  file { a.rs b.rs }\n  target { line }\n  where { x }\n}\n";
+    assert_eq!(
+        first_message(one),
+        "list several files one per line in a block"
+    );
+    assert!(first_text(one).ends_with("help: write\n  file {\n    a.rs\n    b.rs\n  }"));
+    for verb in ["delete", "replace"] {
+        let with = if verb == "replace" {
+            "  with { y }\n"
+        } else {
+            ""
+        };
+        let source = format!(
+            "{verb} {{\n  file {{\n    a.rs\n    b.rs\n  }}\n  target {{ line }}\n  where {{ x }}\n{with}}}\n"
+        );
+        let (Verb::Delete { files, .. } | Verb::Replace { files, .. }) = only_verb(&source) else {
+            panic!("not a delete or a replace");
+        };
+        assert_eq!(files, vec![file("a.rs", None), file("b.rs", None)]);
+        assert_eq!(parse(&source).unwrap().to_string(), source);
+    }
+    let insert = "insert {\n  file {\n    a.rs\n    b.rs\n  }\n  place { after last line }\n  with { y }\n}\n";
+    let Verb::Insert { files, .. } = only_verb(insert) else {
+        panic!("not an insert");
+    };
+    assert_eq!(files.len(), 2);
+    assert_eq!(parse(insert).unwrap().to_string(), insert);
+    let moved = "move {\n  file {\n    a.rs\n    b.rs\n  }\n  target { line }\n  where { x }\n  to {\n    file { c.rs }\n    place { after last line }\n  }\n}\n";
+    assert_eq!(first_message(moved), "a move has more than one source file");
+    assert_eq!(failure_of(moved).errors[0].line, 4);
+}
+
+#[test]
+fn a_move_keeps_one_source_file_in_the_tree() {
+    let moved = "move {\n  file { a.rs }\n  target { line }\n  where { x }\n  to {\n    file { c.rs }\n    place { after last line }\n  }\n}\n";
+    let Verb::Move { files, to_file, .. } = only_verb(moved) else {
+        panic!("not a move");
+    };
+    assert_eq!(files, vec![file("a.rs", None)]);
+    assert_eq!(to_file, file("c.rs", None));
+    let to_two = moved.replace(
+        "    file { c.rs }\n",
+        "    file {\n      c.rs\n      d.rs\n    }\n",
+    );
+    assert_eq!(
+        first_message(&to_two),
+        "a move has more than one destination file"
+    );
+}
+
+#[test]
+fn a_to_field_is_always_a_block_of_fields() {
+    let inline =
+        "move {\n  file { a.rs }\n  target { line }\n  where { x }\n  to { file { b.rs } }\n}\n";
+    rejects(inline, 5, "a `to` field is a block of fields");
+    let nested = "move {\n  file { a.rs }\n  target { line }\n  where { x }\n  to {\n    to {\n    }\n  }\n}\n";
+    rejects(nested, 6, "a `to` field is a block of fields");
+}
+
+#[test]
+fn a_field_out_of_order_names_the_field_that_the_form_wants() {
+    let source = "replace {\n  file { a.py }\n  with { y }\n  target { line }\n  where { x }\n}\n";
+    rejects(source, 3, "expected `target`");
+    let text = failure_of(source).to_string();
+    assert!(text.contains("found `with`"), "{text}");
+    assert!(text.contains("note: the form of replace\n"), "{text}");
+    rejects(
+        "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  where { y }\n}\n",
+        5,
+        "`where` is given twice",
+    );
+}
+
+#[test]
+fn an_unknown_field_lists_the_fields() {
+    let source = replace_with("  colour { red }");
+    rejects(&source, 5, "unknown field `colour`");
+    assert!(first_text(&source).ends_with(
+        "help: write one field: file, target, place, where, first, last, from, until, find, with, expect or to"
+    ));
+}
+
+#[test]
+fn a_statement_reads_values_with_braces_in_every_field() {
+    let source = "delete {\n  file {\n    a{b}.rs\n  }\n  target { lines 1..2 }\n  first {\n    {\n  }\n  last {\n    }\n  }\n}\n";
+    let failure = failure_of(source);
+    assert_eq!(failure.errors[0].headline, "`lines N..N` needs a version");
+    let versioned = source.replace("a{b}.rs", "a{b}.rs@v3");
+    let Verb::Delete { files, target, .. } = only_verb(&versioned) else {
+        panic!("not a delete");
+    };
+    assert_eq!(files, vec![file("a{b}.rs", Some(3))]);
+    assert_eq!(
+        target,
+        Target::Lines {
+            start: 1,
+            end: 2,
+            first: "{".to_string(),
+            last: "}".to_string()
+        }
+    );
+    assert_eq!(parse(&versioned).unwrap().to_string(), versioned);
+}
+
+#[test]
+fn braces_in_a_one_line_value_get_the_exact_reply() {
+    assert_reply(
+        "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with { with { x } }\n}\n",
+        &[
+            "error: a value with braces goes in a block",
+            " --> program:5",
+            "  |",
+            "5 |   with { with { x } }",
+            "  |          ^^^^^^^^^^",
+            "help: write",
+            "  with {",
+            "    with { x }",
+            "  }",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
+}
+
+#[test]
+fn the_bar_form_gets_the_exact_reply() {
+    assert_reply(
+        "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with|with|x\n}\n",
+        &[
+            "error: the `|` form is gone",
+            " --> program:5",
+            "  |",
+            "5 |   with|with|x",
+            "  |   ^^^^^",
+            "note: a field has its value in braces",
+            "help: write",
+            "  with { with|x }",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
+}
+
+#[test]
+fn a_bare_field_gets_the_exact_reply() {
+    assert_reply(
+        "delete {\n  file a.py b.py\n  target { line }\n  where { x }\n}\n",
+        &[
+            "error: `file` has no braces around its value",
+            " --> program:2",
+            "  |",
+            "2 |   file a.py b.py",
+            "  |   ^^^^",
+            "help: write",
+            "  file {",
+            "    a.py",
+            "    b.py",
+            "  }",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
+}
+
+#[test]
+fn a_block_without_its_close_gets_the_exact_reply() {
+    assert_reply(
+        "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n    y\n}\n",
+        &[
+            "error: `with {` has no closing `}`",
+            " --> program:5",
+            "  |",
+            "5 |   with {",
+            "  |   ^^^^^^ this block never closes",
+            "help: write `}` after the last value line, with the indent of `with`",
+            "",
+            "note: the form of replace",
+            "  replace {",
+            "    file { PATH }",
+            "    TARGET",
+            "    with { TEXT }",
+            "  }",
+            "",
+            "TARGET is one of:",
+            "  target { line }        the one line that contains TEXT",
+            "  where { TEXT }",
+            "",
+            "  target { block KIND }  the block that starts at the one line that contains",
+            "  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para",
+            "",
+            "  target { lines N..N }  a span from a read; write the file as PATH@vN",
+            "  first { TEXT }         TEXT is in the first line of the span",
+            "  last { TEXT }          TEXT is in the last line of the span",
+            "",
+            "  target { region }      the lines from the one line that contains FROM down",
+            "  from { FROM }          to the first line below it that contains UNTIL; that",
+            "  until { UNTIL }        line is not part of the region",
+            "",
+            "error: program rejected with 1 error; nothing staged",
+        ],
+    );
+}
+
+fn rejects_only(source: &str, line: usize, fragment: &str) {
+    let failure = failure_of(source);
+    assert_eq!(failure.errors.len(), 1, "cascade:\n{failure:?}\n{source}");
+    rejects(source, line, fragment);
+}
+
+#[test]
+fn block_errors_do_not_cascade() {
+    let head = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n";
+    rejects_only(
+        &format!("{head}  with {{\n    x\n  }}\n}}\n"),
+        5,
+        "with { x }",
+    );
+    rejects_only(&format!("{head}  with {{\n  }}\n}}\n"), 5, "has no value");
+    rejects_only(
+        &format!("{head}  with {{\n  x\n  }}\n}}\n"),
+        6,
+        "too little indent",
+    );
+    rejects_only(
+        &format!("{head}  with {{\n    x\n}}\n"),
+        5,
+        "has no closing",
+    );
+    let two = "delete {\n  file { a.py }\n  target { line }\n  where {\n  }\n}\n";
+    let both = format!("{two}\n{two}");
+    assert_eq!(failure_of(&both).errors.len(), 2);
 }

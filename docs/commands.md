@@ -61,7 +61,7 @@ One `tx undo` reverts the whole program.
 A numbered span needs the buffer version from a read, as in `path@v1`.
 
 Exit code `2` means a selection or a check failed.
-For example, a `where|` line located zero or several lines.
+For example, a `where` field located zero or several lines.
 Exit code `3` means the program did not parse, a pattern is not valid, or
 a file is missing.
 Exit code `4` means a staged file changed on disk.

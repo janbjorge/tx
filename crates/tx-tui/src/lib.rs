@@ -1943,7 +1943,7 @@ mod tests {
     fn script_lines_show_only_when_toggled_on() {
         let mut state = sample_state(None, true);
         let mut tx = sample_tx(1, "alice", "a.rs");
-        tx.script = "sub {\n  file a.rs\n}".into();
+        tx.script = "sub {\n  file { a.rs }\n}".into();
         state.txs = vec![tx];
         state.rebuild_diff_buffer();
         let hidden = state.diff_buffer.line_count();

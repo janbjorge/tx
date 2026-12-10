@@ -14,6 +14,7 @@ mod lines;
 mod parse;
 mod print;
 mod reference;
+mod statement;
 
 #[cfg(test)]
 mod tests;

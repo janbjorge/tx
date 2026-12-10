@@ -227,7 +227,7 @@ fn upper_beta_exec() -> Request {
 fn upper_beta_exec_at(version: u64) -> Request {
     Request::Exec {
         program: format!(
-            "replace {{\n  file demo.txt@v{version}\n  lines 2..2\n  first|beta\n  last|beta\n  with|BETA\n}}\n"
+            "replace {{\n  file {{ demo.txt@v{version} }}\n  target {{ lines 2..2 }}\n  first {{ beta }}\n  last {{ beta }}\n  with {{ BETA }}\n}}\n"
         ),
         actor: "bot-a".into(),
         intent: "upper beta".into(),
@@ -684,7 +684,7 @@ async fn restart_daemon(root: &Path, sock_path: &Path) -> tokio::task::JoinHandl
 
 fn conflict_beta_exec() -> Request {
     Request::Exec {
-        program: "replace {\n  file demo.txt@v1\n  lines 2..2\n  first|wrong-anchor\n  last|wrong-anchor\n  with|NOPE\n}\n"
+        program: "replace {\n  file { demo.txt@v1 }\n  target { lines 2..2 }\n  first { wrong-anchor }\n  last { wrong-anchor }\n  with { NOPE }\n}\n"
             .into(),
         actor: "bot-a".into(),
         intent: "conflict".into(),
@@ -1424,7 +1424,7 @@ async fn failed_edit_after_external_overwrite_deletes_stale_buffer_from_sqlite()
 
     fs::write(&demo_path, "external-v1\n").expect("external overwrite");
     let stale_edit = Request::Exec {
-        program: "replace {\n  file demo.txt@v2\n  lines 1..1\n  first|alpha\n  last|alpha\n  with|ALPHA\n}\n"
+        program: "replace {\n  file { demo.txt@v2 }\n  target { lines 1..1 }\n  first { alpha }\n  last { alpha }\n  with { ALPHA }\n}\n"
             .into(),
         actor: "bot-a".into(),
         intent: "stale version after external overwrite".into(),
@@ -1501,18 +1501,17 @@ async fn bind_daemon_listener_enforces_mutual_exclusion_on_stale_socket() {
     drop(winners);
 }
 
-const TWO_STATEMENT_PROGRAM: &str = "\
-replace {
-  file demo.txt
-  line
-  where|beta
-  with|BETA
+const TWO_STATEMENT_PROGRAM: &str = "replace {
+  file { demo.txt }
+  target { line }
+  where { beta }
+  with { BETA }
 }
 
 delete {
-  file other.txt
-  line
-  where|two
+  file { other.txt }
+  target { line }
+  where { two }
 }
 ";
 
@@ -1609,24 +1608,23 @@ async fn exec_rejections_use_exit_codes_and_stage_nothing() {
 
     let broken = send_request(
         &workspace.dir,
-        &exec_request("replace {\n  file demo.txt\n"),
+        &exec_request("replace {\n  file { demo.txt }\n"),
     )
     .await
     .expect("send broken exec");
     assert_eq!(broken.exit_code, 3, "{}", broken.output);
     assert!(broken.output.starts_with("error: "), "{}", broken.output);
 
-    let ambiguous_program = "\
-delete {
-  file other.txt
-  line
-  where|three
+    let ambiguous_program = "delete {
+  file { other.txt }
+  target { line }
+  where { three }
 }
 
 delete {
-  file demo.txt
-  line
-  where|a
+  file { demo.txt }
+  target { line }
+  where { a }
 }
 ";
     let ambiguous = send_request(&workspace.dir, &exec_request(ambiguous_program))
@@ -1634,11 +1632,11 @@ delete {
         .expect("send ambiguous exec");
     assert_eq!(ambiguous.exit_code, 2, "{}", ambiguous.output);
     let expected = [
-        "error: `where|a` locates 3 lines of demo.txt@v1",
+        "error: `where { a }` locates 3 lines of demo.txt@v1",
         "  --> program:10",
         "   |",
-        "10 |   where|a",
-        "   |         ^ must locate exactly 1 line",
+        "10 |   where { a }",
+        "   |           ^ must locate exactly 1 line",
         "note: the lines that contain it",
         "1|alpha",
         "2|beta",
@@ -1651,7 +1649,7 @@ delete {
     .join("\n");
     assert_eq!(ambiguous.output, expected);
 
-    let missing_program = "delete {\n  file nope.txt\n  line\n  where|x\n}\n";
+    let missing_program = "delete {\n  file { nope.txt }\n  target { line }\n  where { x }\n}\n";
     let missing = send_request(&workspace.dir, &exec_request(missing_program))
         .await
         .expect("send missing exec");
@@ -1921,7 +1919,9 @@ async fn shutdown_fails_when_final_flush_fails() {
 
 fn exec_append(path: &str) -> Request {
     Request::Exec {
-        program: format!("insert {{\n  file {path}\n  after last line\n  with|x\n}}\n"),
+        program: format!(
+            "insert {{\n  file {{ {path} }}\n  place {{ after last line }}\n  with {{ x }}\n}}\n"
+        ),
         actor: "bot-a".into(),
         intent: "append".into(),
         diff: false,

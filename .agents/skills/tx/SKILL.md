@@ -45,7 +45,7 @@ A planned program replaces many edit calls with one call.
 Each statement sees the files as they are before the program.
 Earlier statements do not move the line numbers of later statements.
 Thus all numbered spans can come from the same read.
-Use `where|` text when one line contains it; it needs no read.
+Use `where` text when one line contains it; it needs no read.
 Use one `sub` with several files for a repeated change.
 Two statements cannot change the same line; merge them into one.
 
@@ -63,32 +63,40 @@ A line of text can locate a target, so a read is often unnecessary.
 See the [guide][exec].
 
 Syntax: `replace`, `delete`, `insert`, `move`, and `sub` open `verb {`.
-Lines follow in this order: `file PATH`, a selection, then a payload.
-A selection is `lines N..N` with `first|` and `last|`, `line` or
-`block KIND` with `where|TEXT`, or `region` with `from|` and `until|`.
+Each field is `NAME { value }` on one line.
+Fields follow in this order: `file`, `target` or `place`, locate
+fields, then the payload.
+A target is `lines N..N` with `first` and `last`, `line` or
+`block KIND` with `where`, or `region` with `from` and `until`.
 A place is `before` or `after` a target.
 Block kinds are `indent`, `brace`, `bracket`, `paren`, and `para`.
-The payload is `with|TEXT`. `move` ends with `to file PATH` and `to PLACE`.
-`sub` takes `all lines` or a target, `find|PATTERN`, `with|TEXT`, `expect N`.
+The payload is `with`. `move` ends with a `to` block that holds
+`file` and `place`.
+`sub` takes `target { all lines }` or a target, `find`, `with`, and
+`expect`.
+`file` takes several paths, one on each line in a block. The statement
+runs once for each file, and each file must match exactly one time.
 
 Move a function and fix an import, with no read:
 
 ```text
 tx exec --intent "move parse_kv_pairs" <<'TX'
 move {
-  file pipeline.py
-  block indent
-  where|def parse_kv_pairs(
-  to file parsers.py
-  to after last line
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
 }
 
 sub {
-  file pipeline.py
-  all lines
-  find|^(from parsers import .*)$
-  with|$1, parse_kv_pairs
-  expect 1
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
 }
 TX
 ```
@@ -98,25 +106,33 @@ Replace a numbered span after a read:
 ```text
 tx exec <<'TX'
 replace {
-  file pricing.py@v1
-  lines 147..149
-  first|taxed =
-  last|return discounted
-  with|    return round(total, 2)
+  file { pricing.py@v1 }
+  target { lines 147..149 }
+  first { taxed = }
+  last { return discounted }
+  with {
+        return round(total, 2)
+  }
 }
 TX
 ```
 
 Rules that models get wrong:
 
-- Write text after `|` raw, with no quotes and no escapes.
-- Start each line inside braces with two spaces.
+- Write each value raw inside `NAME { value }`, with no quotes and no
+  escapes.
+- A value with one line, no brace, and some text uses the one-line form.
+  Each other value uses a block: `NAME {`, the value lines with two
+  spaces more, then `}`. A value with a brace, as `with { x }`, goes in
+  a block.
+- Write each field one time, in the order of the notation.
+- Start each field with two spaces.
 - Put one empty line between statements, and nowhere else.
 - Write words in lowercase. Quote the heredoc delimiter: `<<'TX'`.
-- `tx` adds no indentation. Write the exact indentation in `with|`.
-- A `sub` statement always needs `expect N`.
+- `tx` adds no indentation. Write the exact indentation in `with`.
+- A `sub` statement always needs `expect { N }`.
 - A numbered span needs `@vN` from a read.
-- A `where|` line must locate exactly one line.
+- A `where` field must locate exactly one line.
 - Read the target before an anchored edit. If another agent changed
   it after your read, `tx` rejects the edit with exit code 2.
 

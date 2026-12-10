@@ -85,11 +85,11 @@ def check_workflow(binary: Path, directory: Path, environment: dict[str, str]) -
     def substitute(pattern: str, expect: int, success: bool = True) -> str:
         program = (
             "sub {\n"
-            "  file greeting.txt\n"
-            "  all lines\n"
-            f"  find|{pattern}\n"
-            "  with|Hello from tx.\n"
-            f"  expect {expect}\n"
+            "  file { greeting.txt }\n"
+            "  target { all lines }\n"
+            f"  find {{ {pattern} }}\n"
+            "  with { Hello from tx. }\n"
+            f"  expect {{ {expect} }}\n"
             "}\n"
         )
         return command("exec", success=success, stdin=program)

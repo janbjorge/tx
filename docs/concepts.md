@@ -54,12 +54,12 @@ Those records let `tx` follow the target through later changes.
 
 A version tells `tx` how to interpret coordinates.
 An anchor adds a text check at the target.
-For example, `first|timeout` checks that the first line of a span contains
+For example, `first { timeout }` checks that the first line of a span contains
 `timeout`.
 It does not require the entire line to equal that word.
 
-In a program, `first|` and `last|` check the boundary lines of a span.
-A `where|` line locates one line or block by its text.
+In a program, `first` and `last` check the boundary lines of a span.
+A `where` field locates one line or block by its text.
 A missed anchor rejects the program, and the error shows the lines now.
 
 An anchor does not override version checks.
@@ -73,7 +73,7 @@ A block selector finds a boundary from delimiters, indentation, or
 paragraphs.
 For example, `tx peek --block brace:20` reads a brace-delimited block near
 line `20`.
-In a program, `block brace` with a `where|` line selects the block that
+In a program, `block brace` with a `where` field selects the block that
 starts at the located line.
 
 | Selector | Structure |

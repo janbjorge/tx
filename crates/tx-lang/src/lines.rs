@@ -1,108 +1,69 @@
+//! Reading of one field head. A field is `NAME { value }` on one line or
+//! `NAME {` with the value lines below it, closed by `}`. Every other
+//! shape gets a diagnostic that names the exact text to write instead.
+
 use crate::diagnose::{
-    close_comment_error, comment_error, line_number_error, number_prefix, starts_comment,
+    close_comment_error, comment_error, each_error, line_number_error, number_prefix,
+    starts_comment,
 };
 use crate::diagnostic::Diagnostic;
+use crate::print::{field_lines, has_brace, pad_lines};
 
+pub(crate) const FIELD_NAMES: [&str; 12] = [
+    "file", "target", "place", "where", "first", "last", "from", "until", "find", "with", "expect",
+    "to",
+];
 const TEXT_NAMES: [&str; 7] = ["where", "first", "last", "from", "until", "find", "with"];
-const TEXT_LINE_HELP: &str = "start the line with `where|`, `first|`, `last|`, `from|`, `until|`, \
-                              `find|` or `with|`, with no space or word before the `|`";
+const FIELD_HELP: &str = "write one field: file, target, place, where, first, last, from, until, \
+                          find, with, expect or to";
+
+/// One field of a statement, as the parser read it. `values` holds the
+/// value lines. `inner` holds the fields of a `to` field.
+#[derive(Debug)]
+pub(crate) struct Field {
+    pub name: &'static str,
+    /// The program line of the head of the field.
+    pub line: usize,
+    pub block: bool,
+    pub values: Vec<String>,
+    pub inner: Vec<Field>,
+    /// The program line of the closing `}` of a `to` field.
+    pub close: usize,
+}
+
+impl Field {
+    /// The program line of value line `index`.
+    pub fn value_line(&self, index: usize) -> usize {
+        if self.block {
+            self.line + 1 + index
+        } else {
+            self.line
+        }
+    }
+}
 
 #[derive(Debug)]
-pub(crate) enum Body {
-    Blank,
+pub(crate) enum Head {
     Close,
-    Words {
-        words: Vec<String>,
-        lower: Vec<String>,
+    Open {
+        name: &'static str,
+        indent: usize,
     },
-    Text {
-        name: String,
-        text: String,
+    Inline {
+        name: &'static str,
+        indent: usize,
+        value: String,
     },
 }
 
-/// One program line, read with tolerance for layout. The round trip
-/// check in `parse` rejects every layout that is not canonical.
-#[derive(Debug)]
-pub(crate) struct Line {
-    pub number: usize,
-    pub to: bool,
-    pub body: Body,
-    pub shown: String,
-    raw: String,
-}
-
-impl Line {
-    pub fn lower(&self) -> Vec<&str> {
-        let mut result = Vec::new();
-        if let Body::Words { lower, .. } = &self.body {
-            for word in lower {
-                result.push(word.as_str());
-            }
-        }
-        result
+pub(crate) fn read_head(number: usize, raw: &str) -> Result<Head, Diagnostic> {
+    let rest = raw.trim_start();
+    let indent = raw.len() - rest.len();
+    let rest = rest.trim_end();
+    if rest == "}" {
+        return Ok(Head::Close);
     }
-
-    pub fn words(&self) -> &[String] {
-        match &self.body {
-            Body::Words { words, .. } => words,
-            _ => &[],
-        }
-    }
-
-    /// The character span from word `from` to the end of the last word.
-    /// The index counts the words of `words()`, so a `to` prefix is skipped.
-    pub fn words_span(&self, from: usize) -> Option<(usize, usize)> {
-        let mut spans: Vec<(usize, usize)> = Vec::new();
-        let mut start = None;
-        for (offset, ch) in self.raw.chars().chain(Some(' ')).enumerate() {
-            match (ch.is_whitespace(), start) {
-                (false, None) => start = Some(offset),
-                (true, Some(begin)) => {
-                    spans.push((begin, offset));
-                    start = None;
-                }
-                _ => {}
-            }
-        }
-        let skip = usize::from(self.to);
-        let first = spans.get(from + skip)?;
-        let last = spans.last()?;
-        Some((first.0, last.1 - first.0))
-    }
-}
-
-pub(crate) fn classify(number: usize, raw: &str) -> Result<Line, Diagnostic> {
-    let shown = raw.trim().to_string();
-    let trimmed = raw.trim_start();
-    let (body, to) = if shown.is_empty() {
-        (Body::Blank, false)
-    } else if shown == "}" {
-        (Body::Close, false)
-    } else {
-        let (to, rest) = strip_to(trimmed);
-        (read_fields(number, rest, to)?, to)
-    };
-    Ok(Line {
-        number,
-        to,
-        body,
-        shown,
-        raw: raw.to_string(),
-    })
-}
-
-fn strip_to(text: &str) -> (bool, &str) {
-    let first = text.split_whitespace().next().unwrap_or("");
-    if first.eq_ignore_ascii_case("to") {
-        return (true, text[first.len()..].trim_start());
-    }
-    (false, text)
-}
-
-fn read_fields(number: usize, rest: &str, to: bool) -> Result<Body, Diagnostic> {
-    let first = rest.split_whitespace().next().unwrap_or("");
-    if starts_comment(first) {
+    if starts_comment(rest) {
         return Err(comment_error(number));
     }
     if let Some(error) = close_comment_error(number, rest) {
@@ -111,147 +72,188 @@ fn read_fields(number: usize, rest: &str, to: bool) -> Result<Body, Diagnostic> 
     if let Some(digits) = number_prefix(rest) {
         return Err(line_number_error(number, digits));
     }
-    if !first.eq_ignore_ascii_case("file")
-        && let Some((head, text)) = rest.split_once('|')
+    if rest.starts_with('}') {
+        return Err(Diagnostic::new(number, "expected `}`")
+            .label("found this line")
+            .help("write `}` alone on its line"));
+    }
+    let word_len = rest
+        .find(|ch: char| !ch.is_ascii_alphabetic())
+        .unwrap_or(rest.len());
+    let lower = rest[..word_len].to_ascii_lowercase();
+    let after = &rest[word_len..];
+    let Some(name) = FIELD_NAMES.iter().copied().find(|known| *known == lower) else {
+        return Err(not_a_field(number, rest, &lower, after));
+    };
+    if let Some(text) = after.strip_prefix('|') {
+        return Err(bar_error(number, name, text));
+    }
+    if after == " {" {
+        return Ok(Head::Open { name, indent });
+    }
+    if let Some(body) = after.strip_prefix(" { ")
+        && let Some(value) = body.strip_suffix(" }")
     {
-        return text_line(number, rest, head, text, to);
+        return Ok(Head::Inline {
+            name,
+            indent,
+            value: value.to_string(),
+        });
     }
-    word_line(number, rest, to)
+    Err(malformed(number, name, rest, after))
 }
 
-fn lowered_words(text: &str) -> (Vec<String>, Vec<String>) {
-    let mut words = Vec::new();
-    let mut lower = Vec::new();
-    for word in text.split_whitespace() {
-        words.push(word.to_string());
-        lower.push(word.to_ascii_lowercase());
-    }
-    (words, lower)
-}
-
-fn text_line(
+/// Check that a value uses the one spelling that the printer writes:
+/// the one-line form for a single non-empty line without a brace, and
+/// the block form for every other value.
+pub(crate) fn check_form(
     number: usize,
-    rest: &str,
-    head: &str,
-    text: &str,
-    to: bool,
-) -> Result<Body, Diagnostic> {
-    let (_, lower) = lowered_words(head);
-    let names: Vec<&str> = lower.iter().map(String::as_str).collect();
-    let prefix = if to { "to " } else { "" };
-    match names.as_slice() {
-        [name] if TEXT_NAMES.contains(name) => Ok(Body::Text {
-            name: (*name).to_string(),
-            text: text.to_string(),
-        }),
-        [name, mode @ ("exact" | "regex")] if TEXT_NAMES.contains(name) => Err(Diagnostic::new(
-            number,
-            format!("`{name} {mode}|` has a mode word"),
-        )
-        .at(*mode)
-        .note("the notation has no mode words")
-        .help("write")
-        .help_lines([format!("  {prefix}{name}|{text}")])),
-        [name, quoted, ..] if TEXT_NAMES.contains(name) && quoted.starts_with(['"', '\'']) => {
-            Err(quote_error(number, prefix, name, after_first_word(rest)))
-        }
-        [before @ .., name] if !before.is_empty() && TEXT_NAMES.contains(name) => {
-            Err(split_error(number, rest, head, text, prefix))
-        }
-        _ => Err(
-            Diagnostic::new(number, format!("`{}|` is not a text line", head.trim()))
-                .at(head.trim())
-                .help(TEXT_LINE_HELP),
-        ),
-    }
-}
-
-/// A line that holds a field name and a text line, as in `line where|x`.
-fn split_error(number: usize, rest: &str, head: &str, text: &str, prefix: &str) -> Diagnostic {
-    let (_, lower) = lowered_words(head);
-    let Some((name, before)) = lower.split_last() else {
-        return Diagnostic::new(number, "a text line has no name");
-    };
-    let trimmed = head.trim_end();
-    let last_word = trimmed.split_whitespace().last().unwrap_or("");
-    let start = trimmed.len() - last_word.len();
-    Diagnostic::new(number, "each field has its own line")
-        .at(&rest[start..])
-        .help("write")
-        .help_lines([
-            format!("  {prefix}{}", before.join(" ")),
-            format!("  {prefix}{name}|{text}"),
-        ])
-}
-
-fn word_line(number: usize, rest: &str, to: bool) -> Result<Body, Diagnostic> {
-    let (words, lower) = lowered_words(rest);
-    if let Some(first) = lower.first() {
-        check_separator(number, to, &words, &lower)?;
-        if TEXT_NAMES.contains(&first.as_str()) {
-            return Err(missing_bar(number, to, first, rest));
-        }
-    }
-    Ok(Body::Words { words, lower })
-}
-
-fn check_separator(
-    number: usize,
-    to: bool,
-    words: &[String],
-    lower: &[String],
+    name: &str,
+    block: bool,
+    values: &[String],
 ) -> Result<(), Diagnostic> {
-    let first = lower[0].as_str();
-    let name = first.trim_end_matches([':', '=']);
-    let (skip, separator) = if name.len() < first.len() {
-        (1, &first[name.len()..])
-    } else if matches!(lower.get(1).map(String::as_str), Some(":" | "=")) {
-        (2, lower[1].as_str())
-    } else {
+    let [only] = values else {
         return Ok(());
     };
-    if name.is_empty() {
-        return Ok(());
-    }
-    let prefix = if to { "to " } else { "" };
-    let mut suggestion = name.to_string();
-    for word in &words[skip..] {
-        suggestion.push(' ');
-        suggestion.push_str(word);
-    }
-    Err(
-        Diagnostic::new(number, "a field name has no `:` or `=` after it")
-            .at(separator)
+    if block {
+        if has_brace(only) || only.is_empty() {
+            return Ok(());
+        }
+        return Err(Diagnostic::new(number, "a value of one line has no block")
+            .at(format!("{name} {{"))
             .help("write")
-            .help_lines([format!("  {prefix}{suggestion}")]),
-    )
-}
-
-fn missing_bar(number: usize, to: bool, name: &str, rest: &str) -> Diagnostic {
-    let prefix = if to { "to " } else { "" };
-    let after = after_first_word(rest);
-    if after.starts_with(['"', '\'']) {
-        return quote_error(number, prefix, name, after);
+            .help_lines(pad_lines(field_lines(name, values))));
     }
-    let text = if after.is_empty() { "TEXT" } else { after };
-    Diagnostic::new(number, format!("`{name}` has no `|` before its text"))
-        .at(rest.split_whitespace().next().unwrap_or(name))
-        .help("write")
-        .help_lines([format!("  {prefix}{name}|{text}")])
+    if has_brace(only) {
+        return Err(
+            Diagnostic::new(number, "a value with braces goes in a block")
+                .at(only.as_str())
+                .help("write")
+                .help_lines(pad_lines(field_lines(name, values))),
+        );
+    }
+    if only.is_empty() {
+        return Err(Diagnostic::new(number, "an empty value goes in a block")
+            .at(format!("{name} {{"))
+            .note("the block holds one empty line")
+            .help("write")
+            .help_lines(pad_lines(field_lines(name, values))));
+    }
+    Ok(())
 }
 
-fn quote_error(number: usize, prefix: &str, name: &str, quoted: &str) -> Diagnostic {
-    let bare = unquote(quoted);
-    Diagnostic::new(number, "text has no quotes")
-        .at(quoted)
+fn bar_error(number: usize, name: &str, text: &str) -> Diagnostic {
+    Diagnostic::new(number, "the `|` form is gone")
+        .at(format!("{name}|"))
+        .note("a field has its value in braces")
         .help("write")
-        .help_lines([format!("  {prefix}{name}|{bare}")])
+        .help_lines(pad_lines(field_lines(name, &[text])))
 }
 
-fn after_first_word(rest: &str) -> &str {
-    let trimmed = rest.trim_start();
-    let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
-    trimmed[end..].trim()
+fn not_a_field(number: usize, rest: &str, lower: &str, after: &str) -> Diagnostic {
+    match lower {
+        "line" | "lines" | "block" | "region" | "all" | "before" | "after" => {
+            bare_error(number, rest, lower, after)
+        }
+        "each" => each_error(number),
+        _ => {
+            let shown = rest.split_whitespace().next().unwrap_or(rest);
+            Diagnostic::new(number, format!("unknown field `{shown}`"))
+                .at(shown)
+                .label("not a field")
+                .help(FIELD_HELP)
+        }
+    }
+}
+
+/// A field name that has no braces, and a word of the old notation.
+fn bare_error(number: usize, rest: &str, word: &str, after: &str) -> Diagnostic {
+    let text = after.trim();
+    let (field, mut values): (&str, Vec<String>) = match word {
+        "to" => return to_error(number),
+        "file" => (
+            "file",
+            text.split_whitespace().map(str::to_string).collect(),
+        ),
+        "line" | "lines" | "block" | "region" | "all" => ("target", vec![rest.to_string()]),
+        "before" | "after" => ("place", vec![rest.to_string()]),
+        _ => (word, vec![unquote(text).to_string()]),
+    };
+    if values.is_empty() || values == [String::new()] {
+        let sample = match word {
+            "file" => "PATH",
+            "expect" => "N",
+            "target" => "TARGET",
+            "place" => "PLACE",
+            _ => "TEXT",
+        };
+        values = vec![sample.to_string()];
+    }
+    let headline = if field == word {
+        format!("`{word}` has no braces around its value")
+    } else {
+        format!("`{word}` is the old form; write a `{field}` field")
+    };
+    let mut error = Diagnostic::new(number, headline).at(word);
+    if text != unquote(text) {
+        error = error.note("text has no quotes");
+    }
+    error
+        .help("write")
+        .help_lines(pad_lines(field_lines(field, &values)))
+}
+
+pub(crate) fn to_error(number: usize) -> Diagnostic {
+    Diagnostic::new(number, "a `to` field is a block of fields")
+        .at("to")
+        .help("write")
+        .help_lines(["  to {", "    file { PATH }", "    place { PLACE }", "  }"])
+}
+
+/// A field name that a bad separator or a bad brace follows.
+fn malformed(number: usize, name: &'static str, rest: &str, after: &str) -> Diagnostic {
+    let trimmed = after.trim_start();
+    if let Some(separator) = trimmed.strip_prefix([':', '=']) {
+        let value = separator.trim();
+        return Diagnostic::new(number, "a field name has no `:` or `=` after it")
+            .at(&trimmed[..1])
+            .help("write")
+            .help_lines(pad_lines(field_lines(name, &[value])));
+    }
+    let first = trimmed.split_whitespace().next().unwrap_or("");
+    if TEXT_NAMES.contains(&name) && matches!(first, "exact" | "regex") {
+        let tail = trimmed[first.len()..].trim();
+        let value = tail
+            .strip_prefix("{ ")
+            .and_then(|inner| inner.strip_suffix(" }"))
+            .unwrap_or(tail);
+        return Diagnostic::new(number, format!("`{name} {first}` has a mode word"))
+            .at(first)
+            .note("the notation has no mode words")
+            .help("write")
+            .help_lines(pad_lines(field_lines(name, &[value])));
+    }
+    if name == "to" {
+        return to_error(number);
+    }
+    if !after.starts_with(" {") && !after.starts_with('{') {
+        return bare_error(number, rest, name, after);
+    }
+    let guess = after.trim();
+    let guess = guess.strip_prefix('{').unwrap_or(guess);
+    let guess = guess.strip_suffix('}').unwrap_or(guess).trim();
+    let value = if guess.is_empty() { "VALUE" } else { guess };
+    let mut error = Diagnostic::new(number, format!("`{name}` has a bad value in braces"))
+        .at(after.trim())
+        .note(format!(
+            "write `{name} {{ VALUE }}` with one space inside each brace"
+        ));
+    if has_brace(value) {
+        error = error.note("a value with braces goes in a block");
+    }
+    error
+        .help("write")
+        .help_lines(pad_lines(field_lines(name, &[value])))
 }
 
 fn unquote(text: &str) -> &str {

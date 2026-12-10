@@ -45,21 +45,32 @@ selection error shows the file lines that the repair needs. A layout
 mistake returns the canonical print of the program. Colour and error
 codes are not used (ADR-0004).
 
-A statement is a brace group with one fact on each line. Text follows the
-first `|` as raw characters to the line end. It has no quotes and no
-escapes. A statement cannot contain a statement.
+A statement is a verb and a brace group. Each line inside it is one
+field, and each field is `NAME { value }`. A value that is one line, is
+not empty, and holds no brace uses this one-line form. Each other value
+uses a block: `NAME {`, the value lines with two spaces more, and `}`.
+In a block, `tx` removes the two spaces and keeps the rest as raw text,
+so a brace in the text is an ordinary character. A value has no quotes and
+no escapes. Each field appears at most one time, in a fixed order. A
+statement cannot contain a statement. The `to` field of `move` is a block
+that holds fields.
+
+A `file` field takes one or more paths, one on each line. The statement
+runs once for each file. Each file must match as a single file does, and
+a failure in one file rejects the program. `expect` of a `sub` counts
+across all files. `move` takes one source file.
 
 Every statement sees the content before the program. Statements that
 change the same line, or insert at the same place, reject the program. The
 order of statements has no meaning.
 An empty file has two places, so one insert can go before the other.
 
-Targets use literal text. A `where|` line locates exactly one line, and a
+Targets use literal text. A `where` field locates exactly one line, and a
 block starts at that line. Zero or several lines reject the program. This
-adds no language parser. A numbered span uses `lines N..N` with `first|`
-and `last|` anchors and never snaps to a nearby line.
-A `region` runs from the one line that `from|` locates down to the line
-above the first line below it that contains the `until|` text.
+adds no language parser. A numbered span uses `lines N..N` with `first`
+and `last` anchors. A wrong anchor rejects the program.
+A `region` runs from the one line that `from` locates down to the line
+above the first line below it that contains the `until` text.
 
 The parser lives in `tx-lang`, a pure crate with no dependencies. Only
 `tx-app` uses it. The program travels to the daemon as plain text.
@@ -100,7 +111,7 @@ Rejected alternatives:
   future of the notation.
 - `exec` is the only edit interface, for agents, people, and scripts.
 - Three conveniences left the CLI with the removed commands and
-  `tx batch`. A `sub` statement always needs `expect N`. An `insert`
+  `tx batch`. A `sub` statement always needs `expect { N }`. An `insert`
   statement adds text as written, with no indentation to match its
   anchor. A numbered span never moves to a nearby line.
 - A block does not include the lines above it, such as a decorator.
@@ -109,15 +120,16 @@ Rejected alternatives:
 
 The Zen of Python guided each choice. These rules follow from it.
 
-1. One meaning. The first word of a line gives its role.
+1. One meaning. The name of a field gives its role.
 2. One spelling. No aliases, abbreviations, or optional keywords exist.
-3. Fixed order. The lines of a statement have one order.
-4. Required or forbidden. No line is optional.
+3. Fixed order. The fields of a statement have one order.
+4. Required or forbidden. No field is optional.
 5. No hidden state. Each statement names its file.
 6. No guesses. A target with zero or several matches is an error.
 7. Flat. A statement is one brace group, and statements do not nest.
 8. Words for operations. Symbols only delimit statements and text.
-9. Raw text. Text has no escape sequences.
+9. Raw text. Text has no escape sequences. A brace in text goes in a
+   block.
 10. Useful rejection. An error gives the line, the problem, and the text
     to write.
 
@@ -130,9 +142,11 @@ No agent trial compared them. Change a row only with new evidence.
 
 | Choice | Alternative |
 | --- | --- |
-| A brace group with one fact on each line | One statement line with text lines below it |
-| Text lines with a name and `\|` | Quoted text with escape rules |
-| A name on each text line | A name on the first line only |
+| A brace group with one field on each line | One statement line with text lines below it |
+| A value in braces, one line or a block | Text that runs raw to the line end |
+| A block for a value with a brace | Escapes for a brace in a one-line value |
+| One name for a field with many lines | A name on each text line |
+| Several paths in one `file` field | A separate statement for each file |
 | `all lines` as a necessary scope line | No scope line for a full file |
 | One empty line between statements | No empty lines |
 | Exactly two spaces before each line | Free indentation |
@@ -141,7 +155,7 @@ No agent trial compared them. Change a row only with new evidence.
 | `PATH@vN` as `tx` prints it | A `version N` line |
 | Reads and `commit` as commands | Statements for them |
 | A located line or block as the scope of `sub` | `all lines` and `lines N..N` only |
-| `region` ends above the `until\|` line | A region that includes the `until\|` line |
+| `region` ends above the `until` line | A region that includes the `until` line |
 | Errors in the shape of a Rust compiler diagnostic | One sentence for each error |
 
 The row on reads is open. The owner asked on 2026-12-10 if `find` and
@@ -153,6 +167,15 @@ The owner adopted the notation on 2026-12-10 and closed the working plan.
 The plan and the design notes are in the git history, as `plan.md` and
 `notation.md` at commit `5c76f35`.
 The [task corpus][corpus] and the [turn model][model] hold the evidence.
+
+On 2026-12-10, a program wrote `with|with|x` and `tx` staged `with|x` as
+file text. Text ran raw to the end of the line, so the parser could not
+tell a field name in the text from a field. A one-off check for a repeated
+name would close this case and leave the cause. The cause is the raw text
+to the end of the line. The notation now puts each value in braces, as
+`NAME { value }` or a block. A brace in the text goes in a block, so
+`with { with { x } }` is an error. The same change lets one statement
+take several files in `file`.
 
 [research]: https://github.com/janbjorge/tx/blob/main/research/AGENT_NOTATIONS.md
 [model]: https://github.com/janbjorge/tx/blob/main/research/TURN_MODEL_2026-12-10.md

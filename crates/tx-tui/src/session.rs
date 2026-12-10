@@ -701,7 +701,7 @@ mod tests {
 
     fn uppercase_line2_exec() -> Request {
         Request::Exec {
-            program: "replace {\n  file app.rs\n  line\n  where|line2\n  with|LINE2\n}\n".into(),
+            program: "replace {\n  file { app.rs }\n  target { line }\n  where { line2 }\n  with { LINE2 }\n}\n".into(),
             actor: "alice".into(),
             intent: "uppercase".into(),
             diff: false,

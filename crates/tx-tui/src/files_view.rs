@@ -724,7 +724,7 @@ mod tests {
         }
 
         let edit = Request::Exec {
-            program: "replace {\n  file demo.rs\n  line\n  where|line2\n  with|LINE_TWO\n}\n"
+            program: "replace {\n  file { demo.rs }\n  target { line }\n  where { line2 }\n  with { LINE_TWO }\n}\n"
                 .into(),
             actor: "alice".into(),
             intent: "update line 2".into(),
@@ -881,7 +881,7 @@ mod tests {
         }
 
         let edit = Request::Exec {
-            program: "replace {\n  file skew.rs\n  line\n  where|two\n  with|TWO\n}\n".into(),
+            program: "replace {\n  file { skew.rs }\n  target { line }\n  where { two }\n  with { TWO }\n}\n".into(),
             actor: "alice".into(),
             intent: "bump version".into(),
             diff: false,

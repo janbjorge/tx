@@ -962,7 +962,7 @@ mod tests {
                 id: 1,
                 actor: "agent-1".into(),
                 intent: "uppercase alpha".into(),
-                script: "sub {\n  file a.rs\n}".into(),
+                script: "sub {\n  file { a.rs }\n}".into(),
                 status: TxStatus::Staged,
                 files: vec![PathBuf::from("src/lib.rs")],
                 added: 1,
@@ -1003,7 +1003,7 @@ mod tests {
         assert_eq!(loaded.buffers[0].version, 2);
         assert_eq!(loaded.tx_log.len(), 1);
         assert_eq!(loaded.tx_log[0].actor, "agent-1");
-        assert_eq!(loaded.tx_log[0].script, "sub {\n  file a.rs\n}");
+        assert_eq!(loaded.tx_log[0].script, "sub {\n  file { a.rs }\n}");
         assert_eq!(loaded.metrics.summary(None).totals.peeks, 1);
         assert_eq!(loaded.metrics.summary(None).totals.edits, 1);
 

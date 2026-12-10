@@ -13,31 +13,31 @@ pub(crate) const VERB_TABLE: [VerbEntry; 5] = [
     VerbEntry {
         name: "replace",
         summary: "put new lines in the place of the target",
-        form: "replace {\n  file PATH\n  TARGET\n  with|TEXT\n}",
+        form: "replace {\n  file { PATH }\n  TARGET\n  with { TEXT }\n}",
         parts: &["TARGET"],
     },
     VerbEntry {
         name: "delete",
         summary: "remove the target",
-        form: "delete {\n  file PATH\n  TARGET\n}",
+        form: "delete {\n  file { PATH }\n  TARGET\n}",
         parts: &["TARGET"],
     },
     VerbEntry {
         name: "insert",
         summary: "add new lines at a place",
-        form: "insert {\n  file PATH\n  PLACE\n  with|TEXT\n}",
+        form: "insert {\n  file { PATH }\n  PLACE\n  with { TEXT }\n}",
         parts: &["PLACE"],
     },
     VerbEntry {
         name: "move",
         summary: "take the target to a place, also in a different file",
-        form: "move {\n  file PATH\n  TARGET\n  to file PATH\n  to PLACE\n}",
+        form: "move {\n  file { PATH }\n  TARGET\n  to {\n    file { PATH }\n    PLACE\n  }\n}",
         parts: &["TARGET", "PLACE"],
     },
     VerbEntry {
         name: "sub",
         summary: "replace each match of a pattern in a scope",
-        form: "sub {\n  file PATH\n  SCOPE\n  find|PATTERN\n  with|TEXT\n  expect N\n}",
+        form: "sub {\n  file { PATH }\n  SCOPE\n  find { PATTERN }\n  with { TEXT }\n  expect { N }\n}",
         parts: &["SCOPE"],
     },
 ];
@@ -48,62 +48,79 @@ Every statement sees the files as they were before the program.
 
 Layout: `VERB {`, then one field on each line after two spaces, then `}`.
 Words are lowercase, with one space between them. Fields keep the order shown.
-Text after `|` is raw to the line end: no quotes, no escapes.";
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. Use this form for one line of text with no brace in it.
+Use a block for several lines, an empty value, or a value with a brace:
+  NAME {
+    first line
+    second line
+  }
+tx removes two spaces from each value line and keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.";
 
 const TARGET_DEFINITION: &str = r"TARGET is one of:
-  line                 the one line that contains TEXT
-  where|TEXT
+  target { line }        the one line that contains TEXT
+  where { TEXT }
 
-  block KIND           the block that starts at the one line that contains TEXT
-  where|TEXT           KIND: indent, brace, bracket, paren, para
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
 
-  lines N..N           a span from a read; write the file as PATH@vN
-  first|TEXT           TEXT is in the first line of the span
-  last|TEXT            TEXT is in the last line of the span
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
 
-  region               the lines from the one line that contains FROM down to
-  from|FROM            the first line below it that contains UNTIL; that line
-  until|UNTIL          is not part of the region";
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region";
 
 const PLACE_DEFINITION: &str = r"PLACE is one of:
-  before TARGET
-  after TARGET
-  before first line
-  after last line";
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }";
 
 const SCOPE_DEFINITION: &str = r"SCOPE is one of:
-  all lines            the file line can then name several paths
+  target { all lines }   the file field can then name several paths
   TARGET";
 
 const OUTRO: &str = r"Fields:
-  where|TEXT     literal and case-sensitive; it must locate exactly one line
-  with|TEXT      one line of new text; repeat the line for more lines; tx adds no indentation
-                 in sub: exactly one line; $1 and ${name} are groups, $$ is one dollar sign
-                 a group that the pattern lacks is an error: write ${1}_x, not $1_x
-  find|PATTERN   a regular expression; put a backslash before . ( ) [ ] { } * + ? ^ $ | \ for literal text
-  expect N       the exact number of substitutions in all files of the statement
-  to             each line of a move destination starts with `to`, also its locating lines
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; tx adds no indentation
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   the exact number of substitutions in all files of the statement
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
 
 An error names the program line and says what to write.
 A layout error returns the corrected program.
-Exit codes: 0 staged, 2 a selection or a check failed, 3 bad program, 4 stale file.
+Exit codes: 0 staged, 2 a selection or a check failed, 3 bad program,
+4 stale file.
 
 Example (move a function, fix an import):
   tx exec --intent 'move parse_kv_pairs' <<'TX'
   move {
-    file pipeline.py
-    block indent
-    where|def parse_kv_pairs(
-    to file parsers.py
-    to after last line
+    file { pipeline.py }
+    target { block indent }
+    where { def parse_kv_pairs( }
+    to {
+      file { parsers.py }
+      place { after last line }
+    }
   }
 
   sub {
-    file pipeline.py
-    all lines
-    find|^(from parsers import .*)$
-    with|$1, parse_kv_pairs
-    expect 1
+    file { pipeline.py }
+    target { all lines }
+    find { ^(from parsers import .*)$ }
+    with { $1, parse_kv_pairs }
+    expect { 1 }
   }
   TX
 

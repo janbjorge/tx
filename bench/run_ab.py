@@ -642,14 +642,16 @@ def _mock_tx_single_fn_edit(
     # Replace only the changed statements; the two anchors check the span.
     program = (
         "replace {\n"
-        f"  file {path}@v{version}\n"
-        f"  lines {first}..{last}\n"
-        "  first|taxed =\n"
-        "  last|return discounted\n"
-        "  with|    clamped_discount = min(max(discount_pct, 0.0), 100.0)\n"
-        "  with|    discounted = subtotal * (1.0 - clamped_discount / 100.0)\n"
-        "  with|    total = discounted * (1.0 + tax_rate)\n"
-        "  with|    return round(total, 2)\n"
+        f"  file {{ {path}@v{version} }}\n"
+        f"  target {{ lines {first}..{last} }}\n"
+        "  first { taxed = }\n"
+        "  last { return discounted }\n"
+        "  with {\n"
+        "        clamped_discount = min(max(discount_pct, 0.0), 100.0)\n"
+        "        discounted = subtotal * (1.0 - clamped_discount / 100.0)\n"
+        "        total = discounted * (1.0 + tax_rate)\n"
+        "        return round(total, 2)\n"
+        "  }\n"
         "}\n"
     )
     _must_tx(tx_bin, ["exec"], workdir, env, counters, stdin_text=program)
@@ -677,11 +679,13 @@ def _mock_tx_multi_file_rename(
 
     program = (
         "sub {\n"
-        f"  file {' '.join(files)}\n"
-        "  all lines\n"
-        f"  find|{pattern}\n"
-        "  with|canonicalize_slug\n"
-        f"  expect {count}\n"
+        "  file {\n"
+        f"{''.join(f'    {name}' + chr(10) for name in files)}"
+        "  }\n"
+        "  target { all lines }\n"
+        f"  find {{ {pattern} }}\n"
+        "  with { canonicalize_slug }\n"
+        f"  expect {{ {count} }}\n"
         "}\n"
     )
     _must_tx(tx_bin, ["exec"], workdir, env, counters, stdin_text=program)
@@ -700,19 +704,21 @@ def _mock_tx_block_move(
     # Text locates the function and the import line, so no read comes first.
     program = (
         "move {\n"
-        "  file pipeline.py\n"
-        "  block indent\n"
-        "  where|def parse_kv_pairs(\n"
-        "  to file parsers.py\n"
-        "  to after last line\n"
+        "  file { pipeline.py }\n"
+        "  target { block indent }\n"
+        "  where { def parse_kv_pairs( }\n"
+        "  to {\n"
+        "    file { parsers.py }\n"
+        "    place { after last line }\n"
+        "  }\n"
         "}\n"
         "\n"
         "sub {\n"
-        "  file pipeline.py\n"
-        "  all lines\n"
-        "  find|^(from parsers import .*)$\n"
-        "  with|$1, parse_kv_pairs\n"
-        "  expect 1\n"
+        "  file { pipeline.py }\n"
+        "  target { all lines }\n"
+        "  find { ^(from parsers import .*)$ }\n"
+        "  with { $1, parse_kv_pairs }\n"
+        "  expect { 1 }\n"
         "}\n"
     )
     _must_tx(tx_bin, ["exec"], workdir, env, counters, stdin_text=program)

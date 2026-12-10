@@ -23,11 +23,11 @@ SQL, and `.env`. Invalid files during a refactor can limit AST editing.
 `tx` is file-agnostic and contains no AST parser. Edits use three
 primitives that do not require language grammars:
 
-1. A verified line span uses `lines N..N` with boundary anchors (`first|`
-   and `last|`). Each whitespace-trimmed boundary line contains its anchor
-   text.
+1. A verified line span uses `lines N..N` with boundary anchors (`first`
+   and `last` fields). Each whitespace-trimmed boundary line contains its
+   anchor text.
 2. A structural block uses `indent`, `brace`, `bracket`, `paren`, or `para`.
-   A `where|` line locates its first line and verifies the target.
+   A `where` field locates its first line and verifies the target.
    `tx peek --block <kind>:<line>` reads the same block.
 3. A regex substitution (a `sub` statement) replaces matches per line in
    one or more files as one atomic staged transaction. Zero matches, a

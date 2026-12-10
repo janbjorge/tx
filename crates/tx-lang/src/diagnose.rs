@@ -3,36 +3,33 @@
 
 use crate::ast::Help;
 use crate::diagnostic::Diagnostic;
-use crate::lines::Line;
-use crate::parse::is_header;
+use crate::lines::FIELD_NAMES;
+use crate::print::field_lines;
 use crate::reference::verb_entry;
 
 const COMMENT_MARKERS: [&str; 4] = ["#", "//", "--", "/*"];
-const TEXT_PREFIXES: [&str; 7] = [
-    "where|", "first|", "last|", "from|", "until|", "find|", "with|",
-];
 const DIGITS: [char; 10] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const INSERT_END: [&str; 5] = [
     "insert {",
-    "  file PATH",
-    "  after last line",
-    "  with|TEXT",
+    "  file { PATH }",
+    "  place { after last line }",
+    "  with { TEXT }",
     "}",
 ];
 const INSERT_START: [&str; 5] = [
     "insert {",
-    "  file PATH",
-    "  before first line",
-    "  with|TEXT",
+    "  file { PATH }",
+    "  place { before first line }",
+    "  with { TEXT }",
     "}",
 ];
 const SUB_FORM: [&str; 7] = [
     "sub {",
-    "  file PATH",
-    "  all lines",
-    "  find|PATTERN",
-    "  with|TEXT",
-    "  expect N",
+    "  file { PATH }",
+    "  target { all lines }",
+    "  find { PATTERN }",
+    "  with { TEXT }",
+    "  expect { N }",
     "}",
 ];
 
@@ -150,20 +147,20 @@ fn json_or_shell_error(number: usize, text: &str) -> Option<Diagnostic> {
 }
 
 fn stray_text_error(number: usize, text: &str) -> Option<Diagnostic> {
-    let first = text.split_whitespace().next()?;
-    let body = if first.eq_ignore_ascii_case("to") {
-        text[first.len()..].trim_start()
-    } else {
-        text
-    };
-    let lower = body.to_ascii_lowercase();
-    for prefix in TEXT_PREFIXES {
-        if lower.starts_with(prefix) {
-            return Some(
-                Diagnostic::new(number, "a text line is outside a statement")
-                    .help("put this line before the `}` of its statement"),
-            );
-        }
+    let word_len = text
+        .find(|ch: char| !ch.is_ascii_alphabetic())
+        .unwrap_or(text.len());
+    let word = text[..word_len].to_ascii_lowercase();
+    if !FIELD_NAMES.contains(&word.as_str()) {
+        return None;
+    }
+    let after = &text[word_len..];
+    let block_head = (after == " {" || word == "to") && word != "find";
+    if after.starts_with('|') || after.starts_with(" { ") || block_head {
+        return Some(
+            Diagnostic::new(number, "a field is outside a statement")
+                .help("put this field before the `}` of its statement"),
+        );
     }
     None
 }
@@ -224,46 +221,6 @@ fn verb_error(number: usize, text: &str) -> Option<Diagnostic> {
     Some(error)
 }
 
-/// Check the path words of a `file` line or a `to file` line.
-pub(crate) fn check_path_words(line: &Line, verb: &str) -> Result<(), Diagnostic> {
-    let words = &line.words()[1..];
-    let prefix = if line.to { "to " } else { "" };
-    if words.len() > 1 && verb != "sub" {
-        let mut error = Diagnostic::new(line.number, "a file line has more than one path")
-            .label("only `sub` with `all lines` takes several paths")
-            .note("a path cannot contain a space")
-            .help("write one statement for each path");
-        if let Some((start, len)) = line.words_span(2) {
-            error = error.span(start, len);
-        }
-        return Err(error);
-    }
-    let mut quoted = false;
-    let mut plain = Vec::new();
-    for word in words {
-        if word.starts_with(['"', '\'']) || word.ends_with(['"', '\'']) {
-            quoted = true;
-        }
-        let bare: String = word
-            .chars()
-            .filter(|letter| !matches!(letter, '"' | '\''))
-            .collect();
-        if !bare.is_empty() {
-            plain.push(bare);
-        }
-    }
-    if quoted && !plain.is_empty() {
-        let mut error = Diagnostic::new(line.number, "a path has no quotes")
-            .help("write")
-            .help_lines([format!("  {prefix}file {}", plain.join(" "))]);
-        if let Some((start, len)) = line.words_span(1) {
-            error = error.span(start, len);
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
 pub(crate) fn block_kind_missing(number: usize) -> Diagnostic {
     Diagnostic::new(number, "a block has no kind")
         .at("block")
@@ -275,21 +232,25 @@ pub(crate) fn block_kind_missing(number: usize) -> Diagnostic {
 
 /// `kind` is a valid kind that a line number followed, as in `block indent 2`.
 /// `mark` is the text of the number in the line, with its `:` if it has one.
-pub(crate) fn block_number_error(line: &Line, kind: &str, mark: &str) -> Diagnostic {
-    let prefix = if line.to { "to " } else { "" };
-    let lower = line.lower();
-    let place = match lower.first() {
-        Some(&"before") => "before ",
-        Some(&"after") => "after ",
-        _ => "",
-    };
-    Diagnostic::new(line.number, "a block has no line number")
+/// `place` is `before ` or `after ` for a `place` field, or empty.
+pub(crate) fn block_number_error(
+    number: usize,
+    pad: &str,
+    place: &str,
+    kind: &str,
+    mark: &str,
+) -> Diagnostic {
+    let field = if place.is_empty() { "target" } else { "place" };
+    let mut write = field_lines(field, &[format!("{place}block {kind}")]);
+    write.extend(field_lines("where", &["TEXT"]));
+    let mut shown = Vec::new();
+    for line in write {
+        shown.push(format!("{pad}{line}"));
+    }
+    Diagnostic::new(number, "a block has no line number")
         .at(mark)
         .help("write")
-        .help_lines([
-            format!("  {prefix}{place}block {kind}"),
-            format!("  {prefix}where|TEXT"),
-        ])
+        .help_lines(shown)
 }
 
 pub(crate) fn unknown_kind_error(number: usize, word: &str) -> Diagnostic {
@@ -304,62 +265,4 @@ pub(crate) fn unknown_kind_error(number: usize, word: &str) -> Diagnostic {
             "write one of {} after `block`",
             crate::ast::BlockKind::KEYWORDS
         ))
-}
-
-/// True when a field line inside a statement lacks exactly two spaces.
-/// A numbered or a comment line has its own message, so it does not count.
-pub(crate) fn has_bad_field_indent(source: &str, errors: &[Diagnostic]) -> bool {
-    let mut inside = false;
-    for (index, raw) in source.split('\n').enumerate() {
-        let text = raw.trim();
-        if number_prefix(text).is_some() || starts_comment(text) {
-            continue;
-        }
-        if is_header(raw) {
-            inside = true;
-            continue;
-        }
-        if !inside || text.is_empty() {
-            continue;
-        }
-        if text == "}" || raw.starts_with('}') {
-            inside = false;
-            continue;
-        }
-        if carries_error(errors, index + 1) {
-            continue;
-        }
-        let Some(rest) = raw.strip_prefix("  ") else {
-            return true;
-        };
-        if rest.chars().next().is_some_and(char::is_whitespace) {
-            return true;
-        }
-    }
-    false
-}
-
-fn carries_error(errors: &[Diagnostic], number: usize) -> bool {
-    for error in errors {
-        if error.line == number {
-            return true;
-        }
-    }
-    false
-}
-
-pub(crate) fn second_file_error(line: &Line, verb: &str) -> Diagnostic {
-    let error = Diagnostic::new(line.number, "a statement has a second `file` line");
-    match verb {
-        "move" => {
-            let paths = line.words().get(1..).unwrap_or(&[]).join(" ");
-            let path = if paths.is_empty() { "PATH" } else { &paths };
-            error
-                .note("the destination of a move is `to file PATH`")
-                .help("write")
-                .help_lines([format!("  to file {path}")])
-        }
-        "sub" => error.help("write all paths on the first `file` line, as in `file a.py b.py`"),
-        _ => error.help("write one statement for each file"),
-    }
 }
