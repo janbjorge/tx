@@ -244,7 +244,10 @@ impl Buffer {
             .map_or(self.version, |delta| delta.version);
         if base_version.saturating_add(1) < oldest {
             return Err(self.conflict(
-                format!("version v{base_version} was pruned after commit; read the file again"),
+                format!(
+                    "version v{base_version} is older than the buffer history \
+                     (pruned after commit or reloaded from disk); read the file again"
+                ),
                 None,
                 start,
                 end,

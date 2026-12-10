@@ -4453,6 +4453,11 @@ fn explicit_reload_rejects_an_edit_from_before_the_reload() {
     let op = replace_lines_op("f.txt", 1, 2, 2, "item", "item X");
     let (resp, _) = ws.apply_batch(&[op], "agent", "stale edit", false);
     assert_ne!(resp.exit_code, 0, "{}", resp.output);
+    assert!(
+        resp.output.contains("reloaded from disk"),
+        "{}",
+        resp.output
+    );
     assert_eq!(
         ws.buffers[Path::new("f.txt")].lines,
         ["item 0", "item 1", "item 2"]
