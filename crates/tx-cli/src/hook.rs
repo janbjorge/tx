@@ -53,10 +53,9 @@ struct StopSnapshot {
     files_modified: Vec<String>,
     lines_added: u64,
     lines_removed: u64,
-    actor: Option<String>,
 }
 
-pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: Option<&str>) -> i32 {
+pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: &str) -> i32 {
     let mut raw_input = String::new();
     if io::stdin().read_to_string(&mut raw_input).is_err() {
         return 0;
@@ -70,7 +69,6 @@ pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: Option<&str>) 
         return emit_decision(evaluate_session_start_event(&payload));
     }
     if is_stop_event(&payload) {
-        let actor = actor.filter(|name| !name.is_empty());
         let mark = session_mark_path(&root, &payload).and_then(|path| read_session_mark(&path));
         let Some(snapshot) = query_stop_snapshot(&root, actor, mark) else {
             return 0;
@@ -231,20 +229,11 @@ fn read_session_mark(path: &Path) -> Option<u64> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-fn query_stop_snapshot(
-    root: &Path,
-    actor: Option<&str>,
-    mark: Option<u64>,
-) -> Option<StopSnapshot> {
+fn query_stop_snapshot(root: &Path, actor: &str, mark: Option<u64>) -> Option<StopSnapshot> {
     let sock = tx_daemon::socket_path_for_root(root).ok()?;
     if !sock.exists() {
         return None;
     }
-    let status_resp = tx_daemon::send_request_blocking(
-        root,
-        &tx_domain::protocol::Request::Status { json: true },
-    )
-    .ok()?;
     let log_resp = match mark {
         Some(_) => Some(
             tx_daemon::send_request_blocking(
@@ -252,28 +241,25 @@ fn query_stop_snapshot(
                 &tx_domain::protocol::Request::Log {
                     limit: usize::MAX,
                     json: true,
-                    by: actor.map(str::to_string),
+                    by: Some(actor.to_string()),
                 },
             )
             .ok()?,
         ),
         None => None,
     };
+    let net_resp = tx_daemon::send_request_blocking(
+        root,
+        &tx_domain::protocol::Request::NetDiff {
+            by: Some(actor.to_string()),
+            path: None,
+        },
+    )
+    .ok()?;
 
     let log_data = log_resp.as_ref().and_then(|resp| resp.data.as_ref());
-    let mut snapshot = parse_stop_snapshot(status_resp.data.as_ref(), log_data, mark);
-    if let Some(name) = actor {
-        let net_resp = tx_daemon::send_request_blocking(
-            root,
-            &tx_domain::protocol::Request::NetDiff {
-                by: Some(name.to_string()),
-                path: None,
-            },
-        )
-        .ok()?;
-        snapshot.dirty_files = parse_actor_dirty_files(net_resp.data.as_ref());
-        snapshot.actor = Some(name.to_string());
-    }
+    let mut snapshot = parse_stop_snapshot(log_data, mark);
+    snapshot.dirty_files = parse_actor_dirty_files(net_resp.data.as_ref());
     Some(snapshot)
 }
 
@@ -292,21 +278,8 @@ fn parse_actor_dirty_files(net_diff_data: Option<&Value>) -> Vec<String> {
     paths
 }
 
-fn parse_stop_snapshot(
-    status_data: Option<&Value>,
-    log_data: Option<&Value>,
-    mark: Option<u64>,
-) -> StopSnapshot {
+fn parse_stop_snapshot(log_data: Option<&Value>, mark: Option<u64>) -> StopSnapshot {
     let mut snapshot = StopSnapshot::default();
-    if let Some(dirty_files) = status_data
-        .and_then(|val| val.get("dirty_files"))
-        .and_then(Value::as_object)
-    {
-        for path in dirty_files.keys() {
-            snapshot.dirty_files.push(path.clone());
-        }
-        snapshot.dirty_files.sort();
-    }
     let (Some(mark), Some(items)) = (mark, log_data.and_then(Value::as_array)) else {
         return snapshot;
     };
@@ -337,10 +310,7 @@ fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision
     let is_cursor = payload.get("hook_event_name").and_then(Value::as_str) == Some("stop");
     if !snapshot.dirty_files.is_empty() {
         // A bare commit would also write the staged edits of other actors.
-        let commit = match snapshot.actor {
-            Some(_) => format!("tx commit {}", snapshot.dirty_files.join(" ")),
-            None => "tx commit".to_string(),
-        };
+        let commit = format!("tx commit {}", snapshot.dirty_files.join(" "));
         let message = format!(
             "Uncommitted tx edits remain in RAM ({}). Run `{commit}` before finishing. \
              If the commit fails as stale, run `tx reload` first.",
@@ -553,7 +523,6 @@ mod tests {
             files_modified: vec!["src/a.rs".into(), "src/b.rs".into()],
             lines_added: 7,
             lines_removed: 2,
-            ..Default::default()
         };
 
         match evaluate_stop_event(&claude_payload, &snapshot) {
@@ -614,16 +583,6 @@ mod tests {
 
     #[test]
     fn parse_stop_snapshot_counts_only_commits_after_the_session_mark() {
-        let status_data = json!({
-            "root": "/repo",
-            "open_buffers": 2,
-            "dirty_files": {
-                "src/z.rs": 3,
-                "src/a.rs": 2
-            },
-            "staged_tx_count": 2,
-            "total_tx_count": 2
-        });
         let log_data = json!([
             { "id": 5, "status": "staged", "added": 9, "removed": 9, "files": ["src/s.rs"] },
             { "id": 4, "status": "committed", "added": 3, "removed": 1, "files": ["src/z.rs", "src/a.rs"] },
@@ -632,34 +591,23 @@ mod tests {
             { "id": 1, "status": "committed", "added": 50, "removed": 50, "files": ["old.rs"] }
         ]);
 
-        let snapshot = parse_stop_snapshot(Some(&status_data), Some(&log_data), Some(1));
-        assert_eq!(snapshot.dirty_files, vec!["src/a.rs", "src/z.rs"]);
+        let snapshot = parse_stop_snapshot(Some(&log_data), Some(1));
         assert_eq!(snapshot.files_modified, vec!["src/a.rs", "src/z.rs"]);
         assert_eq!(snapshot.lines_added, 12);
         assert_eq!(snapshot.lines_removed, 1);
 
-        let unmarked = parse_stop_snapshot(Some(&status_data), Some(&log_data), None);
+        let unmarked = parse_stop_snapshot(Some(&log_data), None);
         assert_eq!(unmarked.files_modified, Vec::<String>::new());
         assert_eq!(unmarked.lines_added, 0);
     }
 
     #[test]
     fn parse_stop_snapshot_handles_missing_or_empty_data() {
-        let empty_status = json!({
-            "root": "/repo",
-            "open_buffers": 0,
-            "dirty_files": {},
-            "staged_tx_count": 0,
-            "total_tx_count": 0
-        });
         assert_eq!(
-            parse_stop_snapshot(Some(&empty_status), None, Some(0)),
+            parse_stop_snapshot(Some(&json!([])), Some(0)),
             StopSnapshot::default()
         );
-        assert_eq!(
-            parse_stop_snapshot(None, None, None),
-            StopSnapshot::default()
-        );
+        assert_eq!(parse_stop_snapshot(None, None), StopSnapshot::default());
     }
 
     #[test]

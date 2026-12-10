@@ -266,7 +266,7 @@ fn run() -> Result<()> {
 
     if let Cmd::Hook { enforce } = cli.cmd {
         let actor = resolve_actor(cli.agent);
-        let code = hook::run_hook(enforce, cli.root, Some(&actor));
+        let code = hook::run_hook(enforce, cli.root, &actor);
         if code != 0 {
             process::exit(code);
         }
