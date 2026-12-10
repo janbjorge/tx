@@ -4024,3 +4024,36 @@ fn net_diff_by_actor_reports_current_line_numbers_after_other_actor_inserts_abov
         summaries[0].diff
     );
 }
+
+#[test]
+fn mixed_line_endings_are_refused_without_mutating_state() {
+    let mixed = b"a\r\nb\nc\n".to_vec();
+    let (store, disk) = MemFileStore::with_files(&[("m.txt", "x\n"), ("clean.txt", "x\n")]);
+    let mut ws = Workspace::new(store);
+
+    let (loaded, _) = ws.peek("clean.txt", None, None, None, "agent-a");
+    assert_eq!(loaded.exit_code, 0);
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("clean.txt"), mixed.clone());
+    let (stale, _) = ws.peek("clean.txt", None, None, None, "agent-a");
+    assert_eq!(stale.exit_code, 3);
+    assert!(
+        stale.output.contains("mixed line endings"),
+        "{:?}",
+        stale.output
+    );
+
+    disk.lock().unwrap().insert(PathBuf::from("m.txt"), mixed);
+    let (fresh, _) = ws.peek("m.txt", None, None, None, "agent-a");
+    assert_eq!(fresh.exit_code, 3);
+    let (reload, events) = ws.reload(&["m.txt".into()]);
+    assert_eq!(reload.exit_code, 3);
+    assert!(
+        reload.output.contains("mixed line endings"),
+        "{:?}",
+        reload.output
+    );
+    assert!(events.is_empty());
+    assert!(!ws.buffers.contains_key(Path::new("m.txt")));
+}

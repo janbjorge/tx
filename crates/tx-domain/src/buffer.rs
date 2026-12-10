@@ -84,6 +84,14 @@ impl Buffer {
     pub fn from_bytes(rel_path: PathBuf, bytes: &[u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes)
             .map_err(|_| format!("{} is not valid UTF-8", rel_path.display()))?;
+        let crlf_count = text.matches("\r\n").count();
+        if crlf_count > 0 && crlf_count < text.matches('\n').count() {
+            return Err(format!(
+                "{} has mixed line endings (CRLF and LF); convert it to one style, then run tx reload {}",
+                rel_path.display(),
+                rel_path.display()
+            ));
+        }
         let (lines, trailing_newline, crlf) = split_lines(text);
         Ok(Self {
             rel_path,
@@ -863,6 +871,17 @@ mod tests {
         assert!(buf.crlf);
         buf.apply_splice(2, 1, vec!["TWO".into()], "agent-domain", 1);
         assert_eq!(buf.to_bytes(), b"one\r\nTWO\r\nthree\r\n");
+    }
+
+    #[test]
+    fn from_bytes_rejects_mixed_line_endings() {
+        for bytes in [&b"a\r\nb\nc\n"[..], b"a\nb\r\nc\n"] {
+            let err = Buffer::from_bytes(PathBuf::from("m.txt"), bytes).unwrap_err();
+            assert!(err.contains("mixed line endings"), "{err}");
+        }
+        for bytes in [&b"a\nb\n"[..], b"a\r\nb\r\n", b"a\r\nb", b""] {
+            assert!(Buffer::from_bytes(PathBuf::from("m.txt"), bytes).is_ok());
+        }
     }
 
     #[test]

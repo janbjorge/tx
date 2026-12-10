@@ -75,6 +75,9 @@ The cache database does not replace Git history or backups.
 `tx` operates on UTF-8 text lines without a programming-language syntax
 tree.
 It can edit code, configuration, and prose through the same commands.
+A file that mixes CRLF and LF line endings is refused, because a write
+would change the ending of every line.
+Convert the file to one style, then run `tx reload` on it.
 A text substitution does not resolve symbols or references.
 For example, replacing a function name can also change the same text in a
 comment.
