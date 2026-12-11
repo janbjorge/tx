@@ -82,8 +82,8 @@ impl DiffBuffer {
                 tx.intent.clone()
             };
             let header_text = format!(
-                "tx#{} [{}] {} (+{} -{}) - {detail}",
-                tx.id, tx.status, tx.actor, tx.added, tx.removed
+                "tx#{} {} (+{} -{}) - {detail}",
+                tx.id, tx.actor, tx.added, tx.removed
             );
             lines.push(DiffBufferLine::TxHeader {
                 tx_idx,
@@ -250,7 +250,7 @@ impl WatchState {
         } else {
             tx.intent.clone()
         };
-        format!("tx#{} [{}] {} - {detail}", tx.id, tx.status, tx.actor)
+        format!("tx#{} {} - {detail}", tx.id, tx.actor)
     }
 
     fn select_tx(&mut self, idx: usize) {
@@ -1176,28 +1176,32 @@ fn pane_border_style(active: bool) -> Style {
     }
 }
 
+/// Status is shown by color only, to leave width for the diff.
+fn status_color(status: &str) -> Color {
+    match status {
+        "staged" => Color::Yellow,
+        "committed" => Color::Green,
+        _ => Color::DarkGray,
+    }
+}
+
 fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &mut WatchState) {
     let matcher = state.search_matcher.as_ref();
     let mut items = Vec::with_capacity(state.txs.len());
     for tx in &state.txs {
-        let status_color = match tx.status.as_str() {
-            "staged" => Color::Yellow,
-            "committed" => Color::Green,
-            _ => Color::DarkGray,
-        };
+        let status_color = status_color(&tx.status);
         let files = tx.files.join(",");
         let label = if tx.intent.is_empty() {
             files
         } else {
             format!("{files}  {}", tx.intent)
         };
-        let mut spans = vec![
-            Span::styled(format!("#{} ", tx.id), Style::default().fg(Color::Cyan)),
-            Span::styled(
-                format!("[{}] ", tx.status),
-                Style::default().fg(status_color),
-            ),
-        ];
+        let mut spans = vec![Span::styled(
+            format!("#{} ", tx.id),
+            Style::default()
+                .fg(status_color)
+                .add_modifier(Modifier::BOLD),
+        )];
         spans.extend(highlight_spans(&label, Style::default(), matcher));
         spans.push(Span::styled(
             format!("  @{}", tx.actor),
@@ -1317,14 +1321,10 @@ fn style_diff_header(
     active: bool,
     matcher: Option<&SearchMatcher>,
 ) -> Line<'static> {
-    let status_color = match tx.status.as_str() {
-        "staged" => Color::Yellow,
-        "committed" => Color::Green,
-        _ => Color::DarkGray,
-    };
+    let status_color = status_color(&tx.status);
     let marker = if active { "▸ " } else { "  " };
     let mut header_style = Style::default()
-        .fg(if active { Color::White } else { Color::Cyan })
+        .fg(if active { Color::White } else { status_color })
         .add_modifier(Modifier::BOLD);
     let mut marker_style = Style::default().fg(status_color);
     if active {
