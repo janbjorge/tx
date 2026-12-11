@@ -56,26 +56,6 @@ impl FileStore for MemFileStore {
         self.fingerprint.map(str::to_string)
     }
 
-    fn read_bytes_capped(
-        &self,
-        rel: &Path,
-        max_bytes: usize,
-        nul_sniff_bytes: usize,
-    ) -> Result<Option<Vec<u8>>, String> {
-        let guard = self.files.lock().unwrap();
-        let Some(bytes) = guard.get(rel) else {
-            return Err(format!("missing {}", rel.display()));
-        };
-        if bytes.len() > max_bytes {
-            return Ok(None);
-        }
-        let sniff_len = bytes.len().min(nul_sniff_bytes);
-        if bytes[..sniff_len].contains(&0) {
-            return Ok(None);
-        }
-        Ok(Some(bytes.clone()))
-    }
-
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
         self.files
             .lock()
@@ -1609,6 +1589,22 @@ fn net_diff_by_actor_isolates_diff_counts_and_churn_on_shared_file() {
     assert_eq!(bob_files[0].churn, 0);
     assert!(bob_files[0].diff.contains("+L10_BOB"));
     assert!(!bob_files[0].diff.contains("L1_ALICE"));
+}
+
+#[test]
+fn net_diff_by_actor_shows_its_own_tx_diff_when_another_actor_rewrote_its_line() {
+    let mut ws = workspace_with_files(&[("a.txt", "one\ntwo\nthree\n")]);
+    let alice = replace_line("a.txt", 1, 2, "two", "TWO\n");
+    assert_eq!(ws.exec(&alice, "alice", "upper", false).0.exit_code, 0);
+    let bob = replace_line("a.txt", 2, 2, "TWO", "2\n");
+    assert_eq!(ws.exec(&bob, "bob", "digit", false).0.exit_code, 0);
+
+    let resp = ws.net_diff(Some("alice"), None);
+    assert_eq!(resp.exit_code, 0);
+    let files: Vec<FileSummary> = serde_json::from_value(resp.data.expect("data")).expect("parse");
+    // Bob replaced the line, so alice's text exists only in her own tx diff.
+    assert_eq!(files.len(), 1);
+    assert!(files[0].diff.contains("-two\n+TWO\n"), "{}", files[0].diff);
 }
 
 #[test]

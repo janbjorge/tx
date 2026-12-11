@@ -32,10 +32,6 @@ impl OrderedSessions {
         self.0.is_empty()
     }
 
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
     pub fn iter(&self) -> std::slice::Iter<'_, (String, serde_json::Value)> {
         self.0.iter()
     }
