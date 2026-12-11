@@ -56,6 +56,13 @@ class FilterTests(unittest.TestCase):
         mirrored = make_commit(author_name="nicm", committer_name="tmux update bot", committer_email="actions@github.com")
         self.assertTrue(corpus.keep_not_bot(mirrored))
 
+    def test_bot_coauthor_dropped(self) -> None:
+        bot = "fix it now\n\nCo-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>"
+        self.assertFalse(corpus.keep_not_bot_coauthor(make_commit(message=bot)))
+        self.assertFalse(corpus.keep_not_bot_coauthor(make_commit(message="fix it now\n\nCo-authored-by: Ann <a@b>\nco-authored-by: Fix <x@users.noreply.github.com> bot")))
+        self.assertTrue(corpus.keep_not_bot_coauthor(make_commit(message="fix it now\n\nCo-authored-by: Ann <a@b>")))
+        self.assertTrue(corpus.keep_not_bot_coauthor(make_commit(message="fix the dependabot[bot] bug")))
+
     def test_ai_markers_dropped(self) -> None:
         trailer = "fix it now\n\nCo-authored-by: Claude <noreply@anthropic.com>"
         self.assertFalse(corpus.keep_not_ai(make_commit(message=trailer)))
@@ -96,7 +103,7 @@ class FilterTests(unittest.TestCase):
         self.assertFalse(corpus.keep_small_diff(make_commit(files=[FileChange("a.c", added=30, deleted=31)])))
 
     def test_generated_files_dropped(self) -> None:
-        for path in ["flake.lock", "x/Cargo.lock", "a/package-lock.json", "app.min.js", "app.min.css"]:
+        for path in ["flake.lock", "x/Cargo.lock", "a/package-lock.json", "app.min.js", "app.min.css", "x/go.sum", "go.mod", "t/__snapshots__/a.snap"]:
             self.assertFalse(corpus.keep_not_generated(make_commit(files=[FileChange(path)])), path)
         self.assertTrue(corpus.keep_not_generated(make_commit(files=[FileChange("lock.c")])))
 

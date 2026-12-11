@@ -104,8 +104,9 @@ BOT_RE = re.compile(
 AI_TRAILER_RE = re.compile(
     r"^\s*co-authored-by:.*(claude|copilot|cursor|codex|devin|aider)", re.IGNORECASE | re.MULTILINE
 )
-GENERATED_NAMES = frozenset({"package-lock.json", "flake.lock", "pnpm-lock.yaml"})
-GENERATED_SUFFIXES = (".lock", ".min.js", ".min.css")
+GENERATED_NAMES = frozenset({"package-lock.json", "flake.lock", "pnpm-lock.yaml", "go.sum", "go.mod"})
+GENERATED_SUFFIXES = (".lock", ".min.js", ".min.css", ".snap")
+COAUTHOR_RE = re.compile(r"^\s*co-authored-by:(.*)$", re.IGNORECASE | re.MULTILINE)
 
 
 def keep_single_parent(commit: Commit) -> bool:
@@ -121,6 +122,11 @@ def keep_not_revert(commit: Commit) -> bool:
 def keep_not_bot(commit: Commit) -> bool:
     # Bot name or email on the author only; mirrors can have a bot as committer of human work.
     return not (BOT_RE.search(commit.author_name) or BOT_RE.search(commit.author_email))
+
+
+def keep_not_bot_coauthor(commit: Commit) -> bool:
+    # A bot named in any Co-authored-by trailer marks a bot-made change.
+    return not any(BOT_RE.search(trailer) for trailer in COAUTHOR_RE.findall(commit.message))
 
 
 def keep_not_ai(commit: Commit) -> bool:
@@ -361,6 +367,7 @@ def select_repo(source: dict, cache: Path) -> tuple[list[Commit], dict]:
     stage("no merges (one parent)", keep_single_parent)
     stage("no reverts", keep_not_revert)
     stage("no bot authors", keep_not_bot)
+    stage("no bot co-authors", keep_not_bot_coauthor)
     stage("no AI markers", keep_not_ai)
     stage("message >= 3 words", keep_words)
     stage("1-3 files", keep_file_count)
