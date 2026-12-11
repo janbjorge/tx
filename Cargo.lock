@@ -942,7 +942,7 @@ dependencies = [
 
 [[package]]
 name = "tx-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ignore",
  "regex",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "tx-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "tx-domain"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -978,11 +978,11 @@ dependencies = [
 
 [[package]]
 name = "tx-lang"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "tx-local"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "tx-app",
@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "tx-store-sqlite"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "tx-tui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "crossterm",
