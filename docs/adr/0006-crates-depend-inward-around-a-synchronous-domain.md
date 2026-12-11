@@ -28,7 +28,7 @@ The crates have these responsibilities:
   depends on `tx-domain`, `tx-lang`, and two ports. `FileStore` reads
   and writes source files. `OsFileStore` implements it for production.
   An in-memory fake supports unit tests. `Store` loads and saves the
-  workspace state in write transactions.
+  workspace state in transactions.
 - `tx-store-sqlite` implements the `Store` port with SQLite and owns
   the schema migrations. It depends on `tx-app` and `tx-domain`.
 - `tx-local` runs each request in the `tx` process. It resolves the

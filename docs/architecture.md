@@ -66,9 +66,12 @@ The response gives the agent text, line numbers, and a buffer version.
 The agent uses that version when it submits a `tx exec` request.
 `tx-cli` parses the arguments and creates the protocol request.
 `tx-local` runs the request in the same process.
-It opens the workspace state database and starts a write transaction.
+It opens the workspace state database and starts a transaction.
+A request that can write starts a write transaction.
 That transaction locks the workspace until the request ends.
 A long request, such as `find` or `commit`, delays all other writers.
+A request that never writes, such as `status` or `log`, starts a read
+transaction. It does not wait for the write lock.
 `tx-app` loads the required buffers through `FileStore`.
 `tx-domain` rebases the target coordinates and verifies the intended text.
 An overlapping later edit causes a conflict instead of an overwrite.

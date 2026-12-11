@@ -15,10 +15,12 @@ A local CLI does not need that distributed model.
 
 Each workspace root has one set of staged buffers. They live in the
 state database `.tx/state.db` of that root (ADR-0012). Each `tx`
-command runs its request in its own process. The request opens a write
-transaction with `BEGIN IMMEDIATE`, loads the state, and applies the
-change. It then saves the change and commits. The write lock serializes
-concurrent requests. An error in a request rolls back all its writes.
+command runs its request in its own process. A request that can write
+opens a write transaction with `BEGIN IMMEDIATE`, loads the state, and
+applies the change. It then saves the change and commits. The write lock
+serializes concurrent writers. A request that never writes opens a
+deferred read transaction. It does not wait for the write lock. An
+error in a request rolls back all its writes.
 
 Each buffer tracks a monotonic `version` and a history of
 `LineDelta` records. Each record contains `version`, `start`, `old_len`,

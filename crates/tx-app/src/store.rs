@@ -199,10 +199,15 @@ pub enum EventsAfter {
 
 /// Port for the durable workspace state, so a use case does not depend on
 /// a database. A request runs `begin`, its loads and writes, then `commit`.
+/// A request that never writes runs `begin_read`, its loads, then `commit`.
 pub trait Store {
     /// Start a write transaction. It waits while another writer holds the
     /// write lock.
     fn begin(&mut self) -> Result<(), String>;
+    /// Start a read transaction. It never waits for the write lock and it
+    /// sees one consistent state. Do not call `apply` or `append_events`
+    /// in it, because a write there can fail with a stale snapshot.
+    fn begin_read(&mut self) -> Result<(), String>;
     /// Make every write since `begin` durable at once.
     fn commit(&mut self) -> Result<(), String>;
     /// Discard every write since `begin`.

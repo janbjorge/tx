@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tx_app::{EventsAfter, InverseSplice, LogDetail, PersistDelta, Store, TxRecord, TxStatus};
 use tx_domain::buffer::Buffer;
 use tx_domain::protocol::Event;
@@ -207,6 +207,31 @@ fn racing_writers_both_commit_in_order<S: Store + 'static>(open: Open<S>) {
         "the second writer must see the first commit"
     );
     assert_eq!(next_tx_id(&open(&path)), 12);
+}
+
+fn read_transaction_skips_the_write_lock<S: Store>(open: Open<S>) {
+    let db = TempDb::new("read-lock");
+    let path = db.path();
+    write(&mut open(&path), &next_tx_id_delta(10));
+    let mut writer = open(&path);
+    writer.begin().expect("writer begin");
+    writer.apply(&next_tx_id_delta(11)).expect("writer apply");
+
+    let mut reader = open(&path);
+    let started = Instant::now();
+    reader
+        .begin_read()
+        .expect("a read begins while a writer holds the lock");
+    let seen = next_tx_id(&reader);
+    reader.commit().expect("read commit");
+    let waited = started.elapsed();
+    writer.commit().expect("writer commit");
+
+    assert_eq!(seen, 10, "a reader must not see an uncommitted write");
+    assert!(
+        waited < Duration::from_secs(1),
+        "the read waited {waited:?}"
+    );
 }
 
 /// Child process body: hold an uncommitted write until the parent kills it.
@@ -504,4 +529,9 @@ fn sqlite_summary_load_leaves_out_diff_and_inverse_ops() {
 #[test]
 fn sqlite_status_change_after_summary_load_keeps_diff_and_inverse_ops() {
     status_change_after_summary_load_keeps_diff_and_inverse_ops(sqlite);
+}
+
+#[test]
+fn sqlite_read_transaction_skips_the_write_lock() {
+    read_transaction_skips_the_write_lock(sqlite);
 }

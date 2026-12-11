@@ -212,6 +212,13 @@ impl Store for SqliteStore {
             .map_err(|err| format!("failed to begin a write transaction: {err}"))
     }
 
+    fn begin_read(&mut self) -> Result<(), String> {
+        // A deferred BEGIN takes no lock until the first read.
+        self.conn
+            .execute_batch("BEGIN;")
+            .map_err(|err| format!("failed to begin a read transaction: {err}"))
+    }
+
     fn commit(&mut self) -> Result<(), String> {
         self.conn
             .execute_batch("COMMIT;")

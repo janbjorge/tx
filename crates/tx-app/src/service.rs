@@ -1,6 +1,7 @@
-//! One request against the durable state. `handle` opens a store write
+//! One request against the durable state. `handle` opens a store
 //! transaction, loads the state, runs the use case, saves the change and
-//! commits. Every `tx` process calls it.
+//! commits. A request that never writes opens a read transaction, which
+//! does not wait for the write lock. Every `tx` process calls `handle`.
 
 use crate::exec::program_paths;
 use crate::persist::{MAX_CLIENT_SESSIONS, PersistDelta};
@@ -36,16 +37,56 @@ pub(crate) fn log_detail(req: &Request) -> LogDetail {
     }
 }
 
-/// Run `req` in one store write transaction. A commit writes the source
-/// files before the store commits. A crash between the two leaves buffers
-/// whose disk hash no longer matches, so the next request drops them.
+/// Whether `req` never writes to the store. Such a request runs in a
+/// read transaction. This match has no wildcard, so a new request kind
+/// must be classified here.
+fn is_read_only(req: &Request) -> bool {
+    match req {
+        Request::Status { .. }
+        | Request::Log { .. }
+        | Request::Agents { .. }
+        | Request::Diff { .. }
+        | Request::NetDiff { .. }
+        | Request::GetStagedFile { .. }
+        | Request::GetTxFileDiff { .. }
+        | Request::Snapshot { .. } => true,
+        // Find and Peek record focus, reads, or dropped buffers.
+        Request::Find { .. }
+        | Request::Peek { .. }
+        | Request::Exec { .. }
+        | Request::Undo { .. }
+        | Request::Commit { .. }
+        | Request::Reload { .. }
+        | Request::PutClientState { .. } => false,
+    }
+}
+
+/// A deferred read transaction can fail a write with `SQLITE_BUSY_SNAPSHOT`.
+/// So a read-only request that wants to write fails instead.
+fn forbid_writes(delta: &PersistDelta, events: &[Event]) -> Result<(), String> {
+    if delta.is_empty() && events.is_empty() {
+        return Ok(());
+    }
+    Err("a read-only request tried to write".into())
+}
+
+/// Run `req` in one store transaction. A request that never writes uses a
+/// read transaction, so it does not wait for the write lock. A commit
+/// writes the source files before the store commits. A crash between the
+/// two leaves buffers whose disk hash no longer matches, so the next
+/// request drops them.
 pub fn handle<F: FileStore, S: Store>(
     files: F,
     store: &mut S,
     req: Request,
 ) -> Result<Handled, String> {
-    store.begin()?;
-    let result = run(files, store, req).and_then(|handled| {
+    let read_only = is_read_only(&req);
+    if read_only {
+        store.begin_read()?;
+    } else {
+        store.begin()?;
+    }
+    let result = run(files, store, req, read_only).and_then(|handled| {
         store.commit()?;
         Ok(handled)
     });
@@ -55,7 +96,12 @@ pub fn handle<F: FileStore, S: Store>(
     result
 }
 
-fn run<F: FileStore, S: Store>(files: F, store: &mut S, req: Request) -> Result<Handled, String> {
+fn run<F: FileStore, S: Store>(
+    files: F,
+    store: &mut S,
+    req: Request,
+    read_only: bool,
+) -> Result<Handled, String> {
     let loaded = load(&files, store, &req)?;
     let mut ws = Workspace::new(files);
     if let Some(snapshot) = loaded {
@@ -78,6 +124,9 @@ fn run<F: FileStore, S: Store>(files: F, store: &mut S, req: Request) -> Result<
     };
     populate_observation_delta(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
+    if read_only {
+        forbid_writes(&delta, &events)?;
+    }
     store.apply(&delta)?;
     let mut numbered = Vec::with_capacity(events.len());
     for (offset, event) in events.into_iter().enumerate() {
@@ -98,6 +147,10 @@ fn load<F: FileStore, S: Store>(
     store: &S,
     req: &Request,
 ) -> Result<Option<WorkspaceSnapshot>, String> {
+    if matches!(req, Request::PutClientState { .. }) {
+        // It needs only the client sessions, so it loads no snapshot.
+        return Ok(None);
+    }
     let log = log_detail(req);
     match touched_paths(files, req) {
         Some(paths) => store.load_snapshot_of(log, &paths),
@@ -469,5 +522,33 @@ fn populate_observation_delta<F: FileStore>(
     }
     if saw_conflict {
         delta.replace_conflicts = Some(ws.recent_conflicts().to_vec());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_only_request_that_leaves_no_trace_passes() {
+        assert!(forbid_writes(&PersistDelta::default(), &[]).is_ok());
+    }
+
+    #[test]
+    fn a_read_only_request_may_not_save_a_delta() {
+        let delta = PersistDelta {
+            state_seq: Some(1),
+            ..PersistDelta::default()
+        };
+        assert!(forbid_writes(&delta, &[]).is_err());
+    }
+
+    #[test]
+    fn a_read_only_request_may_not_record_an_event() {
+        let event = Event::TxReverted {
+            tx_id: 1,
+            actor: "bot".into(),
+        };
+        assert!(forbid_writes(&PersistDelta::default(), &[event]).is_err());
     }
 }

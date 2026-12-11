@@ -1,9 +1,13 @@
 //! `tx_app::handle` runs one request against a real store: load, apply,
 //! save, commit. These checks run it against SQLite and a temp workspace.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 use tx_app::{
     EventsAfter, Handled, LogDetail, MAX_CLIENT_SESSIONS, OsFileStore, PersistDelta, Store,
     WorkspaceSnapshot, handle,
@@ -243,6 +247,9 @@ impl Store for CrashAtCommit {
     fn begin(&mut self) -> Result<(), String> {
         self.0.begin()
     }
+    fn begin_read(&mut self) -> Result<(), String> {
+        self.0.begin_read()
+    }
     fn commit(&mut self) -> Result<(), String> {
         Err("killed before the store commit".into())
     }
@@ -405,4 +412,238 @@ fn a_text_edit_without_a_new_read_still_conflicts() {
 
     let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
     assert_eq!(resp.exit_code, 2, "{}", resp.output);
+}
+
+/// Records the transaction kind that each request opens, the snapshot
+/// loads, and whether the request saved anything.
+struct Recording {
+    inner: SqliteStore,
+    begins: Vec<&'static str>,
+    snapshot_loads: Cell<usize>,
+    wrote: bool,
+}
+
+impl Recording {
+    fn new(inner: SqliteStore) -> Self {
+        Self {
+            inner,
+            begins: Vec::new(),
+            snapshot_loads: Cell::new(0),
+            wrote: false,
+        }
+    }
+}
+
+impl Store for Recording {
+    fn begin(&mut self) -> Result<(), String> {
+        self.begins.push("begin");
+        self.inner.begin()
+    }
+    fn begin_read(&mut self) -> Result<(), String> {
+        self.begins.push("begin_read");
+        self.inner.begin_read()
+    }
+    fn commit(&mut self) -> Result<(), String> {
+        self.inner.commit()
+    }
+    fn rollback(&mut self) -> Result<(), String> {
+        self.inner.rollback()
+    }
+    fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>, String> {
+        self.snapshot_loads.set(self.snapshot_loads.get() + 1);
+        Store::load_snapshot(&self.inner, log)
+    }
+    fn load_snapshot_of(
+        &self,
+        log: LogDetail,
+        paths: &[PathBuf],
+    ) -> Result<Option<WorkspaceSnapshot>, String> {
+        self.snapshot_loads.set(self.snapshot_loads.get() + 1);
+        Store::load_snapshot_of(&self.inner, log, paths)
+    }
+    fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
+        Store::load_client_sessions(&self.inner)
+    }
+    fn apply(&mut self, delta: &PersistDelta) -> Result<(), String> {
+        self.wrote |= !delta.is_empty();
+        self.inner.apply(delta)
+    }
+    fn append_events(&mut self, events: &[(u64, Event)]) -> Result<(), String> {
+        self.wrote |= !events.is_empty();
+        Store::append_events(&mut self.inner, events)
+    }
+    fn events_after(&self, seq: u64) -> Result<EventsAfter, String> {
+        Store::events_after(&self.inner, seq)
+    }
+}
+
+fn read_only_requests() -> Vec<Request> {
+    vec![
+        Request::Status { json: false },
+        Request::Log {
+            limit: 5,
+            json: false,
+            by: None,
+        },
+        Request::Agents { json: false },
+        Request::Diff {
+            path: None,
+            tx_id: None,
+            by: None,
+        },
+        Request::NetDiff {
+            by: None,
+            path: None,
+        },
+        Request::GetStagedFile {
+            path: "src/a.txt".into(),
+        },
+        Request::GetTxFileDiff {
+            tx_id: 1,
+            path: "src/a.txt".into(),
+        },
+        Request::Snapshot {
+            session: None,
+            limit: 5,
+            by: None,
+        },
+    ]
+}
+
+fn writing_requests() -> Vec<Request> {
+    vec![
+        Request::Peek {
+            path: "src/a.txt".into(),
+            start: Some(1),
+            end: Some(2),
+            block: None,
+            actor: ACTOR.into(),
+        },
+        Request::Find {
+            pattern: "beta".into(),
+            paths: Vec::new(),
+            max: 10,
+            actor: ACTOR.into(),
+        },
+        exec_upper_beta(),
+        Request::Undo {
+            tx_id: None,
+            actor: ACTOR.into(),
+        },
+        commit_all(),
+        Request::Reload { paths: Vec::new() },
+        Request::PutClientState {
+            session: "s1".into(),
+            state: serde_json::json!({}),
+        },
+    ]
+}
+
+#[test]
+fn every_read_only_request_reads_and_leaves_no_write() {
+    let root = staged_root("read-only-kinds");
+    for req in read_only_requests() {
+        let label = format!("{req:?}");
+        let mut store = Recording::new(root.store());
+        let handled = root.run_on(&mut store, req).expect("handle request");
+        assert_eq!(store.begins, ["begin_read"], "{label}");
+        assert!(!store.wrote, "{label} saved a delta");
+        assert!(handled.events.is_empty(), "{label} recorded events");
+    }
+}
+
+#[test]
+fn every_other_request_takes_the_write_lock() {
+    let root = staged_root("writing-kinds");
+    for req in writing_requests() {
+        let label = format!("{req:?}");
+        let mut store = Recording::new(root.store());
+        root.run_on(&mut store, req).expect("handle request");
+        assert_eq!(store.begins, ["begin"], "{label}");
+    }
+}
+
+#[test]
+fn put_client_state_loads_no_snapshot_and_saves_the_session() {
+    let root = staged_root("put-state");
+    let state = serde_json::json!({ "cursor": 7 });
+    let mut store = Recording::new(root.store());
+    let put = Request::PutClientState {
+        session: "s1".into(),
+        state: state.clone(),
+    };
+    let resp = root.run_on(&mut store, put).expect("put").response;
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(
+        store.snapshot_loads.get(),
+        0,
+        "PutClientState loaded a snapshot"
+    );
+
+    let snapshot = root.run(Request::Snapshot {
+        session: Some("s1".into()),
+        limit: 5,
+        by: None,
+    });
+    let data = snapshot.data.expect("snapshot payload");
+    assert_eq!(data["client_state"], state);
+}
+
+#[test]
+fn a_request_that_uses_the_workspace_loads_a_snapshot() {
+    let root = staged_root("load-count");
+    let mut store = Recording::new(root.store());
+    root.run_on(&mut store, Request::Status { json: false })
+        .expect("status");
+    assert_eq!(store.snapshot_loads.get(), 1);
+}
+
+/// Run `req` while another connection holds the write lock for `hold`.
+/// Return how long the request took.
+fn time_behind_writer(root: &TempRoot, hold: Duration, req: Request) -> Duration {
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let path = root.dir.join("state.db");
+    let holder = thread::spawn(move || {
+        let mut store = SqliteStore::open(&path).expect("holder open");
+        store.begin().expect("holder begin");
+        locked_tx.send(()).expect("signal the lock");
+        release_rx.recv().expect("wait for release");
+        store.commit().expect("holder commit");
+    });
+    locked_rx.recv().expect("the holder has the lock");
+    let releaser = thread::spawn(move || {
+        thread::sleep(hold);
+        release_tx.send(()).expect("release the lock");
+    });
+    let started = Instant::now();
+    let resp = root.run(req);
+    let waited = started.elapsed();
+    releaser.join().expect("releaser thread");
+    holder.join().expect("holder thread");
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    waited
+}
+
+#[test]
+fn a_read_only_request_does_not_wait_for_the_write_lock() {
+    let root = staged_root("read-behind-writer");
+    let hold = Duration::from_millis(600);
+    let waited = time_behind_writer(&root, hold, Request::Status { json: false });
+    assert!(waited < hold / 2, "status waited {waited:?} for the lock");
+}
+
+#[test]
+fn a_write_request_waits_for_the_write_lock() {
+    let root = staged_root("write-behind-writer");
+    let hold = Duration::from_millis(600);
+    let peek = Request::Peek {
+        path: "src/a.txt".into(),
+        start: Some(1),
+        end: Some(2),
+        block: None,
+        actor: ACTOR.into(),
+    };
+    let waited = time_behind_writer(&root, hold, peek);
+    assert!(waited >= hold / 2, "peek took only {waited:?}");
 }

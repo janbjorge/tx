@@ -1,6 +1,6 @@
 # ADR-0012: Workspace state lives in .tx/ behind the Store port
 
-Status: Accepted 2026-12-11
+Status: Accepted 2026-12-11; revised 2026-12-11
 
 ## Context
 
@@ -17,7 +17,7 @@ command in a subfolder therefore used a different workspace.
 ## Decision
 
 `tx` has no daemon. Each command opens `<root>/.tx/state.db`, runs its
-request through `tx_app::handle` in one write transaction, and exits.
+request through `tx_app::handle` in one transaction, and exits.
 
 The root is the nearest folder at or above the current directory that
 has a `.tx/` folder, as Git finds `.git`. `--root` or `TX_ROOT`
@@ -30,17 +30,22 @@ the same root. Outside a workspace, a command fails with exit code 2.
 `tx` kept state for the folder in `~/.cache/tx`, `tx init` copies that
 database and its WAL file. `tx` never creates `.tx/` by itself.
 
-The state stays in one SQLite file in WAL mode. Each request starts with
-`BEGIN IMMEDIATE` and waits up to 5 s for the lock. SQLite gives
-transactions across processes with no server. The schema and its
-migrations already existed, so the import is a file copy.
+The state stays in one SQLite file in WAL mode. A request that can write
+starts with `BEGIN IMMEDIATE` and waits up to 5 s for the lock. A
+request that never writes starts with a deferred `BEGIN`. It reads one
+consistent state and does not wait for a writer. `handle` picks the
+kind from the request type. A read-only request that tries to write
+fails, because a deferred transaction can lose its snapshot at the first
+write. SQLite gives transactions across processes with no server. The
+schema and its migrations already existed, so the import is a file copy.
 Opening the store takes the lock only when the schema needs a
 migration. A current schema needs no lock, so opens do not wait.
 
 `tx-app` defines the `Store` port in `tx` terms, with no SQL types:
-begin, commit, rollback, load the state or the buffers of some paths,
-load client sessions, apply a `PersistDelta`, append events, and read
-the events after a sequence number. `tx-store-sqlite` implements it.
+begin a write, begin a read, commit, rollback, load the state or the
+buffers of some paths, load client sessions, apply a `PersistDelta`,
+append events, and read the events after a sequence number.
+`tx-store-sqlite` implements it.
 `tx-local` resolves the root, runs `tx init`, and opens the store.
 
 `crates/tx-store-sqlite/tests/conformance.rs` holds the behaviour that
@@ -64,7 +69,8 @@ Rejected alternatives:
 - `tx commit` writes source files before the store commits. After a
   crash between the two, the disk hash of each written buffer no longer
   matches, so the next request drops those buffers.
-- Writers wait for each other. A long request delays the others.
+- Writers wait for each other. A long request delays the other writers.
+  Read-only requests, such as `status` and `log`, do not wait.
 - Each command pays process start and a store load. A request that names
   its paths loads only those buffers.
   `research/DAEMONLESS_LATENCY_2026-12-11.md` records the numbers.
