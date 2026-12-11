@@ -135,8 +135,8 @@ tx commit src/main.rs
 ```
 
 The diff lets you inspect the complete staged result for that file.
-The commit writes every agent's staged changes in that file, not only your
-own.
+`tx commit` refuses a file that holds another actor's staged edits.
+Pass `--all` to write every actor's staged changes in that file.
 Run the project's build and tests after the required files reach disk.
 A `tx commit` does not create a Git commit.
 

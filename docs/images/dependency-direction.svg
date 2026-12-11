@@ -1,64 +1,86 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="576"
-     viewBox="0 0 400 576" role="img" aria-labelledby="title description">
-  <title id="title">Dependencies point toward the domain</title>
-  <desc id="description">
-    The CLI and TUI use the daemon. The daemon uses the application layer.
-    The application layer uses the domain. The domain has no I/O.
-    This diagram shows the main layer direction, not every dependency.
-  </desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="332" viewBox="0 0 720 332" role="img" aria-labelledby="t d">
+  <title id="t">Crates depend inward toward tx-domain and tx-lang</title>
+  <desc id="d">Outer interface crates tx-cli and tx-tui depend on tx-daemon. tx-daemon depends on tx-app. tx-app depends on tx-domain and tx-lang. Both tx-domain and tx-lang are pure synchronous crates with zero I/O and no workspace dependencies. Scripts check_layers.py enforces these boundaries in CI.</desc>
   <style>
-    svg {
-      --paper: #fafbf9;
-      --panel: #eff3f0;
-      --ink: #263b3b;
-      --muted: #405453;
-      --border: #6b8882;
-      --accent: #006c67;
-      --highlight: #e1efea;
-      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    }
-    @media (prefers-color-scheme: dark) {
-      svg {
-        --paper: #142326;
-        --panel: #1d3033;
-        --ink: #dbe7e2;
-        --muted: #b9ccc5;
-        --border: #7a9c92;
-        --accent: #8edbc7;
-        --highlight: #233e3b;
-      }
-    }
-    .panel { fill: var(--panel); stroke: var(--border); stroke-width: 1.5; }
-    .name { fill: var(--ink); font-size: 24px; font-weight: 650; }
-    .detail { fill: var(--muted); font-size: 20px; }
-    .arrow { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+  text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:15px}
+  .mono{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:14px}
+  .title{font-size:18px;font-weight:600;letter-spacing:-0.01em}
+  .h{font-size:16px;font-weight:600}
+  .s{font-size:13.5px}
+  .lbl{font-size:12px;font-weight:600;letter-spacing:0.06em}
+  .canvas,.box,.box2,.accbox{stroke-width:1px}
+  .a,.a-acc{fill:none;stroke-width:1.6px;stroke-linecap:round;stroke-linejoin:round}
+  .canvas{fill:#fafbf9;stroke:#d3ded7}
+  text{fill:#1d2e2e}
+  .ink2{fill:#3f5352}
+  .muted{fill:#5b6e6d}
+  .acc{fill:#006c67}
+  .box{fill:#eff3f0;stroke:#b6c8c0}
+  .box2{fill:#e4ece7;stroke:#b6c8c0}
+  .accbox{fill:#e1efea;stroke:#006c67}
+  .fillacc{fill:#006c67}
+  .fillink{fill:#3f5352}
+  .a{stroke:#3f5352}
+  .a-acc{stroke:#006c67}
+  @media (prefers-color-scheme: dark){
+  .canvas{fill:#142326;stroke:#33494b}
+  text{fill:#dbe7e2}
+  .ink2{fill:#b9ccc5}
+  .muted{fill:#8da59e}
+  .acc{fill:#8edbc7}
+  .box{fill:#1b2d30;stroke:#435e60}
+  .box2{fill:#22373b;stroke:#5d7f80}
+  .accbox{fill:#173432;stroke:#8edbc7}
+  .fillacc{fill:#8edbc7}
+  .fillink{fill:#b9ccc5}
+  .a{stroke:#b9ccc5}
+  .a-acc{stroke:#8edbc7}
+  }
   </style>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5"
-            markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 1 1 L 8 5 L 1 9" class="arrow"/>
-    </marker>
+  <marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fillink" d="M1 1.5 9 5 1 8.5z"/></marker>
+  <marker id="m-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fillacc" d="M1 1.5 9 5 1 8.5z"/></marker>
   </defs>
-  <rect width="400" height="576" rx="8" fill="var(--paper)"/>
+  <rect class="canvas" x="0.5" y="0.5" width="719" height="331" rx="10"/>
+  <text x="24" y="36" class="title">Dependencies point inward to pure crates</text>
+  <text x="24" y="58" class="s muted">Main layer flow enforced by just layers. Outer crates may also read tx-domain types.</text>
 
-  <rect class="panel" x="24" y="16" width="352" height="100" rx="6"/>
-  <text class="detail" x="44" y="48">Interfaces</text>
-  <text class="name" x="44" y="88">tx-cli</text>
-  <text class="name" x="228" y="88">tx-tui</text>
-  <path class="arrow" d="M 200 116 V 168" marker-end="url(#arrow)"/>
+  <text x="24" y="90" class="lbl muted">INTERFACES</text>
+  <rect class="box" x="24" y="98" width="144" height="72" rx="8"/>
+  <text x="38" y="124" class="h mono">tx-cli</text>
+  <text x="38" y="146" class="s ink2">CLI &amp; wiring</text>
 
-  <rect class="panel" x="24" y="180" width="352" height="92" rx="6"/>
-  <text class="name" x="44" y="217">tx-daemon</text>
-  <text class="detail" x="44" y="247">Transport and persistence</text>
-  <path class="arrow" d="M 200 272 V 312" marker-end="url(#arrow)"/>
+  <rect class="box" x="24" y="186" width="144" height="72" rx="8"/>
+  <text x="38" y="212" class="h mono">tx-tui</text>
+  <text x="38" y="234" class="s ink2">tx watch TUI</text>
 
-  <rect class="panel" x="24" y="324" width="352" height="92" rx="6"/>
-  <text class="name" x="44" y="361">tx-app</text>
-  <text class="detail" x="44" y="391">Workspace operations</text>
-  <path class="arrow" d="M 200 416 V 456" marker-end="url(#arrow)"/>
+  <text x="218" y="90" class="lbl muted">INFRASTRUCTURE</text>
+  <rect class="box2" x="218" y="138" width="140" height="84" rx="8"/>
+  <text x="232" y="164" class="h mono">tx-daemon</text>
+  <text x="232" y="186" class="s ink2">Unix sockets,</text>
+  <text x="232" y="205" class="s ink2">SQLite, events</text>
 
-  <rect x="24" y="468" width="352" height="92" rx="6"
-        fill="var(--highlight)" stroke="var(--accent)" stroke-width="2"/>
-  <text class="name" x="44" y="505">tx-domain</text>
-  <text class="detail" x="44" y="535">Text and edit checks. No I/O.</text>
+  <text x="404" y="90" class="lbl muted">USE CASES</text>
+  <rect class="box2" x="404" y="138" width="128" height="84" rx="8"/>
+  <text x="418" y="164" class="h mono">tx-app</text>
+  <text x="418" y="186" class="s ink2">Workspace,</text>
+  <text x="418" y="205" class="s ink2">FileStore port</text>
+
+  <text x="568" y="90" class="lbl acc">PURE CORE (NO I/O)</text>
+  <rect class="accbox" x="568" y="98" width="128" height="72" rx="8"/>
+  <text x="582" y="124" class="h mono acc">tx-domain</text>
+  <text x="582" y="146" class="s ink2">buffers, rebase</text>
+
+  <rect class="accbox" x="568" y="186" width="128" height="72" rx="8"/>
+  <text x="582" y="212" class="h mono acc">tx-lang</text>
+  <text x="582" y="234" class="s ink2">exec parser</text>
+
+  <path class="a" d="M168 134 L214 166" marker-end="url(#m)"/>
+  <path class="a" d="M168 222 L214 194" marker-end="url(#m)"/>
+  <path class="a" d="M358 180 L400 180" marker-end="url(#m)"/>
+  <path class="a-acc" d="M532 164 L564 140" marker-end="url(#m-acc)"/>
+  <path class="a-acc" d="M532 196 L564 220" marker-end="url(#m-acc)"/>
+
+  <rect class="box" x="24" y="280" width="672" height="32" rx="6"/>
+  <text x="360" y="301" class="s ink2" text-anchor="middle">tx-domain and tx-lang forbid std::fs, std::net, and tokio. Tests swap OsFileStore for RAM.</text>
 </svg>

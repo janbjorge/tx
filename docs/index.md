@@ -1,83 +1,93 @@
-# Review changes before they reach your files
+# tx
 
-When an agent edits your project, its work can reach disk before you
-understand the change.
-You must then review files that already contain unfinished work.
-Several agents can make this harder when they edit the same file.
+`tx` is a local transactional text editor for people and coding agents.
+It stages file edits in memory so you can review, undo, or export them
+before `tx commit` writes them to disk.
 
-`tx` gives that work a separate staging area.
-An agent prepares changes there while your working files stay unchanged.
-You can review the result or undo the latest staged transaction.
-You can also ask for another change.
-When the files are ready, `tx commit` writes them to disk.
+An agent often changes several files before you see the first result.
+With direct writes, unfinished edits land on disk while you review them.
+With `tx`, the agent stages an entire task as one atomic program:
 
-`tx` is a local text file editor for people and coding agents.
-It works with source code, configuration, and documentation.
-You do not need a different editing tool for each language.
+```sh
+tx exec --intent "move parse_kv_pairs to parsers.py" <<'TX'
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
 
-## Review one task as a whole
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+TX
+```
 
-Suppose an agent must update a setting and the documentation that explains
-it.
-With direct file edits, you may see one file change before the other.
-With `tx`, the agent can stage both changes for one review.
-You can read the diff without first accepting those changes on disk.
+```text
+OK tx#1 line 1: move 4 lines pipeline.py@v2 -> parsers.py@v2 18..21
+OK tx#1 line 11: sub 1 substitution in pipeline.py@v2
+```
 
-This also helps when you edit files yourself.
-You can prepare a change, inspect it, and decide whether to keep it.
-The [first-edit guide](getting-started.md) demonstrates this with a small
-text file.
+Both files update together in RAM, or neither changes.
+Your working files on disk stay untouched until you run `tx commit`.
 
-## Follow several agents without opening every file
+![Disk stays untouched until tx commit](images/overview.svg)
 
-Suppose one agent updates a function while another updates a different
-part of the same file.
-An earlier edit can move the lines that the second agent read.
-`tx` uses file versions to adjust those line numbers across unrelated
-changes.
-If the versioned edits overlap, it rejects the later edit.
+*Agents stage edits through the daemon. You inspect diffs or watch live
+activity, then commit selected files to disk.*
 
-You can keep `tx watch` open to follow the work.
-Transactions record an agent name and a reason for the change.
-These records help you connect the diff to the task you requested.
-The [agent guide](agents.md) explains shared work and the commit step.
+## What it is good for
 
-## Keep your build, editor, and Git workflow
+`tx` suits any task where one or more agents edit local text files.
+It works on source code, configuration, and documentation without
+language-specific parsers.
+You inspect the whole change with `tx diff` or `tx watch` before builds
+or editors see it.
 
-`tx` sits between preparing a text change and writing it to disk.
-It does not replace your editor, test runner, or Git history.
-After a `tx commit`, use the same build and test commands as before.
-Create a Git commit when the tested work is ready for history.
+It also suits parallel agents working in the same repository.
+Each buffer carries a version such as `src/main.rs@v3`.
+When another agent inserts lines above your target, `tx` shifts your
+saved line numbers to match.
+When two edits overlap the same lines, `tx` rejects the second edit
+instead of overwriting the first.
 
-You can also export a patch without replacing the staged source files.
-This lets another person review or apply the work in a different workspace.
-The [workflow guide](workflow.md) covers review, undo, testing, and export.
-The [editor guide](watch.md) shows how to inspect staged text in familiar
-tools.
+## What you gain
 
-## Know when tx helps
+One `tx exec` program can edit several files in a single round trip.
+All statements succeed together in memory, or none apply.
+One `tx undo` reverts the entire transaction.
 
-`tx` helps when you need control over when prepared edits reach disk.
-It also helps agents share line-based edits in one local workspace.
-For a small direct edit, your usual editor may be enough.
-For isolated branches or work across machines, Git still handles that work.
+Every transaction records an actor name and a short `--intent`.
+You can filter diffs by file, actor, or transaction ID.
+You can also export a unified patch or a tarball of numbered Git patches
+without replacing the source files on disk.
 
-The separation has a cost: builds and tests cannot see staged text.
-You must commit the required files before those tools can test the result.
-`tx` checks where an edit applies, not whether the code is correct.
-A commit is atomic per file, not across a set of files.
-Read [limits and guarantees](limits.md) before relying on these boundaries.
+`tx` fits into your existing tools.
+After `tx commit`, run your normal compiler, test suite, and Git
+commands.
+People and agents use the same CLI without an MCP server.
 
-## Start with the result you need
+## What it is not
 
-To see the complete cycle, follow [install and try tx](getting-started.md).
-To use it with an agent, start with [work with coding agents](agents.md).
-If a command rejects a change, use [recovery](recovery.md) to understand why.
+`tx` is not an IDE, a language server, or a replacement for Git.
+It checks edit placement and expected match counts, not code
+correctness.
+Builds and tests read disk, so you must commit required files before
+running them.
 
-The [buffer model](concepts.md) explains versions and transactions when you
-need that detail.
-The [command reference](commands.md) provides syntax for daily use.
-The [architecture guide](architecture.md) explains the implementation.
+A `tx commit` writes files atomically one at a time, not atomically
+across a set of files.
+`tx` edits UTF-8 text files on macOS and Linux (or WSL2 on Windows).
+Read [limits and guarantees](limits.md) before relying on these
+boundaries.
 
-These pages describe the `main` branch.
-Use `tx <command> --help` for the flags in your installed version.
+Next: [install and try tx](getting-started.md) walks through a complete
+first edit in two minutes.
+Then read [edit programs](exec.md) to see all five verbs in action.

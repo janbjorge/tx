@@ -1,71 +1,77 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="416"
-     viewBox="0 0 400 416" role="img" aria-labelledby="title description">
-  <title id="title">Rebasing keeps the same target after an insertion</title>
-  <desc id="description">
-    An agent reads target lines 10 through 12 at version 1.
-    Another agent inserts two lines above them.
-    The same target is now at lines 12 through 14 in version 2.
-    The first agent can still submit its original version 1 coordinates.
-  </desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="288" viewBox="0 0 720 288" role="img" aria-labelledby="t d">
+  <title id="t">Rebasing keeps the same target after an insertion above it</title>
+  <desc id="d">Agent A reads lines 10 through 12 at version 1. Before Agent A edits, Agent B inserts two lines at line 3, creating version 2 where the same target now sits at lines 12 through 14. Agent A still submits lines 10 through 12 at version 1, and tx rebases those coordinates to lines 12 through 14.</desc>
   <style>
-    svg {
-      --paper: #fafbf9;
-      --panel: #eff3f0;
-      --ink: #263b3b;
-      --muted: #405453;
-      --border: #6b8882;
-      --accent: #006c67;
-      --highlight: #e1efea;
-      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    }
-    @media (prefers-color-scheme: dark) {
-      svg {
-        --paper: #142326;
-        --panel: #1d3033;
-        --ink: #dbe7e2;
-        --muted: #b9ccc5;
-        --border: #7a9c92;
-        --accent: #8edbc7;
-        --highlight: #233e3b;
-      }
-    }
-    .label { fill: var(--ink); font-size: 22px; font-weight: 650; }
-    .detail { fill: var(--muted); font-size: 20px; }
-    .range {
-      fill: var(--accent);
-      font-size: 32px;
-      font-weight: 650;
-      font-variant-numeric: tabular-nums;
-    }
-    .arrow { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+  text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:15px}
+  .mono{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:13px}
+  .title{font-size:18px;font-weight:600;letter-spacing:-0.01em}
+  .lbl{font-size:12px;font-weight:600;letter-spacing:0.06em}
+  .s{font-size:13px}
+  .b{font-weight:600}
+  .num{font-variant-numeric:tabular-nums}
+  .canvas,.box,.box2,.accbox{stroke-width:1px}
+  .a-acc{fill:none;stroke-width:1.8px;stroke-linecap:round;stroke-linejoin:round}
+  .canvas{fill:#fafbf9;stroke:#d3ded7}
+  text{fill:#1d2e2e}
+  .ink2{fill:#3f5352}
+  .muted{fill:#5b6e6d}
+  .acc{fill:#006c67}
+  .box{fill:#eff3f0;stroke:#b6c8c0}
+  .box2{fill:#e4ece7;stroke:#8ea99f}
+  .accbox{fill:#e1efea;stroke:#006c67}
+  .fillacc{fill:#006c67}
+  .a-acc{stroke:#006c67}
+  @media (prefers-color-scheme: dark){
+  .canvas{fill:#142326;stroke:#33494b}
+  text{fill:#dbe7e2}
+  .ink2{fill:#b9ccc5}
+  .muted{fill:#8da59e}
+  .acc{fill:#8edbc7}
+  .box{fill:#1b2d30;stroke:#435e60}
+  .box2{fill:#22373b;stroke:#5d7f80}
+  .accbox{fill:#173432;stroke:#8edbc7}
+  .fillacc{fill:#8edbc7}
+  .a-acc{stroke:#8edbc7}
+  }
   </style>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5"
-            markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 1 1 L 8 5 L 1 9" class="arrow"/>
-    </marker>
+  <marker id="m-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fillacc" d="M1 1.5 9 5 1 8.5z"/></marker>
   </defs>
-  <rect width="400" height="416" rx="8" fill="var(--paper)"/>
+  <rect class="canvas" x="0.5" y="0.5" width="719" height="287" rx="10"/>
+  <text x="24" y="36" class="title">Rebasing shifts versioned coordinates past earlier edits</text>
+  <text x="24" y="58" class="s muted">Agent A submits @v1 10..12 after Agent B inserts two lines above it.</text>
 
-  <rect x="24" y="16" width="352" height="132" rx="6"
-        fill="var(--panel)" stroke="var(--border)" stroke-width="1.5"/>
-  <text class="label" x="44" y="53">Read at v1</text>
-  <rect x="40" y="70" width="320" height="58" rx="4"
-        fill="var(--highlight)"/>
-  <text class="range" x="56" y="110">10..12</text>
-  <text class="detail" x="216" y="106">Target lines</text>
+  <text x="24" y="88" class="lbl muted">AGENT A READS: app.rs@v1</text>
+  <rect class="box" x="24" y="96" width="280" height="168" rx="8"/>
+  <text x="36" y="122" class="mono muted num">1..9</text>
+  <text x="86" y="122" class="s ink2">imports &amp; helpers</text>
 
-  <path class="arrow" d="M 200 148 V 256" marker-end="url(#arrow)"/>
-  <rect x="66" y="180" width="268" height="44" fill="var(--paper)"/>
-  <text class="detail" x="200" y="208" text-anchor="middle">
-    Insert 2 lines above
-  </text>
+  <rect class="accbox" x="32" y="138" width="264" height="58" rx="5"/>
+  <text x="40" y="161" class="mono acc b num">10..12</text>
+  <text x="104" y="161" class="s acc b">Agent A's target</text>
+  <text x="40" y="182" class="mono ink2">fn connect(timeout) { ... }</text>
 
-  <rect x="24" y="268" width="352" height="132" rx="6"
-        fill="var(--panel)" stroke="var(--border)" stroke-width="1.5"/>
-  <text class="label" x="44" y="305">Now at v2</text>
-  <rect x="40" y="322" width="320" height="58" rx="4"
-        fill="var(--highlight)"/>
-  <text class="range" x="56" y="362">12..14</text>
-  <text class="detail" x="216" y="358">Same target</text>
+  <text x="36" y="222" class="mono muted num">13..20</text>
+  <text x="98" y="222" class="s ink2">rest of file</text>
+  <text x="36" y="248" class="s muted">recorded version: @v1</text>
+
+  <path class="a-acc" d="M308 180 L410 180" marker-end="url(#m-acc)"/>
+  <text x="359" y="166" class="s acc b" text-anchor="middle">Agent B inserts</text>
+  <text x="359" y="198" class="s ink2" text-anchor="middle">+2 lines at line 3</text>
+
+  <text x="416" y="88" class="lbl acc">CURRENT BUFFER: app.rs@v2</text>
+  <rect class="box" x="416" y="96" width="280" height="168" rx="8"/>
+  <rect class="box2" x="424" y="106" width="264" height="32" rx="5"/>
+  <text x="432" y="127" class="mono num">3..4</text>
+  <text x="480" y="127" class="s ink2">Agent B's inserted lines</text>
+
+  <text x="428" y="158" class="mono muted num">5..11</text>
+  <text x="480" y="158" class="s ink2">imports &amp; helpers</text>
+
+  <rect class="accbox" x="424" y="170" width="264" height="58" rx="5"/>
+  <text x="432" y="193" class="mono acc b num">12..14</text>
+  <text x="496" y="193" class="s acc b">rebased target</text>
+  <text x="432" y="214" class="mono ink2">fn connect(timeout) { ... }</text>
+
+  <text x="428" y="248" class="s acc">@v1 10..12 maps cleanly to 12..14</text>
 </svg>

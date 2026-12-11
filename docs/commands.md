@@ -162,5 +162,3 @@ The parser returns syntax errors before sending a request to the daemon.
 | `2` | An edit conflicted, or a verification check failed. |
 | `3` | A request, input, or I/O operation failed. |
 | `4` | A staged file changed externally on disk. |
-
-[tutorial]: getting-started.md#create-a-small-workspace

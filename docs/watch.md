@@ -55,7 +55,8 @@ The agent filter does not limit `c`.
 `c` commits the staged buffers of every agent.
 Use `tx commit src/main.rs` outside the view when you want to commit only
 that file.
-A file commit still includes every agent's staged changes in that file.
+`tx commit src/main.rs` refuses a file that holds another actor's edits.
+Add `--all` to write every actor's staged changes in that file.
 
 With Neovim or Zed configured, `o` compares before and after snapshots of
 the selected transaction's first file.

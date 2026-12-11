@@ -37,11 +37,12 @@ that behavior needs.
 Adapters provide those operations without making the edit rules depend on
 a particular client or storage system.
 
-![Outer layers depend on the domain, never the reverse.][dependencies]
+![Crates depend inward toward tx-domain and tx-lang.][dependencies]
 
 The arrows show the main inward direction, not every crate dependency.
-Outer layers can also use domain types directly.
-`tx-domain` has no filesystem, network, or Tokio dependency.
+Outer layers can also use `tx-domain` types directly.
+`tx-domain` and `tx-lang` have no filesystem, network, or Tokio
+dependency.
 `tx-app` remains synchronous and accesses files through its `FileStore`
 port.
 

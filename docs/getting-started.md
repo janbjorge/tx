@@ -32,7 +32,7 @@ files.
 The archives include the agent skill and Neovim plugin.
 The shell installer installs only the binary and shell setup files.
 
-If no release is available yet, install from source with Rust `1.100.1`.
+Or install from source with Rust `1.100.1`.
 
 ```sh
 cargo install --locked --git https://github.com/janbjorge/tx tx-cli

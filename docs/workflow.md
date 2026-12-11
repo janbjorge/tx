@@ -78,10 +78,11 @@ When the required files are ready, commit them to disk.
 tx commit src/main.rs src/lib.rs
 ```
 
-This command writes all staged changes in the two selected files.
-It includes changes from every agent that edited those files.
-It does not select individual transactions or agents.
-Run `tx commit` without paths to write all dirty buffers.
+This command writes the two selected files to disk.
+`tx commit` refuses a file that also holds another actor's staged edits.
+Pass `--all` to write every actor's staged changes in those files.
+Without paths, `tx commit` writes only the dirty files you staged.
+Run `tx commit --all` without paths to write all dirty buffers.
 
 A transaction that touches several files remains staged while any of those
 files is dirty.

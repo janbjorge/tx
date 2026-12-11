@@ -119,8 +119,8 @@ code {
 
 .content img[src$=".svg"] {
     display: block;
-    width: 400px;
-    max-width: 100%;
+    width: 100%;
+    max-width: 720px;
     height: auto;
     margin: var(--tx-space-large) auto;
     color-scheme: var(--color-scheme, light);
