@@ -425,7 +425,11 @@ impl FileStore for OsFileStore {
                     continue;
                 }
                 let abs = entry.path();
-                if abs.components().any(|comp| comp.as_os_str() == ".git") {
+                // .tx/ holds tx's own state, which is not workspace text.
+                if abs
+                    .components()
+                    .any(|comp| comp.as_os_str() == ".git" || comp.as_os_str() == ".tx")
+                {
                     continue;
                 }
                 if let Ok(rel) = abs.strip_prefix(&self.root) {
