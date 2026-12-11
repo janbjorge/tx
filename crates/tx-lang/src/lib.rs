@@ -19,9 +19,7 @@ mod statement;
 #[cfg(test)]
 mod tests;
 
-pub use ast::{
-    BlockKind, FileRef, Help, ParseFailure, Place, Program, Scope, Statement, Target, Verb,
-};
-pub use diagnostic::{Diagnostic, Note, render_rejection};
+pub use ast::{BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb};
+pub use diagnostic::{Diagnostic, render_rejection};
 pub use parse::parse;
 pub use reference::reference;

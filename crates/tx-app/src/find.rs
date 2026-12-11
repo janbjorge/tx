@@ -42,7 +42,7 @@ impl<S: FileStore> Workspace<S> {
         }
     }
 
-    pub fn find(
+    pub(crate) fn find(
         &mut self,
         pattern: &str,
         paths: &[String],

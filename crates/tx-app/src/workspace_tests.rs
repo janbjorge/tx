@@ -1465,16 +1465,6 @@ fn state_seq_tracks_emitted_events_and_snapshot_view_filters_by_actor() {
     assert_eq!(bob_view.txs.len(), 0);
     assert!(bob_view.last_focus.is_none());
     assert_eq!(bob_view.recent_conflicts.len(), 1);
-
-    // Snapshot and restore preserve state_seq, last_focus, and recent_conflicts.
-    let saved = ws.snapshot();
-    let (restore_store, _) = MemFileStore::with_files(&[("demo.txt", "alpha\nbeta\ngamma\n")]);
-    let mut restored = Workspace::new(restore_store);
-    restored.restore_snapshot(saved);
-    let restored_view = restored.snapshot_view(10, None);
-    assert_eq!(restored_view.state_seq, expected_seq);
-    assert_eq!(restored_view.last_focus, full_view.last_focus);
-    assert_eq!(restored_view.recent_conflicts, full_view.recent_conflicts);
 }
 
 #[test]

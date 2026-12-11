@@ -84,7 +84,7 @@ impl TxRecord {
     }
 }
 
-pub struct Workspace<S: FileStore> {
+pub(crate) struct Workspace<S: FileStore> {
     pub(crate) store: S,
     pub buffers: HashMap<PathBuf, Buffer>,
     pub tx_log: Vec<TxRecord>,
@@ -98,7 +98,7 @@ pub struct Workspace<S: FileStore> {
 }
 
 impl<S: FileStore> Workspace<S> {
-    pub fn new(store: S) -> Self {
+    pub(crate) fn new(store: S) -> Self {
         Self {
             store,
             buffers: HashMap::new(),
@@ -111,19 +111,19 @@ impl<S: FileStore> Workspace<S> {
         }
     }
 
-    pub fn next_tx_id(&self) -> u64 {
+    pub(crate) fn next_tx_id(&self) -> u64 {
         self.next_tx_id
     }
 
-    pub fn state_seq(&self) -> u64 {
+    pub(crate) fn state_seq(&self) -> u64 {
         self.state_seq
     }
 
-    pub fn last_focus(&self) -> Option<&FocusInfo> {
+    pub(crate) fn last_focus(&self) -> Option<&FocusInfo> {
         self.last_focus.as_ref()
     }
 
-    pub fn recent_conflicts(&self) -> &[ConflictInfo] {
+    pub(crate) fn recent_conflicts(&self) -> &[ConflictInfo] {
         &self.recent_conflicts
     }
 
@@ -166,25 +166,7 @@ impl<S: FileStore> Workspace<S> {
         }
     }
 
-    pub fn snapshot(&self) -> WorkspaceSnapshot {
-        let mut buffers = Vec::new();
-        for buf in self.buffers.values() {
-            if buf.is_dirty() || !buf.history.is_empty() {
-                buffers.push(buf.clone());
-            }
-        }
-        WorkspaceSnapshot {
-            next_tx_id: self.next_tx_id,
-            state_seq: self.state_seq,
-            buffers,
-            tx_log: self.tx_log.clone(),
-            last_focus: self.last_focus.clone(),
-            recent_conflicts: self.recent_conflicts.clone(),
-            reads: self.read_entries(),
-        }
-    }
-
-    pub fn restore_snapshot(&mut self, snapshot: WorkspaceSnapshot) {
+    pub(crate) fn restore_snapshot(&mut self, snapshot: WorkspaceSnapshot) {
         self.next_tx_id = snapshot.next_tx_id.max(1);
         self.state_seq = snapshot.state_seq;
         self.buffers.clear();
@@ -204,7 +186,7 @@ impl<S: FileStore> Workspace<S> {
         }
     }
 
-    pub fn ensure_loaded(&mut self, rel: &Path) -> Result<&mut Buffer, (i32, String)> {
+    pub(crate) fn ensure_loaded(&mut self, rel: &Path) -> Result<&mut Buffer, (i32, String)> {
         // Take the marker before the read: a write between the two then
         // gives a new marker, and the next call reads the file again.
         let fingerprint = self.store.fingerprint(rel);
@@ -315,7 +297,7 @@ impl<S: FileStore> Workspace<S> {
             .copied()
     }
 
-    pub fn peek(
+    pub(crate) fn peek(
         &mut self,
         path: &str,
         start: Option<usize>,
@@ -419,7 +401,7 @@ impl<S: FileStore> Workspace<S> {
         Ok(())
     }
 
-    pub fn undo(&mut self, tx_id: Option<u64>, actor: &str) -> (Response, Vec<Event>) {
+    pub(crate) fn undo(&mut self, tx_id: Option<u64>, actor: &str) -> (Response, Vec<Event>) {
         let idx = match tx_id {
             Some(id) => self
                 .tx_log
@@ -483,7 +465,7 @@ impl<S: FileStore> Workspace<S> {
         (Response::ok(format!("REVERTED tx#{target_id}\n")), events)
     }
 
-    pub fn status(&self, json: bool) -> Response {
+    pub(crate) fn status(&self, json: bool) -> Response {
         let mut dirty_files = BTreeMap::new();
         for (path, buf) in &self.buffers {
             if buf.is_dirty() {
@@ -520,7 +502,7 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(out, payload)
     }
 
-    pub fn log(&self, limit: usize, json: bool, by: Option<&str>) -> Response {
+    pub(crate) fn log(&self, limit: usize, json: bool, by: Option<&str>) -> Response {
         let items: Vec<TxSummary> = self
             .tx_log
             .iter()
@@ -553,7 +535,7 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(out, payload)
     }
 
-    pub fn agents(&self, json: bool) -> Response {
+    pub(crate) fn agents(&self, json: bool) -> Response {
         let mut stats: BTreeMap<String, AgentStats> = BTreeMap::new();
         for tx in &self.tx_log {
             if tx.status == TxStatus::Reverted {
@@ -594,7 +576,12 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(out, payload)
     }
 
-    pub fn diff(&self, path: Option<&str>, tx_id: Option<u64>, by: Option<&str>) -> Response {
+    pub(crate) fn diff(
+        &self,
+        path: Option<&str>,
+        tx_id: Option<u64>,
+        by: Option<&str>,
+    ) -> Response {
         let deadline = diff_deadline();
         if let Some(id) = tx_id {
             return match self.tx_log.iter().find(|tx| tx.id == id) {
@@ -794,7 +781,7 @@ impl<S: FileStore> Workspace<S> {
         summaries
     }
 
-    pub fn snapshot_view(&self, limit: usize, by: Option<&str>) -> WorkspaceView {
+    pub(crate) fn snapshot_view(&self, limit: usize, by: Option<&str>) -> WorkspaceView {
         let effective_limit = if limit == 0 {
             DEFAULT_SNAPSHOT_LIMIT
         } else {
@@ -834,7 +821,7 @@ impl<S: FileStore> Workspace<S> {
         }
     }
 
-    pub fn net_diff(&self, by: Option<&str>, path: Option<&str>) -> Response {
+    pub(crate) fn net_diff(&self, by: Option<&str>, path: Option<&str>) -> Response {
         let target_rel = match path {
             Some(raw_path) => match self.store.resolve_rel_path(raw_path) {
                 Ok(rel) => Some(rel),
@@ -867,7 +854,7 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(out, payload)
     }
 
-    pub fn get_staged_file(&self, path: &str) -> Response {
+    pub(crate) fn get_staged_file(&self, path: &str) -> Response {
         let rel = match self.store.resolve_rel_path(path) {
             Ok(resolved) => resolved,
             Err(err) => return Response::err(3, format!("{err}\n")),
@@ -892,7 +879,7 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(text, payload)
     }
 
-    pub fn get_tx_file_diff(&mut self, tx_id: u64, path: &str) -> Response {
+    pub(crate) fn get_tx_file_diff(&mut self, tx_id: u64, path: &str) -> Response {
         let rel = match self.store.resolve_rel_path(path) {
             Ok(resolved) => resolved,
             Err(err) => return Response::err(3, format!("{err}\n")),
@@ -1142,7 +1129,7 @@ impl<S: FileStore> Workspace<S> {
     /// Without `all`, commit only the actor's own work: a bare commit takes
     /// the files the actor staged, and a file that holds another actor's
     /// staged edits is refused.
-    pub fn commit(
+    pub(crate) fn commit(
         &mut self,
         paths: &[String],
         actor: &str,
@@ -1314,7 +1301,7 @@ impl<S: FileStore> Workspace<S> {
         Ok(target_set)
     }
 
-    pub fn reload(&mut self, paths: &[String]) -> (Response, Vec<Event>) {
+    pub(crate) fn reload(&mut self, paths: &[String]) -> (Response, Vec<Event>) {
         let target_set = match self.resolve_reload_targets(paths) {
             Ok(targets) => targets,
             Err(resp) => return (resp, vec![]),

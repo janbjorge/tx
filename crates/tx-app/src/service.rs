@@ -12,7 +12,7 @@ use tx_domain::protocol::{Event, Request, Response};
 
 const MAX_SESSION_ID_LEN: usize = 64;
 /// The largest client state that `PutClientState` accepts, in JSON bytes.
-pub const MAX_CLIENT_STATE_BYTES: usize = 65_536;
+pub(crate) const MAX_CLIENT_STATE_BYTES: usize = 65_536;
 
 /// The reply to one request and the events that it recorded. Each event
 /// has its sequence number.
@@ -24,7 +24,7 @@ pub struct Handled {
 
 /// The part of the transaction log that `req` reads. Only these requests
 /// read the diff or the inverse operations of a transaction.
-pub fn log_detail(req: &Request) -> LogDetail {
+pub(crate) fn log_detail(req: &Request) -> LogDetail {
     match req {
         Request::Log { .. }
         | Request::Diff { .. }

@@ -1,7 +1,8 @@
+use crate::ast::{Help, ParseFailure};
 use crate::print::is_inline;
 use crate::{
-    BlockKind, Diagnostic, FileRef, Help, ParseFailure, Place, Program, Scope, Statement, Target,
-    Verb, parse, reference, render_rejection,
+    BlockKind, Diagnostic, FileRef, Place, Program, Scope, Statement, Target, Verb, parse,
+    reference, render_rejection,
 };
 
 const EXAMPLE_MOVE_AND_FIX: &str = "\

@@ -915,7 +915,7 @@ struct FileCount<'a> {
 
 impl<S: FileStore> Workspace<S> {
     /// Stage a program as one transaction, or stage nothing.
-    pub fn exec(
+    pub(crate) fn exec(
         &mut self,
         source: &str,
         actor: &str,
