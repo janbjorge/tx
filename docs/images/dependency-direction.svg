@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="332" viewBox="0 0 720 332" role="img" aria-labelledby="t d">
   <title id="t">Crates depend inward toward tx-domain and tx-lang</title>
-  <desc id="d">Outer interface crates tx-cli and tx-tui depend on tx-daemon. tx-daemon depends on tx-app. tx-app depends on tx-domain and tx-lang. Both tx-domain and tx-lang are pure synchronous crates with zero I/O and no workspace dependencies. Scripts check_layers.py enforces these boundaries in CI.</desc>
+  <desc id="d">Outer interface crates tx-cli and tx-tui depend on tx-local. tx-local depends on tx-store-sqlite and tx-app. tx-store-sqlite depends on tx-app. tx-app depends on tx-domain and tx-lang. Both tx-domain and tx-lang are pure synchronous crates with zero I/O and no workspace dependencies. Scripts check_layers.py enforces these boundaries in CI.</desc>
   <style>
   text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:15px}
   .mono{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:14px}
@@ -54,17 +54,20 @@
   <text x="38" y="212" class="h mono">tx-tui</text>
   <text x="38" y="234" class="s ink2">tx watch TUI</text>
 
-  <text x="218" y="90" class="lbl muted">INFRASTRUCTURE</text>
-  <rect class="box2" x="218" y="138" width="140" height="84" rx="8"/>
-  <text x="232" y="164" class="h mono">tx-daemon</text>
-  <text x="232" y="186" class="s ink2">Unix sockets,</text>
-  <text x="232" y="205" class="s ink2">SQLite, events</text>
+  <text x="200" y="90" class="lbl muted">INFRASTRUCTURE</text>
+  <rect class="box2" x="200" y="98" width="170" height="72" rx="8"/>
+  <text x="214" y="124" class="h mono">tx-local</text>
+  <text x="214" y="146" class="s ink2">root, requests</text>
+
+  <rect class="box2" x="200" y="186" width="170" height="72" rx="8"/>
+  <text x="214" y="212" class="h mono">tx-store-sqlite</text>
+  <text x="214" y="234" class="s ink2">Store port, SQLite</text>
 
   <text x="404" y="90" class="lbl muted">USE CASES</text>
   <rect class="box2" x="404" y="138" width="128" height="84" rx="8"/>
   <text x="418" y="164" class="h mono">tx-app</text>
   <text x="418" y="186" class="s ink2">Workspace,</text>
-  <text x="418" y="205" class="s ink2">FileStore port</text>
+  <text x="418" y="205" class="s ink2">FileStore, Store</text>
 
   <text x="568" y="90" class="lbl acc">PURE CORE (NO I/O)</text>
   <rect class="accbox" x="568" y="98" width="128" height="72" rx="8"/>
@@ -75,9 +78,11 @@
   <text x="582" y="212" class="h mono acc">tx-lang</text>
   <text x="582" y="234" class="s ink2">exec parser</text>
 
-  <path class="a" d="M168 134 L214 166" marker-end="url(#m)"/>
-  <path class="a" d="M168 222 L214 194" marker-end="url(#m)"/>
-  <path class="a" d="M358 180 L400 180" marker-end="url(#m)"/>
+  <path class="a" d="M168 134 L196 134" marker-end="url(#m)"/>
+  <path class="a" d="M168 212 L196 164" marker-end="url(#m)"/>
+  <path class="a" d="M285 170 L285 182" marker-end="url(#m)"/>
+  <path class="a" d="M370 146 L400 166" marker-end="url(#m)"/>
+  <path class="a" d="M370 210 L400 194" marker-end="url(#m)"/>
   <path class="a-acc" d="M532 164 L564 140" marker-end="url(#m-acc)"/>
   <path class="a-acc" d="M532 196 L564 220" marker-end="url(#m-acc)"/>
 

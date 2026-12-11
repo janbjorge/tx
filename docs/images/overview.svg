@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="316" viewBox="0 0 720 316" role="img" aria-labelledby="t d">
-  <title id="t">tx stages edits in RAM until tx commit writes disk</title>
-  <desc id="d">Agents and people run tx find, tx peek, and tx exec against the local tx daemon. The daemon holds editable buffers, versions, and transactions in memory while source files on disk stay unchanged. People review staged changes with tx diff or tx watch. Running tx commit writes selected buffers atomically to disk so builds, tests, and Git can read them.</desc>
+  <title id="t">tx stages edits in .tx/ until tx commit writes disk</title>
+  <desc id="d">Agents and people run tx find, tx peek, and tx exec. Each command loads and saves the staged state in .tx/state.db of the workspace: editable buffers, versions, and transactions. Source files on disk stay unchanged. People review staged changes with tx diff or tx watch. Running tx commit writes selected buffers atomically to disk so builds, tests, and Git can read them.</desc>
   <style>
   text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:15px}
   .mono{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:13.5px}
@@ -57,7 +57,7 @@
   <text x="38" y="158" class="mono ink2">tx undo</text>
 
   <rect class="accbox" x="266" y="68" width="188" height="106" rx="8"/>
-  <text x="280" y="94" class="h acc">tx daemon (RAM)</text>
+  <text x="280" y="94" class="h acc">.tx/state.db</text>
   <text x="280" y="116" class="s ink2">staged buffers (@vN)</text>
   <text x="280" y="137" class="s ink2">rebasing &amp; checks</text>
   <text x="280" y="158" class="s ink2">transaction log</text>
