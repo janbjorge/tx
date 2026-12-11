@@ -16,6 +16,8 @@ Set these once in the shell or pass them with each command.
 | `--agent <name>` | `TX_AGENT` | Set the transaction actor. |
 
 The root defaults to the current directory, not the nearest Git root.
+`tx watch` is the exception: it takes no paths, so it uses the nearest
+parent directory that already has a running daemon.
 Without an actor name, a Claude Code session uses `session-` and the
 first 8 characters of its session id.
 Otherwise the actor defaults to `agent`.

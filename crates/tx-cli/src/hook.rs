@@ -155,12 +155,7 @@ fn resolve_hook_cwd(payload: &Value, fallback_cwd: &Path) -> PathBuf {
         Some(hook_cwd) if !hook_cwd.is_empty() => PathBuf::from(hook_cwd),
         _ => fallback_cwd.to_path_buf(),
     };
-    for dir in cwd.ancestors() {
-        if tx_daemon::socket_path_for_root(dir).is_ok_and(|sock| sock.exists()) {
-            return dir.to_path_buf();
-        }
-    }
-    cwd
+    tx_daemon::root_with_daemon(&cwd)
 }
 
 // The host session id names the mark file, so keep only characters that stay in its directory.

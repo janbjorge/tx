@@ -6,8 +6,8 @@ use crate::framing::{FramePayload, PROTOCOL_VERSION, decode_response, encode_fra
 use crate::handlers::{DaemonState, MAX_CLIENT_STATE_BYTES, dispatch};
 use crate::server::{run_daemon_with_signal, stream_events};
 use crate::socket::{
-    bind_daemon_listener, current_uid, db_path_for_root, ensure_private_dir, socket_base_dir,
-    socket_path_for_root,
+    bind_daemon_listener, current_uid, db_path_for_root, ensure_private_dir, root_with_daemon,
+    socket_base_dir, socket_path_for_root,
 };
 use crate::storage::{MAX_CLIENT_SESSIONS, SqliteStore, StorageWriter};
 use crate::{connect_or_spawn_blocking, run_daemon, send_request, send_request_blocking};
@@ -55,6 +55,17 @@ impl Drop for TempWorkspace {
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+#[test]
+fn root_with_daemon_walks_up_to_the_nearest_socket() {
+    let workspace = TempWorkspace::new("root-walk");
+    let sub = workspace.dir.join("a").join("b");
+    fs::create_dir_all(&sub).expect("create subdir");
+    let sock = socket_path_for_root(&workspace.dir).expect("socket path");
+    fs::write(&sock, b"").expect("fake socket");
+    assert_eq!(root_with_daemon(&sub), workspace.dir);
+    assert_eq!(root_with_daemon(&workspace.dir), workspace.dir);
 }
 
 #[test]

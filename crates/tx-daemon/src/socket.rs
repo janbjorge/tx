@@ -115,6 +115,16 @@ pub fn db_path_for_root(root: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// The nearest ancestor of `dir` (itself included) that has a daemon
+/// socket, else `dir`. Lets a client started in a subdirectory find the
+/// workspace daemon instead of spawning a new one for the subdirectory.
+pub fn root_with_daemon(dir: &Path) -> PathBuf {
+    dir.ancestors()
+        .find(|ancestor| socket_path_for_root(ancestor).is_ok_and(|sock| sock.exists()))
+        .unwrap_or(dir)
+        .to_path_buf()
+}
+
 pub(crate) struct BoundListener {
     pub(crate) listener: UnixListener,
     _lock: fs::File,
