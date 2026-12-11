@@ -18,7 +18,8 @@ the shell does not expand `$` or backslashes.
 
 If no program arrives on stdin within 5 seconds, `tx exec` exits 3.
 This stops a script that forgot the heredoc from hanging.
-Set `TX_EXEC_STDIN_TIMEOUT` to the number of seconds to wait; `0` waits forever.
+Set `TX_EXEC_STDIN_TIMEOUT` to the number of seconds to wait.
+A value of `0` waits forever.
 
 ```text
 tx exec [--intent <INTENT>] [--root <ROOT>] [--agent <AGENT>] [--diff] < program
