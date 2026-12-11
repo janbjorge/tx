@@ -16,14 +16,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use session::{SessionSaver, SyncMessage, connect_and_sync, spawn_sync_worker};
+use session::{SessionSaver, SyncMessage, load_snapshot, request, spawn_sync_worker};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tx_daemon::send_request;
 use tx_domain::protocol::{Event, Request, TxFileDiff, TxSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -559,17 +558,13 @@ impl Drop for TerminalGuard {
 }
 
 pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -> Result<()> {
-    let synced = connect_and_sync(&root, &session, filter.as_deref()).await?;
+    let snapshot = load_snapshot(&root, &session, filter.as_deref()).await?;
+    let cursor = snapshot.state_seq;
     let mut state = WatchState::new(Vec::new(), filter.clone());
-    state.apply_snapshot(synced.snapshot, synced.buffered_events, true);
+    state.apply_snapshot(snapshot, true);
 
     let mut saver = SessionSaver::new(session.clone(), state.to_session_state());
-    let mut sync_rx = spawn_sync_worker(
-        root.clone(),
-        session,
-        filter,
-        Some((synced.reader, synced.next_expected_seq)),
-    );
+    let mut sync_rx = spawn_sync_worker(root.clone(), session, filter, cursor);
 
     let mut guard = TerminalGuard::enter()?;
     let stdout = BufWriter::with_capacity(64 * 1024, io::stdout());
@@ -589,9 +584,7 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -
     input.stop();
     let restore_res = guard.restore(&mut terminal);
 
-    if tx_daemon::socket_path_for_root(&root).is_ok_and(|path| path.exists()) {
-        saver.flush_now(&root, &state.to_session_state()).await;
-    }
+    saver.flush_now(&root, &state.to_session_state()).await;
 
     restore_res?;
     res
@@ -676,12 +669,9 @@ async fn handle_input_event(ev: CEvent, root: &Path, state: &mut WatchState) -> 
 
 fn apply_sync_message(state: &mut WatchState, saver: &mut SessionSaver, msg: SyncMessage) {
     match msg {
-        SyncMessage::Resynced {
-            snapshot,
-            buffered_events,
-        } => {
+        SyncMessage::Resynced { snapshot } => {
             state.connection = ConnectionState::Connected;
-            state.apply_snapshot(*snapshot, buffered_events, false);
+            state.apply_snapshot(*snapshot, false);
             saver.resume_after_reconnect(&state.to_session_state());
         }
         SyncMessage::LiveEvent(ev) => {
@@ -772,9 +762,7 @@ async fn watch_loop(
             }
             () = wait_for_save_deadline(save_deadline) => {
                 let current = state.to_session_state();
-                if state.connection == ConnectionState::Connected
-                    && tx_daemon::socket_path_for_root(root).is_ok_and(|path| path.exists())
-                {
+                if state.connection == ConnectionState::Connected {
                     saver.flush_now(root, &current).await;
                 } else {
                     saver.pause_until_reconnect(&current);
@@ -800,7 +788,7 @@ async fn fetch_tx_file_diff(
     tx_id: u64,
     path: String,
 ) -> std::result::Result<TxFileDiff, String> {
-    let resp = send_request(root, &Request::GetTxFileDiff { tx_id, path })
+    let resp = request(root, Request::GetTxFileDiff { tx_id, path })
         .await
         .map_err(|err| format!("open failed: {err}"))?;
     if resp.exit_code != 0 {
@@ -1020,7 +1008,7 @@ async fn handle_key(
 }
 
 async fn run_request(root: &Path, state: &mut WatchState, request: &Request) {
-    match send_request(root, request).await {
+    match session::request(root, request.clone()).await {
         Ok(resp) => state.status_msg = resp.output.trim().to_string(),
         Err(err) => state.status_msg = format!("request failed: {err}"),
     }
@@ -1406,9 +1394,7 @@ fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::sync::atomic::AtomicUsize;
-    use tx_daemon::{run_daemon, socket_path_for_root};
 
     static TUI_TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -1805,10 +1791,8 @@ mod tests {
 
     fn unusable_root() -> PathBuf {
         let count = TUI_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("tx-tui-no-root-{}-{count}", std::process::id()));
-        fs::write(&path, "x").expect("write file used as root");
-        path
+        // A missing directory: `OsFileStore` fails before any store opens.
+        std::env::temp_dir().join(format!("tx-tui-no-root-{}-{count}", std::process::id()))
     }
 
     async fn press(code: char, root: &Path, state: &mut WatchState) {
@@ -1829,7 +1813,6 @@ mod tests {
         press('c', &root, &mut state).await;
         assert!(state.status_msg.contains("commit"));
         assert!(state.status_msg.contains("y to confirm"));
-        fs::remove_file(&root).expect("remove root file");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1840,7 +1823,6 @@ mod tests {
         press('U', &root, &mut state).await;
         press('y', &root, &mut state).await;
         assert_eq!(state.status_msg, "no staged tx to undo");
-        fs::remove_file(&root).expect("remove root file");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1854,7 +1836,6 @@ mod tests {
         assert_eq!(state.status_msg, "cancelled");
         press('y', &root, &mut state).await;
         assert_eq!(state.status_msg, "cancelled");
-        fs::remove_file(&root).expect("remove root file");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1866,7 +1847,6 @@ mod tests {
         press('c', &root, &mut state).await;
         press('y', &root, &mut state).await;
         assert!(state.status_msg.starts_with("request failed"));
-        fs::remove_file(&root).expect("remove root file");
     }
 
     fn sample_tx(id: u64, actor: &str, file: &str) -> TxSummary {
@@ -1987,63 +1967,6 @@ mod tests {
         assert_eq!(state.txs.len(), MAX_WATCH_TXS);
         assert_eq!(state.txs[0].id, total);
         assert_eq!(state.selected, MAX_WATCH_TXS - 1);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn subscriber_receives_live_events_on_current_thread_runtime() {
-        let seq = TUI_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("tx-tui-test-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&root).expect("create temp root");
-        fs::write(root.join("app.rs"), "fn main() {}\n").expect("write app.rs");
-
-        let daemon_root = root.clone();
-        let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
-
-        let sock_path = socket_path_for_root(&root).expect("socket path");
-        for _ in 0..40 {
-            if sock_path.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-
-        let synced = connect_and_sync(&root, "default", None)
-            .await
-            .expect("initial sync");
-        let mut sync_rx = spawn_sync_worker(
-            root.clone(),
-            "default".into(),
-            None,
-            Some((synced.reader, synced.next_expected_seq)),
-        );
-
-        let resp = send_request(
-            &root,
-            &Request::Peek {
-                path: "app.rs".into(),
-                start: Some(1),
-                end: Some(1),
-                block: None,
-                actor: "watcher-test".into(),
-            },
-        )
-        .await
-        .expect("send peek");
-        assert_eq!(resp.exit_code, 0);
-
-        let received = tokio::time::timeout(Duration::from_secs(2), sync_rx.recv())
-            .await
-            .expect("timed out waiting for live event")
-            .expect("event channel closed");
-        assert!(matches!(
-            received,
-            SyncMessage::LiveEvent(Event::Focus { .. })
-        ));
-
-        let _ = send_request(&root, &Request::Shutdown).await;
-        let _ = daemon_task.await;
-        let _ = fs::remove_file(sock_path);
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
