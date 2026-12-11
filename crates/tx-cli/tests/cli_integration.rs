@@ -1941,3 +1941,54 @@ fn exec_errors_when_stdin_never_closes() {
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("no program on stdin"), "{stderr}");
 }
+
+fn daemon_processes_for(root: &std::path::Path) -> Vec<String> {
+    let canonical = fs::canonicalize(root).expect("canonical root");
+    let needle = format!("__daemon --root {}", canonical.display());
+    let out = Command::new("ps")
+        .args(["-axww", "-o", "args="])
+        .output()
+        .expect("run ps");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| line.contains(&needle))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn cli_commands_start_no_daemon_process() {
+    let repo = TestRepo::new("no-daemon");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    let program = replace_line_program("a.txt@v1", 2, "two", &["TWO"]);
+    assert_eq!(
+        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
+        Some(0)
+    );
+    let edit = repo.run(&["exec"], Some(&program));
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+    for args in [
+        &["status"][..],
+        &["log"],
+        &["diff"],
+        &["status", "--qf"],
+        &["agents"],
+        &["undo"],
+        &["reload"],
+    ] {
+        let out = repo.run(args, None);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stdout_str(&out));
+    }
+    let stop = repo.run(&["hook"], Some(&stop_hook_payload("Stop", &repo.dir)));
+    assert_eq!(stop.status.code(), Some(0), "{}", stdout_str(&stop));
+    let edit = repo.run(&["exec"], Some(&program));
+    assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
+    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
+    assert_eq!(repo.read("a.txt"), "one\nTWO\nthree\n");
+
+    let daemons = daemon_processes_for(&repo.dir);
+    assert!(
+        daemons.is_empty(),
+        "a CLI command started a daemon: {daemons:?}"
+    );
+}

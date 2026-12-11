@@ -32,13 +32,15 @@ The crates have these responsibilities:
 - `tx-store-sqlite` implements the `Store` port with SQLite and owns
   the schema migrations. It depends on `tx-app` and `tx-domain`.
 - `tx-daemon` provides the async Unix socket server, broadcast event bus,
-  and client transport. It alone owns `tokio` networking. It saves state
-  through `tx-store-sqlite`.
+  and client transport. It alone owns `tokio` networking. It also holds
+  the in-process path: a `tx` command runs its request through `tx-app`
+  and saves state through `tx-store-sqlite`, with no daemon.
 - `tx-tui` provides the `ratatui` live watch TUI. It depends on
   `tx-domain` and `tx-daemon`.
-- `tx-cli` provides the thin `tx` binary composition root. It connects
-  CLI arguments to `tx-daemon` and `tx-tui`. It takes the help text of
-  `tx exec` from `tx-app`.
+- `tx-cli` provides the thin `tx` binary composition root. It runs each
+  request through the in-process path of `tx-daemon`. Only `tx watch`
+  starts a daemon, through `tx-tui`. It takes the help text of `tx exec`
+  from `tx-app`.
 
 `scripts/check_layers.py` checks this dependency graph in CI through
 `just layers`.

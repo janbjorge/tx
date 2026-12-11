@@ -64,12 +64,10 @@ tx peek src/main.rs 1..40
 The response gives the agent text, line numbers, and a buffer version.
 The agent uses that version when it submits a `tx exec` request.
 `tx-cli` parses the arguments and creates the protocol request.
-The client transport connects to the workspace's Unix socket and starts
-the daemon if needed.
-
-The daemon locks the workspace before dispatching the request.
-A long request, such as `find` or `commit`, holds that lock.
-It delays all other requests until it ends.
+It runs the request in its own process, with no daemon.
+It opens the workspace state database and starts a write transaction.
+That transaction locks the workspace until the request ends.
+A long request, such as `find` or `commit`, delays all other writers.
 `tx-app` loads the required buffers through `FileStore`.
 `tx-domain` rebases the target coordinates and verifies the intended text.
 An overlapping later edit causes a conflict instead of an overwrite.
@@ -80,13 +78,14 @@ The CLI sends the program as plain text.
 
 If the checks pass, `tx-app` accepts the transaction and updates workspace
 state.
-The daemon saves the change to SQLite and then publishes events.
-The CLI prints the response, and a connected watch client receives the
-activity.
+`tx-app` saves the change and its events to SQLite, and the transaction
+commits.
+The CLI then prints the response.
+A `tx watch` daemon reads the new events and shows the activity.
 The human can inspect the staged result before it reaches source files.
 
-Agents can submit requests concurrently, but the workspace lock serializes
-changes to shared state.
+Agents can submit requests concurrently, but the database write lock
+serializes changes to shared state.
 Version checks determine whether each request remains valid after earlier
 requests.
 The [buffer model](concepts.md) explains how coordinates change during

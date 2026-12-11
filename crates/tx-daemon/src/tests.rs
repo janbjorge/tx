@@ -9,7 +9,9 @@ use crate::socket::{
     bind_daemon_listener, current_uid, db_path_for_root, ensure_private_dir, root_with_daemon,
     socket_base_dir, socket_path_for_root,
 };
-use crate::{connect_or_spawn_blocking, run_daemon, send_request, send_request_blocking};
+use crate::{
+    connect_or_spawn_blocking, run_daemon, send_local, send_request, send_request_blocking,
+};
 use anyhow::Result;
 use std::fs;
 use std::io::{BufRead, BufReader as StdBufReader, Write};
@@ -302,6 +304,38 @@ async fn daemon_streams_events_and_shuts_down_cleanly() {
         .expect("join daemon")
         .expect("daemon clean exit");
     assert!(!sock_path.exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn daemon_streams_events_that_another_process_saved() {
+    let workspace = TempWorkspace::new("polled-events");
+    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
+    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
+    let daemon_root = workspace.dir.clone();
+    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
+    let (mut sub_reader, initial_seq) = subscribe_to_socket(&sock_path).await;
+
+    // A `tx` command runs the request in its own process and saves only to SQLite.
+    let root = workspace.dir.clone();
+    let edit = tokio::task::spawn_blocking(move || send_local(&root, upper_beta_exec()))
+        .await
+        .expect("join edit")
+        .expect("run edit");
+    assert_eq!(edit.exit_code, 0, "{}", edit.output);
+    let received = read_events(&mut sub_reader, initial_seq, 1).await;
+    assert!(
+        matches!(received[0], Event::TxApplied { .. }),
+        "got {received:?}"
+    );
+
+    let shutdown_resp = send_request(&workspace.dir, &Request::Shutdown)
+        .await
+        .expect("send shutdown");
+    assert_eq!(shutdown_resp.exit_code, 0);
+    daemon_task
+        .await
+        .expect("join daemon")
+        .expect("daemon clean exit");
 }
 
 async fn wait_for_socket(sock_path: &Path) {

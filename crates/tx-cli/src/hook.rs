@@ -149,13 +149,13 @@ fn hook_root(explicit: Option<PathBuf>, payload: &Value, fallback_cwd: &Path) ->
     explicit.unwrap_or_else(|| resolve_hook_cwd(payload, fallback_cwd))
 }
 
-// The payload cwd may be a subdirectory, so use the nearest ancestor that has a daemon socket.
+// The payload cwd may be a subdirectory, so use the nearest ancestor that has saved state.
 fn resolve_hook_cwd(payload: &Value, fallback_cwd: &Path) -> PathBuf {
     let cwd = match payload.get("cwd").and_then(Value::as_str) {
         Some(hook_cwd) if !hook_cwd.is_empty() => PathBuf::from(hook_cwd),
         _ => fallback_cwd.to_path_buf(),
     };
-    tx_daemon::root_with_daemon(&cwd)
+    tx_daemon::root_with_state(&cwd)
 }
 
 // The host session id names the mark file, so keep only characters that stay in its directory.
@@ -206,7 +206,7 @@ fn record_session_start(root: &Path, payload: &Value) {
         json: true,
         by: None,
     };
-    let Ok(resp) = tx_daemon::send_request_blocking(root, &request) else {
+    let Ok(resp) = tx_daemon::send_local(root, request) else {
         return;
     };
     let last_id = resp
@@ -225,15 +225,14 @@ fn read_session_mark(path: &Path) -> Option<u64> {
 }
 
 fn query_stop_snapshot(root: &Path, actor: &str, mark: Option<u64>) -> Option<StopSnapshot> {
-    let sock = tx_daemon::socket_path_for_root(root).ok()?;
-    if !sock.exists() {
+    if !tx_daemon::has_state(root) {
         return None;
     }
     let log_resp = match mark {
         Some(_) => Some(
-            tx_daemon::send_request_blocking(
+            tx_daemon::send_local(
                 root,
-                &tx_domain::protocol::Request::Log {
+                tx_domain::protocol::Request::Log {
                     limit: usize::MAX,
                     json: true,
                     by: Some(actor.to_string()),
@@ -243,9 +242,9 @@ fn query_stop_snapshot(root: &Path, actor: &str, mark: Option<u64>) -> Option<St
         ),
         None => None,
     };
-    let net_resp = tx_daemon::send_request_blocking(
+    let net_resp = tx_daemon::send_local(
         root,
-        &tx_domain::protocol::Request::NetDiff {
+        tx_domain::protocol::Request::NetDiff {
             by: Some(actor.to_string()),
             path: None,
         },
