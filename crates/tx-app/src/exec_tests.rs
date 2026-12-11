@@ -2881,14 +2881,152 @@ fn replace_refuses_tabs_against_spaces() {
     );
 }
 
+fn insert_with(file: &str, place: &str, with: &[&str]) -> String {
+    let mut body = String::new();
+    for line in with {
+        if !line.is_empty() {
+            body.push_str("    ");
+            body.push_str(line);
+        }
+        body.push('\n');
+    }
+    if let [only] = with
+        && !needs_block(only)
+    {
+        return format!("insert {{\n  file {{ {file} }}\n{place}  with {{ {only} }}\n}}\n");
+    }
+    format!("insert {{\n  file {{ {file} }}\n{place}  with {{\n{body}  }}\n}}\n")
+}
+
+const BEFORE_A: &str = "  place { before line }\n  where { fun a() }\n";
+
 #[test]
-fn insert_keeps_the_indent_it_is_given() {
-    let (mut workspace, _) = setup(&[("f.txt", "fn main() {\n    let x = 1;\n}\n")]);
-    let source = insert_line("after", "let x", "let y = 2;");
-    let response = run_ok(&mut workspace, &source);
-    assert!(!response.output.contains("note:"), "{}", response.output);
-    assert_eq!(
-        text(&workspace, "f.txt"),
-        "fn main() {\n    let x = 1;\nlet y = 2;\n}\n"
+fn insert_before_aligns_a_dropped_indent_and_keeps_the_shape() {
+    let (mut workspace, _) = setup(&[("f.kt", "class T {\n  @Test fun a() {\n  }\n}\n")]);
+    let source = insert_with(
+        "f.kt",
+        BEFORE_A,
+        &["@Test fun b() {", "    check()", "", "}", ""],
     );
+    let response = run_ok(&mut workspace, &source);
+    assert!(
+        response
+            .output
+            .contains("\nnote: tx aligned 3 new lines to the indent of line 2: 2 spaces\n"),
+        "{}",
+        response.output
+    );
+    assert_eq!(
+        text(&workspace, "f.kt"),
+        "class T {\n  @Test fun b() {\n      check()\n\n  }\n\n  @Test fun a() {\n  }\n}\n"
+    );
+}
+
+#[test]
+fn insert_after_a_block_uses_its_first_line_as_the_reference() {
+    let (mut workspace, _) = setup(&[("f.py", "class T:\n    def a(self):\n        run()\n")]);
+    let place = "  place { after block indent }\n  where { def a(self): }\n";
+    let source = insert_with("f.py", place, &["def b(self): pass"]);
+    let response = run_ok(&mut workspace, &source);
+    assert!(
+        response
+            .output
+            .contains("note: tx aligned 1 new line to the indent of line 2: 4 spaces\n"),
+        "{}",
+        response.output
+    );
+    assert_eq!(
+        text(&workspace, "f.py"),
+        "class T:\n    def a(self):\n        run()\n    def b(self): pass\n"
+    );
+}
+
+#[test]
+fn insert_aligns_to_a_tab_indent() {
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n\tx := 1\n}\n")]);
+    let place = "  place { before line }\n  where { x := 1 }\n";
+    let response = run_ok(&mut workspace, &insert_with("f.go", place, &["y := 2"]));
+    assert!(
+        response
+            .output
+            .contains("note: tx aligned 1 new line to the indent of line 2: 1 tab\n"),
+        "{}",
+        response.output
+    );
+    assert_eq!(
+        text(&workspace, "f.go"),
+        "func f() {\n\ty := 2\n\tx := 1\n}\n"
+    );
+}
+
+#[track_caller]
+fn assert_insert_unchanged(content: &str, place: &str, with: &[&str], expected: &str) {
+    let (mut workspace, _) = setup(&[("f.txt", content)]);
+    let response = run_ok(&mut workspace, &insert_with("f.txt", place, with));
+    assert!(!response.output.contains("note:"), "{}", response.output);
+    assert_eq!(text(&workspace, "f.txt"), expected);
+}
+
+#[test]
+fn insert_keeps_lines_that_already_have_the_reference_indent() {
+    let place = "  place { before line }\n  where { b() }\n";
+    assert_insert_unchanged(
+        "f() {\n    b()\n}\n",
+        place,
+        &["    a()"],
+        "f() {\n    a()\n    b()\n}\n",
+    );
+}
+
+#[test]
+fn insert_after_an_opener_keeps_the_deeper_lines() {
+    let place = "  place { after line }\n  where { def f(): }\n";
+    assert_insert_unchanged(
+        "def f():\n    pass\n",
+        place,
+        &["    x = 1"],
+        "def f():\n    x = 1\n    pass\n",
+    );
+}
+
+#[test]
+fn insert_trusts_a_writer_who_gives_another_indent() {
+    let place = "  place { before line }\n  where { b() }\n";
+    assert_insert_unchanged(
+        "f() {\n    b()\n}\n",
+        place,
+        &["  a()"],
+        "f() {\n  a()\n    b()\n}\n",
+    );
+}
+
+#[test]
+fn insert_at_the_file_edges_keeps_no_indent_lines() {
+    assert_insert_unchanged(
+        "    a\n    b\n",
+        "  place { before first line }\n",
+        &["x"],
+        "x\n    a\n    b\n",
+    );
+    assert_insert_unchanged(
+        "    a\n    b\n",
+        "  place { after last line }\n",
+        &["x"],
+        "    a\n    b\nx\n",
+    );
+}
+
+#[test]
+fn insert_next_to_a_line_with_no_indent_keeps_the_lines() {
+    let place = "  place { before line }\n  where { b() }\n";
+    assert_insert_unchanged("a()\nb()\n", place, &["x()"], "a()\nx()\nb()\n");
+}
+
+#[test]
+fn move_keeps_its_lines_next_to_an_indented_line() {
+    let (mut workspace, _) = setup(&[("f.txt", "top\nf() {\n    b()\n}\n")]);
+    let source = "move {\n  file { f.txt }\n  target { line }\n  where { top }\n  to {\n    file { f.txt }\n    place { before line }\n    where { b() }\n  }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert!(!response.output.contains("note:"), "{}", response.output);
+    assert_eq!(text(&workspace, "f.txt"), "f() {\ntop\n    b()\n}\n");
 }

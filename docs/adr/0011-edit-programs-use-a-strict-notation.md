@@ -121,7 +121,10 @@ Rejected alternatives:
 - Three conveniences left the CLI with the removed commands and
   `tx batch`. A `sub` statement always needs `expect { N }`. A `replace`
   statement aligns its text to the indent of the first target line, or
-  refuses. An `insert` statement adds text as written, with no indentation.
+  refuses. An `insert` next to a target adds the indent of the first target
+  line when the first new line has none; else it adds text as written. A
+  writer who gives an indent is trusted, because an insert often sits after
+  an opener.
   A numbered span never moves to a nearby line.
 - A block does not include the lines above it, such as a decorator.
 

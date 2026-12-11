@@ -56,7 +56,8 @@ replace {
 ```
 
 In `replace`, `tx` aligns the new lines to the indent of the first target
-line and adds a note. Other verbs add no indentation.
+line and adds a note. `insert` follows a narrower rule, given in its
+section. `move` and `sub` add no indentation.
 Inside a multi-line `with` block, every value line starts with the indent
 of `with` plus two spaces: four spaces in a statement.
 `tx` strips those layout spaces and preserves the remaining spaces
@@ -132,6 +133,17 @@ It can also name a file boundary: `before first line` or `after last line`,
 which take no `where` field.
 An empty file has both boundary places, and `before first line` orders
 before `after last line`.
+
+When the place is `before TARGET` or `after TARGET`, `tx` can fix a
+dropped base indent. The reference line is the first line of the target,
+also for `after`. If the first new line that is not empty has no indent,
+and the reference line has an indent, `tx` adds the indent of the
+reference line to every new line that is not empty. Empty lines and the
+relative indent stay as they are. `tx` adds a note, as `replace` does.
+In every other case, `insert` adds the lines as written. A writer who
+gives the first new line an indent is trusted: an insert often sits after
+an opener or before a closer, where the new lines have more indent than
+the reference line.
 
 ### move
 

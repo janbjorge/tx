@@ -130,7 +130,9 @@ Rules that models get wrong:
 - Put one empty line between statements, and nowhere else.
 - Write words in lowercase. Quote the heredoc delimiter: `<<'TX'`.
 - `replace` aligns `with` to the indent of the first target line, or
-  refuses. `insert` and `sub` add no indentation: write it exactly.
+  refuses. `insert` next to a target adds that indent when the first
+  new line has none, and else adds the lines as written. `sub` adds no
+  indentation: write it exactly.
 - A `sub` statement always needs `expect { N }`.
 - Write `@vN` from your read with a numbered span. `tx` accepts the
   span without it only when no edit since the file loaded moved or

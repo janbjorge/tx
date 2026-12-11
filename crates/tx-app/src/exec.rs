@@ -66,6 +66,8 @@ struct GapEdit {
     /// The gap is `after last line` of an empty file. It follows a
     /// `before first line` gap at the same `at`.
     empty_tail: bool,
+    /// The note that the reply shows below the report line of an insert.
+    note: Option<String>,
     lines: Vec<String>,
 }
 
@@ -309,8 +311,28 @@ impl Site<'_> {
             origin: self.origin(verb),
             at,
             empty_tail: matches!(place, Place::AfterLastLine) && self.buf.lines.is_empty(),
+            note: None,
             lines,
         }
+    }
+
+    /// Give the new lines of an `insert` next to a target the indent of the
+    /// first line of that target, when the writer gave the first new line no indent.
+    fn align_insert(&self, place: &Place, head: usize, edit: &mut GapEdit) -> Result<(), Failure> {
+        let (Place::Before(target) | Place::After(target)) = place else {
+            return Ok(());
+        };
+        let first = edit.lines.iter().find(|line| !line.trim().is_empty());
+        if first.is_some_and(|line| !indent_of(line).is_empty()) {
+            return Ok(());
+        }
+        let number = self.target(target, head)?.0;
+        // The shift only adds an indent, so `align` cannot fail here.
+        if let Ok(Some(done)) = align(&self.buf.lines[number - 1], &edit.lines) {
+            edit.note = Some(done.note(number));
+            edit.lines = done.lines;
+        }
+        Ok(())
     }
 
     /// Give the new lines of a `replace` the indent of its first target line.
@@ -1064,8 +1086,9 @@ impl<S: FileStore> Workspace<S> {
                 let head = layout.field("place", 2, line);
                 for site in self.sites(&layout, line, files)? {
                     let at = site.place(place, head)?;
-                    plan.gaps
-                        .push(site.gap_edit("insert", (place, at), with.clone()));
+                    let mut edit = site.gap_edit("insert", (place, at), with.clone());
+                    site.align_insert(place, head, &mut edit)?;
+                    plan.gaps.push(edit);
                 }
             }
             Verb::Move { .. } => self.plan_move(statement, &layout, actor, &mut plan)?,
@@ -1609,7 +1632,11 @@ impl<S: FileStore> Workspace<S> {
         let label = span_label(start, length);
         let view = self.buffers[&gap.origin.rel].boundary_view(start, length);
         let Some(from) = source else {
-            return (format!("insert {tag} {label} (+{length})"), view);
+            let mut header = format!("insert {tag} {label} (+{length})");
+            if let Some(note) = &gap.note {
+                let _ = write!(header, "\nnote: {note}");
+            }
+            return (header, view);
         };
         let from_tag = self.tag(&from.origin);
         (
