@@ -1,0 +1,93 @@
+# Sources for the tx benchmark corpus (D12, T7).
+# licence is an SPDX id and must be on the allowlist in bench/corpus.py.
+# Every text file type is allowed; only generated files are filtered.
+
+[[repo]]
+slug = "tmux"
+url = "https://github.com/tmux/tmux.git"
+licence = "ISC"
+since = "2026-07-01"
+
+[[repo]]
+slug = "argo-helm"
+url = "https://github.com/argoproj/argo-helm.git"
+licence = "Apache-2.0"
+since = "2026-07-01"
+
+[[repo]]
+slug = "pydantic"
+url = "https://github.com/pydantic/pydantic.git"
+licence = "MIT"
+since = "2026-07-01"
+
+[[repo]]
+slug = "tinygrad"
+url = "https://github.com/tinygrad/tinygrad.git"
+licence = "MIT"
+since = "2026-07-01"
+
+[[repo]]
+slug = "fastapi"
+url = "https://github.com/fastapi/fastapi.git"
+licence = "MIT"
+since = "2026-07-01"
+
+[[repo]]
+slug = "hono"
+url = "https://github.com/honojs/hono.git"
+licence = "MIT"
+since = "2026-07-01"
+
+[[repo]]
+slug = "bubbletea"
+url = "https://github.com/charmbracelet/bubbletea.git"
+licence = "MIT"
+since = "2026-07-01"
+
+[[repo]]
+slug = "gleam"
+url = "https://github.com/gleam-lang/gleam.git"
+licence = "Apache-2.0"
+since = "2026-07-01"
+
+[[repo]]
+slug = "ghostty"
+url = "https://github.com/ghostty-org/ghostty.git"
+licence = "MIT"
+since = "2026-07-01"
+
+[[repo]]
+slug = "phoenix"
+url = "https://github.com/phoenixframework/phoenix.git"
+licence = "MIT"
+since = "2026-07-01"
+
+[[repo]]
+slug = "snacks-nvim"
+url = "https://github.com/folke/snacks.nvim.git"
+licence = "Apache-2.0"
+since = "2026-07-01"
+
+[[repo]]
+slug = "okhttp"
+url = "https://github.com/square/okhttp.git"
+licence = "Apache-2.0"
+since = "2026-07-01"
+
+[[repo]]
+slug = "docker-python"
+url = "https://github.com/docker-library/python.git"
+licence = "MIT"
+since = "2026-07-01"
+
+[[repo]]
+slug = "terraform-aws-vpc"
+url = "https://github.com/terraform-aws-modules/terraform-aws-vpc.git"
+licence = "Apache-2.0"
+since = "2026-07-01"
+
+[[repo]]
+slug = "ohmyzsh"
+url = "https://github.com/ohmyzsh/ohmyzsh.git"
+licence = "MIT"
+since = "2026-07-01"
