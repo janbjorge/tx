@@ -273,20 +273,12 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    let explicit_root = cli.root.is_some();
     let root = match cli.root {
         Some(dir) => dir,
         None => std::env::current_dir()?,
     };
 
-    // Watch takes no root-relative paths, so it can join the daemon of a parent
-    // directory; other commands keep the cwd so their path arguments still resolve.
     if let Cmd::Watch { follow, session } = cli.cmd {
-        let root = if explicit_root {
-            root
-        } else {
-            tx_daemon::root_with_daemon(&root)
-        };
         return run_async(tx_tui::run_watch(root, follow, session));
     }
 
