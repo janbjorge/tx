@@ -1,8 +1,7 @@
-//! The in-process path: each `tx` command runs its request in its own
-//! process. The state database serializes the writers, so no daemon holds
-//! the workspace.
+//! Each `tx` command runs its request in its own process. The state
+//! database serializes the writers.
 
-use crate::socket::db_path_for_root;
+use crate::root::state_db_path;
 use anyhow::{Result, anyhow};
 use std::path::Path;
 use tx_app::{EventsAfter, OsFileStore, Store, handle};
@@ -12,7 +11,7 @@ use tx_store_sqlite::SqliteStore;
 /// Run `req` in this process against the workspace at `root`.
 pub fn send_local(root: &Path, req: Request) -> Result<Response> {
     let files = OsFileStore::new(root).map_err(|err| anyhow!(err))?;
-    let mut store = SqliteStore::open(&db_path_for_root(root)?)?;
+    let mut store = SqliteStore::open(&state_db_path(root))?;
     let handled = handle(files, &mut store, req).map_err(|err| anyhow!(err))?;
     Ok(handled.response)
 }
@@ -20,7 +19,7 @@ pub fn send_local(root: &Path, req: Request) -> Result<Response> {
 /// The stored events after `seq`, oldest first. `None` means that the
 /// store dropped some of them, so the reader must load a snapshot.
 pub fn events_after_local(root: &Path, seq: u64) -> Result<Option<Vec<(u64, Event)>>> {
-    let store = SqliteStore::open(&db_path_for_root(root)?)?;
+    let store = SqliteStore::open(&state_db_path(root))?;
     match Store::events_after(&store, seq).map_err(|err| anyhow!(err))? {
         EventsAfter::Events(events) => Ok(Some(events)),
         EventsAfter::Gap => Ok(None),

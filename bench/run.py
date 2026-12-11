@@ -254,7 +254,6 @@ def run_task(d: Path, args, out: Path) -> dict:
             timed_out = True
             out_b = e.stdout or ""
             lines = (out_b.decode(errors="replace") if isinstance(out_b, bytes) else out_b).splitlines()
-        subprocess.run(["tx", "shutdown"], cwd=ws, env=env, capture_output=True, timeout=30)
         problems = compare_trees(ws, d / "after")
     except Exception as e:  # noqa: BLE001
         harness_err = f"{type(e).__name__}: {e}"

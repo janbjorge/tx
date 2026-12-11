@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -59,13 +58,6 @@ class TxArmConfigTests(unittest.TestCase):
             run_ab.install_tx_arm_config("mock", workdir, "/opt/bin/tx")
             self.assertEqual(list(workdir.iterdir()), [])
 
-    def test_tx_socket_path_matches_daemon_hash(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            workdir = Path(tmp)
-            canonical = str(workdir.resolve())
-            digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
-            self.assertEqual(run_ab.tx_socket_path(workdir).name, f"{digest}.sock")
-
 
 class ContaminationTests(unittest.TestCase):
     def _arm(self, arm: str, seen: bool) -> run_ab.ArmResult:
@@ -75,7 +67,7 @@ class ContaminationTests(unittest.TestCase):
             wall_ms=1,
             passed=True,
             verify_exit_code=0,
-            tx_daemon_seen=seen,
+            tx_seen=seen,
         )
 
     def test_only_native_arm_can_be_contaminated(self) -> None:
@@ -106,7 +98,7 @@ class ContaminationTests(unittest.TestCase):
         self.assertNotIn("CONTAMINATED", table)
         self.assertNotIn("WARNING", table)
 
-    def test_run_arm_marks_native_contaminated_when_daemon_socket_exists(self) -> None:
+    def test_run_arm_marks_native_contaminated_when_a_tx_folder_appears(self) -> None:
         task = {
             "id": "single_fn_edit",
             "fixture": "single_fn_edit",
@@ -114,17 +106,16 @@ class ContaminationTests(unittest.TestCase):
             "verify_cmd": "python -c 'pass'",
         }
         usage = run_ab.UsageMetrics(input_tokens=1, output_tokens=1)
-        with (
-            mock.patch.object(run_ab, "_run_agent_arm", return_value=usage),
-            mock.patch.object(run_ab, "_shutdown_tx_daemon") as mock_shutdown,
-            mock.patch.object(run_ab, "tx_socket_path") as mock_sock,
-        ):
-            mock_sock.return_value.exists.return_value = True
+
+        def agent_runs_tx_init(_prompt, workdir, _env):
+            (workdir / ".tx").mkdir()
+            return usage
+
+        with mock.patch.object(run_ab, "_run_agent_arm", side_effect=agent_runs_tx_init):
             result = run_ab.run_arm(
                 task=task, arm="native", runner="cursor", tx_bin="/usr/bin/true"
             )
         self.assertTrue(result.contaminated)
-        mock_shutdown.assert_called_once()
 
     def test_main_exit_code_is_1_when_contaminated(self) -> None:
         contaminated = run_ab.TaskComparison(
@@ -459,12 +450,6 @@ class EndToEndMockBenchmarkTests(unittest.TestCase):
             self.assertFalse(
                 comp.native.contaminated, f"{comp.task_id} native arm used tx"
             )
-            self.assertTrue(comp.tx.tx_daemon_seen, f"{comp.task_id} tx arm never used tx")
-            sock_path = run_ab.tx_socket_path(Path(comp.tx.workdir))
-            self.assertFalse(
-                sock_path.exists(),
-                f"stray tx daemon socket remained at {sock_path}",
-            )
 
         totals = run_ab.compute_totals(report.tasks)
         self.assertGreater(totals["pct_saved"], 0.0)
@@ -516,13 +501,10 @@ class MockTxWorkflowTests(unittest.TestCase):
             workdir = Path(tmp).resolve()
             fixtures.materialize_fixture(task_id, workdir)
             env = run_ab._build_arm_env("tx", workdir, tx_bin)
-            try:
-                with mock.patch.object(run_ab, "_run_tx_cli", side_effect=recording):
-                    run_ab._run_mock_arm(task_id, "tx", workdir, tx_bin, env)
-                task = run_ab.load_tasks(task_filter=[task_id])[0]
-                passed, _, output = run_ab.run_verify(task["verify_cmd"], workdir)
-            finally:
-                run_ab._shutdown_tx_daemon(tx_bin, workdir, env)
+            with mock.patch.object(run_ab, "_run_tx_cli", side_effect=recording):
+                run_ab._run_mock_arm(task_id, "tx", workdir, tx_bin, env)
+            task = run_ab.load_tasks(task_filter=[task_id])[0]
+            passed, _, output = run_ab.run_verify(task["verify_cmd"], workdir)
         self.assertTrue(passed, output)
         return calls, stdins, passed
 
@@ -575,20 +557,15 @@ class MockTxWorkflowTests(unittest.TestCase):
             fixtures.materialize_fixture("block_move", workdir)
             env = run_ab._build_arm_env("tx", workdir, tx_bin)
             before = (workdir / "pipeline.py").read_bytes()
-            try:
-                program = (
-                    "move {\n  file { pipeline.py }\n  target { block indent }\n"
-                    "  where { def nope( }\n"
-                    "  to {\n    file { parsers.py }\n    place { after last line }\n  }\n"
-                    "}\n"
-                )
-                proc, _, _ = run_ab._run_tx_cli(
-                    tx_bin, ["exec"], workdir, env, stdin_text=program
-                )
-                self.assertNotEqual(proc.returncode, 0)
-                run_ab._run_tx_cli(tx_bin, ["commit"], workdir, env)
-            finally:
-                run_ab._shutdown_tx_daemon(tx_bin, workdir, env)
+            program = (
+                "move {\n  file { pipeline.py }\n  target { block indent }\n"
+                "  where { def nope( }\n"
+                "  to {\n    file { parsers.py }\n    place { after last line }\n  }\n"
+                "}\n"
+            )
+            proc, _, _ = run_ab._run_tx_cli(tx_bin, ["exec"], workdir, env, stdin_text=program)
+            self.assertNotEqual(proc.returncode, 0)
+            run_ab._run_tx_cli(tx_bin, ["commit"], workdir, env)
             self.assertEqual((workdir / "pipeline.py").read_bytes(), before)
 
 

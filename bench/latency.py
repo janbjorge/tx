@@ -17,7 +17,6 @@ p95 in ms per command, plus 8 parallel peek calls.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -149,24 +148,12 @@ def state_counts(tx: Tx) -> tuple[int, int]:
 
 
 def store_bytes(root: Path) -> int | None:
-    """Size of the state database, for the daemon (cache dir) or .tx/ layout."""
-    short = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:16]
-    for candidate in (root / ".tx" / "state.db", Path.home() / ".cache" / "tx" / f"{short}.db"):
-        if candidate.exists():
-            return sum(
-                part.stat().st_size
-                for part in candidate.parent.glob(candidate.name + "*")
-                if part.is_file()
-            )
-    return None
+    """Size of the state database and its WAL files."""
+    parts = [part for part in (root / ".tx").glob("state.db*") if part.is_file()]
+    return sum(part.stat().st_size for part in parts) if parts else None
 
 
 def cleanup(tx: Tx) -> None:
-    if tx.has("shutdown"):
-        subprocess.run([tx.binary, "shutdown", "--root", tx.root], capture_output=True, env=tx.env)
-    short = hashlib.sha256(str(tx.root.resolve()).encode()).hexdigest()[:16]
-    for leftover in (Path.home() / ".cache" / "tx").glob(f"{short}.*"):
-        leftover.unlink(missing_ok=True)
     shutil.rmtree(tx.root, ignore_errors=True)
 
 
@@ -198,7 +185,7 @@ def main() -> None:
         first = tx.run("status")
         floor = {"--version (process start)": [tx.run("--version", root=False) for _ in range(args.calls)]}
         table("Process start floor", floor)
-        print(f"\nfirst call (cold, includes any daemon spawn): {first:.1f} ms")
+        print(f"\nfirst call (cold): {first:.1f} ms")
         table("Small state (fresh store, one file)", measure(tx, main_path, args.calls, "small"))
         print(f"\nstore bytes after small run: {store_bytes(root)}")
         start = time.perf_counter()

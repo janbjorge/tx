@@ -58,8 +58,7 @@ const CONFLICT_CONTEXT: usize = 4;
 const CONFLICT_INNER_CONTEXT: usize = 2;
 
 /// Longest time one request may spend on line diffs. A timed-out diff is
-/// still valid, only less minimal, and it keeps the single-threaded daemon
-/// responsive.
+/// still valid, only less minimal, and it keeps the command responsive.
 const DIFF_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// Map a range one version back across an edit of the checking actor. An

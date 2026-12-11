@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process;
 use std::sync::mpsc;
 use std::time::Duration;
-use tx_domain::protocol::{FileSummary, Request, Response, StagedFile};
+use tx_domain::protocol::{FileSummary, Request, StagedFile};
 use tx_domain::quickfix::{format_diff_quickfix, format_status_quickfix};
 
 const TOP_AFTER_HELP: &str = "\
@@ -167,18 +167,11 @@ enum Cmd {
         #[arg(long)]
         no_diff: bool,
     },
-    /// Stop the background daemon for this workspace
-    Shutdown,
     /// `PreToolUse` guard that redirects existing-file edits to tx when `TX_ENFORCE=1`
     Hook {
         /// Enforce even when `TX_ENFORCE` is not set
         #[arg(long)]
         enforce: bool,
-    },
-    #[command(name = "__daemon", hide = true)]
-    InternalDaemon {
-        #[arg(long)]
-        root: PathBuf,
     },
 }
 
@@ -273,10 +266,6 @@ fn resolve_actor(agent: Option<String>) -> String {
 fn run() -> Result<()> {
     let cli = Cli::parse();
 
-    if let Cmd::InternalDaemon { root } = cli.cmd {
-        return run_async(tx_daemon::run_daemon(root));
-    }
-
     if let Cmd::Hook { enforce } = cli.cmd {
         let actor = resolve_actor(cli.agent);
         let code = hook::run_hook(enforce, cli.root.as_deref(), &actor);
@@ -329,28 +318,9 @@ fn run() -> Result<()> {
         return run_quickfix(&root, QuickfixMode::Diff, path.as_deref(), by);
     }
 
-    if matches!(cli.cmd, Cmd::Shutdown) {
-        return run_shutdown(&root);
-    }
-
     let actor = resolve_actor(cli.agent);
     let req = build_request(cli.cmd, actor)?;
     let resp = tx_daemon::send_local(&root, req)?;
-    print!("{}", resp.output);
-    if resp.exit_code != 0 {
-        process::exit(resp.exit_code);
-    }
-    Ok(())
-}
-
-/// Only `tx watch` starts a daemon, so stop one only when it runs.
-fn run_shutdown(root: &std::path::Path) -> Result<()> {
-    let running = tx_daemon::socket_path_for_root(root).is_ok_and(|sock| sock.exists());
-    let resp = if running {
-        tx_daemon::send_request_blocking(root, &Request::Shutdown)?
-    } else {
-        Response::ok("daemon stopped\n")
-    };
     print!("{}", resp.output);
     if resp.exit_code != 0 {
         process::exit(resp.exit_code);
@@ -482,12 +452,7 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             all,
         }),
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
-        Cmd::Init
-        | Cmd::Shutdown
-        | Cmd::Watch { .. }
-        | Cmd::Open { .. }
-        | Cmd::Hook { .. }
-        | Cmd::InternalDaemon { .. } => {
+        Cmd::Init | Cmd::Watch { .. } | Cmd::Open { .. } | Cmd::Hook { .. } => {
             unreachable!("handled before build_request")
         }
     }

@@ -1229,7 +1229,7 @@ impl<S: FileStore> Workspace<S> {
     }
 
     /// Edits that cancel out leave nothing to write, but their transactions
-    /// are finished, so mark them committed and tell the daemon to persist it.
+    /// are finished, so mark them committed and let the caller persist it.
     fn nothing_to_commit(&mut self, actor: &str, json: bool) -> (Response, Vec<Event>) {
         let resp = build_empty_commit_response(actor, json);
         let tx_ids = self.mark_committed_transactions();

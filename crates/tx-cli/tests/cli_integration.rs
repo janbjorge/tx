@@ -79,13 +79,6 @@ impl TestRepo {
 
 impl Drop for TestRepo {
     fn drop(&mut self) {
-        let _ = Command::new(env!("CARGO_BIN_EXE_tx"))
-            .arg("--root")
-            .arg(&self.dir)
-            .arg("shutdown")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -509,50 +502,6 @@ fn find_groups_hits_by_file_and_peek_uses_bare_gutter() {
 }
 
 #[test]
-fn daemon_survives_kill_of_spawning_process_group() {
-    use std::io::Write as _;
-    use std::os::unix::process::CommandExt;
-
-    let repo = TestRepo::new("pgkill");
-    repo.write("a.txt", "one\ntwo\nthree\n");
-
-    // Emulate an agent tool runner: the client leads its own process group.
-    let mut client = Command::new(env!("CARGO_BIN_EXE_tx"))
-        .arg("--root")
-        .arg(&repo.dir)
-        .arg("exec")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .expect("spawn tx exec");
-    let program = replace_line_program("a.txt@v1", 2, "two", &["TWO"]);
-    client
-        .stdin
-        .take()
-        .expect("client stdin")
-        .write_all(program.as_bytes())
-        .expect("write program");
-    let client_pid = client.id();
-    let out = client.wait_with_output().expect("wait for tx exec");
-    assert_eq!(out.status.code(), Some(0), "{}", stdout_str(&out));
-
-    // Tool runners kill the whole group when the call ends. With a detached
-    // daemon the group is already empty, so a non-zero exit here is expected.
-    let _ = Command::new("kill")
-        .args(["-9", &format!("-{client_pid}")])
-        .stderr(Stdio::null())
-        .status();
-
-    let status = stdout_str(&repo.run(&["status"], None));
-    assert!(
-        status.contains("a.txt"),
-        "the daemon must outlive the spawning process group: {status}"
-    );
-}
-
-#[test]
 fn sub_renames_across_three_files_in_one_transaction_and_commits() {
     let repo = TestRepo::new("sub-rename");
     repo.write("src/a.rs", "fn old_name() {}\nlet x = old_name();\n");
@@ -643,7 +592,7 @@ fn sub_span_capture_groups_diff_flag_and_undo() {
 }
 
 #[test]
-fn sqlite_persistence_survives_daemon_stop_and_restart() {
+fn sqlite_persistence_survives_between_processes() {
     let repo = TestRepo::new("sqlite-restart");
     repo.write("a.txt", "one\ntwo\nthree\n");
 
@@ -656,9 +605,6 @@ fn sqlite_persistence_survives_daemon_stop_and_restart() {
     );
     assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
     assert_eq!(repo.read("a.txt"), "one\ntwo\nthree\n");
-
-    let stop = repo.run(&["shutdown"], None);
-    assert_eq!(stop.status.code(), Some(0));
 
     let status = stdout_str(&repo.run(&["status"], None));
     assert!(status.contains("a.txt"), "{status}");
@@ -682,7 +628,6 @@ fn sqlite_persistence_survives_daemon_stop_and_restart() {
         "{}",
         stdout_str(&edit_again)
     );
-    assert_eq!(repo.run(&["shutdown"], None).status.code(), Some(0));
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     assert_eq!(repo.read("a.txt"), "one\nSECOND\nthree\n");
 }
@@ -754,7 +699,7 @@ fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
     let claude_payload = stop_hook_payload("Stop", &repo.dir);
     let cursor_payload = stop_hook_payload("stop", &repo.dir);
 
-    // No daemon running yet -> Allow (exit 0, empty stdout).
+    // Nothing read or staged yet -> Allow (exit 0, empty stdout).
     for payload in [&claude_payload, &cursor_payload] {
         let out = repo.run(&["hook"], Some(payload));
         assert_eq!(out.status.code(), Some(0));
@@ -764,7 +709,7 @@ fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
     // A commit before the session starts stays out of the session summary.
     commit_then_start_session(&repo, "old.txt@v1");
 
-    // Daemon running after read-only peek with no edits -> Allow.
+    // A read-only peek with no edits -> Allow.
     assert_eq!(
         repo.run(&["peek", "notes.txt", "1..3"], None).status.code(),
         Some(0)
@@ -879,7 +824,7 @@ fn run_hook_without_root(cwd: &std::path::Path, payload: &str, envs: &[(&str, &s
 }
 
 #[test]
-fn hook_from_subdirectory_finds_workspace_with_running_daemon() {
+fn hook_from_subdirectory_finds_the_workspace() {
     let repo = TestRepo::new("hook-subdir");
     repo.write("top.txt", "one\ntwo\nthree\n");
     repo.write("sub/inner.txt", "x\n");
@@ -1023,8 +968,7 @@ fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_resta
         stdout_str(&commit_ok)
     );
 
-    // Verify clean state survives daemon shutdown and restart.
-    assert_eq!(repo.run(&["shutdown"], None).status.code(), Some(0));
+    // Verify clean state survives into the next process.
     let restarted_status: serde_json::Value =
         serde_json::from_str(&stdout_str(&repo.run(&["status", "--json"], None)))
             .expect("valid restarted status json");
@@ -1722,7 +1666,6 @@ fn hook_stop_prefers_explicit_root_over_payload_cwd() {
         "{}",
         stdout_str(&out)
     );
-    assert_eq!(repo.run(&["shutdown"], None).status.code(), Some(0));
 }
 
 #[test]
@@ -1950,23 +1893,9 @@ fn exec_errors_when_stdin_never_closes() {
     assert!(stderr.contains("no program on stdin"), "{stderr}");
 }
 
-fn daemon_processes_for(root: &std::path::Path) -> Vec<String> {
-    let canonical = fs::canonicalize(root).expect("canonical root");
-    let needle = format!("__daemon --root {}", canonical.display());
-    let out = Command::new("ps")
-        .args(["-axww", "-o", "args="])
-        .output()
-        .expect("run ps");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|line| line.contains(&needle))
-        .map(str::to_string)
-        .collect()
-}
-
 #[test]
-fn cli_commands_start_no_daemon_process() {
-    let repo = TestRepo::new("no-daemon");
+fn cli_commands_run_in_process() {
+    let repo = TestRepo::new("in-process");
     repo.write("a.txt", "one\ntwo\nthree\n");
     let program = replace_line_program("a.txt@v1", 2, "two", &["TWO"]);
     assert_eq!(
@@ -1993,12 +1922,6 @@ fn cli_commands_start_no_daemon_process() {
     assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     assert_eq!(repo.read("a.txt"), "one\nTWO\nthree\n");
-
-    let daemons = daemon_processes_for(&repo.dir);
-    assert!(
-        daemons.is_empty(),
-        "a CLI command started a daemon: {daemons:?}"
-    );
 }
 
 #[test]

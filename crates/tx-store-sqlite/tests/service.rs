@@ -2,10 +2,11 @@
 //! save, commit. These checks run it against SQLite and a temp workspace.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tx_app::{
-    EventsAfter, Handled, LogDetail, OsFileStore, PersistDelta, Store, WorkspaceSnapshot, handle,
+    EventsAfter, Handled, LogDetail, MAX_CLIENT_SESSIONS, OsFileStore, PersistDelta, Store,
+    WorkspaceSnapshot, handle,
 };
 use tx_domain::protocol::{Event, Request, Response};
 use tx_store_sqlite::SqliteStore;
@@ -327,13 +328,35 @@ fn a_failed_request_rolls_back_every_store_write() {
 }
 
 #[test]
-fn requests_for_the_daemon_fail_without_a_daemon() {
-    let root = TempRoot::new("daemon-only");
-    for req in [Request::Subscribe, Request::Shutdown] {
-        let resp = root.run(req);
-        assert_eq!(resp.exit_code, 3, "{}", resp.output);
+fn put_client_state_keeps_the_newest_sessions() {
+    let root = TempRoot::new("sessions");
+    let put = |session: &str| {
+        let resp = root.run(Request::PutClientState {
+            session: session.into(),
+            state: serde_json::json!({}),
+        });
+        assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    };
+    for index in 0..=MAX_CLIENT_SESSIONS {
+        put(&format!("sess-{index:03}"));
     }
-    assert!(Path::new(&root.dir).join("src/a.txt").exists());
+    // Touching the oldest survivor keeps it, so the next session evicts sess-002.
+    put("sess-001");
+    put("sess-new");
+    let stored: Vec<String> = root
+        .store()
+        .load_client_sessions()
+        .expect("load sessions")
+        .into_iter()
+        .map(|(session, _)| session)
+        .collect();
+    assert_eq!(stored.len(), MAX_CLIENT_SESSIONS);
+    for gone in ["sess-000", "sess-002"] {
+        assert!(!stored.iter().any(|id| id == gone), "{gone} kept");
+    }
+    for kept in ["sess-001", "sess-new"] {
+        assert!(stored.iter().any(|id| id == kept), "{kept} evicted");
+    }
 }
 
 fn peek_all(actor: &str) -> Request {

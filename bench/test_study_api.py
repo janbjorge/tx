@@ -206,15 +206,10 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "disk changed before commit"):
                 trace.call(["commit"])
 
-    def test_verification_failure_stops_study_and_cleans_up_daemon(self):
-        shutdown = run_ab._shutdown_tx_daemon
-        with (
-            patch.object(run_ab, "run_verify", return_value=(False, 1, "broken")),
-            patch.object(run_ab, "_shutdown_tx_daemon", wraps=shutdown) as cleanup,
-        ):
+    def test_verification_failure_stops_study(self):
+        with patch.object(run_ab, "run_verify", return_value=(False, 1, "broken")):
             with self.assertRaisesRegex(AssertionError, "broken"):
                 study_api.execute(self.binary, "single_fn_edit", "current")
-            cleanup.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -209,8 +209,7 @@ class TutorialExample(unittest.TestCase):
                 environment.pop(name, None)
             environment["HOME"] = temporary
             environment["PATH"] = f"{executables}:{environment['PATH']}"
-            cleanup = "trap 'status=$?; if [ $status -ne 0 ]; then tx shutdown; fi' EXIT"
-            script = blocks[0] + "\n" + cleanup + "\n" + "\n".join(blocks[1:])
+            script = "\n".join(blocks)
             result = subprocess.run(
                 ["sh", "-eu", "-c", script],
                 cwd=temporary,

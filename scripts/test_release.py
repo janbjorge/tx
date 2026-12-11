@@ -94,20 +94,18 @@ def check_workflow(binary: Path, directory: Path, environment: dict[str, str]) -
         )
         return command("exec", success=success, stdin=program)
 
-    try:
-        assert "greeting.txt@v1" in command("find", "Hello", "greeting.txt")
-        substitute(r"Hello, world\.", 1)
-        assert greeting.read_text() == "Hello, world.\nKeep this line.\n"
-        assert "+Hello from tx." in command("diff", "greeting.txt")
-        substitute("missing", 1, success=False)
-        assert "+Hello from tx." in command("diff", "greeting.txt")
-        command("undo")
-        assert command("diff", "greeting.txt").strip() == ""
-        substitute(r"Hello, world\.", 1)
-        command("commit", "greeting.txt")
-        assert greeting.read_text() == "Hello from tx.\nKeep this line.\n"
-    finally:
-        command("shutdown")
+    command("init")
+    assert "greeting.txt@v1" in command("find", "Hello", "greeting.txt")
+    substitute(r"Hello, world\.", 1)
+    assert greeting.read_text() == "Hello, world.\nKeep this line.\n"
+    assert "+Hello from tx." in command("diff", "greeting.txt")
+    substitute("missing", 1, success=False)
+    assert "+Hello from tx." in command("diff", "greeting.txt")
+    command("undo")
+    assert command("diff", "greeting.txt").strip() == ""
+    substitute(r"Hello, world\.", 1)
+    command("commit", "greeting.txt")
+    assert greeting.read_text() == "Hello from tx.\nKeep this line.\n"
 
 
 def check_preparation(directory: Path, environment: dict[str, str]) -> None:
@@ -183,7 +181,6 @@ def main() -> None:
     artifacts = Path(location).resolve()
     archive = artifacts / f"tx-cli-{target}.tar.gz"
     check_archive(archive, artifacts / "tx-cli-installer.sh")
-    # Short paths keep macOS Unix sockets below the platform path limit.
     with tempfile.TemporaryDirectory(prefix="tx-release-", dir="/tmp") as temporary:
         directory = Path(temporary)
         home = directory / "home"

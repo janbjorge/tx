@@ -351,34 +351,31 @@ def execute(binary: str, task: str, variant: str) -> dict:
         files = materialize_fixture(task, root)
         trace = Trace(binary, root, task, variant)
         started = time.perf_counter()
-        try:
-            with patch.object(run_ab, "_run_tx_cli", side_effect=trace.invoke):
-                if variant == "narrow_span":
-                    narrow_span(trace)
-                elif variant == "sub":
-                    substitute(trace)
-                elif variant == "reuse_version":
-                    move_reusing_version(trace)
-                else:
-                    BASELINES[task](binary, root, trace.env)
-            wall_ms = round((time.perf_counter() - started) * 1000, 2)
-            passed, _, output = run_ab.run_verify(
-                [sys.executable, "-m", "unittest", "discover", "-s", "tests"], root
-            )
-            if not passed:
-                raise AssertionError(output)
-            final = {name: path.read_text() for name, path in files.items()}
-            for name in files:
-                if name.startswith("tests/"):
-                    if files[name].read_bytes() != trace.before[name]:
-                        raise AssertionError(f"verification changed: {name}")
-            digest = hashlib.sha256(json.dumps(final, sort_keys=True).encode()).hexdigest()
-            return {
-                "task": task, "variant": variant, "wall_ms": wall_ms,
-                "verified": True, "final_sha256": digest, "exchanges": trace.exchanges,
-            }
-        finally:
-            run_ab._shutdown_tx_daemon(binary, root, trace.env)
+        with patch.object(run_ab, "_run_tx_cli", side_effect=trace.invoke):
+            if variant == "narrow_span":
+                narrow_span(trace)
+            elif variant == "sub":
+                substitute(trace)
+            elif variant == "reuse_version":
+                move_reusing_version(trace)
+            else:
+                BASELINES[task](binary, root, trace.env)
+        wall_ms = round((time.perf_counter() - started) * 1000, 2)
+        passed, _, output = run_ab.run_verify(
+            [sys.executable, "-m", "unittest", "discover", "-s", "tests"], root
+        )
+        if not passed:
+            raise AssertionError(output)
+        final = {name: path.read_text() for name, path in files.items()}
+        for name in files:
+            if name.startswith("tests/"):
+                if files[name].read_bytes() != trace.before[name]:
+                    raise AssertionError(f"verification changed: {name}")
+        digest = hashlib.sha256(json.dumps(final, sort_keys=True).encode()).hexdigest()
+        return {
+            "task": task, "variant": variant, "wall_ms": wall_ms,
+            "verified": True, "final_sha256": digest, "exchanges": trace.exchanges,
+        }
 
 
 def token_counts(exchanges: list[dict], encoding: str) -> dict:

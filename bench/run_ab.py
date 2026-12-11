@@ -10,10 +10,10 @@ Runs each benchmark task in two isolated temporary workspaces:
   - Treatment (`tx`): TX_ENFORCE=1, TX_ROOT=<workdir>, TX_AGENT=bench-tx, plus a
     project-level `tx hook --enforce` hook and the bundled tx skill
 
-The native arm is flagged as contaminated when a tx daemon socket appears for
-its workdir, which means the agent used tx anyway (for example through a
-user-level skill). Keep `~/.cursor/skills` and `~/.claude/skills` free of tx
-for a clean A/B.
+The native arm is flagged as contaminated when a `.tx/` folder appears in
+its workdir, which means the agent ran `tx init` and used tx anyway (for
+example through a user-level skill). Keep `~/.cursor/skills` and
+`~/.claude/skills` free of tx for a clean A/B.
 
 Supports four runners:
   - `claude`: invokes Claude Code CLI (`claude -p ... --output-format json`)
@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import dataclasses
 from dataclasses import dataclass, field
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -89,12 +88,12 @@ class ArmResult:
     verify_output: str = ""
     workdir: str = ""
     error: str | None = None
-    tx_daemon_seen: bool = False
+    tx_seen: bool = False
 
     @property
     def contaminated(self) -> bool:
-        """True when the native arm reached the tx daemon."""
-        return self.arm == "native" and self.tx_daemon_seen
+        """True when the native arm made a tx workspace."""
+        return self.arm == "native" and self.tx_seen
 
 
 @dataclass
@@ -145,15 +144,6 @@ def _arm_to_dict(arm: ArmResult) -> dict[str, Any]:
     data["usage"]["total_tokens"] = arm.usage.total_tokens
     data["contaminated"] = arm.contaminated
     return data
-
-
-def tx_socket_path(workdir: Path) -> Path:
-    """Mirror tx-daemon's socket_path_for_root for a workspace root."""
-    canonical = str(workdir.resolve())
-    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
-    home = os.environ.get("HOME")
-    base_dir = Path(home) / ".cache" / "tx" if home else Path(tempfile.gettempdir()) / "tx"
-    return base_dir / f"{digest}.sock"
 
 
 def install_tx_arm_config(runner: str, workdir: Path, tx_bin: str) -> None:
@@ -385,6 +375,8 @@ def _build_arm_env(arm: str, workdir: Path, tx_bin: str) -> dict[str, str]:
         tx_dir = str(Path(tx_bin).resolve().parent)
         existing_path = env.get("PATH", "")
         env["PATH"] = f"{tx_dir}{os.pathsep}{existing_path}" if existing_path else tx_dir
+        # tx works only inside a folder with .tx/, so the tx arm starts with one.
+        subprocess.run([tx_bin, "init"], cwd=workdir, env=env, capture_output=True, check=True)
     else:
         raise ValueError(f"unknown arm: {arm}")
     return env
@@ -411,17 +403,6 @@ def _run_tx_cli(
     args_bytes = len(" ".join(["tx", *args]).encode("utf-8"))
     stdin_bytes = len(stdin_text.encode("utf-8")) if stdin_text else 0
     return proc, stdout_bytes, args_bytes + stdin_bytes
-
-
-def _shutdown_tx_daemon(tx_bin: str, workdir: Path, env: dict[str, str]) -> None:
-    subprocess.run(
-        [tx_bin, "shutdown"],
-        cwd=workdir,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
 
 
 def _mock_native_single_fn_edit(workdir: Path) -> UsageMetrics:
@@ -840,7 +821,6 @@ def run_arm(
         started = time.perf_counter()
         usage = UsageMetrics()
         error: str | None = None
-        tx_daemon_seen = False
 
         try:
             if runner == "mock":
@@ -855,13 +835,9 @@ def run_arm(
                 usage = _run_cmd_arm(runner_cmd, task["prompt"], workdir, env)
             else:
                 raise ValueError(f"unsupported runner: {runner}")
-
-            tx_daemon_seen = tx_socket_path(workdir).exists()
         except Exception as exc:  # noqa: BLE001
             error = str(exc)
-        finally:
-            if arm == "tx" or tx_daemon_seen:
-                _shutdown_tx_daemon(tx_bin, workdir, env)
+        tx_seen = (workdir / ".tx").is_dir()
 
         wall_ms = int((time.perf_counter() - started) * 1000)
         passed, exit_code, verify_output = run_verify(task["verify_cmd"], workdir)
@@ -877,7 +853,7 @@ def run_arm(
             verify_output=verify_output,
             workdir=str(workdir),
             error=error,
-            tx_daemon_seen=tx_daemon_seen,
+            tx_seen=tx_seen,
         )
 
 

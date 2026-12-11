@@ -63,19 +63,10 @@ impl Repo {
             .display()
             .to_string()
     }
-
-    /// Make the next command start from stored state only.
-    ///
-    /// Today a background process keeps the workspace in memory, so this
-    /// stops it. When every command runs in its own process, this is a no-op.
-    fn restart(&self) {
-        let _ = run_tx(&self.dir, "", &["shutdown"], None);
-    }
 }
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        self.restart();
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -157,7 +148,7 @@ fn exec_stages_without_touching_disk_and_commit_writes_disk() {
 }
 
 #[test]
-fn staged_edits_survive_across_processes_and_a_restart() {
+fn staged_edits_survive_across_processes() {
     let repo = Repo::new("survive");
     repo.write("notes.txt", "one\ntwo\nthree\n");
     let staged = repo.exec("alice", &replace_line("notes.txt@v1", 2, "two", &["TWO"]));
@@ -173,10 +164,8 @@ fn staged_edits_survive_across_processes_and_a_restart() {
         "notes.txt@v2  1..3 (3/3 lines)\n1|one\n2|TWO\n3|three\n"
     );
 
-    repo.restart();
-    assert_eq!(repo.ok("bob", &["status"]), expected_status);
     assert_eq!(repo.read("notes.txt"), "one\ntwo\nthree\n");
-    // The version read before the restart is still valid for a new edit.
+    // The version read by an earlier process is still valid for a new edit.
     let next = repo.exec(
         "alice",
         &replace_line("notes.txt@v2", 3, "three", &["THREE"]),
@@ -382,9 +371,8 @@ fn stale_buffer_repo(name: &str) -> Repo {
     repo
 }
 
-/// After a restart the stale buffer is gone and peek reads the disk text.
+/// The stale buffer is gone and peek reads the disk text.
 fn assert_stale_buffer_dropped(repo: &Repo) {
-    repo.restart();
     assert_eq!(
         repo.ok("bot-a", &["status"]),
         format!(
@@ -399,7 +387,7 @@ fn assert_stale_buffer_dropped(repo: &Repo) {
 }
 
 #[test]
-fn committed_clean_buffer_stays_open_after_a_restart() {
+fn committed_clean_buffer_stays_open_in_the_next_process() {
     let repo = Repo::new("clean-buffer");
     repo.write("demo.txt", "alpha\nbeta\n");
     let staged = repo.exec("bot-a", &replace_line("demo.txt@v1", 2, "beta", &["BETA"]));
@@ -409,7 +397,6 @@ fn committed_clean_buffer_stays_open_after_a_restart() {
         "COMMITTED 1 files: demo.txt\n"
     );
 
-    repo.restart();
     assert_eq!(
         repo.ok("bot-a", &["status"]),
         format!(
@@ -492,7 +479,6 @@ fn tx_dropped_by_the_log_cap_does_not_stay_staged() {
     );
     assert_eq!(repo.read("a.txt"), "start\nx\n");
 
-    repo.restart();
     let status = repo.ok("bot-a", &["status"]);
     assert!(status.ends_with("dirty: 0  staged_tx: 0\n"), "{status}");
     assert_eq!(repo.ok("bot-a", &["diff"]), "");

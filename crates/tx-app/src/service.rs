@@ -1,6 +1,6 @@
 //! One request against the durable state. `handle` opens a store write
 //! transaction, loads the state, runs the use case, saves the change and
-//! commits. A `tx` process and the daemon both call it.
+//! commits. Every `tx` process calls it.
 
 use crate::exec::program_paths;
 use crate::persist::{MAX_CLIENT_SESSIONS, PersistDelta};
@@ -74,11 +74,6 @@ fn run<F: FileStore, S: Store>(files: F, store: &mut S, req: Request) -> Result<
             let (resp, delta) = put_client_state(sessions, session, state);
             (resp, Vec::new(), delta)
         }
-        Request::Hello { .. } | Request::Subscribe | Request::Shutdown => (
-            Response::err(3, "this request needs the daemon\n"),
-            Vec::new(),
-            PersistDelta::default(),
-        ),
         other => apply_request(&mut ws, other),
     };
     populate_observation_delta(&ws, &events, &mut delta);

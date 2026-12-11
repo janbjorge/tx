@@ -82,13 +82,6 @@ pub enum Request {
         session: String,
         state: serde_json::Value,
     },
-    /// Sent first by a client with its version. A daemon of another version
-    /// replies with an error and stops, so the client can start a new one.
-    Hello {
-        version: String,
-    },
-    Subscribe,
-    Shutdown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,14 +225,6 @@ pub struct WorkspaceView {
     pub client_state: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "frame", rename_all = "snake_case")]
-pub enum StreamFrame {
-    SubscriptionStarted { seq: u64 },
-    Event { seq: u64, event: Event },
-    EventsLost { missed: u64 },
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,7 +275,6 @@ mod tests {
         assert!(serde_json::from_str::<Request>(exec).is_err());
         let known = r#"{"type":"commit","paths":[],"actor":"a"}"#;
         assert!(serde_json::from_str::<Request>(known).is_ok());
-        assert!(serde_json::from_str::<Request>(r#"{"type":"shutdown"}"#).is_ok());
     }
 
     #[test]
@@ -426,33 +410,5 @@ mod tests {
         assert_eq!(view_back.last_focus, view.last_focus);
         assert_eq!(view_back.recent_conflicts, view.recent_conflicts);
         assert_eq!(view_back.client_state, view.client_state);
-
-        let frames = [
-            StreamFrame::SubscriptionStarted { seq: 42 },
-            StreamFrame::Event {
-                seq: 43,
-                event: Event::TxReverted {
-                    tx_id: 7,
-                    actor: "human".into(),
-                },
-            },
-            StreamFrame::EventsLost { missed: 9 },
-        ];
-        for frame in frames {
-            let encoded = serde_json::to_string(&frame).expect("encode frame");
-            let decoded: StreamFrame = serde_json::from_str(&encoded).expect("decode frame");
-            match (&frame, &decoded) {
-                (
-                    StreamFrame::SubscriptionStarted { seq: left },
-                    StreamFrame::SubscriptionStarted { seq: right },
-                )
-                | (StreamFrame::Event { seq: left, .. }, StreamFrame::Event { seq: right, .. })
-                | (
-                    StreamFrame::EventsLost { missed: left },
-                    StreamFrame::EventsLost { missed: right },
-                ) => assert_eq!(left, right),
-                _ => panic!("stream frame variant changed across roundtrip"),
-            }
-        }
     }
 }

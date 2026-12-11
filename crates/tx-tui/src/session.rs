@@ -396,13 +396,6 @@ mod tests {
     }
 
     fn remove_root(root: &Path) {
-        if let Ok(db) = tx_daemon::db_path_for_root(root) {
-            for suffix in ["", "-wal", "-shm"] {
-                let mut path = db.clone().into_os_string();
-                path.push(suffix);
-                let _ = fs::remove_file(path);
-            }
-        }
         let _ = fs::remove_dir_all(root);
     }
 
