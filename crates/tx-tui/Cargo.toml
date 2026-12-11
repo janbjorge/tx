@@ -15,5 +15,5 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
-tx-daemon = { path = "../tx-daemon" }
+tx-local = { path = "../tx-local" }
 tx-domain = { path = "../tx-domain" }

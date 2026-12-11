@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use tx_daemon::{events_after_local, send_local};
 use tx_domain::protocol::{Event, FocusInfo, Request, Response, WorkspaceView};
+use tx_local::{events_after_local, send_local};
 
 /// How often watch reads the store for new events.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);

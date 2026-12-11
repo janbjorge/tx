@@ -29,9 +29,8 @@ Under `crates/`:
   traits. It depends on `tx-domain` and `tx-lang`.
 - `tx-store-sqlite`: SQLite adapter for the `Store` port, with the
   schema migrations. It depends on `tx-app` and `tx-domain`.
-- `tx-daemon`: async Unix socket daemon for `tx watch`, broadcast event
-  bus, client transport, and the in-process path that each `tx` command
-  runs.
+- `tx-local`: the in-process path that each `tx` command runs: workspace
+  root resolution, `tx init`, and requests against `.tx/state.db`.
 - `tx-tui`: `ratatui` live human TUI (`tx watch`).
 - `tx-cli`: thin `tx` binary composition root.
 

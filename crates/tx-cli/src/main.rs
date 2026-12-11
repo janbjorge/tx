@@ -280,12 +280,12 @@ fn run() -> Result<()> {
             Some(dir) => dir,
             None => std::env::current_dir()?,
         };
-        let resp = tx_daemon::init_workspace(&dir)?;
+        let resp = tx_local::init_workspace(&dir)?;
         print!("{}", resp.output);
         process::exit(resp.exit_code);
     }
 
-    let root = match tx_daemon::resolve_root(cli.root.as_deref(), &std::env::current_dir()?) {
+    let root = match tx_local::resolve_root(cli.root.as_deref(), &std::env::current_dir()?) {
         Ok(root) => root,
         Err(err) => {
             eprintln!("tx error: {err:#}");
@@ -320,7 +320,7 @@ fn run() -> Result<()> {
 
     let actor = resolve_actor(cli.agent);
     let req = build_request(cli.cmd, actor)?;
-    let resp = tx_daemon::send_local(&root, req)?;
+    let resp = tx_local::send_local(&root, req)?;
     print!("{}", resp.output);
     if resp.exit_code != 0 {
         process::exit(resp.exit_code);
@@ -340,7 +340,7 @@ fn run_quickfix(
     path_filter: Option<&str>,
     by: Option<String>,
 ) -> Result<()> {
-    let resp = tx_daemon::send_local(
+    let resp = tx_local::send_local(
         root,
         Request::NetDiff {
             by,
@@ -370,7 +370,7 @@ fn run_open(
     line: Option<usize>,
     no_diff: bool,
 ) -> Result<()> {
-    let resp = tx_daemon::send_local(root, Request::GetStagedFile { path })?;
+    let resp = tx_local::send_local(root, Request::GetStagedFile { path })?;
     if resp.exit_code != 0 {
         print!("{}", resp.output);
         process::exit(resp.exit_code);

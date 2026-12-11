@@ -157,7 +157,7 @@ fn hook_root(explicit: Option<&Path>, payload: &Value, fallback_cwd: &Path) -> O
         Some(hook_cwd) if !hook_cwd.is_empty() => PathBuf::from(hook_cwd),
         _ => fallback_cwd.to_path_buf(),
     };
-    tx_daemon::resolve_root(explicit, &cwd).ok()
+    tx_local::resolve_root(explicit, &cwd).ok()
 }
 
 // The host session id names the mark file, so keep only characters that stay in its directory.
@@ -189,7 +189,7 @@ pub fn session_actor(session_id: &str) -> Option<String> {
 fn session_mark_path(root: &Path, payload: &Value) -> Option<PathBuf> {
     let key = session_key(payload)?;
     Some(
-        root.join(tx_daemon::STATE_DIR)
+        root.join(tx_local::STATE_DIR)
             .join(format!("session-{key}")),
     )
 }
@@ -209,7 +209,7 @@ fn record_session_start(root: &Path, payload: &Value) {
         json: true,
         by: None,
     };
-    let Ok(resp) = tx_daemon::send_local(root, request) else {
+    let Ok(resp) = tx_local::send_local(root, request) else {
         return;
     };
     let last_id = resp
@@ -230,7 +230,7 @@ fn read_session_mark(path: &Path) -> Option<u64> {
 fn query_stop_snapshot(root: &Path, actor: &str, mark: Option<u64>) -> Option<StopSnapshot> {
     let log_resp = match mark {
         Some(_) => Some(
-            tx_daemon::send_local(
+            tx_local::send_local(
                 root,
                 tx_domain::protocol::Request::Log {
                     limit: usize::MAX,
@@ -242,7 +242,7 @@ fn query_stop_snapshot(root: &Path, actor: &str, mark: Option<u64>) -> Option<St
         ),
         None => None,
     };
-    let net_resp = tx_daemon::send_local(
+    let net_resp = tx_local::send_local(
         root,
         tx_domain::protocol::Request::NetDiff {
             by: Some(actor.to_string()),

@@ -962,19 +962,9 @@ dependencies = [
  "serde_json",
  "tokio",
  "tx-app",
- "tx-daemon",
  "tx-domain",
+ "tx-local",
  "tx-tui",
-]
-
-[[package]]
-name = "tx-daemon"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "tx-app",
- "tx-domain",
- "tx-store-sqlite",
 ]
 
 [[package]]
@@ -990,6 +980,16 @@ dependencies = [
 [[package]]
 name = "tx-lang"
 version = "0.3.0"
+
+[[package]]
+name = "tx-local"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "tx-app",
+ "tx-domain",
+ "tx-store-sqlite",
+]
 
 [[package]]
 name = "tx-store-sqlite"
@@ -1013,8 +1013,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tx-daemon",
  "tx-domain",
+ "tx-local",
 ]
 
 [[package]]
