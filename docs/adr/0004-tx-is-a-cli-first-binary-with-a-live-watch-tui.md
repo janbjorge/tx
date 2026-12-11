@@ -1,6 +1,6 @@
 # ADR-0004: tx is a CLI-first binary with a live watch TUI
 
-Status: Accepted 2026-12-09; revised 2026-12-10
+Status: Accepted 2026-12-09; revised 2026-12-11
 
 ## Context
 
@@ -43,16 +43,16 @@ Programs for `tx exec` use the notation of ADR-0011.
 The owner removed the single-edit commands on 2026-12-10, and then
 `tx batch` with its JSON ops. `exec` is the only edit command.
 
-Humans run `tx watch` in an adjacent terminal pane. It subscribes to the
-same daemon event bus. It shows a transaction log, focus banner, colored
-diff view, and follow toggle. The `U` key requests undo; the `c` key
-requests commit.
+Humans run `tx watch` in an adjacent terminal pane. It polls the events
+that each request saves (ADR-0009). It shows a transaction log, focus
+banner, colored diff view, and follow toggle. The `U` key requests undo;
+the `c` key requests commit.
 
 Rejected alternatives:
 
 - An MCP-first server requires MCP-capable clients and can add prompt
-  schema overhead. An optional wrapper could use the same socket protocol
-  if sandboxed clients need it.
+  schema overhead. An optional wrapper could send the same `Request`
+  values if sandboxed clients need it.
 - A disk-only sidecar viewer (`sideye`/`teep` style) sees files only after
   writes. It cannot show staged intent, agent focus, or pre-commit undo.
 - A full diff after each edit repeats the agent's new text as input

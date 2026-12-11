@@ -12,9 +12,10 @@ under high concurrency.
 
 ## Decision
 
-All `tx` edits stage in daemon RAM. These edits do not replace source
-files until `tx commit`. Background persistence writes the daemon cache,
-not the staged source files.
+All `tx` edits stage in the state database of the workspace, in
+`.tx/state.db` (ADR-0012). These edits do not replace source files
+until `tx commit`. Saving state writes that database, not the staged
+source files.
 
 `tx commit [path...]` writes selected dirty buffers to disk.
 It first writes a hidden temporary file for each file in its directory.

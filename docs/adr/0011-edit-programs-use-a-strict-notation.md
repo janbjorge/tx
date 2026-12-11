@@ -81,7 +81,7 @@ A `region` runs from the one line that `from` locates down to the line
 above the first line below it that contains the `until` text.
 
 The parser lives in `tx-lang`, a pure crate with no dependencies. Only
-`tx-app` uses it. The program travels to the daemon as plain text.
+`tx-app` uses it. The CLI passes the program to `tx-app` as plain text.
 `tx-lang` also holds the reference text of the notation. `tx exec --help`
 prints it and parse errors quote it, so the help and the errors cannot
 disagree. `tx-app` exports the text to the CLI.
