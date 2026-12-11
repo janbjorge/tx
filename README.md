@@ -1,41 +1,94 @@
-# tx
+# tx: a transactional staging area for coding agents and humans
+
+**Stage multi-file edits in memory. Review, rebase, undo, and commit to
+disk when ready.**
 
 [![CI][ci-badge]][ci]
+[![Docs][docs-badge]][site]
 [![License: MIT][license-badge]](LICENSE)
 
-A place to review file edits before they change your working files.
+Coding agents usually write straight to disk, one file at a time.
+Half-finished edits break your working tree before you can review them.
+When two agents edit the same file, shifted line numbers cause silent
+overwrites or wasted retries.
 
-An agent can change several files before you see its first result.
-With several agents, it can also become difficult to separate their work.
-`tx` keeps edits in a shared staging area until you choose to write them.
-You can inspect the changes, undo the latest staged transaction, or send
-the diff to someone else as a patch.
+`tx` puts a local RAM staging area in front of your files.
+An agent stages an entire multi-file change as one atomic program.
+Parallel edits rebase automatically when unrelated lines move, and
+overlapping edits fail loudly instead of clobbering each other.
+Your working files on disk stay untouched until you run `tx commit`.
 
-`tx` is a transactional text file editor, written in Rust.
-People and agents use the same local CLI.
-It works with source code, configuration, and documentation without
-language-specific parsers.
+![Disk stays untouched until tx commit](docs/images/overview.svg)
 
-## Keep your existing workflow
+## What it looks like
 
-Ask an agent to prepare a change through `tx`.
-Use `tx diff` to review the result, or keep `tx watch` open while it works.
-When the required files are ready, run `tx commit` to write them to disk.
-Then use your normal build, tests, and Git commands.
+Move a function to another file and update its import in one atomic
+request, without repeating the function body:
 
-With multiple agents, `tx` adjusts line numbers across unrelated edits.
-It rejects overlapping versioned edits so one agent cannot silently
-replace another agent's change through that edit.
-Names and intent messages help you understand who changed what and why.
+```sh
+tx exec --intent "move parse_kv_pairs to parsers.py" <<'TX'
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
 
-`tx` checks edit placement, not code correctness.
-Builds and tests read disk files, so commit the required files before testing.
-A `tx commit` does not create a Git commit.
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+TX
+```
+
+```text
+OK tx#1 line 1: move 4 lines pipeline.py@v2 -> parsers.py@v2 18..21
+OK tx#1 line 11: sub 1 substitution in pipeline.py@v2
+```
+
+Inspect the staged diff, undo the whole transaction, or write it to disk:
+
+```sh
+tx diff              # review staged changes; disk is still untouched
+tx undo              # revert both files in one step if needed
+tx commit            # write selected files to disk atomically per file
+```
+
+## What problems tx solves
+
+- **Unfinished agent edits on disk**: keep changes staged in memory until
+  you review them with `tx diff` or follow them live in `tx watch`.
+- **Multi-file refactors without partial state**: group edits across
+  several files into one `tx exec` program. All statements succeed
+  together in memory, or none apply.
+- **Parallel agents colliding on one file**: `tx` tracks buffer versions
+  (`src/main.rs@v3`) and rebases line numbers past earlier edits above
+  your target. Overlapping edits return a conflict instead of overwriting
+  work.
+- **Noisy tool round trips**: five verbs (`replace`, `delete`, `insert`,
+  `move`, `sub`) let an agent target lines, blocks, or regions in one
+  request without an MCP server or language-specific AST parsers.
+- **Safe handoff**: export staged work as a unified `.patch` or a
+  `.tar.gz` of numbered Git patches without touching the working tree.
+
+`tx` checks edit placement and expected match counts, not code
+correctness.
+Builds and tests read disk files, so commit the required files before
+running them.
+A `tx commit` writes files atomically one at a time, and does not create
+a Git commit.
 See [limits and guarantees](docs/limits.md) for the exact boundaries.
 
 ## Install
 
-Install on macOS or Linux without Rust or administrator access.
+Install on macOS or Linux (or WSL2 on Windows) without Rust or
+administrator access:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf \
@@ -45,46 +98,36 @@ export PATH="$HOME/.local/bin:$PATH"
 tx --version
 ```
 
-The installer selects Apple Silicon, Intel, ARM64, or x86-64 automatically.
-Windows users can run it inside WSL2.
-If no release is available yet, install from source with Rust `1.100.1`.
+Or install from source with Rust `1.100.1`:
 
 ```sh
 cargo install --locked --git https://github.com/janbjorge/tx tx-cli
 ```
 
-## Try it with your work
+## Start using tx
 
-Start with [one small edit](docs/getting-started.md).
-The example shows the difference between staged text and the file on disk.
-Then read [review, test, and share changes](docs/workflow.md) for the daily
-workflow.
+Follow [install and try tx](docs/getting-started.md) to run a complete
+first edit in two minutes.
+Read [edit programs](docs/exec.md) to see all five verbs with visual
+examples, and [review, test, and share changes](docs/workflow.md) for the
+daily workflow.
 
-For agent work, read [work with coding agents](docs/agents.md).
-Give your agent the [bundled skill](.agents/skills/tx/SKILL.md) or
-[agent index](llms.txt).
-Agents use the CLI directly and do not need an MCP server.
-An agent edits with `tx exec` and an [edit program](docs/exec.md).
-One program can hold several edits that must succeed together.
+To use `tx` with a coding agent, read
+[work with coding agents](docs/agents.md) and give your agent the
+[bundled skill](.agents/skills/tx/SKILL.md) or [agent index](llms.txt).
 Optional [enforcement hooks](.agents/skills/tx/references/hooks.md) can
 redirect supported edit tools to `tx`.
 
-The [documentation site][site] includes editor tools, conflict recovery,
-and the command reference.
-Run `tx <command> --help` for flags in your installed version.
+## Documentation and development
 
-## Understand and contribute
+The [documentation site][site] covers live watch, editor previews,
+conflict recovery, and the full command reference.
+Decision records live in [docs/adr/](docs/adr/README.md).
 
-The [architecture guide](docs/architecture.md) explains how `tx` works.
-The [development guide](docs/development.md) covers local builds and checks.
-For a local checkout, run `just install` to install the binary.
-Run all local checks with `just check`.
-Run `just docs-build` to build and check the documentation site.
-Use `just docs-serve` to preview it locally.
-
-The [writing guide](docs/writing.md) covers human-first ASD-STE100 prose.
-The [release guide](docs/releasing.md) explains distribution.
-The [decision records](docs/adr/README.md) preserve design choices.
+To build and test locally, read
+[the development guide](docs/development.md) and run `just check`.
+Build and preview the documentation site with `just docs-build` and
+`just docs-serve`.
 
 ## License
 
@@ -92,5 +135,6 @@ MIT. See [LICENSE](LICENSE).
 
 [ci-badge]: https://github.com/janbjorge/tx/actions/workflows/ci.yml/badge.svg
 [ci]: https://github.com/janbjorge/tx/actions/workflows/ci.yml
+[docs-badge]: https://img.shields.io/badge/docs-user%20guide-006c67
 [license-badge]: https://img.shields.io/badge/license-MIT-blue.svg
 [site]: https://janbjorge.github.io/tx/
