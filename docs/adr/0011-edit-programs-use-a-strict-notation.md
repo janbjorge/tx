@@ -116,9 +116,10 @@ Rejected alternatives:
   future of the notation.
 - `exec` is the only edit interface, for agents, people, and scripts.
 - Three conveniences left the CLI with the removed commands and
-  `tx batch`. A `sub` statement always needs `expect { N }`. An `insert`
-  statement adds text as written, with no indentation to match its
-  anchor. A numbered span never moves to a nearby line.
+  `tx batch`. A `sub` statement always needs `expect { N }`. A `replace`
+  statement aligns its text to the indent of the first target line, or
+  refuses. An `insert` statement adds text as written, with no indentation.
+  A numbered span never moves to a nearby line.
 - A block does not include the lines above it, such as a decorator.
 
 ## Design rules

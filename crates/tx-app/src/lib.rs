@@ -1,3 +1,4 @@
+mod align;
 mod edit;
 mod exec;
 mod find;

@@ -14,6 +14,7 @@
     reason = "a failure exists only on the error path; boxing it adds noise to every planning step"
 )]
 
+use crate::align::{align, describe_indent, indent_of};
 use crate::edit::{EditOp, StagedTx, format_conflict};
 use crate::store::FileStore;
 use crate::sub::{SubRun, push_changed_line, reference_help, undefined_reference};
@@ -53,6 +54,8 @@ struct RangeEdit {
     /// A `sub` line that has a match but no change. It claims the line for
     /// the overlap check and is never staged.
     claim_only: bool,
+    /// The note that the reply shows below the report line of the edit.
+    note: Option<String>,
 }
 
 /// The gap before line `at` that an edit fills. `at` is one past the
@@ -292,6 +295,7 @@ impl Site<'_> {
             end,
             lines,
             claim_only: false,
+            note: None,
         }
     }
 
@@ -306,6 +310,35 @@ impl Site<'_> {
             at,
             empty_tail: matches!(place, Place::AfterLastLine) && self.buf.lines.is_empty(),
             lines,
+        }
+    }
+
+    /// Give the new lines of a `replace` the indent of its first target line.
+    fn align_edit(&self, edit: &mut RangeEdit) -> Result<(), Failure> {
+        let number = edit.start;
+        let target_line = &self.buf.lines[number - 1];
+        match align(target_line, &edit.lines) {
+            Ok(None) => Ok(()),
+            Ok(Some(done)) => {
+                edit.note = Some(done.note(number));
+                edit.lines = done.lines;
+                Ok(())
+            }
+            Err(reason) => {
+                let indent = describe_indent(indent_of(target_line));
+                let diagnostic = Diagnostic::new(
+                    self.layout.value("with", 2, self.statement),
+                    format!(
+                        "`with` does not fit the indent of line {number} in {}",
+                        self.tag()
+                    ),
+                )
+                .label(reason)
+                .help(format!(
+                    "write the new lines with the indent of line {number}: {indent}"
+                ));
+                Err(self.reject(diagnostic))
+            }
         }
     }
 
@@ -984,8 +1017,9 @@ impl<S: FileStore> Workspace<S> {
                 for site in self.sites(&layout, line, files)? {
                     let span = site.target(target, head)?;
                     self.check_read(&site, target, span, actor)?;
-                    plan.ranges
-                        .push(site.range_edit("replace", span, with.clone()));
+                    let mut edit = site.range_edit("replace", span, with.clone());
+                    site.align_edit(&mut edit)?;
+                    plan.ranges.push(edit);
                 }
             }
             Verb::Delete { files, target } => {
@@ -1525,10 +1559,11 @@ impl<S: FileStore> Workspace<S> {
             return (format!("delete {tag} at {start} (-{old_len})"), view);
         }
         let label = span_label(start, new_len);
-        (
-            format!("replace {tag} {label} (+{new_len} -{old_len})"),
-            view,
-        )
+        let mut header = format!("replace {tag} {label} (+{new_len} -{old_len})");
+        if let Some(note) = &range.note {
+            let _ = write!(header, "\nnote: {note}");
+        }
+        (header, view)
     }
 
     /// Report an insert, or a move when `source` holds its source range.

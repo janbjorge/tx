@@ -40,7 +40,7 @@
   </defs>
   <rect class="canvas" x="0.5" y="0.5" width="719" height="311" rx="10"/>
   <text x="24" y="36" class="title">replace: swap a target span with new lines</text>
-  <text x="24" y="58" class="s muted">Lines outside the target stay untouched. tx adds no indentation.</text>
+  <text x="24" y="58" class="s muted">Lines outside the target stay untouched. tx aligns new lines to the first target line.</text>
 
   <text x="24" y="88" class="lbl muted">BEFORE: pricing.py@v1</text>
   <rect class="box" x="24" y="96" width="302" height="192" rx="8"/>

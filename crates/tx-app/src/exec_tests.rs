@@ -956,7 +956,7 @@ fn two_moves_and_an_edit_in_one_file_are_order_free() {
 
 #[test]
 fn text_edge_cases_are_staged_exactly() {
-    let (mut workspace, _) = setup(&[("f.txt", "a\nb\nc\n")]);
+    let (mut workspace, _) = setup(&[("f.txt", "a\n  b\nc\n")]);
     let source = "replace {\n  file { f.txt }\n  target { line }\n  where { b }\n  with {\n\n      x | y } \"q\" 'z' {\n    }\n    trail  \n  }\n}\n";
     run_ok(&mut workspace, source);
     assert_eq!(
@@ -2748,4 +2748,71 @@ fn move_takes_one_source_file() {
     );
     let output = assert_rejected(&mut workspace, &source, 3);
     assert!(output.contains("one source file"), "{output}");
+}
+
+fn replace_block(file: &str, with: &str) -> String {
+    format!(
+        "replace {{\n  file {{ {file} }}\n  target {{ line }}\n  where {{ let x }}\n  with {{\n{with}  }}\n}}\n"
+    )
+}
+
+#[test]
+fn replace_aligns_dedented_lines_and_adds_a_note() {
+    let (mut workspace, _) = setup(&[("f.rs", "fn main() {\n    let x = 1;\n}\n")]);
+    let source = replace_block("f.rs", "    let y = 2;\n    let z = 3;\n");
+    let response = run_ok(&mut workspace, &source);
+    assert!(
+        response
+            .output
+            .contains("(+2 -1)\nnote: tx aligned 2 new lines to the indent of line 2: 4 spaces\n"),
+        "{}",
+        response.output
+    );
+    assert_eq!(
+        text(&workspace, "f.rs"),
+        "fn main() {\n    let y = 2;\n    let z = 3;\n}\n"
+    );
+}
+
+#[test]
+fn replace_with_the_right_indent_has_no_note() {
+    let (mut workspace, _) = setup(&[("f.rs", "fn main() {\n    let x = 1;\n}\n")]);
+    let source = replace_block("f.rs", "        let y = 2;\n        let z = 3;\n");
+    let response = run_ok(&mut workspace, &source);
+    assert!(!response.output.contains("note:"), "{}", response.output);
+    assert_eq!(
+        text(&workspace, "f.rs"),
+        "fn main() {\n    let y = 2;\n    let z = 3;\n}\n"
+    );
+}
+
+#[test]
+fn replace_refuses_tabs_against_spaces() {
+    let (mut workspace, _) = setup(&[("f.rs", "fn main() {\n\tlet x = 1;\n}\n")]);
+    let source = replace_block("f.rs", "        let y = 2;\n        let z = 3;\n");
+    let output = assert_rejected(&mut workspace, &source, 2);
+    assert!(
+        output.contains("does not fit the indent of line 2"),
+        "{output}"
+    );
+    assert!(
+        output.contains("the first new line has 4 spaces and the target line has 1 tab"),
+        "{output}"
+    );
+    assert!(
+        output.contains("with the indent of line 2: 1 tab"),
+        "{output}"
+    );
+}
+
+#[test]
+fn insert_keeps_the_indent_it_is_given() {
+    let (mut workspace, _) = setup(&[("f.txt", "fn main() {\n    let x = 1;\n}\n")]);
+    let source = insert_line("after", "let x", "let y = 2;");
+    let response = run_ok(&mut workspace, &source);
+    assert!(!response.output.contains("note:"), "{}", response.output);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "fn main() {\n    let x = 1;\nlet y = 2;\n}\n"
+    );
 }

@@ -55,7 +55,8 @@ replace {
 }
 ```
 
-`tx` adds no indentation of its own.
+In `replace`, `tx` aligns the new lines to the indent of the first target
+line and adds a note. Other verbs add no indentation.
 Inside a multi-line `with` block, every value line starts with the indent
 of `with` plus two spaces: four spaces in a statement.
 `tx` strips those layout spaces and preserves the remaining spaces

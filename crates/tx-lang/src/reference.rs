@@ -93,7 +93,8 @@ const OUTRO: &str = r"Fields:
            once for each path; each path must match exactly once, or the
            program fails; a move takes one source path
   where    literal and case-sensitive; it must locate exactly one line
-  with     the new lines; tx adds no indentation
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line
            in sub: exactly one line; $1 and ${name} are groups, $$ is
            one dollar sign
            a group that the pattern lacks is an error: write ${1}_x, not $1_x

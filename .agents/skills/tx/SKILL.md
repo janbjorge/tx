@@ -129,7 +129,8 @@ Rules that models get wrong:
 - Start each field with two spaces.
 - Put one empty line between statements, and nowhere else.
 - Write words in lowercase. Quote the heredoc delimiter: `<<'TX'`.
-- `tx` adds no indentation. Write the exact indentation in `with`.
+- `replace` aligns `with` to the indent of the first target line, or
+  refuses. `insert` and `sub` add no indentation: write it exactly.
 - A `sub` statement always needs `expect { N }`.
 - A numbered span needs `@vN` from a read.
 - A `where` field must locate exactly one line.
