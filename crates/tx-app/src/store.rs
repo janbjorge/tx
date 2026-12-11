@@ -116,6 +116,13 @@ fn canonicalize_existing_prefix(path: &Path, raw: &str) -> Result<PathBuf, Strin
     }
 }
 
+/// Why `rel` is off limits when it is inside `.tx/`: that folder holds
+/// tx's own state, not workspace text.
+pub(crate) fn state_dir_refusal(rel: &Path, raw: &str) -> Option<String> {
+    rel.starts_with(".tx")
+        .then(|| format!("path '{raw}' is inside .tx/, which holds tx's own state"))
+}
+
 /// A failed `FileStore::write_all_atomic`: the cause and the files that
 /// already reached disk.
 pub struct WriteAllError {

@@ -1,5 +1,5 @@
 use crate::pending::filter_diff_for_path;
-use crate::store::{FileStore, WriteAllError};
+use crate::store::{FileStore, WriteAllError, state_dir_refusal};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -327,6 +327,9 @@ impl<S: FileStore> Workspace<S> {
             Ok(resolved) => resolved,
             Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
         };
+        if let Some(refusal) = state_dir_refusal(&rel, path) {
+            return (Response::err(2, format!("{refusal}\n")), vec![]);
+        }
         let buf = match self.ensure_loaded(&rel) {
             Ok(loaded) => loaded,
             Err((code, msg)) => return (Response::err(code, msg), vec![]),
@@ -1076,10 +1079,14 @@ impl<S: FileStore> Workspace<S> {
         } else {
             let mut out = Vec::new();
             for path in paths {
-                match self.store.resolve_rel_path(path) {
-                    Ok(rel) => out.push(rel),
+                let rel = match self.store.resolve_rel_path(path) {
+                    Ok(rel) => rel,
                     Err(err) => return Err(Response::err(3, format!("{err}\n"))),
+                };
+                if let Some(refusal) = state_dir_refusal(&rel, path) {
+                    return Err(Response::err(2, format!("{refusal}\n")));
                 }
+                out.push(rel);
             }
             out
         };

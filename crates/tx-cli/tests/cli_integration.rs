@@ -2000,3 +2000,23 @@ fn cli_commands_start_no_daemon_process() {
         "a CLI command started a daemon: {daemons:?}"
     );
 }
+
+#[test]
+fn commands_refuse_paths_inside_the_state_folder() {
+    let repo = TestRepo::new("state-dir");
+    let program =
+        "insert {\n  file { .tx/.gitignore }\n  place { after last line }\n  with { x }\n}\n";
+    let runs: [(&[&str], Option<&str>); 4] = [
+        (&["peek", ".tx/.gitignore"], None),
+        (&["find", "x", ".tx"], None),
+        (&["exec"], Some(program)),
+        (&["commit", ".tx/.gitignore"], None),
+    ];
+    for (args, stdin) in runs {
+        let out = repo.run(args, stdin);
+        let text = stdout_str(&out);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {text}");
+        assert!(text.contains("inside .tx/"), "{args:?}: {text}");
+    }
+    assert_eq!(repo.read(".tx/.gitignore"), "*\n");
+}
