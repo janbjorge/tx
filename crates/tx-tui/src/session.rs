@@ -390,7 +390,7 @@ mod tests {
     fn temp_root(name: &str) -> PathBuf {
         let seq = SESSION_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("tx-tui-{name}-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&root).expect("create temp root");
+        fs::create_dir_all(root.join(".tx")).expect("create temp root");
         fs::write(root.join("app.rs"), "line1\nline2\n").expect("write app.rs");
         root
     }
