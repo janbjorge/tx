@@ -55,7 +55,7 @@ struct StopSnapshot {
     lines_removed: u64,
 }
 
-pub fn run_hook(enforce_flag: bool, root: Option<&Path>, actor: &str) -> i32 {
+pub(crate) fn run_hook(enforce_flag: bool, root: Option<&Path>, actor: &str) -> i32 {
     let mut raw_input = String::new();
     if io::stdin().read_to_string(&mut raw_input).is_err() {
         return 0;
@@ -178,7 +178,7 @@ fn clean_session_id(id: &str) -> Option<String> {
 
 /// The actor of a Claude Code session that sets no `TX_AGENT`: `session-` and
 /// the first 8 characters of its id, enough to tell parallel sessions apart.
-pub fn session_actor(session_id: &str) -> Option<String> {
+pub(crate) fn session_actor(session_id: &str) -> Option<String> {
     let key = clean_session_id(session_id)?;
     Some(format!(
         "session-{}",

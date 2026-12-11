@@ -31,7 +31,7 @@ pub(crate) struct Reader {
 type Path = (FileRef, usize);
 
 impl Reader {
-    pub fn new(items: Vec<Field>, verb: &'static str, nested: bool, close: usize) -> Self {
+    pub(crate) fn new(items: Vec<Field>, verb: &'static str, nested: bool, close: usize) -> Self {
         Self {
             items: items.into(),
             seen: Vec::new(),
@@ -66,7 +66,7 @@ impl Reader {
         }
     }
 
-    pub fn finish(&mut self) -> Result<(), Diagnostic> {
+    pub(crate) fn finish(&mut self) -> Result<(), Diagnostic> {
         match self.items.front() {
             Some(found) => Err(self.wrong(found, None, "")),
             None => Ok(()),
@@ -170,7 +170,7 @@ impl Reader {
         Ok(())
     }
 
-    pub fn replace(&mut self) -> Result<Verb, Diagnostic> {
+    pub(crate) fn replace(&mut self) -> Result<Verb, Diagnostic> {
         let files = self.files()?;
         let target = self.target()?;
         self.check_versions(&files, is_lines(&target))?;
@@ -182,7 +182,7 @@ impl Reader {
         })
     }
 
-    pub fn delete(&mut self) -> Result<Verb, Diagnostic> {
+    pub(crate) fn delete(&mut self) -> Result<Verb, Diagnostic> {
         let files = self.files()?;
         let target = self.target()?;
         self.check_versions(&files, is_lines(&target))?;
@@ -192,7 +192,7 @@ impl Reader {
         })
     }
 
-    pub fn insert(&mut self) -> Result<Verb, Diagnostic> {
+    pub(crate) fn insert(&mut self) -> Result<Verb, Diagnostic> {
         let files = self.files()?;
         let place = self.place()?;
         self.check_versions(&files, place_is_lines(&place))?;
@@ -204,7 +204,7 @@ impl Reader {
         })
     }
 
-    pub fn move_verb(&mut self) -> Result<Verb, Diagnostic> {
+    pub(crate) fn move_verb(&mut self) -> Result<Verb, Diagnostic> {
         let files = self.files()?;
         if let Some((_, number)) = files.get(1) {
             return Err(
@@ -235,7 +235,7 @@ impl Reader {
         })
     }
 
-    pub fn sub(&mut self) -> Result<Verb, Diagnostic> {
+    pub(crate) fn sub(&mut self) -> Result<Verb, Diagnostic> {
         let files = self.files()?;
         let scope = self.scope()?;
         let needs = matches!(&scope, Scope::Target(target) if is_lines(target));

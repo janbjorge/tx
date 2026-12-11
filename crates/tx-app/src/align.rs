@@ -15,7 +15,7 @@ pub(crate) struct Aligned {
 
 impl Aligned {
     /// The note for the reply, for the target line `number`.
-    pub fn note(&self, number: usize) -> String {
+    pub(crate) fn note(&self, number: usize) -> String {
         let lines = count_label(self.shifted, "new line");
         format!(
             "tx aligned {lines} to the indent of line {number}: {}",

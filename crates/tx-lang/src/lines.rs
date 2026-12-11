@@ -33,7 +33,7 @@ pub(crate) struct Field {
 
 impl Field {
     /// The program line of value line `index`.
-    pub fn value_line(&self, index: usize) -> usize {
+    pub(crate) fn value_line(&self, index: usize) -> usize {
         if self.block {
             self.line + 1 + index
         } else {
