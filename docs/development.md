@@ -56,12 +56,17 @@ Use individual commands while you work to get feedback on a specific part.
 | `just test` | Rust workspace tests. |
 
 CI also runs `just audit` against the RustSec advisory database.
-Install cargo-audit `0.23.0` and check for advisories after dependency
-changes:
+It also runs `just dead-code`, which fails on unused items, `pub` items
+that no other crate can reach, and crate dependencies that no source file
+names.
+Install cargo-audit `0.23.0` and cargo-machete `0.10.1` to run both
+checks locally:
 
 ```sh
 cargo install cargo-audit --version 0.23.0 --locked
+cargo install cargo-machete --version 0.10.1 --locked
 just audit
+just dead-code
 ```
 
 Run the first-edit tutorial against your built binary:

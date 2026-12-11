@@ -24,6 +24,11 @@ lint:
 audit:
     cargo audit
 
+# Find dead code and unused crate dependencies.
+dead-code:
+    cargo clippy --workspace --all-targets -- -D unused -D unreachable_pub
+    cargo machete
+
 # Verify hexagonal crate boundaries (ADR-0006).
 layers:
     uv run --script scripts/check_layers.py
