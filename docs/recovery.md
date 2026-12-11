@@ -133,18 +133,23 @@ For agent work, report which files reached disk and which still need a
 commit.
 The [limits guide](limits.md) explains this boundary.
 
-## The daemon or watch client stops
+## The watch client stops or a command crashes
 
-The daemon keeps the live staged content separately from your terminal.
-Closing `tx watch` does not discard that content.
-Each request saves its state to SQLite before it replies.
-The next request starts the daemon if needed and restores saved state.
-If the daemon cannot start, the error names its log file.
-A daemon refuses saved state from a newer `tx`: upgrade `tx` to read it.
-The daemon writes its stderr to `~/.cache/tx/<root-hash>.log`.
-An abrupt crash loses only the request that was running.
+`tx` keeps staged content in the workspace, in `.tx/state.db`.
+Your terminal does not hold it, so closing `tx watch` does not discard it.
+Each request saves its change in one database transaction before it
+replies.
+A crash, such as a killed process, loses only the request that was running.
+The next command reads the last saved state.
+A store from a newer `tx` is refused: upgrade `tx` to read it.
 
-A running watch client reconnects and requests a complete state snapshot.
+`tx commit` writes the source files first and then saves its state.
+A crash between the two leaves the new text on disk.
+The next request sees the changed disk hash and drops those buffers.
+It does not write the staged text again.
+
+A running watch client reads new events every 100 ms.
+After a failed read or missed events, it loads a complete state snapshot.
 Reopen a closed view with the same `--session` name to restore its saved
 view state:
 
@@ -154,13 +159,25 @@ tx watch --session review
 
 A failed save fails the request with exit code `3`.
 The request then keeps none of its changes.
-Check available disk space and permissions for the cache directory.
-The [architecture guide](architecture.md#persist-state-outside-the-workspace)
-shows where `tx` stores that cache.
+Check available disk space and permissions for the `.tx/` directory.
+The [architecture guide](architecture.md#keep-state-in-the-workspace)
+describes that directory.
+
+## Bring state from an older tx
+
+An older `tx` kept its state in `~/.cache/tx`.
+`tx init` copies that state into `.tx/` when it finds state for the
+directory.
+It then prints `imported state from` and the old path.
+Before you upgrade, run `tx shutdown` with the old binary.
+That command saves all staged work of the old version to `~/.cache/tx`.
+After the upgrade, run `tx init` in the same workspace root.
+Later commands use only `.tx/state.db`.
 
 ## Check the exit code
 
 Read the error text together with the exit code.
-CLI argument errors can also return `2` before a request reaches the daemon.
+CLI argument errors can also return `2` before `tx` runs the request.
+A command outside a workspace also returns `2`.
 Check stderr before treating every `2` as an edit conflict.
 The [command reference](commands.md#exit-codes) lists the exit codes.
