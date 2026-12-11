@@ -1,14 +1,14 @@
 # ADR-0009: Client reconnect recovers state from sequenced snapshots
 
-Status: Accepted 2026-12-09; revised 2026-12-10
+Status: Accepted 2026-12-09; revised 2026-12-11
 
 ## Context
 
-Clients need a complete workspace view after disconnects or missed events.
-Previously, `tx watch` loaded `Log` and `Stats` before subscribing to the
-daemon's Unix socket event stream. It ignored broadcast channel lag and
-kept UI state only in client memory. Terminal closure, daemon restart,
-or broadcast overflow could lose events or reset the view.
+Clients need a complete workspace view after missed events or a restart.
+`tx watch` runs in its own process, apart from the commands that change
+the state. It must show their events soon after they happen. It must
+recover when the store no longer has some events. A reopened view must
+restore its selection and scroll position.
 
 Terminal multiplexers such as Herdr show two recovery patterns.
 A headless server can render a TUI and stream frames to thin clients.
@@ -17,55 +17,55 @@ complete state snapshots.
 
 ## Decision
 
-The daemon owns workspace observation state and opaque client sessions.
-Clients render their own UI and recover through sequenced snapshots.
+The state database owns workspace observation state and opaque client
+sessions. Clients render their own UI and recover through sequenced
+snapshots.
 
 1. `Workspace` in `tx-app` tracks a monotonic `state_seq`, the latest
    focus event, and a bounded list of recent conflicts. Each emitted
    event advances `state_seq` by one.
-2. `tx-daemon` broadcasts events as `StreamFrame::Event { seq, event }`
-   while holding the workspace lock. A new subscriber receives
-   `StreamFrame::SubscriptionStarted { seq }`. This frame reports the
-   sequence at attachment.
-3. If a subscriber falls behind, the daemon sends
-   `StreamFrame::EventsLost { missed }`. It closes only that subscription
-   connection. Other clients stay connected.
+2. A request saves its events with their sequence numbers through
+   `Store::append_events`, in the write transaction of its state change.
+   `tx-store-sqlite` keeps the newest 1000 events (`EVENT_LIMIT`).
+3. `Store::events_after(seq)` returns the stored events after `seq`,
+   oldest first. A missing number means that the cap dropped events the
+   reader has not seen. The store then reports a gap.
 4. `Request::Snapshot` returns a `WorkspaceView` with `state_seq` and
    transactions. The view also contains modified file summaries,
    recent focus, and recent conflicts. A session key can select optional
    opaque `client_state` JSON.
-5. `Request::PutClientState` stores opaque JSON per session key in
-   `DaemonState.client_sessions`. `tx-daemon` owns this map and persists
-   it asynchronously to SQLite. `Workspace` does not own client sessions.
+5. `Request::PutClientState` stores opaque JSON per session key in the
+   `client_sessions` table. The store keeps the newest 64 sessions.
+   `Workspace` does not own client sessions.
    `tx-domain` and `tx-app` contain no UI presentation types (ADR-0006).
-6. A recovering client subscribes and waits for `SubscriptionStarted`.
-   It requests `Snapshot` while buffering incoming frames. It replaces
-   its local cache from the snapshot. It drops buffered frames with
-   `seq <= state_seq`. It applies newer consecutive frames.
-   On `EventsLost`, a sequence gap, or EOF, it restarts this sequence
-   with bounded backoff.
-7. The daemon ignores `SIGHUP` so closing its launching shell does not
-   stop it. On `SIGTERM` or `SIGINT`, it flushes SQLite and removes its
-   socket before exit.
+6. `tx watch` loads a snapshot first. Every 100 ms, it reads the events
+   after the `state_seq` that it shows and applies them in order.
+   After a gap or a failed read, it loads a complete snapshot instead.
 
 Rejected alternatives:
 
-- Server-rendered virtual `ratatui` frames put rendering in `tx-daemon`,
-  which breaks ADR-0006. `tx` manages no PTYs. Client rendering also lets
-  panes watch one workspace with different terminal sizes and filters.
+- Server-rendered virtual `ratatui` frames need a process that renders
+  for the clients. `tx` has no such process and manages no PTYs. Client
+  rendering also lets panes watch one workspace with different terminal
+  sizes and filters.
 - Typed TUI state in `tx-domain` or `tx-app` introduces presentation
   details into the core. New view modes or scroll settings would then
   require core changes.
 - Durable replay of all missed events requires a stream history retention
   policy. Complete current snapshots avoid retaining transient events
   indefinitely for disconnected clients.
+- A daemon that pushed events through a Unix socket was the design until
+  2026-12-11. It needed a subscribe handshake, lag signals, and a
+  running process. Polling one table needs none of them (ADR-0012).
 
 ## Consequences
 
-- Reconnect restores current workspace state and the last saved client
-  session. An abrupt daemon crash can lose unflushed state (ADR-0003).
-- Clients detect missed stream events through lag signals and sequence
-  gaps, then recover from snapshots.
+- A reopened view restores current workspace state and the last saved
+  client session.
+- A watcher shows a change from another process within about one poll
+  interval.
+- Clients detect missed events through sequence gaps, then recover from
+  snapshots.
 - `tx-domain` remains synchronous and free of I/O. `tx-app` remains
   synchronous and uses the `FileStore` port for filesystem access.
   Neither crate depends on TUI presentation types.
