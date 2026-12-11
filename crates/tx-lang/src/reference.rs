@@ -109,6 +109,8 @@ An error names the program line and says what to write.
 A layout error returns the corrected program.
 Exit codes: 0 staged, 2 a selection or a check failed, 3 bad program,
 4 stale file.
+With no program on stdin for 5 seconds, tx exec exits 3.
+TX_EXEC_STDIN_TIMEOUT=<seconds> changes the wait; 0 waits forever.
 
 Example (move a function, fix an import):
   tx exec --intent 'move parse_kv_pairs' <<'TX'

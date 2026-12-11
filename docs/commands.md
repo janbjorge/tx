@@ -14,6 +14,7 @@ Set these once in the shell or pass them with each command.
 | --- | --- | --- |
 | `--root <path>` | `TX_ROOT` | Set the workspace root. |
 | `--agent <name>` | `TX_AGENT` | Set the transaction actor. |
+| | `TX_EXEC_STDIN_TIMEOUT` | Set the seconds `exec` waits for a program on stdin (default 5, `0` waits forever). |
 
 The root defaults to the current directory, not the nearest Git root.
 Without an actor name, a Claude Code session uses `session-` and the
