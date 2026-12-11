@@ -1,7 +1,7 @@
 use crate::framing::{PROTOCOL_VERSION, encode_frame};
 use crate::handlers::{DaemonState, attach_persistence_error, dispatch};
 use crate::socket::{bind_daemon_listener, db_path_for_root, socket_path_for_root};
-use crate::storage::{SqliteStore, StorageWriter};
+use crate::writer::StorageWriter;
 use anyhow::{Result, anyhow};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, Interest};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, broadcast, mpsc};
-use tx_app::{OsFileStore, Workspace};
+use tx_app::{LogDetail, OsFileStore, Workspace};
 use tx_domain::protocol::{Request, Response, StreamFrame};
+use tx_store_sqlite::SqliteStore;
 
 const DEFAULT_EVENT_CHANNEL_CAPACITY: usize = 512;
 const MAX_REQUEST_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -119,10 +120,10 @@ fn open_daemon_state(
     let mut workspace = Workspace::new(store);
 
     let sqlite = SqliteStore::open(db_path)?;
-    if let Some(snapshot) = sqlite.load_snapshot()? {
+    if let Some(snapshot) = sqlite.load_snapshot(LogDetail::Full)? {
         workspace.restore_snapshot(snapshot);
     }
-    let ordered_sessions = sqlite.load_client_sessions_ordered()?;
+    let ordered_sessions = sqlite.load_client_sessions()?;
     let writer = Arc::new(StorageWriter::spawn(sqlite));
     let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
         workspace,

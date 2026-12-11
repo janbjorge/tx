@@ -27,6 +27,8 @@ Under `crates/`:
 - `tx-app`: synchronous workspace use cases (`Workspace`, atomic
   `exec`, `undo`, `commit`) and the `FileStore` and `Store` port
   traits. It depends on `tx-domain` and `tx-lang`.
+- `tx-store-sqlite`: SQLite adapter for the `Store` port, with the
+  schema migrations. It depends on `tx-app` and `tx-domain`.
 - `tx-daemon`: async Unix socket daemon, broadcast event bus, and
   client transport.
 - `tx-tui`: `ratatui` live human TUI (`tx watch`).

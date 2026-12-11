@@ -1,4 +1,4 @@
-use crate::storage::StorageWriter;
+use crate::writer::StorageWriter;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;

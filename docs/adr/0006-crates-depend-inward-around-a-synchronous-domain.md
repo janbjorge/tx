@@ -29,8 +29,11 @@ The crates have these responsibilities:
   and writes source files. `OsFileStore` implements it for production.
   An in-memory fake supports unit tests. `Store` loads and saves the
   workspace state in write transactions.
+- `tx-store-sqlite` implements the `Store` port with SQLite and owns
+  the schema migrations. It depends on `tx-app` and `tx-domain`.
 - `tx-daemon` provides the async Unix socket server, broadcast event bus,
-  and client transport. It alone owns `tokio` networking.
+  and client transport. It alone owns `tokio` networking. It saves state
+  through `tx-store-sqlite`.
 - `tx-tui` provides the `ratatui` live watch TUI. It depends on
   `tx-domain` and `tx-daemon`.
 - `tx-cli` provides the thin `tx` binary composition root. It connects

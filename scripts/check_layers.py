@@ -17,7 +17,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "tx-domain": set(),
     "tx-lang": set(),
     "tx-app": {"tx-domain", "tx-lang"},
-    "tx-daemon": {"tx-domain", "tx-app"},
+    "tx-store-sqlite": {"tx-domain", "tx-app"},
+    "tx-daemon": {"tx-domain", "tx-app", "tx-store-sqlite"},
     "tx-tui": {"tx-domain", "tx-daemon"},
     "tx-cli": {"tx-domain", "tx-app", "tx-daemon", "tx-tui"},
 }

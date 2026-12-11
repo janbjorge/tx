@@ -1,0 +1,612 @@
+//! SQLite adapter for the `Store` port of `tx-app`.
+
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, TransactionBehavior, params};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use tx_app::{
+    EventsAfter, InverseSplice, LogDetail, MAX_CLIENT_SESSIONS, OrderedSessions, PersistDelta,
+    Store, TxRecord, TxStatus, WorkspaceSnapshot,
+};
+use tx_domain::buffer::{Buffer, LineDelta};
+use tx_domain::protocol::{ConflictInfo, Event, FocusInfo};
+
+/// Newest events that the store keeps for readers that poll.
+pub const EVENT_LIMIT: u64 = 1000;
+
+const MIGRATIONS: &[(u32, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_sessions.sql")),
+    (3, include_str!("../migrations/0003_session_recency.sql")),
+    (
+        4,
+        include_str!("../migrations/0004_buffer_base_version.sql"),
+    ),
+    (5, include_str!("../migrations/0005_tx_script.sql")),
+    (6, include_str!("../migrations/0006_buffer_bom.sql")),
+    (7, include_str!("../migrations/0007_drop_metrics.sql")),
+    (8, include_str!("../migrations/0008_events.sql")),
+];
+
+pub struct SqliteStore {
+    conn: Connection,
+}
+
+impl SqliteStore {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)
+            .with_context(|| format!("failed to open sqlite db {}", path.display()))?;
+        configure_connection(&conn)?;
+        run_migrations(&conn)?;
+        Ok(Self { conn })
+    }
+
+    pub fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>> {
+        // Outside a write transaction, one read transaction keeps the loads consistent.
+        let read = if self.conn.is_autocommit() {
+            Some(self.conn.unchecked_transaction()?)
+        } else {
+            None
+        };
+        let meta_next_tx_id = load_meta_u64(&self.conn, "next_tx_id")?;
+        let meta_state_seq = load_meta_u64(&self.conn, "state_seq")?;
+        let last_focus = load_last_focus(&self.conn)?;
+        let recent_conflicts = load_recent_conflicts(&self.conn)?;
+        let buffers = load_buffers(&self.conn)?;
+        let tx_log = load_tx_log(&self.conn, log)?;
+        drop(read);
+        let has_data = meta_next_tx_id.is_some()
+            || meta_state_seq.is_some()
+            || last_focus.is_some()
+            || !recent_conflicts.is_empty()
+            || !buffers.is_empty()
+            || !tx_log.is_empty();
+        if !has_data {
+            return Ok(None);
+        }
+        Ok(Some(WorkspaceSnapshot {
+            next_tx_id: meta_next_tx_id.unwrap_or(1),
+            state_seq: meta_state_seq.unwrap_or(0),
+            buffers,
+            tx_log,
+            last_focus,
+            recent_conflicts,
+        }))
+    }
+
+    /// The newest client sessions, oldest first.
+    pub fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>> {
+        let limit = i64::try_from(MAX_CLIENT_SESSIONS).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT session_id, state_json
+             FROM client_sessions
+             ORDER BY updated_seq DESC, session_id DESC
+             LIMIT ?1",
+        )?;
+        let mut rows = stmt.query(params![limit])?;
+        let mut sessions = Vec::new();
+        while let Some(row) = rows.next()? {
+            let session_id: String = row.get(0)?;
+            let state_json: String = row.get(1)?;
+            if let Ok(state) = serde_json::from_str::<serde_json::Value>(&state_json) {
+                sessions.push((session_id, state));
+            }
+        }
+        sessions.reverse();
+        Ok(sessions)
+    }
+
+    #[cfg(test)]
+    pub fn save_snapshot(&mut self, snapshot: &WorkspaceSnapshot) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        write_meta_value(&tx, "next_tx_id", &snapshot.next_tx_id.to_string())?;
+        write_meta_value(&tx, "state_seq", &snapshot.state_seq.to_string())?;
+        if let Some(focus) = &snapshot.last_focus {
+            write_last_focus(&tx, focus)?;
+        }
+        replace_recent_conflicts(&tx, &snapshot.recent_conflicts)?;
+        tx.execute("DELETE FROM buffers", [])?;
+        upsert_buffers(&tx, snapshot.buffers.iter())?;
+        upsert_tx_log(&tx, snapshot.tx_log.iter())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Write one delta in its own write transaction.
+    pub fn apply_delta(&mut self, delta: &PersistDelta) -> Result<()> {
+        if delta.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        write_delta(&tx, delta)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn require_write_transaction(&self) -> Result<()> {
+        if self.conn.is_autocommit() {
+            bail!("no write transaction; call begin first");
+        }
+        Ok(())
+    }
+
+    fn append_events(&mut self, events: &[(u64, Event)]) -> Result<()> {
+        self.require_write_transaction()?;
+        let mut insert = self
+            .conn
+            .prepare_cached("INSERT INTO events (seq, frame_json) VALUES (?1, ?2)")?;
+        for (seq, event) in events {
+            let seq = i64::try_from(*seq).context("event seq out of range")?;
+            insert.execute(params![seq, serde_json::to_string(event)?])?;
+        }
+        let limit = i64::try_from(EVENT_LIMIT).unwrap_or(i64::MAX);
+        self.conn.execute(
+            "DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events) - ?1",
+            params![limit],
+        )?;
+        Ok(())
+    }
+
+    fn events_after(&self, seq: u64) -> Result<EventsAfter> {
+        let after = i64::try_from(seq).unwrap_or(i64::MAX);
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT seq, frame_json FROM events WHERE seq > ?1 ORDER BY seq")?;
+        let mut rows = stmt.query(params![after])?;
+        let mut events = Vec::new();
+        let mut expected = seq;
+        while let Some(row) = rows.next()? {
+            let found: i64 = row.get(0)?;
+            expected = expected.saturating_add(1);
+            // A missing number means the cap dropped events the reader has not seen.
+            if u64::try_from(found).ok() != Some(expected) {
+                return Ok(EventsAfter::Gap);
+            }
+            let frame_json: String = row.get(1)?;
+            events.push((expected, serde_json::from_str(&frame_json)?));
+        }
+        Ok(EventsAfter::Events(events))
+    }
+}
+
+impl Store for SqliteStore {
+    fn begin(&mut self) -> Result<(), String> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|err| format!("failed to begin a write transaction: {err}"))
+    }
+
+    fn commit(&mut self) -> Result<(), String> {
+        self.conn
+            .execute_batch("COMMIT;")
+            .map_err(|err| format!("failed to commit: {err}"))
+    }
+
+    fn rollback(&mut self) -> Result<(), String> {
+        self.conn
+            .execute_batch("ROLLBACK;")
+            .map_err(|err| format!("failed to roll back: {err}"))
+    }
+
+    fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>, String> {
+        SqliteStore::load_snapshot(self, log).map_err(|err| format!("{err:#}"))
+    }
+
+    fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
+        SqliteStore::load_client_sessions(self).map_err(|err| format!("{err:#}"))
+    }
+
+    fn apply(&mut self, delta: &PersistDelta) -> Result<(), String> {
+        self.require_write_transaction()
+            .and_then(|()| write_delta(&self.conn, delta))
+            .map_err(|err| format!("{err:#}"))
+    }
+
+    fn append_events(&mut self, events: &[(u64, Event)]) -> Result<(), String> {
+        SqliteStore::append_events(self, events).map_err(|err| format!("{err:#}"))
+    }
+
+    fn events_after(&self, seq: u64) -> Result<EventsAfter, String> {
+        SqliteStore::events_after(self, seq).map_err(|err| format!("{err:#}"))
+    }
+}
+
+fn write_delta(conn: &Connection, delta: &PersistDelta) -> Result<()> {
+    if let Some(next_tx_id) = delta.next_tx_id {
+        write_meta_value(conn, "next_tx_id", &next_tx_id.to_string())?;
+    }
+    if let Some(state_seq) = delta.state_seq {
+        write_meta_value(conn, "state_seq", &state_seq.to_string())?;
+    }
+    if let Some(focus) = &delta.last_focus {
+        write_last_focus(conn, focus)?;
+    }
+    if let Some(conflicts) = &delta.replace_conflicts {
+        replace_recent_conflicts(conn, conflicts)?;
+    }
+    if !delta.delete_buffers.is_empty() {
+        delete_buffers(conn, &delta.delete_buffers)?;
+    }
+    if !delta.upsert_buffers.is_empty() {
+        upsert_buffers(conn, delta.upsert_buffers.values())?;
+    }
+    if !delta.upsert_tx_log.is_empty() {
+        upsert_tx_log(conn, delta.upsert_tx_log.values())?;
+    }
+    for &tx_id in &delta.delete_tx_ids {
+        let tx_id = i64::try_from(tx_id).unwrap_or(i64::MAX);
+        conn.execute("DELETE FROM tx_log WHERE id = ?1", params![tx_id])?;
+    }
+    if let Some(before) = delta.delete_finished_tx_before {
+        let before = i64::try_from(before).unwrap_or(i64::MAX);
+        conn.execute(
+            "DELETE FROM tx_log WHERE status != 'staged' AND id < ?1",
+            params![before],
+        )?;
+    }
+    if !delta.delete_client_sessions.is_empty() {
+        delete_client_sessions(conn, &delta.delete_client_sessions)?;
+    }
+    if !delta.upsert_client_sessions.is_empty() {
+        upsert_client_sessions(conn, &delta.upsert_client_sessions)?;
+    }
+    Ok(())
+}
+
+fn configure_connection(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(Duration::from_millis(5000))
+        .context("failed to set sqlite busy_timeout")?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000;")
+        .context("failed to configure sqlite busy_timeout pragma")?;
+    enable_wal_mode(conn)?;
+    conn.execute_batch(
+        "PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA mmap_size = 268435456;",
+    )
+    .context("failed to configure sqlite pragmas")
+}
+
+fn enable_wal_mode(conn: &Connection) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_millis(5000);
+    loop {
+        match conn.execute_batch("PRAGMA journal_mode = WAL;") {
+            Ok(()) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::DatabaseBusy && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => {
+                return Err(err).context("failed to enable sqlite WAL journal mode");
+            }
+        }
+    }
+}
+
+fn run_migrations(conn: &Connection) -> Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let apply_result = (|| -> Result<()> {
+        let current_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let newest = MIGRATIONS.last().map_or(0, |&(version, _)| version);
+        if current_version > newest {
+            anyhow::bail!(
+                "sqlite state has schema version {current_version}, but this tx knows version {newest}; upgrade tx"
+            );
+        }
+        for &(version, sql) in MIGRATIONS {
+            if current_version >= version {
+                continue;
+            }
+            conn.execute_batch(sql)
+                .with_context(|| format!("migration {version} failed"))?;
+            conn.execute_batch(&format!("PRAGMA user_version = {version};"))?;
+        }
+        conn.execute_batch("COMMIT;")?;
+        Ok(())
+    })();
+    if let Err(err) = apply_result {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn load_meta_u64(conn: &Connection, key: &str) -> Result<Option<u64>> {
+    let mut stmt = conn.prepare_cached("SELECT value FROM meta WHERE key = ?1")?;
+    let mut rows = stmt.query(params![key])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let raw: String = row.get(0)?;
+    let parsed: u64 = raw
+        .parse()
+        .with_context(|| format!("invalid {key} in sqlite meta"))?;
+    Ok(Some(parsed))
+}
+
+fn load_last_focus(conn: &Connection) -> Result<Option<FocusInfo>> {
+    let mut stmt = conn.prepare_cached("SELECT value FROM meta WHERE key = 'last_focus_json'")?;
+    let mut rows = stmt.query([])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let raw: String = row.get(0)?;
+    let parsed: FocusInfo = serde_json::from_str(&raw)?;
+    Ok(Some(parsed))
+}
+
+fn load_recent_conflicts(conn: &Connection) -> Result<Vec<ConflictInfo>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT actor, path, reason FROM recent_conflicts ORDER BY seq ASC")?;
+    let mut rows = stmt.query([])?;
+    let mut conflicts = Vec::new();
+    while let Some(row) = rows.next()? {
+        conflicts.push(ConflictInfo {
+            actor: row.get(0)?,
+            path: row.get(1)?,
+            reason: row.get(2)?,
+        });
+    }
+    Ok(conflicts)
+}
+
+fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT rel_path, disk_hash, base_version, version, trailing_newline, crlf,
+                base_lines_json, lines_json, history_json, bom
+         FROM buffers",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut buffers = Vec::new();
+    while let Some(row) = rows.next()? {
+        let rel_path: String = row.get(0)?;
+        let disk_hash: String = row.get(1)?;
+        let base_version_raw: i64 = row.get(2)?;
+        let version_raw: i64 = row.get(3)?;
+        let trailing_newline: i64 = row.get(4)?;
+        let crlf: i64 = row.get(5)?;
+        let base_lines_json: String = row.get(6)?;
+        let lines_json: String = row.get(7)?;
+        let history_json: String = row.get(8)?;
+        let bom: i64 = row.get(9)?;
+        let base_lines: Vec<String> = serde_json::from_str(&base_lines_json)?;
+        let lines: Vec<String> = serde_json::from_str(&lines_json)?;
+        let history: Vec<LineDelta> = serde_json::from_str(&history_json)?;
+        buffers.push(Buffer {
+            rel_path: PathBuf::from(rel_path),
+            base_lines: Arc::new(base_lines),
+            lines,
+            trailing_newline: trailing_newline != 0,
+            crlf: crlf != 0,
+            bom: bom != 0,
+            disk_hash,
+            base_version: u64::try_from(base_version_raw).unwrap_or(1),
+            version: u64::try_from(version_raw).unwrap_or(1),
+            history,
+            disk_fingerprint: None,
+        });
+    }
+    Ok(buffers)
+}
+
+fn load_tx_log(conn: &Connection, log: LogDetail) -> Result<Vec<TxRecord>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, actor, intent, status, files_json, added, removed,
+                CASE WHEN ?1 THEN diff ELSE '' END,
+                CASE WHEN ?1 THEN inverse_ops_json ELSE '[]' END,
+                script
+         FROM tx_log
+         ORDER BY id ASC",
+    )?;
+    let mut rows = stmt.query(params![log == LogDetail::Full])?;
+    let mut records = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id_raw: i64 = row.get(0)?;
+        let actor: String = row.get(1)?;
+        let intent: String = row.get(2)?;
+        let status_raw: String = row.get(3)?;
+        let files_json: String = row.get(4)?;
+        let added_raw: i64 = row.get(5)?;
+        let removed_raw: i64 = row.get(6)?;
+        let diff: String = row.get(7)?;
+        let inverse_ops_json: String = row.get(8)?;
+        let script: String = row.get(9)?;
+        let status = match status_raw.as_str() {
+            "committed" => TxStatus::Committed,
+            "reverted" => TxStatus::Reverted,
+            _ => TxStatus::Staged,
+        };
+        let files: Vec<PathBuf> = serde_json::from_str(&files_json)?;
+        let inverse_ops: Vec<InverseSplice> = serde_json::from_str(&inverse_ops_json)?;
+        records.push(TxRecord {
+            id: u64::try_from(id_raw).unwrap_or(0),
+            actor,
+            intent,
+            script,
+            status,
+            files,
+            added: usize::try_from(added_raw).unwrap_or(0),
+            removed: usize::try_from(removed_raw).unwrap_or(0),
+            diff,
+            inverse_ops,
+        });
+    }
+    Ok(records)
+}
+
+fn write_meta_value(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )?;
+    stmt.execute(params![key, value])?;
+    Ok(())
+}
+
+fn write_last_focus(conn: &Connection, focus: &FocusInfo) -> Result<()> {
+    let raw = serde_json::to_string(focus)?;
+    write_meta_value(conn, "last_focus_json", &raw)
+}
+
+fn replace_recent_conflicts(conn: &Connection, conflicts: &[ConflictInfo]) -> Result<()> {
+    conn.execute("DELETE FROM recent_conflicts", [])?;
+    let mut stmt = conn
+        .prepare_cached("INSERT INTO recent_conflicts (actor, path, reason) VALUES (?1, ?2, ?3)")?;
+    for conflict in conflicts {
+        stmt.execute(params![conflict.actor, conflict.path, conflict.reason])?;
+    }
+    Ok(())
+}
+
+fn delete_client_sessions(conn: &Connection, session_ids: &BTreeSet<String>) -> Result<()> {
+    let mut stmt = conn.prepare_cached("DELETE FROM client_sessions WHERE session_id = ?1")?;
+    for session_id in session_ids {
+        stmt.execute(params![session_id])?;
+    }
+    Ok(())
+}
+
+fn upsert_client_sessions(conn: &Connection, sessions: &OrderedSessions) -> Result<()> {
+    let mut next_seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(updated_seq), 0) FROM client_sessions",
+        [],
+        |row| row.get(0),
+    )?;
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO client_sessions (session_id, state_json, updated_seq)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(session_id) DO UPDATE SET
+            state_json = excluded.state_json,
+            updated_seq = excluded.updated_seq",
+    )?;
+    for (session_id, state) in sessions {
+        next_seq = next_seq.saturating_add(1);
+        let state_json = serde_json::to_string(state)?;
+        stmt.execute(params![session_id, state_json, next_seq])?;
+    }
+    Ok(())
+}
+
+fn delete_buffers(conn: &Connection, paths: &BTreeSet<PathBuf>) -> Result<()> {
+    let mut stmt = conn.prepare_cached("DELETE FROM buffers WHERE rel_path = ?1")?;
+    for path in paths {
+        let rel_path = path.to_string_lossy();
+        stmt.execute(params![rel_path])?;
+    }
+    Ok(())
+}
+
+fn upsert_buffers<'a, Iter>(conn: &Connection, buffers: Iter) -> Result<()>
+where
+    Iter: IntoIterator<Item = &'a Buffer>,
+{
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO buffers (
+            rel_path, disk_hash, base_version, version, trailing_newline, crlf,
+            base_lines_json, lines_json, history_json, bom
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(rel_path) DO UPDATE SET
+            disk_hash = excluded.disk_hash,
+            base_version = excluded.base_version,
+            version = excluded.version,
+            trailing_newline = excluded.trailing_newline,
+            crlf = excluded.crlf,
+            base_lines_json = excluded.base_lines_json,
+            lines_json = excluded.lines_json,
+            history_json = excluded.history_json,
+            bom = excluded.bom",
+    )?;
+    // The disk hash and the base version fix the base lines. A row with
+    // both unchanged keeps its stored base lines, so an edit skips that write.
+    let mut keep_base = conn.prepare_cached(
+        "UPDATE buffers SET
+            version = ?4, trailing_newline = ?5, crlf = ?6, lines_json = ?7, history_json = ?8
+         WHERE rel_path = ?1 AND disk_hash = ?2 AND base_version = ?3",
+    )?;
+    for buf in buffers {
+        let rel_path = buf.rel_path.to_string_lossy();
+        let base_version = i64::try_from(buf.base_version).unwrap_or(i64::MAX);
+        let version = i64::try_from(buf.version).unwrap_or(i64::MAX);
+        let trailing_newline = i64::from(buf.trailing_newline);
+        let crlf = i64::from(buf.crlf);
+        let bom = i64::from(buf.bom);
+        let lines_json = serde_json::to_string(&buf.lines)?;
+        let history_json = serde_json::to_string(&buf.history)?;
+        let updated = keep_base.execute(params![
+            rel_path,
+            buf.disk_hash,
+            base_version,
+            version,
+            trailing_newline,
+            crlf,
+            lines_json,
+            history_json,
+        ])?;
+        if updated == 1 {
+            continue;
+        }
+        let base_lines_json = serde_json::to_string(&buf.base_lines)?;
+        stmt.execute(params![
+            rel_path,
+            buf.disk_hash,
+            base_version,
+            version,
+            trailing_newline,
+            crlf,
+            base_lines_json,
+            lines_json,
+            history_json,
+            bom,
+        ])?;
+    }
+    Ok(())
+}
+
+fn upsert_tx_log<'a, Iter>(conn: &Connection, records: Iter) -> Result<()>
+where
+    Iter: IntoIterator<Item = &'a TxRecord>,
+{
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO tx_log (
+            id, actor, intent, status, files_json, added, removed, diff, inverse_ops_json, script
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(id) DO UPDATE SET status = excluded.status",
+    )?;
+    // Only the status of a tx changes after it is staged. A row keeps its diff
+    // and inverse ops, so a record loaded with `LogDetail::Summary` can be saved.
+    for record in records {
+        let id = i64::try_from(record.id).unwrap_or(i64::MAX);
+        let status = match record.status {
+            TxStatus::Staged => "staged",
+            TxStatus::Committed => "committed",
+            TxStatus::Reverted => "reverted",
+        };
+        let files_json = serde_json::to_string(&record.files)?;
+        let added = i64::try_from(record.added).unwrap_or(i64::MAX);
+        let removed = i64::try_from(record.removed).unwrap_or(i64::MAX);
+        let inverse_ops_json = serde_json::to_string(&record.inverse_ops)?;
+        stmt.execute(params![
+            id,
+            record.actor,
+            record.intent,
+            status,
+            files_json,
+            added,
+            removed,
+            record.diff,
+            inverse_ops_json,
+            record.script,
+        ])?;
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests;

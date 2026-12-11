@@ -999,6 +999,7 @@ dependencies = [
  "tokio",
  "tx-app",
  "tx-domain",
+ "tx-store-sqlite",
 ]
 
 [[package]]
@@ -1014,6 +1015,17 @@ dependencies = [
 [[package]]
 name = "tx-lang"
 version = "0.3.0"
+
+[[package]]
+name = "tx-store-sqlite"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "rusqlite",
+ "serde_json",
+ "tx-app",
+ "tx-domain",
+]
 
 [[package]]
 name = "tx-tui"

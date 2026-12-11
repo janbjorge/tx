@@ -25,6 +25,7 @@ The remaining crates connect the core to clients, storage, and the terminal.
 | `tx-domain` | Buffers, line deltas, blocks, verification, protocol types. |
 | `tx-lang` | Parser, canonical printer, and reference text for `tx exec`. |
 | `tx-app` | Workspace use cases and the `FileStore` and `Store` ports. |
+| `tx-store-sqlite` | The SQLite adapter for the `Store` port. |
 | `tx-daemon` | Unix sockets, persistence, client transport, event delivery. |
 | `tx-tui` | The live `tx watch` view and editor handoff. |
 | `tx-cli` | Argument parsing and application assembly. |

@@ -1,0 +1,620 @@
+use super::*;
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn session_map(store: &SqliteStore) -> Result<BTreeMap<String, serde_json::Value>> {
+    Ok(store.load_client_sessions()?.into_iter().collect())
+}
+
+fn temp_db_path(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    std::env::temp_dir().join(format!("tx_storage_{label}_{nanos}.db"))
+}
+
+fn seeded_snapshot(count: u64) -> WorkspaceSnapshot {
+    let mut buffers = Vec::new();
+    let mut tx_log = Vec::new();
+    for index in 1..=count {
+        let rel_path = PathBuf::from(format!("src/file_{index}.rs"));
+        let mut buf = Buffer::from_bytes(rel_path.clone(), b"alpha\nbeta\n").expect("buf");
+        buf.lines[0] = format!("ALPHA_{index}");
+        buf.version = 2;
+        buffers.push(buf);
+        tx_log.push(TxRecord {
+            id: index,
+            actor: "agent-1".into(),
+            intent: format!("edit {index}"),
+            script: String::new(),
+            status: TxStatus::Staged,
+            files: vec![rel_path],
+            added: 1,
+            removed: 1,
+            diff: String::new(),
+            inverse_ops: Vec::new(),
+        });
+    }
+    WorkspaceSnapshot {
+        next_tx_id: count + 1,
+        state_seq: count * 2,
+        buffers,
+        tx_log,
+        last_focus: None,
+        recent_conflicts: Vec::new(),
+    }
+}
+
+#[test]
+fn migrations_are_idempotent_and_set_user_version() {
+    let path = temp_db_path("migrate");
+    let store = SqliteStore::open(&path).expect("open first");
+    let version: u32 = store
+        .conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("query version");
+    assert_eq!(version, 8);
+    drop(store);
+
+    let reopened = SqliteStore::open(&path).expect("open second");
+    let version_after: u32 = reopened
+        .conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("query version");
+    assert_eq!(version_after, 8);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn open_rejects_a_database_from_a_newer_version() {
+    let path = temp_db_path("newer-db");
+    drop(SqliteStore::open(&path).expect("open first"));
+    rusqlite::Connection::open(&path)
+        .expect("open sabotage conn")
+        .execute_batch("PRAGMA user_version = 99;")
+        .expect("set newer version");
+
+    let err = SqliteStore::open(&path).err().expect("newer db must fail");
+    let text = format!("{err:#}");
+    assert!(text.contains("99") && text.contains('8'), "got: {text}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn snapshot_roundtrip_preserves_buffers_and_log() {
+    let path = temp_db_path("roundtrip");
+    let mut store = SqliteStore::open(&path).expect("open");
+    assert!(
+        store
+            .load_snapshot(LogDetail::Full)
+            .expect("empty load")
+            .is_none()
+    );
+
+    let mut buf = Buffer::from_bytes(PathBuf::from("src/lib.rs"), b"alpha\nbeta\n").expect("buf");
+    buf.lines[0] = "ALPHA".into();
+    buf.version = 2;
+
+    let snapshot = WorkspaceSnapshot {
+        next_tx_id: 2,
+        state_seq: 5,
+        buffers: vec![buf],
+        tx_log: vec![TxRecord {
+            id: 1,
+            actor: "agent-1".into(),
+            intent: "uppercase alpha".into(),
+            script: "sub {\n  file { a.rs }\n}".into(),
+            status: TxStatus::Staged,
+            files: vec![PathBuf::from("src/lib.rs")],
+            added: 1,
+            removed: 1,
+            diff: "--- a/src/lib.rs\n+++ b/src/lib.rs\n".into(),
+            inverse_ops: vec![InverseSplice {
+                path: PathBuf::from("src/lib.rs"),
+                start: 1,
+                inserted_len: 1,
+                removed_lines: vec!["alpha".into()],
+            }],
+        }],
+        last_focus: Some(FocusInfo {
+            actor: "agent-1".into(),
+            path: "src/lib.rs".into(),
+            start: 1,
+            end: 2,
+            action: "peek".into(),
+        }),
+        recent_conflicts: vec![ConflictInfo {
+            actor: "bot-b".into(),
+            path: "src/lib.rs".into(),
+            reason: "CONFLICT".into(),
+        }],
+    };
+
+    store.save_snapshot(&snapshot).expect("save");
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load")
+        .expect("snapshot exists");
+
+    assert_eq!(loaded.next_tx_id, 2);
+    assert_eq!(loaded.buffers.len(), 1);
+    assert_eq!(loaded.buffers[0].lines, vec!["ALPHA", "beta"]);
+    assert_eq!(loaded.buffers[0].base_version, 1);
+    assert_eq!(loaded.buffers[0].version, 2);
+    assert_eq!(loaded.tx_log.len(), 1);
+    assert_eq!(loaded.tx_log[0].actor, "agent-1");
+    assert_eq!(loaded.tx_log[0].script, "sub {\n  file { a.rs }\n}");
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn incremental_buffer_and_tx_log_delta_only_touches_changed_rows() {
+    let path = temp_db_path("incremental_delta");
+    let mut store = SqliteStore::open(&path).expect("open");
+
+    let snapshot = seeded_snapshot(20);
+    store.save_snapshot(&snapshot).expect("initial save");
+
+    let changed_path = PathBuf::from("src/file_5.rs");
+    let mut updated_buf = Buffer::from_bytes(changed_path.clone(), b"alpha\nbeta\n").expect("buf");
+    updated_buf.lines[0] = "UPDATED_5".into();
+    updated_buf.version = 3;
+
+    let new_record = TxRecord {
+        id: 21,
+        actor: "agent-2".into(),
+        intent: "update file 5".into(),
+        script: String::new(),
+        status: TxStatus::Staged,
+        files: vec![changed_path.clone()],
+        added: 1,
+        removed: 1,
+        diff: String::new(),
+        inverse_ops: Vec::new(),
+    };
+
+    let mut delta = PersistDelta {
+        next_tx_id: Some(22),
+        ..PersistDelta::default()
+    };
+    delta.upsert_buffers.insert(changed_path, updated_buf);
+    delta.upsert_tx_log.insert(21, new_record);
+
+    let before = store.conn.total_changes();
+    store.apply_delta(&delta).expect("incremental delta");
+    let after = store.conn.total_changes();
+    let row_changes = after - before;
+    assert_eq!(
+        row_changes, 3,
+        "expected 3 row changes (meta + 1 buffer + 1 tx), got {row_changes}"
+    );
+
+    let mut delete_delta = PersistDelta::default();
+    delete_delta
+        .delete_buffers
+        .insert(PathBuf::from("src/file_10.rs"));
+    let before_del = store.conn.total_changes();
+    store.apply_delta(&delete_delta).expect("delete delta");
+    let after_del = store.conn.total_changes();
+    assert_eq!(after_del - before_del, 1);
+
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load")
+        .expect("snapshot exists");
+    assert_eq!(loaded.next_tx_id, 22);
+    assert_eq!(loaded.buffers.len(), 19);
+    assert_eq!(loaded.tx_log.len(), 21);
+    let updated = loaded
+        .buffers
+        .iter()
+        .find(|buf| buf.rel_path == Path::new("src/file_5.rs"))
+        .expect("updated buffer present");
+    assert_eq!(updated.version, 3);
+    assert_eq!(updated.lines[0], "UPDATED_5");
+    assert!(
+        loaded
+            .buffers
+            .iter()
+            .all(|buf| buf.rel_path != Path::new("src/file_10.rs"))
+    );
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn delete_finished_tx_before_drops_only_older_finished_rows() {
+    let path = temp_db_path("delete_finished_tx_before");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let mut snapshot = seeded_snapshot(5);
+    for record in &mut snapshot.tx_log[1..] {
+        record.status = TxStatus::Committed;
+    }
+    store.save_snapshot(&snapshot).expect("save");
+
+    let delta = PersistDelta {
+        delete_finished_tx_before: Some(4),
+        ..PersistDelta::default()
+    };
+    store.apply_delta(&delta).expect("delta");
+
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load")
+        .expect("snapshot exists");
+    let ids: Vec<u64> = loaded.tx_log.iter().map(|record| record.id).collect();
+    assert_eq!(ids, vec![1, 4, 5]);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn delete_tx_ids_removes_only_named_rows() {
+    let path = temp_db_path("delete_tx_ids");
+    let mut store = SqliteStore::open(&path).expect("open");
+    store.save_snapshot(&seeded_snapshot(3)).expect("save");
+
+    let delta = PersistDelta {
+        delete_tx_ids: BTreeSet::from([2]),
+        ..PersistDelta::default()
+    };
+    store.apply_delta(&delta).expect("delta");
+
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load")
+        .expect("snapshot exists");
+    let ids: Vec<u64> = loaded.tx_log.iter().map(|record| record.id).collect();
+    assert_eq!(ids, vec![1, 3]);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn delta_persists_state_seq_observation_and_client_sessions() {
+    let path = temp_db_path("sessions");
+    let mut store = SqliteStore::open(&path).expect("open");
+
+    let mut first = PersistDelta {
+        state_seq: Some(4),
+        last_focus: Some(FocusInfo {
+            actor: "alice".into(),
+            path: "src/lib.rs".into(),
+            start: 10,
+            end: 20,
+            action: "peek".into(),
+        }),
+        replace_conflicts: Some(vec![ConflictInfo {
+            actor: "bob".into(),
+            path: "src/lib.rs".into(),
+            reason: "overlap".into(),
+        }]),
+        ..PersistDelta::default()
+    };
+    first.upsert_client_sessions.insert(
+        "default".into(),
+        serde_json::json!({"focus": "diff", "scroll": 7}),
+    );
+
+    let mut second = PersistDelta {
+        state_seq: Some(9),
+        ..PersistDelta::default()
+    };
+    second.upsert_client_sessions.insert(
+        "default".into(),
+        serde_json::json!({"focus": "transactions", "scroll": 12}),
+    );
+    second.upsert_client_sessions.insert(
+        "side".into(),
+        serde_json::json!({"focus": "diff", "scroll": 0}),
+    );
+
+    first.merge(second);
+    store.apply_delta(&first).expect("apply merged delta");
+
+    let reopened = SqliteStore::open(&path).expect("reopen");
+    let loaded = reopened
+        .load_snapshot(LogDetail::Full)
+        .expect("load snapshot")
+        .expect("snapshot exists");
+    assert_eq!(loaded.state_seq, 9);
+    assert_eq!(
+        loaded.last_focus.as_ref().map(|focus| focus.actor.as_str()),
+        Some("alice")
+    );
+    assert_eq!(loaded.recent_conflicts.len(), 1);
+    assert_eq!(loaded.recent_conflicts[0].reason, "overlap");
+
+    let sessions = session_map(&reopened).expect("load sessions");
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions["default"]["scroll"], 12);
+    assert_eq!(sessions["side"]["focus"], "diff");
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn open_waits_for_busy_timeout_when_another_connection_holds_lock() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let path = temp_db_path("open_busy_timeout");
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let holder_path = path.clone();
+
+    let holder = thread::spawn(move || {
+        let conn = Connection::open(&holder_path).expect("holder open");
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .expect("holder begin immediate");
+        locked_tx.send(()).expect("signal lock acquired");
+        thread::sleep(Duration::from_millis(150));
+        conn.execute_batch("COMMIT;").expect("holder commit");
+    });
+
+    locked_rx.recv().expect("wait for lock");
+    let open_result = SqliteStore::open(&path);
+    holder.join().expect("holder thread");
+
+    assert!(
+        open_result.is_ok(),
+        "SqliteStore::open should wait via busy_timeout instead of failing immediately: {:?}",
+        open_result.err()
+    );
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn migration_v1_to_v2_to_v3_to_v4_preserves_sessions_and_defaults_base_version() {
+    let path = temp_db_path("migrate_v1_v2_v3_v4");
+    {
+        let conn = Connection::open(&path).expect("open raw");
+        conn.execute_batch(include_str!("../migrations/0001_init.sql"))
+            .expect("apply v1");
+        conn.execute_batch("PRAGMA user_version = 1;")
+            .expect("set v1");
+        conn.execute(
+            "INSERT INTO buffers (
+                rel_path, disk_hash, version, trailing_newline, crlf,
+                base_lines_json, lines_json, history_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params!["src/old.rs", "hash", 2, 1, 0, r#"["a"]"#, r#"["b"]"#, "[]"],
+        )
+        .expect("insert legacy buffer");
+        conn.execute_batch(include_str!("../migrations/0002_sessions.sql"))
+            .expect("apply v2");
+        conn.execute_batch("PRAGMA user_version = 2;")
+            .expect("set v2");
+        conn.execute(
+            "INSERT INTO client_sessions (session_id, state_json) VALUES (?1, ?2)",
+            params!["legacy", r#"{"scroll":4}"#],
+        )
+        .expect("insert legacy session");
+    }
+
+    let mut store = SqliteStore::open(&path).expect("migrate to v4");
+    let version: u32 = store
+        .conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("query version");
+    assert_eq!(version, 8);
+
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load snapshot")
+        .expect("snapshot exists");
+    assert_eq!(loaded.buffers.len(), 1);
+    assert_eq!(loaded.buffers[0].base_version, 1);
+    assert_eq!(loaded.buffers[0].version, 2);
+
+    let legacy_seq: i64 = store
+        .conn
+        .query_row(
+            "SELECT updated_seq FROM client_sessions WHERE session_id = 'legacy'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("query legacy updated_seq");
+    assert_eq!(legacy_seq, 0);
+
+    let mut delta = PersistDelta::default();
+    delta
+        .upsert_client_sessions
+        .insert("fresh".into(), serde_json::json!({"scroll": 9}));
+    store.apply_delta(&delta).expect("upsert fresh");
+
+    let ordered = store.load_client_sessions().expect("load ordered sessions");
+    assert_eq!(ordered.len(), 2);
+    assert_eq!(ordered[0].0, "legacy");
+    assert_eq!(ordered[1].0, "fresh");
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn delete_client_sessions_merges_and_deletes_from_sqlite() {
+    let path = temp_db_path("delete_client_sessions");
+    let mut store = SqliteStore::open(&path).expect("open");
+
+    let mut seed = PersistDelta::default();
+    seed.upsert_client_sessions
+        .insert("keep".into(), serde_json::json!({"scroll": 1}));
+    seed.upsert_client_sessions
+        .insert("drop_me".into(), serde_json::json!({"scroll": 2}));
+    seed.upsert_client_sessions
+        .insert("revive".into(), serde_json::json!({"scroll": 3}));
+    store.apply_delta(&seed).expect("seed sessions");
+
+    let mut delete_step = PersistDelta::default();
+    delete_step.delete_client_sessions.insert("drop_me".into());
+    delete_step.delete_client_sessions.insert("revive".into());
+
+    let mut revive_step = PersistDelta::default();
+    revive_step
+        .upsert_client_sessions
+        .insert("revive".into(), serde_json::json!({"scroll": 99}));
+
+    let mut merged = PersistDelta::default();
+    merged.merge(delete_step);
+    merged.merge(revive_step);
+    assert!(merged.delete_client_sessions.contains("drop_me"));
+    assert!(!merged.delete_client_sessions.contains("revive"));
+    assert!(merged.upsert_client_sessions.contains_key("revive"));
+
+    store.apply_delta(&merged).expect("apply delete and revive");
+    let sessions = session_map(&store).expect("load sessions");
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions.contains_key("keep"));
+    assert!(!sessions.contains_key("drop_me"));
+    assert_eq!(sessions["revive"]["scroll"], 99);
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn load_client_sessions_caps_at_max_and_orders_by_recency() {
+    let path = temp_db_path("bounded_client_sessions");
+    let mut store = SqliteStore::open(&path).expect("open");
+
+    let total = MAX_CLIENT_SESSIONS + 10;
+    for index in 0..total {
+        let mut delta = PersistDelta::default();
+        delta.upsert_client_sessions.insert(
+            format!("sess-{index:03}"),
+            serde_json::json!({"index": index}),
+        );
+        store.apply_delta(&delta).expect("insert session");
+    }
+
+    // Touch the very first session so it becomes the most recent.
+    let mut touch = PersistDelta::default();
+    touch.upsert_client_sessions.insert(
+        "sess-000".into(),
+        serde_json::json!({"index": 0, "touched": true}),
+    );
+    store.apply_delta(&touch).expect("touch sess-000");
+
+    let ordered = store.load_client_sessions().expect("load ordered sessions");
+    assert_eq!(ordered.len(), MAX_CLIENT_SESSIONS);
+    assert_eq!(ordered.first().expect("oldest").0, "sess-011");
+    assert_eq!(ordered.last().expect("newest").0, "sess-000");
+
+    let map = session_map(&store).expect("load map sessions");
+    assert_eq!(map.len(), MAX_CLIENT_SESSIONS);
+    assert!(map.contains_key("sess-000"));
+    assert!(!map.contains_key("sess-001"));
+    assert!(!map.contains_key("sess-010"));
+    assert!(map.contains_key("sess-011"));
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn buffer_upsert_rewrites_base_lines_only_when_the_base_changes() {
+    let path = temp_db_path("base_lines_write");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let rel_path = PathBuf::from("src/a.rs");
+    let mut buf = Buffer::from_bytes(rel_path.clone(), b"alpha\n").expect("buf");
+    let mut delta = PersistDelta::default();
+    delta.upsert_buffers.insert(rel_path.clone(), buf.clone());
+    store.apply_delta(&delta).expect("insert");
+    store
+        .conn
+        .execute_batch("UPDATE buffers SET base_lines_json = '[\"kept\"]';")
+        .expect("mark stored base");
+
+    buf.lines[0] = "beta".into();
+    buf.version = 2;
+    delta.upsert_buffers.insert(rel_path.clone(), buf.clone());
+    store.apply_delta(&delta).expect("edit");
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load")
+        .expect("snapshot");
+    assert_eq!(*loaded.buffers[0].base_lines, vec!["kept"]);
+    assert_eq!(loaded.buffers[0].lines, vec!["beta"]);
+
+    buf.base_version = 2;
+    delta.upsert_buffers.insert(rel_path, buf);
+    store.apply_delta(&delta).expect("commit");
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load")
+        .expect("snapshot");
+    assert_eq!(*loaded.buffers[0].base_lines, vec!["alpha"]);
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn buffer_base_version_survives_sqlite_roundtrip() {
+    let path = temp_db_path("base_version_roundtrip");
+    let mut store = SqliteStore::open(&path).expect("open");
+
+    let mut buf = Buffer::from_bytes(PathBuf::from("src/lib.rs"), b"alpha\nbeta\n").expect("buf");
+    buf.lines[0] = "ALPHA".into();
+    buf.base_version = 3;
+    buf.version = 4;
+
+    let snapshot = WorkspaceSnapshot {
+        next_tx_id: 2,
+        state_seq: 1,
+        buffers: vec![buf],
+        tx_log: Vec::new(),
+        last_focus: None,
+        recent_conflicts: Vec::new(),
+    };
+
+    store.save_snapshot(&snapshot).expect("save");
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load")
+        .expect("snapshot exists");
+    assert_eq!(loaded.buffers.len(), 1);
+    assert_eq!(loaded.buffers[0].base_version, 3);
+    assert_eq!(loaded.buffers[0].version, 4);
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn bom_survives_sqlite_roundtrip() {
+    let path = temp_db_path("bom_roundtrip");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let buf = Buffer::from_bytes(PathBuf::from("a.py"), b"\xEF\xBB\xBF# header\n").expect("buf");
+    let mut delta = PersistDelta::default();
+    delta.upsert_buffers.insert(PathBuf::from("a.py"), buf);
+    store.apply_delta(&delta).expect("save");
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load")
+        .expect("snapshot");
+    assert_eq!(loaded.buffers[0].to_bytes(), b"\xEF\xBB\xBF# header\n");
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn merged_client_session_deltas_preserve_recency_order() {
+    let path = temp_db_path("session_recency_merge");
+    let mut store = SqliteStore::open(&path).expect("open");
+
+    let mut first = PersistDelta::default();
+    first
+        .upsert_client_sessions
+        .insert("sess-z".into(), serde_json::json!({"scroll": 1}));
+
+    let mut second = PersistDelta::default();
+    second
+        .upsert_client_sessions
+        .insert("sess-a".into(), serde_json::json!({"scroll": 2}));
+
+    first.merge(second);
+    store.apply_delta(&first).expect("apply merged delta");
+
+    let ordered = store.load_client_sessions().expect("load ordered sessions");
+    let ids: Vec<&str> = ordered.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, vec!["sess-z", "sess-a"]);
+
+    let _ = std::fs::remove_file(&path);
+}

@@ -9,7 +9,7 @@ use crate::socket::{
     bind_daemon_listener, current_uid, db_path_for_root, ensure_private_dir, root_with_daemon,
     socket_base_dir, socket_path_for_root,
 };
-use crate::storage::{SqliteStore, StorageWriter};
+use crate::writer::StorageWriter;
 use crate::{connect_or_spawn_blocking, run_daemon, send_request, send_request_blocking};
 use anyhow::Result;
 use std::fs;
@@ -23,8 +23,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, broadcast};
-use tx_app::{FINISHED_TX_LIMIT, MAX_CLIENT_SESSIONS, OsFileStore, TxStatus, Workspace};
+use tx_app::{FINISHED_TX_LIMIT, LogDetail, MAX_CLIENT_SESSIONS, OsFileStore, TxStatus, Workspace};
 use tx_domain::protocol::{Event, Request, Response, StreamFrame};
+use tx_store_sqlite::SqliteStore;
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -341,7 +342,7 @@ async fn shutdown_unlinks_socket_and_flushes_sqlite_before_replying() {
         );
         let snapshot = SqliteStore::open(&check_db)
             .expect("open sqlite after shutdown")
-            .load_snapshot()
+            .load_snapshot(LogDetail::Full)
             .expect("load snapshot after shutdown")
             .expect("snapshot flushed before shutdown reply");
         assert_eq!(snapshot.next_tx_id, 2);
@@ -398,7 +399,7 @@ async fn concurrent_shutdown_requests_both_reply_cleanly() {
 
     let snapshot = SqliteStore::open(&db_path)
         .expect("open sqlite")
-        .load_snapshot()
+        .load_snapshot(LogDetail::Full)
         .expect("load snapshot")
         .expect("snapshot exists");
     assert_eq!(snapshot.next_tx_id, 2);
@@ -826,7 +827,7 @@ async fn termination_signal_flushes_sqlite_and_removes_socket() {
     );
     let snapshot = SqliteStore::open(&db_path)
         .expect("open sqlite after signal")
-        .load_snapshot()
+        .load_snapshot(LogDetail::Full)
         .expect("load snapshot after signal")
         .expect("snapshot flushed on termination signal");
     assert_eq!(snapshot.next_tx_id, 2);
@@ -1100,7 +1101,7 @@ async fn peek_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
 
     let snapshot = SqliteStore::open(&db_path)
         .expect("open sqlite")
-        .load_snapshot()
+        .load_snapshot(LogDetail::Full)
         .expect("load snapshot")
         .expect("snapshot exists");
     assert!(
@@ -1168,7 +1169,7 @@ async fn find_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
 
     let snapshot = SqliteStore::open(&db_path)
         .expect("open sqlite")
-        .load_snapshot()
+        .load_snapshot(LogDetail::Full)
         .expect("load snapshot")
         .expect("snapshot exists");
     assert!(
@@ -1243,12 +1244,14 @@ fn concurrent_dispatch_preserves_memory_to_sqlite_consistency() {
 
     let reopened = SqliteStore::open(&db_path).expect("reopen sqlite");
     let snapshot = reopened
-        .load_snapshot()
+        .load_snapshot(LogDetail::Full)
         .expect("load snapshot")
         .expect("snapshot exists");
     let persisted_sessions = reopened
         .load_client_sessions()
-        .expect("load persisted sessions");
+        .expect("load persisted sessions")
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
     assert_eq!(snapshot.state_seq, memory_seq);
     assert_eq!(persisted_sessions, memory_sessions);
 }
@@ -1348,7 +1351,7 @@ async fn failed_edit_after_external_overwrite_deletes_stale_buffer_from_sqlite()
 
     let snapshot = SqliteStore::open(&db_path)
         .expect("open sqlite")
-        .load_snapshot()
+        .load_snapshot(LogDetail::Full)
         .expect("load snapshot")
         .expect("snapshot exists");
     assert!(
@@ -1694,7 +1697,7 @@ async fn commit_reply_waits_for_sqlite_write() {
 
     let snapshot = SqliteStore::open(&db_path)
         .expect("reopen sqlite")
-        .load_snapshot()
+        .load_snapshot(LogDetail::Full)
         .expect("load snapshot")
         .expect("snapshot present");
     assert_eq!(snapshot.tx_log.len(), 1);
@@ -1850,7 +1853,7 @@ async fn tx_dropped_by_the_log_cap_does_not_stay_staged_in_sqlite() {
 
     let snapshot = SqliteStore::open(&db_path)
         .expect("reopen sqlite")
-        .load_snapshot()
+        .load_snapshot(LogDetail::Full)
         .expect("load snapshot")
         .expect("snapshot exists");
     let staged = snapshot

@@ -3,9 +3,9 @@ mod framing;
 mod handlers;
 mod server;
 mod socket;
-mod storage;
 #[cfg(test)]
 mod tests;
+mod writer;
 
 pub use client::{
     connect_or_spawn, connect_or_spawn_blocking, send_request, send_request_blocking,
