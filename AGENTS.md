@@ -25,8 +25,8 @@ Under `crates/`:
   text for the `tx exec` notation. It has no I/O and no dependencies.
   Only `tx-app` uses it. `tx-app` exports the reference text to the CLI.
 - `tx-app`: synchronous workspace use cases (`Workspace`, atomic
-  `exec`, `undo`, `commit`) and the `FileStore` port
-  trait. It depends on `tx-domain` and `tx-lang`.
+  `exec`, `undo`, `commit`) and the `FileStore` and `Store` port
+  traits. It depends on `tx-domain` and `tx-lang`.
 - `tx-daemon`: async Unix socket daemon, broadcast event bus, and
   client transport.
 - `tx-tui`: `ratatui` live human TUI (`tx watch`).

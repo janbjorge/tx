@@ -1,6 +1,6 @@
 # ADR-0006: Crates depend inward around a synchronous domain
 
-Status: Accepted 2026-12-09; revised 2026-12-10
+Status: Accepted 2026-12-09; revised 2026-12-11
 
 ## Context
 
@@ -25,9 +25,10 @@ The crates have these responsibilities:
   workspace crates.
 - `tx-app` provides synchronous workspace use cases: `Workspace`, atomic
   `exec`, `undo`, and `commit`. Its business logic
-  depends on `tx-domain`, `tx-lang`, and the `FileStore` port.
-  `OsFileStore` implements the port for production. An in-memory fake
-  supports unit tests.
+  depends on `tx-domain`, `tx-lang`, and two ports. `FileStore` reads
+  and writes source files. `OsFileStore` implements it for production.
+  An in-memory fake supports unit tests. `Store` loads and saves the
+  workspace state in write transactions.
 - `tx-daemon` provides the async Unix socket server, broadcast event bus,
   and client transport. It alone owns `tokio` networking.
 - `tx-tui` provides the `ratatui` live watch TUI. It depends on

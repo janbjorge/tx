@@ -1,3 +1,5 @@
+use crate::persist::PersistDelta;
+use crate::workspace::WorkspaceSnapshot;
 use ignore::WalkBuilder;
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -6,6 +8,7 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tx_domain::protocol::Event;
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 const MAX_SYMLINK_DEPTH: usize = 40;
@@ -163,6 +166,50 @@ pub trait FileStore: Send {
         Ok(())
     }
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf>;
+}
+
+/// Which part of the transaction log `Store::load_snapshot` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogDetail {
+    /// Every field except `diff` and `inverse_ops`, which stay empty.
+    /// The log is the largest part of the state, and most requests read
+    /// neither field.
+    Summary,
+    /// Every field. `log`, `diff`, `net-diff`, `undo`, the per-tx file
+    /// diff and the watch snapshot read the two fields.
+    Full,
+}
+
+/// The events after a cursor.
+#[derive(Debug)]
+pub enum EventsAfter {
+    /// Each event after the cursor with its sequence number, oldest first.
+    Events(Vec<(u64, Event)>),
+    /// The store no longer holds some events after the cursor. The reader
+    /// must load a full snapshot.
+    Gap,
+}
+
+/// Port for the durable workspace state, so a use case does not depend on
+/// a database. A request runs `begin`, its loads and writes, then `commit`.
+pub trait Store {
+    /// Start a write transaction. It waits while another writer holds the
+    /// write lock.
+    fn begin(&mut self) -> Result<(), String>;
+    /// Make every write since `begin` durable at once.
+    fn commit(&mut self) -> Result<(), String>;
+    /// Discard every write since `begin`.
+    fn rollback(&mut self) -> Result<(), String>;
+    /// `None` means that the store holds no workspace state yet.
+    fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>, String>;
+    /// The newest client sessions, oldest first.
+    fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String>;
+    /// Write one delta. It needs an open write transaction.
+    fn apply(&mut self, delta: &PersistDelta) -> Result<(), String>;
+    /// Append events with their sequence numbers. It needs an open write
+    /// transaction. The store keeps only the newest events.
+    fn append_events(&mut self, events: &[(u64, Event)]) -> Result<(), String>;
+    fn events_after(&self, seq: u64) -> Result<EventsAfter, String>;
 }
 
 pub struct OsFileStore {

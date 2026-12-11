@@ -9,7 +9,7 @@ use crate::socket::{
     bind_daemon_listener, current_uid, db_path_for_root, ensure_private_dir, root_with_daemon,
     socket_base_dir, socket_path_for_root,
 };
-use crate::storage::{MAX_CLIENT_SESSIONS, SqliteStore, StorageWriter};
+use crate::storage::{SqliteStore, StorageWriter};
 use crate::{connect_or_spawn_blocking, run_daemon, send_request, send_request_blocking};
 use anyhow::Result;
 use std::fs;
@@ -23,7 +23,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, broadcast};
-use tx_app::{FINISHED_TX_LIMIT, OsFileStore, TxStatus, Workspace};
+use tx_app::{FINISHED_TX_LIMIT, MAX_CLIENT_SESSIONS, OsFileStore, TxStatus, Workspace};
 use tx_domain::protocol::{Event, Request, Response, StreamFrame};
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
