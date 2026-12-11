@@ -56,9 +56,9 @@ replace {
 ```
 
 `tx` adds no indentation of its own.
-Inside a multi-line `with` block, every value line starts with two spaces
-more than the `with` keyword.
-`tx` strips those two layout spaces and preserves the remaining spaces
+Inside a multi-line `with` block, every value line starts with the indent
+of `with` plus two spaces: four spaces in a statement.
+`tx` strips those layout spaces and preserves the remaining spaces
 verbatim, so Python or YAML indentation stays exact.
 
 You can also replace a single line without reading line numbers first by
@@ -362,8 +362,8 @@ input byte for byte.
 | --- | --- |
 | Layout | `VERB {`, then each field with two leading spaces, then `}`. No trailing spaces. |
 | Program | One or more statements with one blank line between them. End with a newline. |
-| One-line form | Required when a value is one non-empty line containing no `{` or `}`. |
-| Block form | Required for multi-line values, empty values, or any value containing `{` or `}`. Indent each value line two spaces deeper than `NAME`. |
+| One-line form | Required for a value of one line, braces included, except when the value needs a block. `tx` reads the text between `NAME { ` and the last ` }` of the line. |
+| Block form | Required for a multi-line value, and for a value of one line that is empty, starts with a field name and `{`, ends with a space or a tab, ends with ` }`, or has a different number of `{` and `}`. Indent each value line to the indent of `NAME` plus two spaces. A block that holds a value that the one-line form can take is an error. |
 | Braces in text | A `{` or `}` inside a block value is literal text. Only a `}` at the indent of `NAME` closes the block. |
 | Empty line | Write a block with one empty value line inside `with`. |
 | Order and count | Fields appear at most once and follow the synopsis order (`first` before `last`, `from` before `until`). |
@@ -373,8 +373,21 @@ input byte for byte.
 | `lines N..N` | Start cannot exceed end. One line is `lines 5..5`. |
 | Single-line fields | `where`, `first`, `last`, `from`, `until`, `find`, and `sub`'s `with` must be one line. |
 
-A literal value containing braces goes in a block, and `tx` keeps the
-braces verbatim:
+A value with braces that pair stays on one line, and `tx` keeps the braces
+verbatim:
+
+```text
+replace {
+  file { notes.txt }
+  target { line }
+  where { old note }
+  with { ${1} }
+}
+```
+
+A value that ends with ` }` goes in a block. A forgotten closer looks the
+same as such a value, so `tx` refuses the one-line form. The error shows
+both readings, each with a fix that `tx` accepts:
 
 ```text
 replace {
@@ -382,7 +395,7 @@ replace {
   target { line }
   where { old note }
   with {
-    with { x }
+    cmd=${cmd% }
   }
 }
 ```

@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::ast::{FileRef, Place, Program, Scope, Statement, Target, Verb};
+use crate::lines::FIELD_NAMES;
 
 impl fmt::Display for Program {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -16,14 +17,68 @@ impl fmt::Display for Program {
     }
 }
 
-/// True when a value of one line has the one-line form: it is not empty
-/// and holds no brace. Every other value has the block form.
-pub(crate) fn is_inline(value: &str) -> bool {
-    !value.is_empty() && !has_brace(value)
+/// Why a value of one line cannot use the one-line form `NAME { TEXT }`.
+/// tx finds TEXT by position, so each reason is a case where a slip in
+/// the line would give a TEXT that the writer did not mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    Empty,
+    FieldName,
+    Space,
+    Closer,
+    Braces,
 }
 
-pub(crate) fn has_brace(value: &str) -> bool {
-    value.contains(['{', '}'])
+/// The first reason, in the order of the checks, that `value` needs a
+/// block. `None` means that the value has the one-line form. The parser
+/// and the printer both use this one check.
+pub(crate) fn block_reason(value: &str) -> Option<Reason> {
+    let (opens, closes) = brace_counts(value);
+    if value.is_empty() {
+        Some(Reason::Empty)
+    } else if leading_field(value).is_some() {
+        Some(Reason::FieldName)
+    } else if value.ends_with([' ', '\t']) {
+        Some(Reason::Space)
+    } else if value.ends_with(" }") {
+        Some(Reason::Closer)
+    } else if opens != closes {
+        Some(Reason::Braces)
+    } else {
+        None
+    }
+}
+
+/// True when a value of one line has the one-line form.
+pub(crate) fn is_inline(value: &str) -> bool {
+    block_reason(value).is_none()
+}
+
+/// The field name that the value starts with, when a brace follows it.
+pub(crate) fn leading_field(value: &str) -> Option<&'static str> {
+    let trimmed = value.trim_start();
+    for name in FIELD_NAMES {
+        if let Some(rest) = trimmed.strip_prefix(name)
+            && rest.starts_with(" {")
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// The number of `{` and the number of `}` in a value.
+pub(crate) fn brace_counts(value: &str) -> (usize, usize) {
+    let mut opens = 0;
+    let mut closes = 0;
+    for ch in value.chars() {
+        match ch {
+            '{' => opens += 1,
+            '}' => closes += 1,
+            _ => {}
+        }
+    }
+    (opens, closes)
 }
 
 /// The lines of a field, not indented. An empty value line stays empty.

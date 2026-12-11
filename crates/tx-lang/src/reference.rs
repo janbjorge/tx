@@ -49,13 +49,18 @@ Every statement sees the files as they were before the program.
 Layout: `VERB {`, then one field on each line after two spaces, then `}`.
 Words are lowercase, with one space between them. Fields keep the order shown.
 A field is `NAME { value }` on one line. The value is raw text: no quotes,
-no escapes. Use this form for one line of text with no brace in it.
-Use a block for several lines, an empty value, or a value with a brace:
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text, braces included, except when the text:
+  is empty, starts with a field name and ` {`, ends with a space or a tab,
+  ends with ` }`, or has a different number of `{` and `}`.
+Use a block for those texts and for several lines:
   NAME {
     first line
     second line
   }
-tx removes two spaces from each value line and keeps the rest as it is.
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
 A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.";
 
 const TARGET_DEFINITION: &str = r"TARGET is one of:

@@ -7,7 +7,7 @@ use crate::diagnose::{
     starts_comment,
 };
 use crate::diagnostic::Diagnostic;
-use crate::print::{field_lines, has_brace, pad_lines};
+use crate::print::{Reason, block_reason, brace_counts, field_lines, leading_field, pad_lines};
 
 pub(crate) const FIELD_NAMES: [&str; 12] = [
     "file", "target", "place", "where", "first", "last", "from", "until", "find", "with", "expect",
@@ -104,7 +104,7 @@ pub(crate) fn read_head(number: usize, raw: &str) -> Result<Head, Diagnostic> {
 }
 
 /// Check that a value uses the one spelling that the printer writes:
-/// the one-line form for a single non-empty line without a brace, and
+/// the one-line form for a single line that `block_reason` accepts, and
 /// the block form for every other value.
 pub(crate) fn check_form(
     number: usize,
@@ -115,31 +115,108 @@ pub(crate) fn check_form(
     let [only] = values else {
         return Ok(());
     };
-    if block {
-        if has_brace(only) || only.is_empty() {
+    let Some(reason) = block_reason(only) else {
+        if !block {
             return Ok(());
         }
         return Err(Diagnostic::new(number, "a value of one line has no block")
             .at(format!("{name} {{"))
             .help("write")
             .help_lines(pad_lines(field_lines(name, values))));
+    };
+    if block {
+        return Ok(());
     }
-    if has_brace(only) {
-        return Err(
-            Diagnostic::new(number, "a value with braces goes in a block")
-                .at(only.as_str())
-                .help("write")
-                .help_lines(pad_lines(field_lines(name, values))),
-        );
+    Err(inline_error(number, name, only, reason))
+}
+
+/// The readings of a refused one-line value, each with the line or the
+/// block that the printer writes for it. The last reading is the help,
+/// so the reply has help lines and no closing form. A reading without a
+/// value has no fix.
+fn readings(mut error: Diagnostic, name: &str, list: &[(String, Option<&str>)]) -> Diagnostic {
+    for (index, (claim, value)) in list.iter().enumerate() {
+        let tail = if value.is_some() { ". Write:" } else { "." };
+        let text = if list.len() == 1 {
+            format!("{claim}{tail}")
+        } else {
+            format!("reading {}: {claim}{tail}", index + 1)
+        };
+        let lines = value.map_or_else(Vec::new, |text| pad_lines(field_lines(name, &[text])));
+        error = if index + 1 == list.len() {
+            error.help(text).help_lines(lines)
+        } else {
+            error.note(text).note_lines(lines)
+        };
     }
-    if only.is_empty() {
-        return Err(Diagnostic::new(number, "an empty value goes in a block")
+    error
+}
+
+/// A value that starts with the name of a field and a brace. The same
+/// name twice is a slip; another name is a second field.
+fn field_name_error(number: usize, name: &str, text: &str) -> Diagnostic {
+    let headline = format!("the value of `{name}` starts with a field name and a brace");
+    let error = Diagnostic::new(number, headline);
+    let mut list = vec![(format!("the value is \"{text}\""), Some(text))];
+    if let Some(field) = leading_field(text) {
+        let rest = text.trim_start().strip_prefix(field).unwrap_or_default();
+        let inner = rest
+            .strip_prefix(" { ")
+            .and_then(|body| body.strip_suffix(" }"));
+        if field != name {
+            list.push((
+                "this is a second field. Write each field on its own line".to_string(),
+                None,
+            ));
+        } else if let Some(inner) = inner {
+            let claim = format!("the field name is written twice and the value is \"{inner}\"");
+            list.push((claim, Some(inner)));
+        }
+    }
+    readings(error, name, &list)
+}
+
+/// The refusal of a one-line value that needs a block. A text with two
+/// readings shows both, each with a fix that tx accepts.
+fn inline_error(number: usize, name: &str, text: &str, reason: Reason) -> Diagnostic {
+    let read = format!("tx read \"{text}\" as the text between \" {{ \" and the last \" }}\"");
+    let value = (format!("the value is \"{text}\""), Some(text));
+    let head = |what: &str| Diagnostic::new(number, format!("the value of `{name}` {what}"));
+    match reason {
+        Reason::Empty => Diagnostic::new(number, "an empty value goes in a block")
             .at(format!("{name} {{"))
             .note("the block holds one empty line")
             .help("write")
-            .help_lines(pad_lines(field_lines(name, values))));
+            .help_lines(pad_lines(field_lines(name, &[text]))),
+        Reason::FieldName => field_name_error(number, name, text),
+        Reason::Space => {
+            let fixed = text.trim_end_matches([' ', '\t']);
+            let claim = format!("the white space is a typo and the value is \"{fixed}\"");
+            let error = head("ends with a space or a tab").note(read).note(
+                "a one-line value cannot end with white space, because a typo looks the same",
+            );
+            readings(error, name, &[value, (claim, Some(fixed))])
+        }
+        Reason::Closer => {
+            let fixed = text.strip_suffix(" }").unwrap_or(text);
+            let claim = format!("the last \" }}\" is a typo and the value is \"{fixed}\"");
+            let error = head("ends with \" }\"")
+                .note(read)
+                .note("a value that ends with \" }\" goes in a block, because a missing closer looks the same");
+            readings(error, name, &[value, (claim, Some(fixed))])
+        }
+        Reason::Braces => {
+            let (opens, closes) = brace_counts(text);
+            let joined = format!("{text} }}");
+            let claim = format!(
+                "the closing \" }}\" of the field is missing and the value is \"{joined}\""
+            );
+            let error = head("has braces that do not match")
+                .note(read)
+                .note(format!("it has {opens} \"{{\" and {closes} \"}}\""));
+            readings(error, name, &[value, (claim, Some(&joined))])
+        }
     }
-    Ok(())
 }
 
 fn bar_error(number: usize, name: &str, text: &str) -> Diagnostic {
@@ -243,15 +320,11 @@ fn malformed(number: usize, name: &'static str, rest: &str, after: &str) -> Diag
     let guess = guess.strip_prefix('{').unwrap_or(guess);
     let guess = guess.strip_suffix('}').unwrap_or(guess).trim();
     let value = if guess.is_empty() { "VALUE" } else { guess };
-    let mut error = Diagnostic::new(number, format!("`{name}` has a bad value in braces"))
+    Diagnostic::new(number, format!("`{name}` has a bad value in braces"))
         .at(after.trim())
         .note(format!(
             "write `{name} {{ VALUE }}` with one space inside each brace"
-        ));
-    if has_brace(value) {
-        error = error.note("a value with braces goes in a block");
-    }
-    error
+        ))
         .help("write")
         .help_lines(pad_lines(field_lines(name, &[value])))
 }

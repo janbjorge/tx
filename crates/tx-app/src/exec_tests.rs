@@ -101,7 +101,10 @@ fn replace_line(word: &str, with: &str) -> String {
 }
 
 fn delete_line(word: &str) -> String {
-    format!("delete {{\n  file {{ f.txt }}\n  target {{ line }}\n  where {{ {word} }}\n}}\n")
+    format!(
+        "delete {{\n  file {{ f.txt }}\n  target {{ line }}\n{}}}\n",
+        field("where", word)
+    )
 }
 
 fn insert_line(side: &str, word: &str, with: &str) -> String {
@@ -114,9 +117,17 @@ fn program(parts: &[&str]) -> String {
     parts.join("\n")
 }
 
+/// True when the one-line form cannot hold the value: it is empty, ends with
+/// white space or " }", or has a different number of braces.
+fn needs_block(value: &str) -> bool {
+    let opens = value.matches('{').count();
+    let closes = value.matches('}').count();
+    value.is_empty() || value.ends_with([' ', '\t']) || value.ends_with(" }") || opens != closes
+}
+
 /// One field in its canonical form: one line when the value allows it.
 fn field(name: &str, value: &str) -> String {
-    if value.is_empty() || value.contains(['{', '}']) {
+    if needs_block(value) {
         let line = if value.is_empty() {
             String::new()
         } else {
@@ -718,7 +729,7 @@ fn sub_named_group_and_dollar_escape() {
     let (mut workspace, _) = setup(&[("f.txt", "price 5\nname bob\n")]);
     let source = program(&[
         &sub_all("f.txt", "price", "$$", 1),
-        "sub {\n  file { f.txt }\n  target { all lines }\n  find { name (?P<who>\\w+) }\n  with {\n    ${who}!\n  }\n  expect { 1 }\n}\n",
+        "sub {\n  file { f.txt }\n  target { all lines }\n  find { name (?P<who>\\w+) }\n  with { ${who}! }\n  expect { 1 }\n}\n",
     ]);
     run_ok(&mut workspace, &source);
     assert_eq!(text(&workspace, "f.txt"), "$ 5\nbob!\n");
@@ -2408,7 +2419,9 @@ fn exec_diff_keeps_bom_on_line_one_for_git_apply() {
 
 fn region(verb: &str, from: &str, until: &str, rest: &str) -> String {
     format!(
-        "{verb} {{\n  file {{ f.txt }}\n  target {{ region }}\n  from {{ {from} }}\n  until {{ {until} }}\n{rest}}}\n"
+        "{verb} {{\n  file {{ f.txt }}\n  target {{ region }}\n{}{}{rest}}}\n",
+        field("from", from),
+        field("until", until),
     )
 }
 
@@ -2572,7 +2585,7 @@ fn an_anchored_edit_ignores_own_edits_and_edits_outside_the_target() {
         workspace.exec(BOB_ADDS_C, "alice", "c", false).0.exit_code,
         0
     );
-    let far = "replace {\n  file { f.rs }\n  target { line }\n  where {\n    fn other() {}\n  }\n  with {\n    fn other() { 1 }\n  }\n}\n";
+    let far = "replace {\n  file { f.rs }\n  target { line }\n  where { fn other() {} }\n  with {\n    fn other() { 1 }\n  }\n}\n";
     assert_eq!(workspace.exec(far, "bob", "far", false).0.exit_code, 0);
 
     let (response, _) = workspace.exec(BODY_FROM_V1, "alice", "b", false);

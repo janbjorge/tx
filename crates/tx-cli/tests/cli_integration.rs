@@ -92,7 +92,9 @@ fn replace_line_program(file: &str, line: usize, anchor: &str, new_lines: &[&str
     );
     if let [only] = new_lines
         && !only.is_empty()
-        && !only.contains(['{', '}'])
+        && !only.ends_with([' ', '\t'])
+        && !only.ends_with(" }")
+        && only.matches('{').count() == only.matches('}').count()
     {
         let _ = writeln!(program, "  with {{ {only} }}");
     } else {
@@ -1877,7 +1879,7 @@ fn a_host_session_without_tx_agent_gets_its_own_actor() {
 }
 
 #[test]
-fn exec_with_holding_a_one_line_with_is_a_brace_error_and_stages_nothing() {
+fn exec_with_holding_a_nested_with_is_refused_with_two_readings_and_stages_nothing() {
     let repo = TestRepo::new("exec-nested-with");
     repo.write("a.txt", "one\ntwo\nthree\n");
 
@@ -1886,11 +1888,19 @@ fn exec_with_holding_a_one_line_with_is_a_brace_error_and_stages_nothing() {
     let shown = stdout_str(&out);
     assert_eq!(out.status.code(), Some(3), "{shown}");
     assert!(
-        shown.starts_with("error: a value with braces goes in a block\n --> program:5\n"),
+        shown.starts_with(
+            "error: the value of `with` starts with a field name and a brace\n --> program:5\n"
+        ),
         "{shown}"
     );
     assert!(
-        shown.contains("help: write\n  with {\n    with { x }\n  }\n"),
+        shown.contains(
+            "note: reading 1: the value is \"with { x }\". Write:\n  with {\n    with { x }\n  }\n"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("help: reading 2: the field name is written twice and the value is \"x\". Write:\n  with { x }\n"),
         "{shown}"
     );
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));

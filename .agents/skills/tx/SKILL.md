@@ -109,9 +109,7 @@ replace {
   target { lines 147..149 }
   first { taxed = }
   last { return discounted }
-  with {
-        return round(total, 2)
-  }
+  with { return round(total, 2) }
 }
 TX
 ```
@@ -120,10 +118,13 @@ Rules that models get wrong:
 
 - Write each value raw inside `NAME { value }`, with no quotes and no
   escapes.
-- A value with one line, no brace, and some text uses the one-line form.
-  Each other value uses a block: `NAME {`, the value lines with two
-  spaces more, then `}`. A value with a brace, as `with { x }`, goes in
-  a block.
+- A value of one line uses the one-line form, braces included, as in
+  `with { ${1} }`. Use a block when the value is empty, starts with a field
+  name and `{`, ends with a space or a tab, ends with ` }`, or
+  has a different number of `{` and `}`. A block that holds a value of one
+  line, which the one-line form can take, is an error. A value of several
+  lines uses a block: `NAME {`, the value lines with the indent of `NAME`
+  plus two spaces, then `}`.
 - Write each field one time, in the order of the notation.
 - Start each field with two spaces.
 - Put one empty line between statements, and nowhere else.

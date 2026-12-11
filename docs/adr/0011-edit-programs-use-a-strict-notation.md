@@ -1,6 +1,6 @@
 # ADR-0011: Edit programs use a strict notation
 
-Status: Accepted 2026-12-10; revised 2026-12-10
+Status: Accepted 2026-12-10; revised 2026-12-11
 
 ## Context
 
@@ -46,11 +46,16 @@ mistake returns the canonical print of the program. Colour and error
 codes are not used (ADR-0004).
 
 A statement is a verb and a brace group. Each line inside it is one
-field, and each field is `NAME { value }`. A value that is one line, is
-not empty, and holds no brace uses this one-line form. Each other value
-uses a block: `NAME {`, the value lines with two spaces more, and `}`.
-In a block, `tx` removes the two spaces and keeps the rest as raw text,
-so a brace in the text is an ordinary character. A value has no quotes and
+field, and each field is `NAME { value }`. A value of one line uses the
+one-line form, braces included. `tx` finds the text by position: it is the
+text between `NAME { ` and the last ` }` of the line. A value of one line
+needs a block when it is empty, starts with a field name and ` {`, ends
+with a space or a tab, ends with ` }`, or has a different number of `{` and
+`}`. A block that holds a value that the one-line form can take is an error.
+A value of several lines uses a block: `NAME {`, the value lines with the
+indent of `NAME` plus two spaces, and `}`. In a block, `tx` removes that
+indent and keeps the rest as raw text, so a brace in the text is an
+ordinary character. A value has no quotes and
 no escapes. Each field appears at most one time, in a fixed order. A
 statement cannot contain a statement. The `to` field of `move` is a block
 that holds fields.
@@ -128,8 +133,8 @@ The Zen of Python guided each choice. These rules follow from it.
 6. No guesses. A target with zero or several matches is an error.
 7. Flat. A statement is one brace group, and statements do not nest.
 8. Words for operations. Symbols only delimit statements and text.
-9. Raw text. Text has no escape sequences. A brace in text goes in a
-   block.
+9. Raw text. Text has no escape sequences. A one-line value may hold
+   braces. A value that a slip in its line could change goes in a block.
 10. Useful rejection. An error gives the line, the problem, and the text
     to write.
 
@@ -144,7 +149,7 @@ No agent trial compared them. Change a row only with new evidence.
 | --- | --- |
 | A brace group with one field on each line | One statement line with text lines below it |
 | A value in braces, one line or a block | Text that runs raw to the line end |
-| A block for a value with a brace | Escapes for a brace in a one-line value |
+| A one-line value with braces, and a block only where a slip could change the text | Escapes for a brace in a one-line value, and a ban on every brace in a one-line value |
 | One name for a field with many lines | A name on each text line |
 | Several paths in one `file` field | A separate statement for each file |
 | `all lines` as a necessary scope line | No scope line for a full file |
@@ -175,7 +180,21 @@ name would close this case and leave the cause. The cause is the raw text
 to the end of the line. The notation now puts each value in braces, as
 `NAME { value }` or a block. A brace in the text goes in a block, so
 `with { with { x } }` is an error. The same change lets one statement
-take several files in `file`.
+take several files in `file`. That rule sent every one-line value that holds
+a brace to a block.
+
+On 2026-12-11, the owner narrowed that rule. Agents hit it often. Of 337
+real one-line `with` values, the old rule moves 56 to a block (16.6%). The
+new guard moves 17 (5.0%). The guard refuses every extra closer. It also
+refuses a forgotten closer, except in the case below. `tx` finds the text
+by position, and the guard checks the one place where a slip changes that
+text. Each refusal that has
+two readings shows both, and each fix is the canonical print, so `tx`
+accepts it.
+
+Two risks remain. One extra space inside the text, after `{`, gives another
+valid value, and no check can see it. A value that really ends with ` }`,
+written on one line without its closer, stays silent. This case is rare.
 
 [research]: https://github.com/janbjorge/tx/blob/main/research/AGENT_NOTATIONS.md
 [model]: https://github.com/janbjorge/tx/blob/main/research/TURN_MODEL_2026-12-10.md
