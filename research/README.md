@@ -52,6 +52,9 @@ explosion or CRDT complexity. `docs/adr/` holds the settled decisions.
 - [AGENT_NOTATIONS.md](AGENT_NOTATIONS.md): findings on how language
   models write a new notation: teaching cost, compact formats, strict
   checks, code for composition, and edit tools that address text.
+- [Latency baseline](DAEMONLESS_LATENCY_2026-12-11.md): p50 and p95 of
+  `tx` commands through the daemon, with a small and a large store.
+  It is the baseline for the daemon removal.
 
 ## Tags
 
