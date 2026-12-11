@@ -80,7 +80,7 @@ The CLI sends the program as plain text.
 
 If the checks pass, `tx-app` accepts the transaction and updates workspace
 state.
-The daemon publishes events and schedules persistence.
+The daemon saves the change to SQLite and then publishes events.
 The CLI prints the response, and a connected watch client receives the
 activity.
 The human can inspect the staged result before it reaches source files.
@@ -109,11 +109,7 @@ writes.
 
 The daemon saves buffers, transactions, and client state in SQLite
 with write-ahead logging.
-Persistence runs asynchronously, outside the request's main processing
-path.
-A successful edit response does not guarantee that its database write has
-finished.
-A `tx commit` reply is the exception: it comes after the write finishes.
+Each request loads that state and saves its change before it replies.
 
 With a nonempty `HOME`, the socket, database, and daemon stderr log use these
 paths:
@@ -130,10 +126,8 @@ when that variable has a nonempty value.
 Otherwise, it uses the system temporary directory with a user-specific
 subdirectory when it can identify the user.
 
-A normal shutdown flushes pending state.
-The next daemon loads saved state before serving requests.
-An abrupt crash can lose recent changes that SQLite does not yet contain.
-The [recovery guide](recovery.md) explains persistence warnings and ways to
+An abrupt crash loses only the request that was running.
+The [recovery guide](recovery.md) explains failed saves and ways to
 preserve staged work.
 
 ## Match the client and the daemon version

@@ -3,13 +3,12 @@ use crate::client::{
     MAX_CONNECT_ATTEMPTS, respawn_due, retry_delay_ms, send_request_on_blocking_stream,
 };
 use crate::framing::{FramePayload, PROTOCOL_VERSION, decode_response, encode_frame};
-use crate::handlers::{DaemonState, MAX_CLIENT_STATE_BYTES, dispatch};
+use crate::handlers::{DaemonState, dispatch};
 use crate::server::{run_daemon_with_signal, stream_events};
 use crate::socket::{
     bind_daemon_listener, current_uid, db_path_for_root, ensure_private_dir, root_with_daemon,
     socket_base_dir, socket_path_for_root,
 };
-use crate::writer::StorageWriter;
 use crate::{connect_or_spawn_blocking, run_daemon, send_request, send_request_blocking};
 use anyhow::Result;
 use std::fs;
@@ -23,7 +22,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, broadcast};
-use tx_app::{FINISHED_TX_LIMIT, LogDetail, MAX_CLIENT_SESSIONS, OsFileStore, TxStatus, Workspace};
+use tx_app::{FINISHED_TX_LIMIT, LogDetail, MAX_CLIENT_SESSIONS, MAX_CLIENT_STATE_BYTES, TxStatus};
 use tx_domain::protocol::{Event, Request, Response, StreamFrame};
 use tx_store_sqlite::SqliteStore;
 
@@ -56,6 +55,13 @@ impl Drop for TempWorkspace {
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+fn open_state(dir: &Path) -> Arc<Mutex<DaemonState>> {
+    let db_path = db_path_for_root(dir).expect("db path");
+    let sqlite = SqliteStore::open(&db_path).expect("open sqlite");
+    let state = DaemonState::open(dir.to_path_buf(), sqlite).expect("open daemon state");
+    Arc::new(Mutex::new(state))
 }
 
 #[test]
@@ -725,74 +731,6 @@ async fn incremental_persistence_preserves_conflict_undo_commit_and_reload() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn status_surfaces_persistence_error_in_text_and_json() {
-    let workspace = TempWorkspace::new("persistence-error-status");
-    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\n").expect("write demo");
-    let db_path = db_path_for_root(&workspace.dir).expect("db path");
-    let sqlite = SqliteStore::open(&db_path).expect("open sqlite");
-    let sabotage = rusqlite::Connection::open(&db_path).expect("open sabotage conn");
-    sabotage
-        .execute_batch("DROP TABLE meta;")
-        .expect("drop meta");
-
-    let writer = StorageWriter::spawn(sqlite);
-    let store = OsFileStore::new(&workspace.dir).expect("os store");
-    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
-        Workspace::new(store),
-        Vec::new(),
-    )));
-    let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
-
-    let (edit_resp, _) = dispatch(&state, &writer, &tx_events, upper_beta_exec()).await;
-    assert_eq!(edit_resp.exit_code, 0);
-    writer.flush();
-
-    let (json_resp, _) =
-        dispatch(&state, &writer, &tx_events, Request::Status { json: true }).await;
-    assert_eq!(json_resp.exit_code, 0);
-    assert!(json_resp.data.expect("data")["persistence_error"].is_string());
-    let parsed: serde_json::Value =
-        serde_json::from_str(&json_resp.output).expect("valid status json");
-    assert!(parsed["persistence_error"].is_string());
-
-    let (text_resp, _) =
-        dispatch(&state, &writer, &tx_events, Request::Status { json: false }).await;
-    assert_eq!(text_resp.exit_code, 0);
-    assert!(text_resp.output.contains("warning: persistence failed:"));
-
-    sabotage
-        .execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
-        .expect("recreate meta");
-    let peek = Request::Peek {
-        path: "demo.txt".into(),
-        start: Some(1),
-        end: Some(2),
-        block: None,
-        actor: "bot-a".into(),
-    };
-    let (peek_resp, _) = dispatch(&state, &writer, &tx_events, peek).await;
-    assert_eq!(peek_resp.exit_code, 0);
-    writer.flush();
-
-    let (recovered_json, _) =
-        dispatch(&state, &writer, &tx_events, Request::Status { json: true }).await;
-    assert!(
-        recovered_json
-            .data
-            .expect("recovered data")
-            .get("persistence_error")
-            .is_none()
-    );
-    let (recovered_text, _) =
-        dispatch(&state, &writer, &tx_events, Request::Status { json: false }).await;
-    assert!(
-        !recovered_text
-            .output
-            .contains("warning: persistence failed:")
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn termination_signal_flushes_sqlite_and_removes_socket() {
     let workspace = TempWorkspace::new("signal-shutdown");
     fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
@@ -977,17 +915,20 @@ async fn lagged_subscriber_receives_events_lost_and_closes_without_affecting_oth
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn put_client_state_evicts_oldest_sessions_from_ram_and_sqlite() {
+async fn put_client_state_evicts_oldest_sessions_from_sqlite() {
     let workspace = TempWorkspace::new("client-session-eviction");
     let db_path = db_path_for_root(&workspace.dir).expect("db path");
-    let sqlite = SqliteStore::open(&db_path).expect("open sqlite");
-    let writer = StorageWriter::spawn(sqlite);
-    let store = OsFileStore::new(&workspace.dir).expect("os store");
-    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
-        Workspace::new(store),
-        Vec::new(),
-    )));
+    let state = open_state(&workspace.dir);
     let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
+    let stored_ids = || {
+        SqliteStore::open(&db_path)
+            .expect("open sqlite")
+            .load_client_sessions()
+            .expect("load sessions")
+            .into_iter()
+            .map(|(session_id, _)| session_id)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
 
     let total = MAX_CLIENT_SESSIONS + 6;
     for index in 0..total {
@@ -995,28 +936,18 @@ async fn put_client_state_evicts_oldest_sessions_from_ram_and_sqlite() {
             session: format!("sess-{index:03}"),
             state: serde_json::json!({"index": index}),
         };
-        let (resp, _) = dispatch(&state, &writer, &tx_events, req).await;
+        let (resp, _) = dispatch(&state, &tx_events, req).await;
         assert_eq!(resp.exit_code, 0);
     }
-    writer.flush();
 
-    let daemon = state.lock().await;
-    assert_eq!(daemon.client_sessions.len(), MAX_CLIENT_SESSIONS);
+    let stored = stored_ids();
+    assert_eq!(stored.len(), MAX_CLIENT_SESSIONS);
     for index in 0..6 {
-        assert!(
-            !daemon
-                .client_sessions
-                .contains_key(&format!("sess-{index:03}"))
-        );
+        assert!(!stored.contains(&format!("sess-{index:03}")));
     }
     for index in 6..total {
-        assert!(
-            daemon
-                .client_sessions
-                .contains_key(&format!("sess-{index:03}"))
-        );
+        assert!(stored.contains(&format!("sess-{index:03}")));
     }
-    drop(daemon);
 
     let conn = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
     let row_count: i64 = conn
@@ -1032,20 +963,19 @@ async fn put_client_state_evicts_oldest_sessions_from_ram_and_sqlite() {
         session: "sess-006".into(),
         state: serde_json::json!({"index": 6, "touched": true}),
     };
-    let (touch_resp, _) = dispatch(&state, &writer, &tx_events, touch_req).await;
+    let (touch_resp, _) = dispatch(&state, &tx_events, touch_req).await;
     assert_eq!(touch_resp.exit_code, 0);
     let extra_req = Request::PutClientState {
         session: "sess-070".into(),
         state: serde_json::json!({"index": 70}),
     };
-    let (extra_resp, _) = dispatch(&state, &writer, &tx_events, extra_req).await;
+    let (extra_resp, _) = dispatch(&state, &tx_events, extra_req).await;
     assert_eq!(extra_resp.exit_code, 0);
-    writer.flush();
 
-    let daemon = state.lock().await;
-    assert!(daemon.client_sessions.contains_key("sess-006"));
-    assert!(!daemon.client_sessions.contains_key("sess-007"));
-    assert!(daemon.client_sessions.contains_key("sess-070"));
+    let stored = stored_ids();
+    assert!(stored.contains("sess-006"));
+    assert!(!stored.contains("sess-007"));
+    assert!(stored.contains("sess-070"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1186,23 +1116,16 @@ async fn find_after_external_overwrite_deletes_stale_buffer_from_sqlite() {
 }
 
 #[test]
-fn concurrent_dispatch_preserves_memory_to_sqlite_consistency() {
+fn concurrent_dispatch_keeps_every_event_and_session_in_sqlite() {
     let workspace = TempWorkspace::new("concurrent-dispatch");
     fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
     let db_path = db_path_for_root(&workspace.dir).expect("db path");
-    let sqlite = SqliteStore::open(&db_path).expect("open sqlite");
-    let writer = Arc::new(StorageWriter::spawn(sqlite));
-    let store = OsFileStore::new(&workspace.dir).expect("os store");
-    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
-        Workspace::new(store),
-        Vec::new(),
-    )));
+    let state = open_state(&workspace.dir);
     let (tx_events, _) = broadcast::channel::<StreamFrame>(64);
 
     let mut handles = Vec::new();
     for worker in 0..8_usize {
         let state = Arc::clone(&state);
-        let writer = Arc::clone(&writer);
         let tx_events = tx_events.clone();
         handles.push(std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1215,7 +1138,7 @@ fn concurrent_dispatch_preserves_memory_to_sqlite_consistency() {
                         session: "shared".into(),
                         state: serde_json::json!({"worker": worker, "step": step}),
                     };
-                    let (put_resp, _) = dispatch(&state, &writer, &tx_events, put_req).await;
+                    let (put_resp, _) = dispatch(&state, &tx_events, put_req).await;
                     assert_eq!(put_resp.exit_code, 0);
 
                     let peek_req = Request::Peek {
@@ -1225,7 +1148,7 @@ fn concurrent_dispatch_preserves_memory_to_sqlite_consistency() {
                         block: None,
                         actor: format!("bot-{worker}"),
                     };
-                    let (peek_resp, _) = dispatch(&state, &writer, &tx_events, peek_req).await;
+                    let (peek_resp, _) = dispatch(&state, &tx_events, peek_req).await;
                     assert_eq!(peek_resp.exit_code, 0);
                 }
             });
@@ -1235,12 +1158,6 @@ fn concurrent_dispatch_preserves_memory_to_sqlite_consistency() {
     for handle in handles {
         handle.join().expect("join worker");
     }
-    writer.flush();
-
-    let daemon = state.blocking_lock();
-    let memory_seq = daemon.workspace.state_seq();
-    let memory_sessions = daemon.client_sessions.clone();
-    drop(daemon);
 
     let reopened = SqliteStore::open(&db_path).expect("reopen sqlite");
     let snapshot = reopened
@@ -1252,8 +1169,10 @@ fn concurrent_dispatch_preserves_memory_to_sqlite_consistency() {
         .expect("load persisted sessions")
         .into_iter()
         .collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(snapshot.state_seq, memory_seq);
-    assert_eq!(persisted_sessions, memory_sessions);
+    // Each peek records one focus event.
+    assert_eq!(snapshot.state_seq, 8 * 50);
+    assert_eq!(persisted_sessions.len(), 1);
+    assert!(persisted_sessions.contains_key("shared"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1654,56 +1573,6 @@ async fn exec_staged_state_survives_daemon_restart() {
         .expect("second clean exit");
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn commit_reply_waits_for_sqlite_write() {
-    let workspace = TempWorkspace::new("commit-durable");
-    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
-    let db_path = db_path_for_root(&workspace.dir).expect("db path");
-    let writer = StorageWriter::spawn(SqliteStore::open(&db_path).expect("open sqlite"));
-    let store = OsFileStore::new(&workspace.dir).expect("os store");
-    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
-        Workspace::new(store),
-        Vec::new(),
-    )));
-    let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
-
-    // A held write lock keeps the writer busy until the flag flips.
-    let lock = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
-    lock.execute_batch("BEGIN IMMEDIATE")
-        .expect("hold write lock");
-    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let released_flag = Arc::clone(&released);
-    let holder = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        released_flag.store(true, Ordering::SeqCst);
-        lock.execute_batch("COMMIT").expect("release write lock");
-    });
-
-    let (edit_resp, _) = dispatch(&state, &writer, &tx_events, upper_beta_exec()).await;
-    assert_eq!(edit_resp.exit_code, 0);
-    let commit = Request::Commit {
-        paths: Vec::new(),
-        actor: "bot-a".into(),
-        json: false,
-        all: true,
-    };
-    let (commit_resp, _) = dispatch(&state, &writer, &tx_events, commit).await;
-    assert_eq!(commit_resp.exit_code, 0);
-    assert!(
-        released.load(Ordering::SeqCst),
-        "commit replied before the writer could reach SQLite"
-    );
-    holder.join().expect("join holder");
-
-    let snapshot = SqliteStore::open(&db_path)
-        .expect("reopen sqlite")
-        .load_snapshot(LogDetail::Full)
-        .expect("load snapshot")
-        .expect("snapshot present");
-    assert_eq!(snapshot.tx_log.len(), 1);
-    assert_eq!(snapshot.tx_log[0].status, tx_app::TxStatus::Committed);
-}
-
 #[test]
 fn spawn_failure_error_names_daemon_log() {
     let workspace = TempWorkspace::new("spawn-failure");
@@ -1746,70 +1615,38 @@ async fn dispatch_edit_then_commit(tag: &str, sabotage: bool) -> (Response, Resp
     let workspace = TempWorkspace::new(tag);
     fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\n").expect("write demo");
     let db_path = db_path_for_root(&workspace.dir).expect("db path");
-    let sqlite = SqliteStore::open(&db_path).expect("open sqlite");
+    let state = open_state(&workspace.dir);
     if sabotage {
         rusqlite::Connection::open(&db_path)
             .expect("open sabotage conn")
             .execute_batch("DROP TABLE meta;")
             .expect("drop meta");
     }
-    let writer = StorageWriter::spawn(sqlite);
-    let store = OsFileStore::new(&workspace.dir).expect("os store");
-    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
-        Workspace::new(store),
-        Vec::new(),
-    )));
     let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
-    let (edit, _) = dispatch(&state, &writer, &tx_events, upper_beta_exec()).await;
+    let (edit, _) = dispatch(&state, &tx_events, upper_beta_exec()).await;
     let commit = Request::Commit {
         paths: Vec::new(),
         actor: "bot-a".into(),
         json: false,
         all: true,
     };
-    let (committed, _) = dispatch(&state, &writer, &tx_events, commit).await;
+    let (committed, _) = dispatch(&state, &tx_events, commit).await;
     (edit, committed)
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn state_changing_replies_carry_persistence_error() {
-    let (edit, committed) = dispatch_edit_then_commit("warn-failed-write", true).await;
-    assert_eq!(edit.exit_code, 0);
-    assert_eq!(committed.exit_code, 0);
-    assert!(committed.output.contains("warning: persistence failed:"));
+async fn a_failed_sqlite_write_fails_the_request() {
+    let (edit, committed) = dispatch_edit_then_commit("failed-write", true).await;
+    assert_eq!(edit.exit_code, 3, "got: {}", edit.output);
+    assert!(edit.output.contains("meta"), "got: {}", edit.output);
+    assert_eq!(committed.exit_code, 3, "got: {}", committed.output);
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn state_changing_replies_stay_clean_without_persistence_error() {
-    let (edit, committed) = dispatch_edit_then_commit("warn-healthy-write", false).await;
-    assert!(!edit.output.contains("persistence failed"));
-    assert!(!committed.output.contains("persistence failed"));
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn shutdown_fails_when_final_flush_fails() {
-    let workspace = TempWorkspace::new("shutdown-flush-fails");
-    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
-    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
-    let db_path = db_path_for_root(&workspace.dir).expect("db path");
-    let daemon_root = workspace.dir.clone();
-    let daemon = tokio::spawn(async move { run_daemon(daemon_root).await });
-    wait_for_socket(&sock_path).await;
-    rusqlite::Connection::open(&db_path)
-        .expect("open sabotage conn")
-        .execute_batch("DROP TABLE meta;")
-        .expect("drop meta");
-    send_request(&workspace.dir, &upper_beta_exec())
-        .await
-        .expect("send edit");
-
-    let stop = send_request(&workspace.dir, &Request::Shutdown)
-        .await
-        .expect("shutdown");
-    assert!(stop.output.contains("warning: persistence failed:"));
-    assert_eq!(stop.exit_code, 3, "shutdown must report the lost flush");
-    let result = daemon.await.expect("join daemon");
-    assert!(result.is_err(), "lost final flush must fail the daemon");
+async fn a_healthy_sqlite_write_lets_the_request_succeed() {
+    let (edit, committed) = dispatch_edit_then_commit("healthy-write", false).await;
+    assert_eq!(edit.exit_code, 0, "got: {}", edit.output);
+    assert_eq!(committed.exit_code, 0, "got: {}", committed.output);
 }
 
 fn exec_append(path: &str) -> Request {
@@ -1830,12 +1667,7 @@ async fn tx_dropped_by_the_log_cap_does_not_stay_staged_in_sqlite() {
         fs::write(workspace.dir.join(name), "start\n").expect("write file");
     }
     let db_path = db_path_for_root(&workspace.dir).expect("db path");
-    let writer = StorageWriter::spawn(SqliteStore::open(&db_path).expect("open sqlite"));
-    let store = OsFileStore::new(&workspace.dir).expect("os store");
-    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
-        Workspace::new(store),
-        Vec::new(),
-    )));
+    let state = open_state(&workspace.dir);
     let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
     let commit = |path: &str| Request::Commit {
         paths: vec![path.into()],
@@ -1844,12 +1676,12 @@ async fn tx_dropped_by_the_log_cap_does_not_stay_staged_in_sqlite() {
         all: true,
     };
 
-    dispatch(&state, &writer, &tx_events, exec_append("a.txt")).await;
+    dispatch(&state, &tx_events, exec_append("a.txt")).await;
     for _ in 0..=FINISHED_TX_LIMIT {
-        dispatch(&state, &writer, &tx_events, exec_append("b.txt")).await;
-        dispatch(&state, &writer, &tx_events, commit("b.txt")).await;
+        dispatch(&state, &tx_events, exec_append("b.txt")).await;
+        dispatch(&state, &tx_events, commit("b.txt")).await;
     }
-    dispatch(&state, &writer, &tx_events, commit("a.txt")).await;
+    dispatch(&state, &tx_events, commit("a.txt")).await;
 
     let snapshot = SqliteStore::open(&db_path)
         .expect("reopen sqlite")
@@ -2064,29 +1896,6 @@ fn client_returns_an_error_and_sends_no_shutdown_to_an_old_daemon() {
         "only the hello may reach the daemon: {seen:?}"
     );
     assert!(seen[0].contains("hello"), "got: {seen:?}");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn version_switch_reports_a_failed_final_flush_to_the_client() {
-    let workspace = TempWorkspace::new("hello-flush-fails");
-    fs::write(workspace.dir.join("demo.txt"), "alpha\nbeta\ngamma\n").expect("write demo");
-    let sock_path = socket_path_for_root(&workspace.dir).expect("socket path");
-    let db_path = db_path_for_root(&workspace.dir).expect("db path");
-    let daemon_root = workspace.dir.clone();
-    let daemon_task = tokio::spawn(async move { run_daemon(daemon_root).await });
-    wait_for_socket(&sock_path).await;
-    rusqlite::Connection::open(&db_path)
-        .expect("open sabotage conn")
-        .execute_batch("DROP TABLE meta;")
-        .expect("drop meta");
-    send_request(&workspace.dir, &upper_beta_exec())
-        .await
-        .expect("send edit");
-
-    let resp = raw_reply(&sock_path, &hello_bytes("0.0.0-other")).await;
-    let err = judge_hello(Ok(resp)).expect_err("a lost flush is an error");
-    assert!(err.to_string().contains("persistence failed"), "got: {err}");
-    assert!(daemon_task.await.expect("join daemon").is_err());
 }
 
 #[tokio::test(flavor = "current_thread")]

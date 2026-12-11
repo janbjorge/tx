@@ -50,18 +50,13 @@ I/O failure.
 
 ## Persistence has a crash window
 
-The daemon saves state asynchronously to a SQLite cache database.
-An accepted edit can reach the live buffer before its database write
-finishes.
-A `tx commit` reply comes only after its database write finishes.
-A normal shutdown flushes pending writes.
-A busy database can slow that flush by up to 10 seconds.
-A new command waits about 11 seconds for the daemon to restart.
-An abrupt crash can lose recent changes that the database does not yet
-contain.
-
-A failed save adds a persistence warning to each edit, undo, and commit
-reply.
+Each request saves its state to a SQLite cache database before it replies.
+A failed save fails the request with exit code `3` and keeps none of its
+changes.
+`tx commit` writes the source files first and then the database.
+A crash between the two leaves the new text on disk and the buffers staged.
+The next request sees the changed disk hash and does not write the staged
+text again.
 Save the staged diff when you need a separate artifact:
 
 ```sh
@@ -70,9 +65,6 @@ tx diff > ../staged-work.patch
 
 This command leaves source files unchanged and saves the staged diff in
 another file.
-A failed cache write can prevent normal persistence too.
-Preserve important staged work before stopping a daemon that reports such
-an error.
 The cache database does not replace Git history or backups.
 
 ## File-agnostic does not mean binary editing

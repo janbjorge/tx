@@ -137,12 +137,12 @@ The [limits guide](limits.md) explains this boundary.
 
 The daemon keeps the live staged content separately from your terminal.
 Closing `tx watch` does not discard that content.
-A normal daemon shutdown flushes pending state to SQLite.
+Each request saves its state to SQLite before it replies.
 The next request starts the daemon if needed and restores saved state.
 If the daemon cannot start, the error names its log file.
 A daemon refuses saved state from a newer `tx`: upgrade `tx` to read it.
 The daemon writes its stderr to `~/.cache/tx/<root-hash>.log`.
-An abrupt crash can lose changes that SQLite does not yet contain.
+An abrupt crash loses only the request that was running.
 
 A running watch client reconnects and requests a complete state snapshot.
 Reopen a closed view with the same `--session` name to restore its saved
@@ -152,17 +152,11 @@ view state:
 tx watch --session review
 ```
 
-A persistence warning in `tx status` means that saving state failed.
-An edit, undo, or commit reply shows the same warning.
-A shutdown reply shows it too, also when an upgrade stops the daemon.
-Then saved state is incomplete, so compare the disk files and redo edits.
-If the final save fails, `tx shutdown` shows the warning and exits with
-code `3`.
-The daemon then exits with an error.
-Save important staged work with `tx diff` before you stop the daemon.
-Check available disk space and permissions for its cache directory.
+A failed save fails the request with exit code `3`.
+The request then keeps none of its changes.
+Check available disk space and permissions for the cache directory.
 The [architecture guide](architecture.md#persist-state-outside-the-workspace)
-shows where the daemon stores that cache.
+shows where `tx` stores that cache.
 
 ## Check the exit code
 

@@ -96,12 +96,6 @@ pub(crate) fn judge_hello(reply: Result<Response>) -> Result<HelloVerdict> {
     if resp.output.contains("unknown variant `hello`") {
         return Err(mismatch_error());
     }
-    if resp.output.contains("persistence failed") {
-        return Err(anyhow!(
-            "tx daemon stopped and lost staged work: {}",
-            resp.output.trim_end()
-        ));
-    }
     if resp.output.contains("does not match client") {
         return Ok(HelloVerdict::Stopping);
     }

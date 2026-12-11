@@ -1,0 +1,421 @@
+//! One request against the durable state. `handle` opens a store write
+//! transaction, loads the state, runs the use case, saves the change and
+//! commits. A `tx` process and the daemon both call it.
+
+use crate::persist::{MAX_CLIENT_SESSIONS, PersistDelta};
+use crate::store::{FileStore, LogDetail, Store};
+use crate::workspace::{TxRecord, TxStatus, Workspace};
+use std::collections::{BTreeSet, VecDeque};
+use std::path::PathBuf;
+use tx_domain::protocol::{Event, Request, Response};
+
+const MAX_SESSION_ID_LEN: usize = 64;
+/// The largest client state that `PutClientState` accepts, in JSON bytes.
+pub const MAX_CLIENT_STATE_BYTES: usize = 65_536;
+
+/// The reply to one request and the events that it recorded. Each event
+/// has its sequence number.
+#[derive(Debug)]
+pub struct Handled {
+    pub response: Response,
+    pub events: Vec<(u64, Event)>,
+}
+
+/// The part of the transaction log that `req` reads. Only these requests
+/// read the diff or the inverse operations of a transaction.
+pub fn log_detail(req: &Request) -> LogDetail {
+    match req {
+        Request::Log { .. }
+        | Request::Diff { .. }
+        | Request::NetDiff { .. }
+        | Request::Undo { .. }
+        | Request::GetTxFileDiff { .. }
+        | Request::Snapshot { .. } => LogDetail::Full,
+        _ => LogDetail::Summary,
+    }
+}
+
+/// Run `req` in one store write transaction. A commit writes the source
+/// files before the store commits. A crash between the two leaves buffers
+/// whose disk hash no longer matches, so the next request drops them.
+pub fn handle<F: FileStore, S: Store>(
+    files: F,
+    store: &mut S,
+    req: Request,
+) -> Result<Handled, String> {
+    store.begin()?;
+    let result = run(files, store, req).and_then(|handled| {
+        store.commit()?;
+        Ok(handled)
+    });
+    if result.is_err() {
+        let _ = store.rollback();
+    }
+    result
+}
+
+fn run<F: FileStore, S: Store>(files: F, store: &mut S, req: Request) -> Result<Handled, String> {
+    let mut ws = Workspace::new(files);
+    if let Some(snapshot) = store.load_snapshot(log_detail(&req))? {
+        ws.restore_snapshot(snapshot);
+    }
+    let start_seq = ws.state_seq();
+    let (response, events, mut delta) = match req {
+        Request::Snapshot { session, limit, by } => {
+            let sessions = store.load_client_sessions()?;
+            let resp = snapshot_reply(&ws, &sessions, session.as_deref(), limit, by.as_deref());
+            (resp, Vec::new(), PersistDelta::default())
+        }
+        Request::PutClientState { session, state } => {
+            let sessions = store.load_client_sessions()?;
+            let (resp, delta) = put_client_state(sessions, session, state);
+            (resp, Vec::new(), delta)
+        }
+        Request::Hello { .. } | Request::Subscribe | Request::Shutdown => (
+            Response::err(3, "this request needs the daemon\n"),
+            Vec::new(),
+            PersistDelta::default(),
+        ),
+        other => apply_request(&mut ws, other),
+    };
+    populate_observation_delta(&ws, &events, &mut delta);
+    store.apply(&delta)?;
+    let mut numbered = Vec::with_capacity(events.len());
+    for (offset, event) in events.into_iter().enumerate() {
+        let seq = start_seq.saturating_add(u64::try_from(offset).unwrap_or(0) + 1);
+        numbered.push((seq, event));
+    }
+    if !numbered.is_empty() {
+        store.append_events(&numbered)?;
+    }
+    Ok(Handled {
+        response,
+        events: numbered,
+    })
+}
+
+fn validate_session_id(session: &str) -> Result<(), String> {
+    if session.is_empty() || session.len() > MAX_SESSION_ID_LEN {
+        return Err(format!(
+            "session id must be 1..={MAX_SESSION_ID_LEN} characters"
+        ));
+    }
+    if !session.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err("session id must contain only printable ASCII characters".into());
+    }
+    Ok(())
+}
+
+fn find_tx_record<F: FileStore>(ws: &Workspace<F>, tx_id: u64) -> Option<&TxRecord> {
+    let index = ws.tx_log.binary_search_by_key(&tx_id, |rec| rec.id).ok()?;
+    ws.tx_log.get(index)
+}
+
+fn edit_delta<F: FileStore>(ws: &Workspace<F>, exit_code: i32) -> PersistDelta {
+    if exit_code != 0 {
+        return PersistDelta::default();
+    }
+    let mut delta = PersistDelta {
+        next_tx_id: Some(ws.next_tx_id()),
+        ..PersistDelta::default()
+    };
+    if let Some(record) = ws.tx_log.last() {
+        delta.upsert_tx_log.insert(record.id, record.clone());
+        for file in &record.files {
+            if let Some(buf) = ws.buffers.get(file) {
+                delta.upsert_buffers.insert(file.clone(), buf.clone());
+            }
+        }
+    }
+    delta
+}
+
+fn undo_delta<F: FileStore>(ws: &Workspace<F>, events: &[Event], exit_code: i32) -> PersistDelta {
+    if exit_code != 0 {
+        return PersistDelta::default();
+    }
+    let mut delta = PersistDelta::default();
+    for event in events {
+        let Event::TxReverted { tx_id, .. } = event else {
+            continue;
+        };
+        let Some(record) = find_tx_record(ws, *tx_id) else {
+            continue;
+        };
+        delta.upsert_tx_log.insert(record.id, record.clone());
+        for file in &record.files {
+            if let Some(buf) = ws.buffers.get(file) {
+                delta.upsert_buffers.insert(file.clone(), buf.clone());
+            }
+        }
+    }
+    delta
+}
+
+fn commit_delta<F: FileStore>(ws: &Workspace<F>, events: &[Event]) -> PersistDelta {
+    let mut delta = PersistDelta::default();
+    for event in events {
+        let Event::Committed { files, tx_ids, .. } = event else {
+            continue;
+        };
+        for file in files {
+            let rel = PathBuf::from(file);
+            if let Some(buf) = ws.buffers.get(&rel) {
+                delta.upsert_buffers.insert(rel, buf.clone());
+            }
+        }
+        delta.delete_finished_tx_before = ws
+            .tx_log
+            .iter()
+            .find(|rec| rec.status != TxStatus::Staged)
+            .map(|rec| rec.id);
+        for &tx_id in tx_ids {
+            if let Some(record) = find_tx_record(ws, tx_id) {
+                delta.upsert_tx_log.insert(record.id, record.clone());
+            } else {
+                delta.delete_tx_ids.insert(tx_id);
+            }
+        }
+    }
+    delta
+}
+
+fn persisted_buffer_paths<F: FileStore>(ws: &Workspace<F>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for (rel, buf) in &ws.buffers {
+        if buf.is_dirty() || !buf.history.is_empty() {
+            paths.push(rel.clone());
+        }
+    }
+    paths
+}
+
+/// Delete the stored row of each candidate buffer that the request dropped
+/// or left clean with no history.
+fn record_cleared_buffers<F: FileStore>(
+    ws: &Workspace<F>,
+    candidates: impl IntoIterator<Item = PathBuf>,
+    delta: &mut PersistDelta,
+) {
+    for rel in candidates {
+        let should_delete = match ws.buffers.get(&rel) {
+            None => true,
+            Some(buf) => !buf.is_dirty() && buf.history.is_empty(),
+        };
+        if should_delete {
+            delta.delete_buffers.insert(rel);
+        }
+    }
+}
+
+fn reload_delta<F: FileStore>(
+    ws: &Workspace<F>,
+    mut candidates: BTreeSet<PathBuf>,
+    events: &[Event],
+    exit_code: i32,
+) -> PersistDelta {
+    if exit_code != 0 {
+        return PersistDelta::default();
+    }
+    for rel in ws.buffers.keys() {
+        candidates.insert(rel.clone());
+    }
+    let mut delta = PersistDelta::default();
+    record_cleared_buffers(ws, candidates, &mut delta);
+    for event in events {
+        let Event::TxReverted { tx_id, .. } = event else {
+            continue;
+        };
+        if let Some(record) = find_tx_record(ws, *tx_id) {
+            delta.upsert_tx_log.insert(record.id, record.clone());
+        }
+    }
+    delta
+}
+
+fn apply_read_request<F: FileStore>(
+    ws: &mut Workspace<F>,
+    req: Request,
+) -> (Response, Vec<Event>, PersistDelta) {
+    let persisted_before = persisted_buffer_paths(ws);
+    let (resp, events) = match req {
+        Request::Find {
+            pattern,
+            paths,
+            max,
+            actor,
+        } => ws.find(&pattern, &paths, max, &actor),
+        Request::Peek {
+            path,
+            start,
+            end,
+            block,
+            actor,
+        } => ws.peek(&path, start, end, block, &actor),
+        _ => unreachable!("apply_read_request takes only find and peek"),
+    };
+    let mut delta = PersistDelta::default();
+    record_cleared_buffers(ws, persisted_before, &mut delta);
+    (resp, events, delta)
+}
+
+fn apply_request<F: FileStore>(
+    ws: &mut Workspace<F>,
+    req: Request,
+) -> (Response, Vec<Event>, PersistDelta) {
+    match req {
+        Request::Find { .. } | Request::Peek { .. } => apply_read_request(ws, req),
+        Request::Exec {
+            program,
+            actor,
+            intent,
+            diff,
+        } => {
+            let persisted_before = persisted_buffer_paths(ws);
+            let (resp, events) = ws.exec(&program, &actor, &intent, diff);
+            let mut delta = edit_delta(ws, resp.exit_code);
+            record_cleared_buffers(ws, persisted_before, &mut delta);
+            (resp, events, delta)
+        }
+        Request::Undo { tx_id, actor } => {
+            let (resp, events) = ws.undo(tx_id, &actor);
+            let delta = undo_delta(ws, &events, resp.exit_code);
+            (resp, events, delta)
+        }
+        Request::Commit {
+            paths,
+            actor,
+            json,
+            all,
+        } => {
+            let (resp, events) = ws.commit(&paths, &actor, all, json);
+            let delta = commit_delta(ws, &events);
+            (resp, events, delta)
+        }
+        Request::Reload { paths } => apply_reload(ws, &paths),
+        Request::GetTxFileDiff { tx_id, path } => (
+            ws.get_tx_file_diff(tx_id, &path),
+            Vec::new(),
+            PersistDelta::default(),
+        ),
+        other => (
+            apply_read_only_request(ws, other),
+            Vec::new(),
+            PersistDelta::default(),
+        ),
+    }
+}
+
+fn apply_reload<F: FileStore>(
+    ws: &mut Workspace<F>,
+    paths: &[String],
+) -> (Response, Vec<Event>, PersistDelta) {
+    let mut candidates = BTreeSet::new();
+    for rel in ws.buffers.keys() {
+        candidates.insert(rel.clone());
+    }
+    let (resp, events) = ws.reload(paths);
+    let delta = reload_delta(ws, candidates, &events, resp.exit_code);
+    (resp, events, delta)
+}
+
+fn apply_read_only_request<F: FileStore>(ws: &Workspace<F>, req: Request) -> Response {
+    match req {
+        Request::Status { json } => ws.status(json),
+        Request::Log { limit, json, by } => ws.log(limit, json, by.as_deref()),
+        Request::Agents { json } => ws.agents(json),
+        Request::Diff { path, tx_id, by } => ws.diff(path.as_deref(), tx_id, by.as_deref()),
+        Request::NetDiff { by, path } => ws.net_diff(by.as_deref(), path.as_deref()),
+        Request::GetStagedFile { path } => ws.get_staged_file(&path),
+        _ => unreachable!("apply_request routes every other request"),
+    }
+}
+
+fn snapshot_reply<F: FileStore>(
+    ws: &Workspace<F>,
+    sessions: &[(String, serde_json::Value)],
+    session: Option<&str>,
+    limit: usize,
+    by: Option<&str>,
+) -> Response {
+    let mut view = ws.snapshot_view(limit, by);
+    if let Some(session_id) = session {
+        if let Err(err) = validate_session_id(session_id) {
+            return Response::err(3, format!("{err}\n"));
+        }
+        for (stored_id, state) in sessions {
+            if stored_id == session_id {
+                view.client_state = Some(state.clone());
+            }
+        }
+    }
+    let payload = serde_json::to_value(&view).unwrap_or(serde_json::Value::Null);
+    Response::ok_with_data(format!("snapshot seq {}\n", view.state_seq), payload)
+}
+
+/// Save one client session. `sessions` holds the stored sessions, oldest
+/// first. The oldest sessions above `MAX_CLIENT_SESSIONS` are deleted.
+fn put_client_state(
+    sessions: Vec<(String, serde_json::Value)>,
+    session: String,
+    state: serde_json::Value,
+) -> (Response, PersistDelta) {
+    if let Err(err) = validate_session_id(&session) {
+        return (
+            Response::err(3, format!("{err}\n")),
+            PersistDelta::default(),
+        );
+    }
+    let encoded_len = serde_json::to_vec(&state).map_or(usize::MAX, |bytes| bytes.len());
+    if encoded_len > MAX_CLIENT_STATE_BYTES {
+        return (
+            Response::err(
+                3,
+                format!("client state exceeds {MAX_CLIENT_STATE_BYTES} byte limit\n"),
+            ),
+            PersistDelta::default(),
+        );
+    }
+    let mut order = VecDeque::with_capacity(sessions.len() + 1);
+    for (stored_id, _) in sessions {
+        if stored_id != session {
+            order.push_back(stored_id);
+        }
+    }
+    order.push_back(session.clone());
+    let mut delta = PersistDelta::default();
+    delta.upsert_client_sessions.insert(session, state);
+    while order.len() > MAX_CLIENT_SESSIONS {
+        let Some(oldest) = order.pop_front() else {
+            break;
+        };
+        delta.delete_client_sessions.insert(oldest);
+    }
+    (Response::ok("client state saved\n"), delta)
+}
+
+fn populate_observation_delta<F: FileStore>(
+    ws: &Workspace<F>,
+    events: &[Event],
+    delta: &mut PersistDelta,
+) {
+    if events.is_empty() {
+        return;
+    }
+    delta.state_seq = Some(ws.state_seq());
+    let mut saw_focus = false;
+    let mut saw_conflict = false;
+    for event in events {
+        match event {
+            Event::Focus { .. } => saw_focus = true,
+            Event::Conflict { .. } => saw_conflict = true,
+            _ => {}
+        }
+    }
+    if saw_focus {
+        delta.last_focus = ws.last_focus().cloned();
+    }
+    if saw_conflict {
+        delta.replace_conflicts = Some(ws.recent_conflicts().to_vec());
+    }
+}

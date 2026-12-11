@@ -1,7 +1,6 @@
 use crate::framing::{PROTOCOL_VERSION, encode_frame};
-use crate::handlers::{DaemonState, attach_persistence_error, dispatch};
+use crate::handlers::{DaemonState, dispatch, publish_stored_events};
 use crate::socket::{bind_daemon_listener, db_path_for_root, socket_path_for_root};
-use crate::writer::StorageWriter;
 use anyhow::{Result, anyhow};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +9,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, Interest};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, broadcast, mpsc};
-use tx_app::{LogDetail, OsFileStore, Workspace};
 use tx_domain::protocol::{Request, Response, StreamFrame};
 use tx_store_sqlite::SqliteStore;
 
@@ -20,6 +18,8 @@ const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(25);
 const HALF_CLOSED_POLL_INTERVAL: Duration = Duration::from_millis(50);
+// Other `tx` processes write events to the store; the daemon reads them at this pace.
+const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 struct ClientLimits {
@@ -112,24 +112,10 @@ where
     Ok(RequestLineOutcome::Line(line))
 }
 
-fn open_daemon_state(
-    root: &Path,
-    db_path: &Path,
-) -> Result<(Arc<Mutex<DaemonState>>, Arc<StorageWriter>)> {
-    let store = OsFileStore::new(root).map_err(|err| anyhow!(err))?;
-    let mut workspace = Workspace::new(store);
-
+fn open_daemon_state(root: &Path, db_path: &Path) -> Result<Arc<Mutex<DaemonState>>> {
     let sqlite = SqliteStore::open(db_path)?;
-    if let Some(snapshot) = sqlite.load_snapshot(LogDetail::Full)? {
-        workspace.restore_snapshot(snapshot);
-    }
-    let ordered_sessions = sqlite.load_client_sessions()?;
-    let writer = Arc::new(StorageWriter::spawn(sqlite));
-    let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
-        workspace,
-        ordered_sessions,
-    )));
-    Ok((state, writer))
+    let state = DaemonState::open(root.to_path_buf(), sqlite).map_err(|err| anyhow!(err))?;
+    Ok(Arc::new(Mutex::new(state)))
 }
 
 #[cfg(unix)]
@@ -195,7 +181,7 @@ where
         return Ok(());
     };
 
-    let (state, writer) = match open_daemon_state(&root, &db_path) {
+    let state = match open_daemon_state(&root, &db_path) {
         Ok(opened) => opened,
         Err(err) => {
             let _ = fs::remove_file(&sock_path);
@@ -207,53 +193,46 @@ where
     let (shutdown_tx, mut shutdown_rx) = mpsc::unbounded_channel::<ShutdownReply>();
 
     tokio::pin!(shutdown_signal);
+    let mut event_poll = tokio::time::interval(EVENT_POLL_INTERVAL);
 
     let first_shutdown = loop {
         tokio::select! {
             reply = shutdown_rx.recv() => break reply,
             () = &mut shutdown_signal => break None,
+            _ = event_poll.tick() => {
+                let mut daemon = state.lock().await;
+                publish_stored_events(&mut daemon, &tx_events);
+            }
             res = bound.listener.accept() => {
                 let Ok((stream, _)) = res else {
                     tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
                     continue;
                 };
                 let state = Arc::clone(&state);
-                let writer = Arc::clone(&writer);
                 let tx_events = tx_events.clone();
                 let shutdown_tx = shutdown_tx.clone();
                 tokio::spawn(async move {
-                    let _ = handle_client(stream, state, writer, tx_events, shutdown_tx).await;
+                    let _ = handle_client(stream, state, tx_events, shutdown_tx).await;
                 });
             }
         }
     };
 
-    // Fence off already-accepted client tasks before flushing SQLite.
+    // Fence off already-accepted client tasks. Each request commits to
+    // SQLite before it replies, so nothing is left to flush.
     let mut daemon = state.lock().await;
     daemon.shutting_down = true;
     drop(daemon);
 
-    // The process lock stays held until the flush ends, so a new daemon cannot
-    // start yet. The client retry window must outlast the flush.
     let _ = fs::remove_file(&sock_path);
-    writer.flush();
-    let flush_error = writer.last_error();
     drop(bound);
     shutdown_rx.close();
 
     if let Some(mut reply) = first_shutdown {
-        if let Some(err) = &flush_error {
-            attach_persistence_error(&mut reply.response, false, err);
-            reply.response.exit_code = 3;
-        }
         let _ = write_response(&mut reply.write_half, &reply.response).await;
     }
     while let Ok(mut extra) = shutdown_rx.try_recv() {
         let _ = write_response(&mut extra.write_half, &extra.response).await;
-    }
-    // A lost final flush means staged work is gone: exit non-zero so the caller notices.
-    if let Some(err) = flush_error {
-        return Err(anyhow!("final sqlite flush failed: {err}"));
     }
     Ok(())
 }
@@ -275,25 +254,15 @@ fn hello_reply(client_version: &str) -> (Response, bool) {
 async fn handle_client(
     stream: UnixStream,
     state: Arc<Mutex<DaemonState>>,
-    writer: Arc<StorageWriter>,
     tx_events: broadcast::Sender<StreamFrame>,
     shutdown_tx: mpsc::UnboundedSender<ShutdownReply>,
 ) -> Result<()> {
-    handle_client_with_limits(
-        stream,
-        state,
-        writer,
-        tx_events,
-        shutdown_tx,
-        DEFAULT_CLIENT_LIMITS,
-    )
-    .await
+    handle_client_with_limits(stream, state, tx_events, shutdown_tx, DEFAULT_CLIENT_LIMITS).await
 }
 
 async fn handle_client_with_limits(
     stream: UnixStream,
     state: Arc<Mutex<DaemonState>>,
-    writer: Arc<StorageWriter>,
     tx_events: broadcast::Sender<StreamFrame>,
     shutdown_tx: mpsc::UnboundedSender<ShutdownReply>,
     limits: ClientLimits,
@@ -330,10 +299,9 @@ async fn handle_client_with_limits(
         // Attach receiver and read state_seq under the same lock so seq order has no gap.
         let (rx, initial_seq) = {
             let daemon = state.lock().await;
-            (tx_events.subscribe(), daemon.workspace.state_seq())
+            (tx_events.subscribe(), daemon.sent_seq)
         };
         drop(state);
-        drop(writer);
         drop(tx_events);
         stream_events_with_reader(
             initial_seq,
@@ -348,7 +316,7 @@ async fn handle_client_with_limits(
 
     let (resp, should_shutdown) = match &req {
         Request::Hello { version } => hello_reply(version),
-        _ => dispatch(&state, &writer, &tx_events, req).await,
+        _ => dispatch(&state, &tx_events, req).await,
     };
 
     if should_shutdown {
@@ -485,7 +453,6 @@ mod tests {
     struct TestFixture {
         root: PathBuf,
         state: Arc<Mutex<DaemonState>>,
-        writer: Arc<StorageWriter>,
         tx_events: broadcast::Sender<StreamFrame>,
         shutdown_tx: mpsc::UnboundedSender<ShutdownReply>,
         _shutdown_rx: mpsc::UnboundedReceiver<ShutdownReply>,
@@ -493,7 +460,6 @@ mod tests {
 
     impl Drop for TestFixture {
         fn drop(&mut self) {
-            self.writer.flush();
             let _ = fs::remove_dir_all(&self.root);
         }
     }
@@ -506,20 +472,15 @@ mod tests {
         ));
         fs::create_dir_all(&root).expect("create test root");
         let db_path = root.join("state.db");
-        let store = OsFileStore::new(&root).expect("create file store");
-        let workspace = Workspace::new(store);
         let sqlite = SqliteStore::open(&db_path).expect("open sqlite store");
-        let writer = Arc::new(StorageWriter::spawn(sqlite));
-        let state = Arc::new(Mutex::new(DaemonState::from_ordered_sessions(
-            workspace,
-            Vec::new(),
-        )));
+        let state = Arc::new(Mutex::new(
+            DaemonState::open(root.clone(), sqlite).expect("open daemon state"),
+        ));
         let (tx_events, _) = broadcast::channel::<StreamFrame>(16);
         let (shutdown_tx, shutdown_rx) = mpsc::unbounded_channel();
         TestFixture {
             root,
             state,
-            writer,
             tx_events,
             shutdown_tx,
             _shutdown_rx: shutdown_rx,
@@ -533,7 +494,6 @@ mod tests {
         let task = tokio::spawn(handle_client(
             server_stream,
             Arc::clone(&fixture.state),
-            Arc::clone(&fixture.writer),
             fixture.tx_events.clone(),
             fixture.shutdown_tx.clone(),
         ));
@@ -582,7 +542,6 @@ mod tests {
         let task = tokio::spawn(handle_client_with_limits(
             server_stream,
             Arc::clone(&fixture.state),
-            Arc::clone(&fixture.writer),
             fixture.tx_events.clone(),
             fixture.shutdown_tx.clone(),
             limits,
@@ -630,7 +589,6 @@ mod tests {
         let task = tokio::spawn(handle_client_with_limits(
             server_stream,
             Arc::clone(&fixture.state),
-            Arc::clone(&fixture.writer),
             fixture.tx_events.clone(),
             fixture.shutdown_tx.clone(),
             limits,
@@ -657,7 +615,6 @@ mod tests {
         let task = tokio::spawn(handle_client(
             server_stream,
             Arc::clone(&fixture.state),
-            Arc::clone(&fixture.writer),
             fixture.tx_events.clone(),
             fixture.shutdown_tx.clone(),
         ));
