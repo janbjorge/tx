@@ -6,6 +6,42 @@ Goal A: agents write correct txn programs on the first try. Goal H: humans can r
 
 The Evidence column names five research reports in /tmp/txroadmap. They are not in the repo. CLS is about classic tools, LND about other projects, AUD is the audit of tx 0.3.0, and LANG and POS are the two draft roadmaps.
 
+## Status
+
+Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and small test programs.
+
+| ID | Status | Evidence or gap |
+|---|---|---|
+| T1 | Decided | D3 records the name. The help text and `docs/exec.md` do not use the name txn yet. |
+| T2 | Started | `replace` aligns its lines to the first target line (3fe94d5). A one-line value can hold braces, and tx refuses a value with two readings (3b08452). `insert` adds the target indent and a note when the first new line has no indent (31ce50a). Gaps: tx stages a `\n` in the `with` of a `sub` as two characters and exits 0. The D4 note for `insert` and `move` is not built. There is no D5 module and no rule id. |
+| T3 | Started | `tx peek FILE --block brace:N` works, but `tx peek FILE brace:N` fails with `invalid span`. `tx find` has only `--max`. It removes the indent and gives no hit count. |
+| T4 | Started | A program with 3 parse errors gets the 3 errors in one reply, each with a `help:` line. The errors of a run also come in one reply. A missing file gets a `note:` line but no `help:` line. |
+| T5 | Not started | A rejected program does not show in `tx log` or `tx agents`. `tx log` has no `--all` option. |
+| T6 | Started | A `tx log` row has the actor, the line counts, the files and the intent. It has no time, also not with `--json`. |
+| T7 | Done | `bench/corpus.py check` passes. `bench/run.py` runs mode A for the tx arm. The A/B runs use 20 tasks from 12 repos. Their old arm (328714e) is the 0.3.0 baseline. |
+| T24 | Not started | `research/` has no number for the two shares. |
+| T16 | Not started | "nothing to commit" does not list the files of other actors. `tx status` does not show the actor. |
+| T8 | Started | The harness runs the tx arm in mode A, on Sonnet by default. The A/B runs have 2 runs per arm. Not done: the str_replace, apply_patch and sed arms, 4 or more model families, 3 seeds and mode B. |
+| T9 | Not started | There is no catalogue test. |
+| T10 | Not started | The codes are not the D7 codes. Today: 0 ok, 2 conflict, mismatch or usage error, 3 request or I/O failure, 4 stale on disk. In `tx exec`, a bad program exits 3 and a failed selection exits 2. |
+| T11 | Not started | The verbs are replace, delete, insert, move and sub. |
+| T12 | Not started | There is no code. |
+| T13 | Not started | An `insert` with no blank line between two functions gives no note. |
+| T14 | Not started | There is no `tx report`. |
+| T23 | Started | There is no `tx txn`. A refusal prints the form of its verb. |
+| T17 | Blocked | D2 is not met. |
+| T18 | Not started | There is no man page and no completion script. The help shows the value of `TX_AGENT`, for example `[env: TX_AGENT=alice]`. |
+| T20 to T22 | Not started | T21 needs a new export, because 328714e removed `tx export`. |
+
+D2: the first-try pass was 23/40, 23/40 and 22/40 for the old, new and fix arms of [the A/B runs](research/bench/2026-12-11-ab/REPORT.md). The target is 90%. A later run on 31ce50a got 20/40. Its results are not in the repo yet. In that run, each of the 4 failed tasks had a shell command that the harness denied (`DENY` in `bench/run.py`).
+
+Work outside the plan:
+
+- The daemon is gone. Each `tx` command runs in its own process, and the state is in the `.tx/` folder ([ADR-0012](docs/adr/0012-workspace-state-lives-in-a-tx-folder-behind-the-store-port.md)). `tx init` creates a workspace.
+- `tx export` is gone (328714e).
+- [The SQLite study](research/sqlite/2026-12-11-study.md) has the findings F1 to F10. Two commits change how tx uses the write lock (9038d03, 2294a66).
+- The tag v0.4.0 marks the release of tx 0.4.0.
+
 ## Decisions
 
 D1. Goal A comes first. When time is short, we keep T8 and T17, and we cut goal H items first.
@@ -20,7 +56,7 @@ D5. Each text rule has an id, a description, one pure function and a table of te
 
 D6. txn gets a `create` verb. It creates a file in the same transaction as other edits. It refuses a file that exists. The verb saves a round trip and puts the new file in the log.
 
-D7. Exit codes: 0 is success. 1 means `tx find --exit-status` found no match. 2 is a command-line error. 3 means the program or a check failed, so correct the program. 4 is a conflict or STALE, so read again and retry. 5 is an I/O or daemon failure, so report it. Codes 0 to 2 follow grep and clap. The hook and `docs/agents.md:91` change in the same commit.
+D7. Exit codes: 0 is success. 1 means `tx find --exit-status` found no match. 2 is a command-line error. 3 means the program or a check failed, so correct the program. 4 is a conflict or STALE, so read again and retry. 5 is an I/O failure, so report it. Codes 0 to 2 follow grep and clap. The hook and `docs/agents.md` change in the same commit.
 
 D8 (trial). Humans review the result of a task, not each edit. In `tx watch`, agents edit faster than a person can review. T14 gives one report at the end of a task. Staged states stay, because agents need them: atomic programs, conflicts at edit time, and no half-finished edit in a build. Review verdicts are dropped. We check this decision again at the end of M2, with the T24 data.
 
@@ -99,7 +135,7 @@ tx is stronger in atomic programs over many files, version rebasing, conflict ch
 | Against | tx is weaker | Source |
 |---|---|---|
 | neovain, "Vim for agents" | neovain claims about 1.8k tokens against 30k for string-replace tools (vendor, unverified). tx has no measured number. Vim words are in training data. | https://neovain.dev/ |
-| str_replace | No training exposure, an extra daemon, no trial against it. | https://platform.claude.com/docs/en/agents-and-tools/tool-use/text-editor-tool |
+| str_replace | No training exposure, no trial against it. | https://platform.claude.com/docs/en/agents-and-tools/tool-use/text-editor-tool |
 | apply_patch (V4A) | V4A is trained into the models. A custom grammar scored 0% on untrained models (EDIT_INTERFACES.md). | https://cookbook.openai.com/examples/gpt4-1_prompting_guide |
 | Aider formats | Aider publishes success rates. The newest entry is from 2025-10-03. | https://aider.chat/docs/leaderboards/ |
 | CodeStruct, ast-mcp, agent-lsp | They rename by meaning. CodeStruct reports +1.2 to +5.0 points Pass@1 on SWE-Bench Verified. | https://arxiv.org/abs/2604.05407 ; https://github.com/mwillbanks/ast-mcp ; https://github.com/blackwell-systems/agent-lsp |
@@ -118,7 +154,6 @@ We did one web search for each name, with no check of registries, trademarks or 
 - Many LND figures come from search snippets or vendors: EditBench, CoRenameAgent, DeltaBox, Cordon, Morph, ast-editor, neovain, and the 41.7% and 19.8% conflict rates.
 - The 52 to 86% first-try range for new notations comes from AGENT_NOTATIONS.md. tx has no number.
 - Nobody checked which scripts read exit code 2 today.
-- Nobody ran the literal `\n` staging case again on 0.3.0.
 - CLS tested tx 0.2.0. We use CLS only where AUD ran the case again on 0.3.0.
 - Nobody checked the Agent Trace fields, a Homebrew tap or the crates.io name `tx-cli`.
 - No study shows that review of single hunks changes what humans accept.
