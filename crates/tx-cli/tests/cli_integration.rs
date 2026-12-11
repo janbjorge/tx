@@ -17,7 +17,15 @@ impl TestRepo {
         let dir =
             std::env::temp_dir().join(format!("tx-cli-int-{name}-{}-{seq}", std::process::id()));
         fs::create_dir_all(&dir).expect("create temp test repo");
-        Self { dir }
+        let repo = Self { dir };
+        let init = repo.run(&["init"], None);
+        assert_eq!(
+            init.status.code(),
+            Some(0),
+            "tx init: {}",
+            stdout_str(&init)
+        );
+        repo
     }
 
     fn write(&self, rel: &str, content: &str) {

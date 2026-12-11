@@ -39,7 +39,7 @@ impl TempWorkspace {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("tx-daemon-test-{tag}-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create temp workspace");
+        fs::create_dir_all(dir.join(".tx")).expect("create temp workspace");
         Self { dir }
     }
 }

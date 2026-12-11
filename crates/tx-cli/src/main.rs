@@ -45,7 +45,7 @@ Examples:
     after_help = TOP_AFTER_HELP
 )]
 struct Cli {
-    /// Workspace root directory (defaults to current dir)
+    /// Workspace root, a folder with .tx/ (default: the nearest one at or above the current dir)
     #[arg(long, global = true, env = "TX_ROOT")]
     root: Option<PathBuf>,
 
@@ -59,6 +59,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Make the current folder (or --root) a workspace: create .tx/ for its state
+    Init,
     /// Search files by regex; prints path@vN, then LINE:TEXT hits
     Find {
         /// Regular expression to search for
@@ -277,16 +279,29 @@ fn run() -> Result<()> {
 
     if let Cmd::Hook { enforce } = cli.cmd {
         let actor = resolve_actor(cli.agent);
-        let code = hook::run_hook(enforce, cli.root, &actor);
+        let code = hook::run_hook(enforce, cli.root.as_deref(), &actor);
         if code != 0 {
             process::exit(code);
         }
         return Ok(());
     }
 
-    let root = match cli.root {
-        Some(dir) => dir,
-        None => std::env::current_dir()?,
+    if matches!(cli.cmd, Cmd::Init) {
+        let dir = match cli.root {
+            Some(dir) => dir,
+            None => std::env::current_dir()?,
+        };
+        let resp = tx_daemon::init_workspace(&dir)?;
+        print!("{}", resp.output);
+        process::exit(resp.exit_code);
+    }
+
+    let root = match tx_daemon::resolve_root(cli.root.as_deref(), &std::env::current_dir()?) {
+        Ok(root) => root,
+        Err(err) => {
+            eprintln!("tx error: {err:#}");
+            process::exit(2);
+        }
     };
 
     if let Cmd::Watch { follow, session } = cli.cmd {
@@ -467,7 +482,8 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             all,
         }),
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
-        Cmd::Shutdown
+        Cmd::Init
+        | Cmd::Shutdown
         | Cmd::Watch { .. }
         | Cmd::Open { .. }
         | Cmd::Hook { .. }

@@ -1,3 +1,4 @@
+use crate::root::STATE_DIR;
 use anyhow::{Context, Result, anyhow};
 use std::fs;
 use std::io::ErrorKind;
@@ -96,23 +97,36 @@ fn tighten_socket_permissions(sock_path: &Path) -> Result<()> {
         .with_context(|| format!("failed to secure socket {}", sock_path.display()))
 }
 
-pub fn socket_path_for_root(root: &Path) -> Result<PathBuf> {
+fn cache_base_dir() -> PathBuf {
+    let home = std::env::var("HOME").ok();
+    let xdg_runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok();
+    socket_base_dir(home.as_deref(), xdg_runtime_dir.as_deref())
+}
+
+fn cache_name(root: &Path) -> Result<String> {
     let canonical = fs::canonicalize(root)
         .with_context(|| format!("cannot canonicalize workspace root {}", root.display()))?;
     let hash = sha256_hex(canonical.to_string_lossy().as_bytes());
-    let short = &hash[..16];
-
-    let home = std::env::var("HOME").ok();
-    let xdg_runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok();
-    let base_dir = socket_base_dir(home.as_deref(), xdg_runtime_dir.as_deref());
-    ensure_private_dir(&base_dir)?;
-    Ok(base_dir.join(format!("{short}.sock")))
+    Ok(hash[..16].to_string())
 }
 
+pub fn socket_path_for_root(root: &Path) -> Result<PathBuf> {
+    let name = cache_name(root)?;
+    let base_dir = cache_base_dir();
+    ensure_private_dir(&base_dir)?;
+    Ok(base_dir.join(format!("{name}.sock")))
+}
+
+/// Where tx kept the state database of `root` before `.tx/` existed.
+pub(crate) fn legacy_db_path(root: &Path) -> Result<PathBuf> {
+    Ok(cache_base_dir().join(format!("{}.db", cache_name(root)?)))
+}
+
+/// The state database of the workspace at `root`.
 pub fn db_path_for_root(root: &Path) -> Result<PathBuf> {
-    let mut path = socket_path_for_root(root)?;
-    path.set_extension("db");
-    Ok(path)
+    let canonical = fs::canonicalize(root)
+        .with_context(|| format!("cannot canonicalize workspace root {}", root.display()))?;
+    Ok(canonical.join(STATE_DIR).join("state.db"))
 }
 
 /// The nearest ancestor of `dir` (itself included) that has a daemon

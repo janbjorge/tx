@@ -33,16 +33,30 @@ The agent uses the CLI directly and does not need an MCP server.
 ## Share the same workspace
 
 All participants need the same workspace root to see the same staged work.
-Set one absolute root in the human and agent shells.
+A workspace root is a directory that contains a `.tx/` directory.
+Run `tx init` once in the project directory to make it a workspace root.
+
+```sh
+cd /absolute/path/to/project
+tx init
+```
+
+Each `tx` command uses the nearest `.tx/` directory at or above its
+current directory, as Git does with `.git`.
+Thus all shells in the project and its subdirectories share one workspace.
+A nested `.tx/` directory starts a separate workspace.
+Outside a workspace, a `tx` command fails with exit code 2.
+
+To use a root from a different directory, set `TX_ROOT` or pass `--root`.
 Replace this example path with your project directory.
 
 ```sh
 export TX_ROOT=/absolute/path/to/project
 ```
 
-Without this setting, `tx` uses each shell's current directory.
-It does not search parent directories for a Git root.
-Different roots create separate daemon workspaces, even inside one checkout.
+`tx init` refuses a directory that already has a `.tx/` directory.
+An older `tx` kept its state in `~/.cache/tx`.
+If that state exists for the directory, `tx init` copies it into `.tx/`.
 
 Give each agent a name so you can connect its changes to its task.
 In the first agent's shell, set its identity.

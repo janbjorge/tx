@@ -64,18 +64,20 @@ Run the following commands in one shell.
 ```sh
 mkdir tx-demo
 cd tx-demo
+tx init
 printf 'Hello, world.\nKeep this line.\n' > greeting.txt
 export TX_AGENT=demo
 ```
 
-These setup commands create the original file on disk.
+These setup commands create a workspace and the original file on disk.
 The following edits use `tx` to change that existing file.
 `TX_AGENT` gives the edits a name in the transaction log.
 
-The current directory is the default workspace root.
-The first `tx` request starts a local background process called the daemon.
-The daemon holds the staged text for this workspace.
-You do not need to start it yourself.
+`tx init` makes the current directory a workspace root.
+It creates a `.tx/` directory, which holds the staged text for this workspace.
+A `tx` command uses the nearest `.tx/` directory at or above its current
+directory.
+Outside a workspace, a `tx` command fails with exit code 2.
 
 ## Find and read the target
 

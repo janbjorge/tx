@@ -36,7 +36,7 @@ Rules:
 - Read and search workspace files with tx find and tx peek so line numbers and buffer versions (@vN) match staged RAM state. Do not use cat, sed -n, head, rg, Read, or REPL file().text() to read workspace text files.
 - Edit existing files only with tx exec. Never bypass tx with Edit, Write, MultiEdit, REPL file writes (fs.writeFileSync, file().write), sed -i, python, or shell redirects.
 - New files may be created directly; existing files must go through tx.
-- Never use EnterWorktree, git worktree, or Agent with isolation: \"worktree\". Parallel agents share one workspace root (TX_ROOT) and set TX_AGENT=<name>.
+- Never use EnterWorktree, git worktree, or Agent with isolation: \"worktree\". Parallel agents share one workspace root, the folder with .tx/ (or TX_ROOT), and set TX_AGENT=<name>.
 - Stage all planned edits across files in one tx exec program, then run tx commit before building or testing.
 - Run `tx exec --help` for notation (replace, delete, insert, move, sub). If tx rejects an edit, fix the program or report the error instead of bypassing tx.";
 
@@ -55,7 +55,7 @@ struct StopSnapshot {
     lines_removed: u64,
 }
 
-pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: &str) -> i32 {
+pub fn run_hook(enforce_flag: bool, root: Option<&Path>, actor: &str) -> i32 {
     let mut raw_input = String::new();
     if io::stdin().read_to_string(&mut raw_input).is_err() {
         return 0;
@@ -65,12 +65,17 @@ pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: &str) -> i32 {
     let payload = serde_json::from_str::<Value>(&raw_input).unwrap_or(Value::Null);
     let root = hook_root(root, &payload, &fallback_cwd);
     if is_session_start_event(&payload) {
-        record_session_start(&root, &payload);
+        if let Some(root) = &root {
+            record_session_start(root, &payload);
+        }
         return emit_decision(evaluate_session_start_event(&payload));
     }
     if is_stop_event(&payload) {
-        let mark = session_mark_path(&root, &payload).and_then(|path| read_session_mark(&path));
-        let Some(snapshot) = query_stop_snapshot(&root, actor, mark) else {
+        let Some(root) = &root else {
+            return 0;
+        };
+        let mark = session_mark_path(root, &payload).and_then(|path| read_session_mark(&path));
+        let Some(snapshot) = query_stop_snapshot(root, actor, mark) else {
             return 0;
         };
         return emit_decision(evaluate_stop_event(&payload, &snapshot));
@@ -82,7 +87,8 @@ pub fn run_hook(enforce_flag: bool, root: Option<PathBuf>, actor: &str) -> i32 {
     }
 
     emit_decision(evaluate_payload(&raw_input, &fallback_cwd, |target| {
-        tx_can_edit(&root, target)
+        root.as_deref()
+            .is_some_and(|root| tx_can_edit(root, target))
     }))
 }
 
@@ -144,18 +150,14 @@ fn evaluate_session_start_event(payload: &Value) -> HookDecision {
     HookDecision::BlockJson(response.to_string())
 }
 
-// --root and TX_ROOT name the workspace; the payload cwd is only a guess.
-fn hook_root(explicit: Option<PathBuf>, payload: &Value, fallback_cwd: &Path) -> PathBuf {
-    explicit.unwrap_or_else(|| resolve_hook_cwd(payload, fallback_cwd))
-}
-
-// The payload cwd may be a subdirectory, so use the nearest ancestor that has saved state.
-fn resolve_hook_cwd(payload: &Value, fallback_cwd: &Path) -> PathBuf {
+// The host runs the hook in the payload cwd, so the hook resolves the root from there as the CLI does.
+// No root means no workspace: tx edits nothing there, so the hook stays silent and blocks nothing.
+fn hook_root(explicit: Option<&Path>, payload: &Value, fallback_cwd: &Path) -> Option<PathBuf> {
     let cwd = match payload.get("cwd").and_then(Value::as_str) {
         Some(hook_cwd) if !hook_cwd.is_empty() => PathBuf::from(hook_cwd),
         _ => fallback_cwd.to_path_buf(),
     };
-    tx_daemon::root_with_state(&cwd)
+    tx_daemon::resolve_root(explicit, &cwd).ok()
 }
 
 // The host session id names the mark file, so keep only characters that stay in its directory.
@@ -186,9 +188,10 @@ pub fn session_actor(session_id: &str) -> Option<String> {
 
 fn session_mark_path(root: &Path, payload: &Value) -> Option<PathBuf> {
     let key = session_key(payload)?;
-    let mut path = tx_daemon::socket_path_for_root(root).ok()?;
-    path.set_extension(format!("session-{key}"));
-    Some(path)
+    Some(
+        root.join(tx_daemon::STATE_DIR)
+            .join(format!("session-{key}")),
+    )
 }
 
 // The mark is the newest tx id at session start; the Stop summary counts only later txs.
@@ -225,9 +228,6 @@ fn read_session_mark(path: &Path) -> Option<u64> {
 }
 
 fn query_stop_snapshot(root: &Path, actor: &str, mark: Option<u64>) -> Option<StopSnapshot> {
-    if !tx_daemon::has_state(root) {
-        return None;
-    }
     let log_resp = match mark {
         Some(_) => Some(
             tx_daemon::send_local(

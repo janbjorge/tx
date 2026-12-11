@@ -24,6 +24,8 @@ impl Repo {
         let dir =
             std::env::temp_dir().join(format!("tx-behaviour-{name}-{}-{seq}", std::process::id()));
         fs::create_dir_all(&dir).expect("create temp repo");
+        let init = run_tx(&dir, "", &["init"], None);
+        assert_eq!(init.status.code(), Some(0), "tx init: {}", text(&init));
         Self { dir }
     }
 
