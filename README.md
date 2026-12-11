@@ -1,7 +1,7 @@
 # tx: a transactional staging area for coding agents and humans
 
-**Stage multi-file edits in memory. Review, rebase, undo, and commit to
-disk when ready.**
+**Stage multi-file edits before they reach your files. Review, rebase,
+undo, and commit to disk when ready.**
 
 [![CI][ci-badge]][ci]
 [![Docs][docs-badge]][site]
@@ -12,7 +12,7 @@ Half-finished edits break your working tree before you can review them.
 When two agents edit the same file, shifted line numbers cause silent
 overwrites or wasted retries.
 
-`tx` puts a local RAM staging area in front of your files.
+`tx` puts a local staging area in front of your files.
 An agent stages an entire multi-file change as one atomic program.
 Parallel edits rebase automatically when unrelated lines move, and
 overlapping edits fail loudly instead of clobbering each other.
@@ -62,11 +62,11 @@ tx commit            # write selected files to disk atomically per file
 
 ## What problems tx solves
 
-- **Unfinished agent edits on disk**: keep changes staged in memory until
+- **Unfinished agent edits on disk**: keep changes staged until
   you review them with `tx diff` or follow them live in `tx watch`.
 - **Multi-file refactors without partial state**: group edits across
   several files into one `tx exec` program. All statements succeed
-  together in memory, or none apply.
+  together, or none apply.
 - **Parallel agents colliding on one file**: `tx` tracks buffer versions
   (`src/main.rs@v3`) and rebases line numbers past earlier edits above
   your target. Overlapping edits return a conflict instead of overwriting

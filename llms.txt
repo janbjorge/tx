@@ -1,7 +1,7 @@
 # tx
 
 > Prepare text changes for a person to review, test, and use.
-> `tx` stages edits in a local daemon until `tx commit` writes source files.
+> `tx` stages edits in `.tx/` until `tx commit` writes source files.
 > Export produces patches without replacing those source files.
 
 ## Help the person complete the task

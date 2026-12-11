@@ -71,7 +71,7 @@ Do not reuse the pre-undo version for the restored text.
 
 ## Commit the files you want to test
 
-A build cannot read the daemon's staged text.
+A build cannot read the staged text in `.tx/`.
 When the required files are ready, commit them to disk.
 
 ```sh
@@ -119,14 +119,9 @@ If you have not committed and tested the staged work, tell the recipient.
 
 ## Pause without discarding the work
 
-A normal daemon shutdown saves staged state for the next session.
-Use it when you want to stop the background process.
-
-```sh
-tx shutdown
-```
-
-The next request starts a daemon and restores the saved state.
-Shutdown does not discard staged changes.
-An abrupt crash can lose recent changes that were not yet saved.
+Staged work stays in `.tx/state.db` between commands.
+No background process runs, so you have nothing to stop.
+Close your terminal or `tx watch` at any time.
+The next command reads the saved state.
+An abrupt crash loses only the request that was running.
 Read [limits and guarantees](limits.md) for the persistence boundary.

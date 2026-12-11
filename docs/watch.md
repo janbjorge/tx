@@ -63,10 +63,12 @@ the selected transaction's first file.
 Other editors open only the after snapshot.
 
 Closing the view does not discard staged changes.
-The daemon saves the selection, scroll position, search, and follow state.
+The state database saves the selection, scroll position, search, and
+follow state.
 Reopen the same session to restore its saved view.
-After a disconnect, the client reconnects and restores the current
-workspace view from a sequenced snapshot.
+The view reads new events every 100 ms.
+After a failed read or missed events, it restores the current workspace
+view from a sequenced snapshot.
 The [client recovery protocol](architecture.md#recover-a-live-client)
 explains how this avoids missed updates.
 

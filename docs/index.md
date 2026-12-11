@@ -1,8 +1,8 @@
 # tx
 
 `tx` is a local transactional text editor for people and coding agents.
-It stages file edits in memory so you can review or undo them
-before `tx commit` writes them to disk.
+It stages file edits so you can review or undo them before `tx commit`
+writes them to disk.
 
 An agent often changes several files before you see the first result.
 With direct writes, unfinished edits land on disk while you review them.
@@ -35,13 +35,13 @@ OK tx#1 line 1: move 4 lines pipeline.py@v2 -> parsers.py@v2 18..21
 OK tx#1 line 11: sub 1 substitution in pipeline.py@v2
 ```
 
-Both files update together in RAM, or neither changes.
+Both files update together in the staged state, or neither changes.
 Your working files on disk stay untouched until you run `tx commit`.
 
 ![Disk stays untouched until tx commit](images/overview.svg)
 
-*Agents stage edits through the daemon. You inspect diffs or watch live
-activity, then commit selected files to disk.*
+*Agents stage edits in the `.tx/` directory of the workspace. You inspect
+diffs or watch live activity, then commit selected files to disk.*
 
 ## What it is good for
 
@@ -61,7 +61,7 @@ instead of overwriting the first.
 ## What you gain
 
 One `tx exec` program can edit several files in a single round trip.
-All statements succeed together in memory, or none apply.
+All statements succeed together, or none apply.
 One `tx undo` reverts the entire transaction.
 
 Every transaction records an actor name and a short `--intent`.

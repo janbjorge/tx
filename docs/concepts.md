@@ -12,7 +12,7 @@ Read on when you need to understand a conflict, a review, or an undo.
 ## Why your editor still shows the old text
 
 When `tx` loads a file, it keeps the text in a buffer.
-A buffer is the daemon's editable copy of that file.
+A buffer is the editable copy of that file that `tx` keeps in `.tx/`.
 `tx` also records the disk content's hash so it can detect external changes.
 Edits change the buffer without replacing the source file on disk.
 

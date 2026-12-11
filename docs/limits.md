@@ -50,7 +50,7 @@ I/O failure.
 
 ## Persistence has a crash window
 
-Each request saves its state to a SQLite cache database before it replies.
+Each request saves its state to `.tx/state.db` before it replies.
 A failed save fails the request with exit code `3` and keeps none of its
 changes.
 `tx commit` writes the source files first and then the database.
@@ -65,7 +65,7 @@ tx diff > ../staged-work.patch
 
 This command leaves source files unchanged and saves the staged diff in
 another file.
-The cache database does not replace Git history or backups.
+The state database does not replace Git history or backups.
 
 ## File-agnostic does not mean binary editing
 
@@ -134,9 +134,9 @@ A `tx commit` does not create a Git commit.
 
 ## Platform and scope
 
-`tx` requires Unix domain sockets.
+`tx` uses Unix file APIs, such as file modes and inode numbers.
 Use Linux or macOS; `tx` does not support native Windows.
-The daemon coordinates one local workspace and does not synchronize edits
+`tx` coordinates one local workspace and does not synchronize edits
 between machines.
 Use `tx diff` patches or Git to transfer reviewed work.
 

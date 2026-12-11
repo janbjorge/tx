@@ -8,7 +8,7 @@ description: >-
 
 # Help a person complete a change with tx
 
-`tx` stages text edits in a local daemon.
+`tx` stages text edits in the `.tx/` directory of the workspace.
 Source files stay unchanged until `tx commit` writes them.
 
 ## Follow the requested workflow
@@ -20,7 +20,7 @@ Do not add an approval step that the request does not require.
 
 The working sequence is `tx find`, `tx peek`, `tx exec`, `tx commit`.
 Use a short `--intent` to explain why each change is needed.
-A program is atomic in memory, not across disk files at commit.
+A program is atomic in the staged state, not across disk files at commit.
 
 ## Locate and read the target
 

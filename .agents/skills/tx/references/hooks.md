@@ -18,8 +18,9 @@ New-file creation remains allowed because `tx` edits existing files only.
 The hook also allows a file that `tx` refuses to edit.
 This includes a file outside the workspace root.
 It also includes a file that `tx` cannot load.
-The workspace root is `--root`, `TX_ROOT`, or the `cwd` in the host payload.
-For the `cwd`, it uses the nearest parent directory with a running daemon.
+The workspace root is `--root`, `TX_ROOT`, or the nearest directory at or
+above the `cwd` in the host payload that has a `.tx/` directory.
+Outside a workspace, the hook blocks nothing.
 The hook reads `notebook_path` as well as the other path fields.
 These hooks do not block every possible disk write, including shell writes.
 Give the agent the editing instructions as well as the hook configuration.
@@ -48,12 +49,12 @@ The hook then allows the stop, so a failing commit cannot loop forever.
 Otherwise, it reports the files that this session committed through `tx`.
 With an actor name, it reports only the files of that actor.
 On `SessionStart`, the hook records the newest transaction id for the session.
-It starts the daemon to read that id.
+It reads that id from the workspace state.
 The report counts only the committed transactions after that id.
 Without a `SessionStart` hook, or without a session id, it reports nothing.
 The hook finds the workspace from `--root` or `TX_ROOT`.
-If neither is set, it uses the `cwd` in the host payload, or the nearest
-parent directory of the `cwd` that has a running daemon.
+If neither is set, it uses the nearest directory at or above the `cwd` in
+the host payload that has a `.tx/` directory.
 
 A stop hook therefore conflicts with a handoff that intentionally leaves
 changes staged for human review.

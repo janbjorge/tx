@@ -40,12 +40,12 @@ cargo install --locked --git https://github.com/janbjorge/tx tx-cli
 
 ### Upgrade or pin a version
 
-An upgrade does not replace the executable of a running daemon.
-The next `tx` command finds the old daemon, saves its state, and stops it.
-It then starts a new daemon, which loads the saved state.
-To be safe, finish staged work and run `tx shutdown` before an upgrade.
+Each `tx` command runs in its own process.
+Thus an upgrade takes effect at the next command.
 Run the installer again to get the latest stable release.
 Then restart `tx watch` if you use it.
+An older `tx` kept its state in `~/.cache/tx`.
+To keep that staged work, read [recovery](recovery.md) before you upgrade.
 
 For a fixed version, replace `latest/download` in the URL with
 `download/v0.3.0`.
@@ -141,18 +141,16 @@ Press `q` to close it without discarding changes.
 
 ## Commit the file
 
-Write the reviewed change, check the result, and stop the daemon.
+Write the reviewed change and check the result.
 
 ```sh
 tx commit greeting.txt
 cat greeting.txt
 tx status
-tx shutdown
 ```
 
 The disk file now contains `Hello from tx.` followed by `Keep this line.`.
 The status reports `dirty: 0`, which means no buffer differs from disk.
-The final command stops this workspace's daemon.
 
 `tx commit` writes files; it does not create a Git commit.
 In a real project, this is when builds and tests can read the changed text.

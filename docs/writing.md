@@ -14,7 +14,7 @@ For example, show how a person reviews an agent's configuration change
 before writing it to disk.
 Then explain the commands that make that workflow possible.
 
-Do not assume that a reader knows buffers, rebasing, or daemon processes.
+Do not assume that a reader knows buffers, rebasing, or SQLite.
 Introduce a technical term when the task first needs it.
 Explain what the reader will see and what remains unchanged.
 State limits near the claims they qualify.
@@ -83,8 +83,9 @@ Separate verified behavior from advice about how to use it.
 
 ## Keep terms consistent
 
-A workspace is the root directory and its daemon-managed state.
-A buffer is the daemon's editable text for one file.
+A workspace is the root directory with a `.tx/` directory and its staged
+state.
+A buffer is the staged editable text for one file.
 A version gives coordinates a reference point for a read or edit.
 A transaction groups accepted staged changes.
 
