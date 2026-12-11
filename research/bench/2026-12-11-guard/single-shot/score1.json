@@ -1,0 +1,302 @@
+[
+ {
+  "task": "okhttp-b7910e4b4f",
+  "cost": 0.0198282,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { okhttp/src/commonJvmAndroid/kotlin/okhttp3/Dispatcher.kt@v1 }\n  target { lines 34..35 }\n  first { executor, it should be able }\n  last { concurrently. }\n  with {\n     * executor, it must accept new tasks while up to [the configured maximum][maxRequests] calls\n     * are already running. A pool sized exactly to [maxRequests] is not sufficient with a\n     * [SynchronousQueue], because the dispatcher may submit the next call from a worker that has\n     * not yet returned to the queue. Prefer the default pattern (`corePoolSize=0`,\n     * `maxPoolSize=Int.MAX_VALUE`, [SynchronousQueue]), a bound of about `2 * maxRequests`, or a\n     * queueing executor.\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "terraform-aws-vpc-bf0e762d8f",
+  "cost": 0.038368200000000005,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "sub {\n  file { main.tf }\n  target { all lines }\n  find { \\^\\[a-z\\]\\{2\\}- }\n  with { ^[a-z]+- }\n  expect { 10 }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 2: error: the pattern has 12 matches, not 10 --> program:6 | 6 | expect { 10 } | ^^ found 12 in main.tf note: the lines with a match main.tf@v1 151| availability_zone = length(regexall(\"^[a-z]{2}-\", element(var.azs, count.index))) > 0 ? elemen",
+  "tx": true
+ },
+ {
+  "task": "bubbletea-a1b6c75241",
+  "cost": 0.0363242,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { image.go@v1 }\n  target { lines 190..192 }\n  first { // About the rows a picture 30 cells wide needs. }\n  last { m.rows = 30 * msg.CellWidth }\n  with {\n    //\t    // The rows to leave for a picture 30 cells wide.\n    //\t    _, m.rows = msg.ImageSize(m.photo, 30, 0)\n  }\n}\n\ninsert {\n  file { image.go }\n  place { before line }\n  where { // requestImageSupportMsg is an internal message that starts the image support }\n  with {\n    // ImageSize returns the size in cells of the box of an [Image] showing img\n    // with the given Width and Height, the same way Bubble Tea works it out. Use\n    // it to leave room for an image when only one of Width and Height is set.\n    //\n    // When both are zero, it returns the picture's natural size. Bubble Tea also\n    // makes a natural-size image smaller when it's bigger than the screen.\n    //\n    // Example:\n    //\n    //\t```go\n    //\tcols, rows := msg.ImageSize(m.photo, 30, 0) // cols is 30\n    //\t```\n    func (m ImageSupportMsg) ImageSize(img image.Image, width, height int) (cols, rows int) {\n    \tcw, ch := m.CellWidth, m.CellHeight\n    \tif cw <= 0 || ch <= 0 {\n    \t\tcw, ch = defaultCellWidth, defaultCellHeight\n    \t}\n    \tif img == nil {\n    \t\treturn 0, 0\n    \t}\n    \treturn imageBox(Image{Image: img, Width: width, Height: height}, cw, ch, 0, 0)\n    }\n\n  }\n}\n\ninsert {\n  file { image_test.go }\n  place { after last line }\n  with {\n\n    // ImageSize gives the box Bubble Tea draws, with the same rounding.\n    func TestImageSupportImageSize(t *testing.T) {\n    \tt.Parallel()\n    \tpic := testPicture(100, 77)\n    \tmsg := ImageSupportMsg{CellWidth: 10, CellHeight: 20}\n    \tfor _, tt := range []struct {\n    \t\tw, h, cols, rows int\n    \t}{\n    \t\t{30, 0, 30, 12}, // 11.55 rows, rounded\n    \t\t{0, 12, 31, 12},\n    \t\t{0, 0, 10, 4},\n    \t\t{7, 3, 7, 3},\n    \t} {\n    \t\tcols, rows := msg.ImageSize(pic, tt.w, tt.h)\n    \t\tif cols != tt.cols || rows != tt.rows {\n    \t\t\tt.Errorf(\"ImageSize(%d, %d) = %d\u00d7%d, want %d\u00d7%d\", tt.w, tt.h, cols, rows, tt.cols, tt.rows)\n    \t\t}\n    \t\tif tt.w == 0 && tt.h == 0 {\n    \t\t\tcontinue\n    \t\t}\n    \t\twc, wr := imageBox(Image{Image: pic, Width: tt.w, Height: tt.h}, 10, 20, 80, 24)\n    \t\tif cols != wc || rows != wr {\n    \t\t\tt.Errorf(\"ImageSize(%d, %d) = %d\u00d7%d, the renderer draws %d\u00d7%d\", tt.w, tt.h, cols, rows, wc, wr)\n    \t\t}\n    \t}\n    \tif cols, rows := (ImageSupportMsg{}).ImageSize(pic, 30, 0); cols != 30 || rows != 12 {\n    \t\tt.Errorf(\"zero message: %d\u00d7%d, want the default cell size's 30\u00d712\", cols, rows)\n    \t}\n    }\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "tinygrad-aed9e1288f",
+  "cost": 0.0353262,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { test/opt/test_tensor_cores.py }\n  target { line }\n  where { from tinygrad.uop.ops import Ops, UOp, AxisType }\n  with { from tinygrad.uop.ops import Ops, UOp, AxisType, KernelInfo }\n}\n\ninsert {\n  file { test/opt/test_tensor_cores.py@v1 }\n  place { after lines 185..185 }\n  first { with self.assertRaises(KernelOptError) }\n  last { with self.assertRaises(KernelOptError) }\n  with {\n\n      @unittest.skipUnless(Device[Device.DEFAULT].renderer.tensor_cores, \"test requires tensor cores\")\n      def test_tensor_cores_contracted_m(self):\n        n, m, k = (tc:=Device[Device.DEFAULT].renderer.tensor_cores[0]).dims\n        def kernel(C:UOp, A:UOp, B:UOp) -> UOp:\n          i, j, r = UOp.range(m*2, 0, AxisType.WEAK), UOp.range(n*2, 1), UOp.range(k*2, 2, AxisType.REDUCE)\n          out = (A[i, r]*B[r, j]).cast(tc.dtype_out).reduce(i, r, arg=Ops.ADD)\n          return C[j].store(out).end(j).sink(arg=KernelInfo(opts_to_apply=(Opt(OptOps.TC, 0, (-1, 0, 1)),)))\n        a, b, c = Tensor.empty(m*2, k*2, dtype=tc.dtype_in), Tensor.empty(k*2, n*2, dtype=tc.dtype_in), Tensor.empty(n*2, dtype=tc.dtype_out)\n        ast = Tensor.custom_kernel(c, a, b, fxn=kernel)[0].schedule_linear().src[-1].src[0]\n        with self.assertRaises(KernelOptError): to_program(ast, Device[Device.DEFAULT].renderer)\n  }\n}\n\ninsert {\n  file { tinygrad/codegen/opt/postrange.py }\n  place { after line }\n  where { axes = list(axis_choices[axis]) }\n  with {           check(not any(self.rngs[i] in axes[:2] for i in self.reduce_axes), \"tensor core N and M can't be contracted\") }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "pydantic-7d5a754994",
+  "cost": 0.0333182,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { tests/test_datetime.py@v1 }\n  target { lines 563..570 }\n  first { 'value', }\n  last { def test_past_date_validation_fails(value, past_date_type): }\n  with {\n    'value_fn',\n    (\n        pytest.param(lambda: date.today(), id='today'),\n        pytest.param(lambda: date.today() + timedelta(1), id='tomorrow'),\n        pytest.param(lambda: '2064-06-01', id='future-str'),\n    ),\n)\ndef test_past_date_validation_fails(value_fn, past_date_type):\n    value = value_fn()\n\n  }\n}\n\nreplace {\n  file { tests/test_datetime.py@v1 }\n  target { lines 588..594 }\n  first { 'value,result', }\n  last { def test_future_date_validation_success(value, result, future_date_type): }\n  with {\n    'value_fn',\n    (\n        pytest.param(lambda: (date.today() + timedelta(1), date.today() + timedelta(1)), id='tomorrow'),\n        pytest.param(lambda: ('2064-06-01', date(2064, 6, 1)), id='future-str'),\n    ),\n)\ndef test_future_date_validation_success(value_fn, future_date_type):\n    value, result = value_fn()\n\n  }\n}\n\nreplace {\n  file { tests/test_datetime.py@v1 }\n  target { lines 602..609 }\n  first { 'value', }\n  last { def test_future_date_validation_fails(value, future_date_type): }\n  with {\n    'value_fn',\n    (\n        pytest.param(lambda: date.today(), id='today'),\n        pytest.param(lambda: date.today() - timedelta(1), id='yesterday'),\n        pytest.param(lambda: '1996-01-22', id='past-str'),\n    ),\n)\ndef test_future_date_validation_fails(value_fn, future_date_type):\n    value = value_fn()\n\n  }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 3: error: a line of the value of `with` has too little indent --> program:13 | 13 | ) | ^ help: start each value line with 4 spaces, two more than `with` error: a line of the value of `with` has too little indent --> program:31 | 31 | ) | ^ he",
+  "tx": true
+ },
+ {
+  "task": "hono-241ae4c72b",
+  "cost": 0.0405302,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { src/helper/cookie/index.test.ts@v1 }\n  target { lines 70..71 }\n  first { res.headers.set('Fortune-Cookie', fortuneCookie || 'INVALID') }\n  last { res.headers.set('Fruit-Cookie', fruitCookie || 'INVALID') }\n  with {\n    res.headers.set('Fortune-Cookie', fortuneCookie === false ? 'INVALID' : fortuneCookie)\n    res.headers.set('Fruit-Cookie', fruitCookie === false ? 'INVALID' : fruitCookie)\n  }\n}\n\nreplace {\n  file { src/helper/cookie/index.test.ts@v1 }\n  target { lines 82..82 }\n  first { res.headers.set('Fortune-Cookie', fortuneCookie || 'INVALID') }\n  last { res.headers.set('Fortune-Cookie', fortuneCookie || 'INVALID') }\n  with { res.headers.set('Fortune-Cookie', fortuneCookie === false ? 'INVALID' : fortuneCookie) }\n}\n\ninsert {\n  file { src/helper/cookie/index.test.ts }\n  place { before line }\n  where { describe('get null if the value is undefined' }\n  with {\n    it('Get signed cookie with empty string value', async () => {\n      const secret = 'secret lucky charm'\n      const emptySignedCookie = await generateSignedCookie('fortune_cookie', '', secret)\n      const req = new Request('http://localhost/cookie-signed-get-one')\n      req.headers.set('Cookie', emptySignedCookie)\n      const res = await app.request(req)\n      expect(res.headers.get('Fortune-Cookie')).toBe('')\n    })\n\n  }\n}\n\ninsert {\n  file { src/utils/cookie.test.ts }\n  place { before line }\n  where { Should parse signed cookies and return \"false\" for corrupt signature }\n  with {\n    it('Should parse signed cookie with empty string value', async () => {\n      const secret = 'secret ingredient'\n      const cookieString = await serializeSigned('empty_cookie', '', secret)\n      const cookie: SignedCookie = await parseSigned(cookieString, secret)\n      expect(cookie['empty_cookie']).toBe('')\n    })\n\n  }\n}\n\nsub {\n  file { src/utils/cookie.ts }\n  target { all lines }\n  find { signatureStartPos < 1 }\n  with { signatureStartPos < 0 }\n  expect { 1 }\n}\n",
+  "v": "FAIL",
+  "msg": "[indent-only]\n--- src/helper/cookie/index.test.ts (got vs after)\n--- got\n+++ after\n@@ -126,10 +126,10 @@\n \n-it('Get signed cookie with empty string value', async () => {\n-  const secret = 'secret lucky charm'\n-  const emptySignedCookie = await generateSignedCookie('fortune_cookie', '', secret)\n-  const req = new Request('http://localhost/cookie-signed-get-one')\n-  req.headers.set('Cookie', emptySignedCookie)\n-  const res = await app.request(req)\n-  expect(res.headers.get('Fortune-Cookie')).toBe('')\n-})\n+    it('Get signed cookie with empty string value', async () => {\n+      const secret = 'secret lucky charm'\n+      const emptySignedCookie = await generateSignedCookie('fortune_cookie', '', secret)\n+      const req = new Request('http://localhost/cookie-signed-get-one')\n+      req.headers.set('Cookie', emptySignedCookie)\n+      const res = await app.request(req)\n+      expect(res.headers.get('Fortune-Cookie')).toBe('')\n+    })\n \n--- src/utils/cookie.test.ts (got vs after)\n--- got\n+++ after\n@@ -203,8 +203,8 @@\n \n-it('Should parse signed cookie with empty string value', async () => {\n-  const secret = 'secret ingredient'\n-  const cookieString = await serializeSigned('empty_cookie', '', secret)\n-  const cookie: SignedCookie = await parseSigned(cookieString, secret)\n-  expect(cookie['empty_cookie']).toBe('')\n-})\n+  it('Should parse signed cookie with empty string value', async () => {\n+    const secret = 'secret ingredient'\n+    const cookieString = await serializeSigned('empty_cookie', '', secret)\n+    const cookie: SignedCookie = await parseSigned(cookieString, secret)\n+    expect(cookie['empty_cookie']).toBe('')\n+  })\n ",
+  "tx": false
+ },
+ {
+  "task": "phoenix-da518c2f87",
+  "cost": 0.0178522,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "sub {\n  file {\n    installer/templates/phx_single/config/config.exs.eex\n    installer/templates/phx_umbrella/apps/app_name_web/config/config.exs.eex\n  }\n  target { all lines }\n  find { ^  version: \"4\\.3\\.0\",$ }\n  with {   version: \"4.3.3\", }\n  expect { 2 }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "argo-helm-df489cde94",
+  "cost": 0.0193102,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { .github/CODEOWNERS }\n  target { line }\n  where { /charts/argo-cd/ }\n  with { /charts/argo-cd/               @mbevc1 @mkilchhofer @yu-croco @jmeridth @tico24 }\n}\n\nreplace {\n  file { .github/CODEOWNERS }\n  target { line }\n  where { /charts/argo-events/ }\n  with { /charts/argo-events/           @jmeridth @tico24 @yu-croco }\n}\n\ninsert {\n  file { EMERITUS.md }\n  place { after line }\n  where { [jbehling](https://github.com/jbehling) }\n  with { | Petr Drastil | [pdrastil](https://github.com/pdrastil) | }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "ohmyzsh-fab613bd93",
+  "cost": 0.0385862,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "delete {\n  file { lib/termsupport.zsh }\n  target { line }\n  where { Limited support for Apple Terminal }\n}\n\nreplace {\n  file { lib/termsupport.zsh }\n  target { line }\n  where { cygwin|xterm*|putty* }\n  with {\n    cygwin|xterm*|putty*|rxvt*|konsole*|ansi|mlterm*|alacritty*|st*|foot*|contour*|wezterm*|nsterm*)\n  }\n}\n\nreplace {\n  file { lib/termsupport.zsh@v1 }\n  target { lines 29..32 }\n  first { if [[ \"$TERM_PROGRAM\" == \"iTerm.app\" ]]; then }\n  last { else }\n  with {\n    case \"$TERM_PROGRAM\" in\n    \"iTerm.app\"|\"Apple_Terminal\")\n      print -Pn \"\\e]2;${2:q}\\a\" # set window name\n      print -Pn \"\\e]1;${1:q}\\a\" # set tab name\n      ;;\n    *)\n  }\n}\n\ninsert {\n  file { lib/termsupport.zsh@v1 }\n  place { after lines 41..41 }\n  first { fi }\n  last { fi }\n  with {         ;; }\n}\n\nreplace {\n  file { lib/termsupport.zsh@v1 }\n  target { lines 42..42 }\n  first { fi }\n  last { fi }\n  with { esac }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 3: error: a value of one line has no block --> program:11 | 11 | with { | ^^^^^^ help: write with { cygwin|xterm*|putty*|rxvt*|konsole*|ansi|mlterm*|alacritty*|st*|foot*|contour*|wezterm*|nsterm*) } error: program rejected with 1 error; nothin",
+  "tx": true
+ },
+ {
+  "task": "bubbletea-930e18c966",
+  "cost": 0.027326200000000002,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { tea.go@v1 }\n  target { lines 320..329 }\n  first { // String return a human-readable value }\n  last {\n    }\n  }\n  with {\n    // String returns a human-readable name for the given [ProgressBarState].\n    // Values outside the known range return \"Unknown\".\n    func (s ProgressBarState) String() string {\n    \tswitch s {\n    \tcase ProgressBarNone:\n    \t\treturn \"None\"\n    \tcase ProgressBarDefault:\n    \t\treturn \"Default\"\n    \tcase ProgressBarError:\n    \t\treturn \"Error\"\n    \tcase ProgressBarIndeterminate:\n    \t\treturn \"Indeterminate\"\n    \tcase ProgressBarWarning:\n    \t\treturn \"Warning\"\n    \tdefault:\n    \t\treturn \"Unknown\"\n    \t}\n    }\n  }\n}\n\ninsert {\n  file { tea_test.go }\n  place { after last line }\n  with {\n\n    // TestProgressBarStateStringOutOfRange is a regression test for\n    // https://github.com/charmbracelet/bubbletea/issues/1711: String panicked\n    // with an index-out-of-range error for any ProgressBarState outside the\n    // [ProgressBarNone, ProgressBarWarning] range. Since State is an exported\n    // field on ProgressBar, callers can assign such a value without going\n    // through NewProgressBar.\n    func TestProgressBarStateStringOutOfRange(t *testing.T) {\n    \tfor _, s := range []ProgressBarState{-1, 5, 100} {\n    \t\tif got, want := s.String(), \"Unknown\"; got != want {\n    \t\t\tt.Errorf(\"ProgressBarState(%d).String() = %q, want %q\", int(s), got, want)\n    \t\t}\n    \t}\n\n    \tfor s := ProgressBarNone; s <= ProgressBarWarning; s++ {\n    \t\tif got := s.String(); got == \"Unknown\" {\n    \t\t\tt.Errorf(\"ProgressBarState(%d).String() = %q, want a known name\", int(s), got)\n    \t\t}\n    \t}\n    }\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "argo-helm-e29e3b6c35",
+  "cost": 0.0174962,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { renovate.json@v1 }\n  target { lines 108..109 }\n  first { \"allowedVersions\": \"< 7.4\", }\n  last { \"description\": [\"With version 7.4 }\n  with {\n    \"allowedVersions\": \"<7.4.0 || >=8.0.0\",\n    \"description\": [\"Redis 7.4.x is not open source (RSAL/SSPL); Redis 8.0+ restored an OSI-approved option (AGPLv3), so only the 7.4-7.x line is excluded\"],\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "gleam-7e623aa83d",
+  "cost": 0.0146882,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "insert {\n  file { docs/v2.md }\n  place { after last line }\n  with {\n    \n    ## `-0.0` should not be equal to `0.0`\n    \n    On the Erlang target `0.0 == -0.0` is `False`; that is not the case on the\n    JavaScript target where `0.0` is the same as `-0.0`.\n    \n    In Gleam v2 we want to make sure that `0.0` and `-0.0` are not considered equal\n    on any target. This would mean using `Object.is` when checking equality on the\n    JavaScript target.\n  }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 3: error: the layout is not canonical --> program:5 | 5 | | ^^^^ remove the spaces from this empty line help: tx read your program as the program below; send it insert { file { docs/v2.md } place { after last line } with { ## `-0.0` should not",
+  "tx": true
+ },
+ {
+  "task": "bubbletea-351d2159f8",
+  "cost": 0.0229562,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { .github/dependabot.yml@v1 }\n  target { lines 7..10 }\n  first { interval: \"weekly\" }\n  last { timezone: \"America/New_York\" }\n  with { interval: \"monthly\" }\n}\n\nreplace {\n  file { .github/dependabot.yml@v1 }\n  target { lines 28..31 }\n  first { interval: \"weekly\" }\n  last { timezone: \"America/New_York\" }\n  with { interval: \"monthly\" }\n}\n\nreplace {\n  file { .github/dependabot.yml@v1 }\n  target { lines 45..48 }\n  first { interval: \"weekly\" }\n  last { timezone: \"America/New_York\" }\n  with { interval: \"monthly\" }\n}\n\nreplace {\n  file { .github/dependabot.yml@v1 }\n  target { lines 62..65 }\n  first { interval: \"weekly\" }\n  last { timezone: \"America/New_York\" }\n  with { interval: \"monthly\" }\n}\n\nreplace {\n  file { .github/dependabot.yml@v1 }\n  target { lines 79..82 }\n  first { interval: \"weekly\" }\n  last { timezone: \"America/New_York\" }\n  with { interval: \"monthly\" }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "hono-28e8572cd2",
+  "cost": 0.031076200000000002,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { src/adapter/aws-lambda/handler.ts@v1 }\n  target { lines 468..468 }\n  first { .filter(([, value]) => value) }\n  last { .filter(([, value]) => value) }\n  with { .filter(([, value]) => value !== undefined) }\n}\n\nreplace {\n  file { src/adapter/aws-lambda/handler.ts@v1 }\n  target { lines 558..558 }\n  first { .filter(([, value]) => value) }\n  last { .filter(([, value]) => value) }\n  with { .filter(([, value]) => value !== undefined) }\n}\n\ninsert {\n  file { src/adapter/aws-lambda/handler.test.ts }\n  place { before line }\n  where { it('Should return valid Request object from version 1.0 API Gateway event', () => { }\n  with {\n    it('Should preserve empty query parameters for version 1.0', () => {\n      const event: LambdaEvent = {\n        ...baseV1Event,\n        queryStringParameters: {\n          empty: '',\n          present: '0',\n          omitted: undefined,\n        },\n      }\n\n      const request = getProcessor(event).createRequest(event)\n\n      expect(request.url).toBe(\n        'https://id.execute-api.us-east-1.amazonaws.com/my/path?empty=&present=0'\n      )\n    })\n\n    it('Should preserve empty query parameters for ALB events', () => {\n      const event: LambdaEvent = {\n        httpMethod: 'GET',\n        path: '/my/path',\n        headers: { host: 'example.test' },\n        body: null,\n        isBase64Encoded: false,\n        queryStringParameters: {\n          empty: '',\n          present: '0',\n          omitted: undefined,\n        },\n        requestContext: {\n          elb: { targetGroupArn: 'arn:aws:elasticloadbalancing:...' },\n        },\n      }\n\n      const request = getProcessor(event).createRequest(event)\n\n      expect(request.url).toBe('https://example.test/my/path?empty=&present=0')\n    })\n\n  }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 3: error: the value of `where` has braces that do not match --> program:20 | 20 | where { it('Should return valid Request object from version 1.0 API Gateway event', () => { } | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+  "tx": true
+ },
+ {
+  "task": "bubbletea-f3d74b724c",
+  "cost": 0.0180722,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { tea.go@v1 }\n  target { lines 1397..1398 }\n  first { // recoverFromGoPanic recovers from a goroutine panic }\n  last { signals for the program to be killed and terminal restored }\n  with {\n    // recoverFromGoPanic recovers from a goroutine panic, prints a stack trace,\n    // restores the terminal to a usable state, and signals the program to be killed.\n  }\n}\n\nreplace {\n  file { tea.go@v1 }\n  target { lines 1404..1404 }\n  first { p.cancel() }\n  last { p.cancel() }\n  with { p.shutdown(true) }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "bubbletea-d40db141fa",
+  "cost": 0.0180922,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { color.go@v1 }\n  target { lines 57..58 }\n  first { Init() (Model, Cmd) }\n  last { return m, RequestBackgroundColor() }\n  with {\n    //\tfunc (m Model) Init() Cmd {\n    //\t  return RequestBackgroundColor()\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "fastapi-23e4a10434",
+  "cost": 0.059224200000000005,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "insert {\n  file { fastapi/dependencies/utils.py }\n  place { before line }\n  where { def _get_flat_fields_from_params( }\n  with {\n    def _get_flat_body_params(dependant: Dependant) -> list[ModelField]:\n        body_params: list[ModelField] = []\n        dependants = [dependant]\n        while dependants:\n            current_dependant = dependants.pop()\n            body_params.extend(current_dependant.body_params)\n            dependants.extend(reversed(current_dependant.dependencies))\n        return body_params\n\n\n  }\n}\n\nreplace {\n  file { fastapi/dependencies/utils.py@v1 }\n  target { lines 1046..1048 }\n  first { def get_body_field( }\n  last { ) -> ModelField | None: }\n  with {\n    def _get_body_field(\n        *, body_params: list[ModelField], name: str, embed_body_fields: bool\n    ) -> ModelField | None:\n  }\n}\n\nreplace {\n  file { fastapi/dependencies/utils.py@v1 }\n  target { lines 1059..1086 }\n  first { if not flat_dependant.body_params: }\n  last { for f in flat_dependant.body_params }\n  with {\n    if not body_params:\n        return None\n    first_param = body_params[0]\n    if not embed_body_fields:\n        return first_param\n    model_name = \"Body_\" + name\n    BodyModel = create_body_model(fields=body_params, model_name=model_name)\n    required = any(True for f in body_params if f.field_info.is_required())\n    BodyFieldInfo_kwargs: dict[str, Any] = {\n        \"annotation\": BodyModel,\n        \"alias\": \"body\",\n    }\n    if not required:\n        BodyFieldInfo_kwargs[\"default\"] = None\n    if any(isinstance(f.field_info, params.File) for f in body_params):\n        BodyFieldInfo: type[params.Body] = params.File\n    elif any(isinstance(f.field_info, params.Form) for f in body_params):\n        BodyFieldInfo = params.Form\n    else:\n        BodyFieldInfo = params.Body\n\n        body_param_media_types = [\n            f.field_info.media_type\n            for f in body_params\n  }\n}\n\nreplace {\n  file { fastapi/routing.py@v1 }\n  target { lines 58..61 }\n  first { _should_embed_body_fields, }\n  last { get_flat_dependant, }\n  with {\n    _get_body_field,\n    _get_flat_body_params,\n    _should_embed_body_fields,\n    get_dependant,\n  }\n}\n\nreplace {\n  file { fastapi/routing.py }\n  target { line }\n  where { ) -> tuple[Dependant, Dependant, bool]: }\n  with { ) -> tuple[Dependant, list[ModelField], bool]: }\n}\n\nreplace {\n  file { fastapi/routing.py@v1 }\n  target { lines 859..861 }\n  first { flat_dependant = get_flat_dependant(dependant) }\n  last { return dependant, flat_dependant, embed_body_fields }\n  with {\n    body_params = _get_flat_body_params(dependant)\n    embed_body_fields = _should_embed_body_fields(body_params)\n    return dependant, body_params, embed_body_fields\n  }\n}\n\nreplace {\n  file { fastapi/routing.py@v1 }\n  target { lines 1093..1101 }\n  first { flat_dependant, }\n  last { flat_dependant=flat_dependant, }\n  with {\n        body_params,\n        route._embed_body_fields,\n    ) = _build_dependant_with_parameterless_dependencies(\n        path=route.path_format,\n        call=route.endpoint,\n        dependencies=route.dependencies,\n    )\n    route.body_field = _get_body_field(\n        body_params=body_params,\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "pydantic-199b6ff8c1",
+  "cost": 0.027982200000000002,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "insert {\n  file { pydantic/networks.py }\n  place { before line }\n  where { m = pretty_email_regex.fullmatch(value) }\n  with {\n    # Carriage returns and line feeds are only allowed in a header field body as part of \"folding\"\n    # (a CRLF immediately followed by whitespace), which is unfolded before the value is parsed\n    # (see https://www.rfc-editor.org/info/rfc5322/#section-2.2). A `NameEmail` is a standalone value\n    # rather than a folded header line, so any CR or LF is rejected.\n    if '\\r' in value or '\\n' in value:\n        raise PydanticCustomError(\n            'value_error',\n            'value is not a valid email address: {reason}',\n            {'reason': 'Carriage return and line feed characters are not allowed'},\n        )\n\n  }\n}\n\ninsert {\n  file { tests/test_networks.py@v1 }\n  place { before lines 1038..1039 }\n  first {\n    @pytest.mark.skipif(not email_validator, reason='email_validator not installed')\n  }\n  last {\n    def test_name_email_serialization():\n  }\n  with {\n    @pytest.mark.skipif(not email_validator, reason='email_validator not installed')\n    @pytest.mark.parametrize(\n        'value',\n        [\n            'John\\r\\n Doe <john@example.com>',\n            'John\\r\\nDoe <john@example.com>',\n            'John\\nDoe <john@example.com>',\n            'John\\rDoe <john@example.com>',\n            '\"John\\r\\nDoe\" <john@example.com>',\n            'John Doe <john@example.com>\\r\\n',\n        ],\n    )\n    def test_name_email_rejects_cr_lf(value: str) -> None:\n\n        ta = TypeAdapter(NameEmail)\n\n        with pytest.raises(ValidationError) as exc_info:\n            ta.validate_python(value)\n        assert exc_info.value.errors()[0]['msg'] == (\n            'value is not a valid email address: Carriage return and line feed characters are not allowed'\n        )\n\n\n  }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 3: error: a value of one line has no block --> program:23 | 23 | first { | ^^^^^^^ help: write first { @pytest.mark.skipif(not email_validator, reason='email_validator not installed') } error: program rejected with 1 error; nothing staged",
+  "tx": true
+ },
+ {
+  "task": "ohmyzsh-fcf965912c",
+  "cost": 0.033622200000000005,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { lib/git.zsh@v1 }\n  target { lines 15..18 }\n  first { If we are on a folder not tracked by git }\n  last { == 1 ]]; then }\n  with {\n    # Get the git dir and the current branch name in one call. Outside a repo\n    # there is no output. On a detached HEAD the branch is \"HEAD\". On an unborn\n    # branch git exits non-zero after printing the git dir.\n    local -a info\n    info=(\"${(@f)$(__git_prompt_git rev-parse --git-dir --abbrev-ref HEAD 2> /dev/null)}\")\n    local unborn=$(( $? != 0 ))\n    [[ -n \"$info[1]\" ]] || return 0\n\n    # Check for hide-info at global and local repository level\n    if [[ \"$(__git_prompt_git config --get oh-my-zsh.hide-info 2>/dev/null)\" == 1 ]]; then\n  }\n}\n\nreplace {\n  file { lib/git.zsh@v1 }\n  target { lines 26..30 }\n  first { local ref }\n  last { || return 0 }\n  with {\n    # a git dir path may contain newlines, so the branch is the last line\n    local ref=\"$info[-1]\"\n    if (( unborn )); then\n      ref=$(__git_prompt_git symbolic-ref --short HEAD 2> /dev/null) || return 0\n    elif [[ \"$ref\" == HEAD ]]; then\n      ref=$(__git_prompt_git describe --tags --exact-match HEAD 2> /dev/null) \\\n      || ref=$(__git_prompt_git rev-parse --short HEAD 2> /dev/null) \\\n      || return 0\n    fi\n  }\n}\n\nreplace {\n  file { lib/git.zsh }\n  target { line }\n  where { STATUS=$(__git_prompt_git status ${FLAGS} 2> /dev/null | tail -n 1) }\n  with {\n    # only non-emptiness matters, so keep one line instead of the whole list\n    __git_prompt_git status ${FLAGS} 2> /dev/null | read -r STATUS\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "ghostty-e8b858cc66",
+  "cost": 0.036162200000000005,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { src/terminal/tmux/control.zig@v1 }\n  target { lines 71..76 }\n  first { if (self.buffer.written().len >= self.max_bytes) }\n  last { switch (self.state) }\n  with {\n    switch (self.state) {\n  }\n}\n\ninsert {\n  file { src/terminal/tmux/control.zig }\n  place { before line }\n  where { self.buffer.writer.writeByte(byte) catch |err| switch (err) { }\n  with {\n    // Only enforce the limit on bytes we actually store, so a line\n    // filling the buffer exactly can still be terminated.\n    if (self.buffer.written().len >= self.max_bytes) {\n        self.broken();\n        return error.OutOfMemory;\n    }\n\n  }\n}\n\ninsert {\n  file { src/terminal/tmux/control.zig }\n  place { before line }\n  where { test \"tmux begin/end data\" }\n  with {\n    test \"tmux notification exactly max_bytes\" {\n        const testing = std.testing;\n        const alloc = testing.allocator;\n\n        const line = \"%sessions-changed\";\n        var c: Parser = .{ .buffer = .init(alloc), .max_bytes = line.len };\n        defer c.deinit();\n\n        // Twice, because the second '%' arrives while the buffer is still\n        // full from the first notification.\n        for (0..2) |_| {\n            for (line) |byte| try testing.expect(try c.put(byte) == null);\n            const n = (try c.put('\\n')).?;\n            try testing.expect(n == .sessions_changed);\n        }\n    }\n\n    test \"tmux block terminator exactly max_bytes\" {\n        const testing = std.testing;\n        const alloc = testing.allocator;\n\n        const block = \"hello\\n%end 1578922740 269 1\";\n        var c: Parser = .{ .buffer = .init(alloc), .max_bytes = block.len };\n        defer c.deinit();\n        for (\"%begin 1578922740 269 1\\n\") |byte| try testing.expect(try c.put(byte) == null);\n        for (block) |byte| try testing.expect(try c.put(byte) == null);\n        const n = (try c.put('\\n')).?;\n        try testing.expect(n == .block_end);\n        try testing.expectEqualStrings(\"hello\", n.block_end);\n    }\n\n    test \"tmux exceeding max_bytes\" {\n        const testing = std.testing;\n        const alloc = testing.allocator;\n\n        const line = \"%sessions-changed\";\n        var c: Parser = .{ .buffer = .init(alloc), .max_bytes = line.len - 1 };\n        defer c.deinit();\n        for (line[0 .. line.len - 1]) |byte| try testing.expect(try c.put(byte) == null);\n        try testing.expectError(error.OutOfMemory, c.put(line[line.len - 1]));\n        try testing.expect(try c.put('\\n') == null);\n    }\n\n  }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 3: error: the value of `where` has braces that do not match --> program:14 | 14 | where { self.buffer.writer.writeByte(byte) catch |err| switch (err) { } | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ note: tx read \"",
+  "tx": true
+ },
+ {
+  "task": "tmux-853977c7b6",
+  "cost": 0.0314322,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { utf8-combined.c }\n  target { line }\n  where { utf8-combined.c,v 1.12 }\n  with { /* $OpenBSD: utf8-combined.c,v 1.13 2026/11/21 12:33:23 nicm Exp $ */ }\n}\n\ninsert {\n  file { utf8-combined.c }\n  place { after line }\n  where { case 0x0270D: }\n  with {\n    \tcase 0x1F3CB:\n    \tcase 0x1F3CC:\n  }\n}\n\ninsert {\n  file { utf8-combined.c }\n  place { after line }\n  where { case 0x1F4AA: }\n  with { \tcase 0x1F574: }\n}\n\nreplace {\n  file { utf8.c }\n  target { line }\n  where { utf8.c,v 1.78 }\n  with { /* $OpenBSD: utf8.c,v 1.79 2026/11/21 12:33:23 nicm Exp $ */ }\n}\n\ndelete {\n  file { utf8.c }\n  target { region }\n  from { .wc = 0x1F3CB, }\n  until { .wc = 0x1F3FB, }\n}\n\ndelete {\n  file { utf8.c }\n  target { region }\n  from { .wc = 0x1F574, }\n  until { .wc = 0x1F57A, }\n}\n\ndelete {\n  file { utf8.c }\n  target { line }\n  where { .wc = 0x1F590, }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "bubbletea-8897dd7d19",
+  "cost": 0.0499022,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { image.go }\n  target { line }\n  where { different pixels, use a new image. }\n  with { // different pixels, use a new image, or set Key. }\n}\n\ninsert {\n  file { image.go }\n  place { after line }\n  where { Image image.Image }\n  with {\n    \n    \t// Key, when set, recognizes the picture instead of its value: images\n    \t// with the same Key show the same pixels, and the picture is sent to the\n    \t// terminal again only when the Key changes. Use it when the view makes a\n    \t// new image value for the same picture every time, such as with\n    \t// SubImage, or when the picture changes in place.\n    \t//\n    \t// Example:\n    \t//\n    \t//\t```go\n    \t//\t// A frame of an animation, cut from a sprite sheet.\n    \t//\timg := tea.Image{\n    \t//\t  Image: m.sheet.SubImage(m.frameRect()),\n    \t//\t  Key:   fmt.Sprintf(\"walk-%d\", m.frame),\n    \t//\t}\n    \t//\t```\n    \tKey string\n  }\n}\n\ninsert {\n  file { image_render.go }\n  place { after line }\n  where { img          image.Image }\n  with { \tkey          string }\n}\n\nreplace {\n  file { image_render.go }\n  target { line }\n  where { p.cellW == cw && p.cellH == ch && sameImage(p.img, im.Image) }\n  with { p.cellW == cw && p.cellH == ch && samePicture(p.img, p.key, im) }\n}\n\ninsert {\n  file { image_render.go }\n  place { before line }\n  where { // screenImage is an image of a frame, with what the renderer has sent to the }\n  with {\n    // samePicture reports whether im shows the picture img, recognized by key\n    // when either is set.\n    func samePicture(img image.Image, key string, im Image) bool {\n    \tif key != \"\" || im.Key != \"\" {\n    \t\treturn key == im.Key\n    \t}\n    \treturn sameImage(img, im.Image)\n    }\n    \n  }\n}\n\nreplace {\n  file { image_render.go }\n  target { line }\n  where { fit: im.Fit, cols: cols, rows: rows, cellW: cw }\n  with { p = &picture{img: im.Image, key: im.Key, fit: im.Fit, cols: cols, rows: rows, cellW: cw, cellH: ch} }\n}\n\nreplace {\n  file { image_render.go }\n  target { line }\n  where { !sameImage(a[i].Image, b[i].Image) }\n  with {\n    !samePicture(a[i].Image, a[i].Key, b[i]) {\n  }\n}\n\ninsert {\n  file { image_test.go }\n  place { after last line }\n  with {\n    \n    // A Key recognizes a picture instead of its value.\n    func TestImagesKey(t *testing.T) {\n    \tt.Parallel()\n    \tsheet := testPicture(8, 8)\n    \tframe := func(x int, key string) View {\n    \t\treturn imageView(Image{Image: sheet.SubImage(image.Rect(x, 0, x+4, 8)), Key: key, X: 2, Width: 2, Height: 2})\n    \t}\n    \tit := newImageTest(t, ImageProtocolKitty, 10, 3)\n    \tmustContain(t, \"draw\", it.frame(\"draw\", frame(0, \"a\")), kittyUploadSeq)\n    \tif s := it.frame(\"new value, same key\", frame(0, \"a\")); s != \"\" {\n    \t\tt.Errorf(\"new value, same key: wrote %q\", s)\n    \t}\n    \ts := it.frame(\"new key\", frame(4, \"b\"))\n    \tmustContain(t, \"new key\", s, kittyUploadSeq, kittyDeleteSeq)\n    \n    \t// Without a key, a new value is a new picture.\n    \tit = newImageTest(t, ImageProtocolKitty, 10, 3)\n    \tit.frame(\"draw\", frame(0, \"\"))\n    \tmustContain(t, \"new value\", it.frame(\"new value\", frame(0, \"\")), kittyUploadSeq)\n    }\n  }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 3: error: the layout is not canonical --> program:13 | 13 | | ^^^^ remove the spaces from this empty line help: tx read your program as the program below; send it replace { file { image.go } target { line } where { different pixels, use a new ",
+  "tx": true
+ },
+ {
+  "task": "ohmyzsh-3d55d66d8b",
+  "cost": 0.027042200000000002,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { lib/termsupport.zsh@v1 }\n  target { lines 157..166 }\n  first { # Percent-encode the host and path names. }\n  last { printf \"\\e]7;file }\n  with {\n    # Percent-encode the host and path names. Encoding forks a subshell each,\n    # so keep the result and only redo it when its inputs change.\n    local cache_key=\"$HOST:$PWD:${langinfo[CODESET]}:${KONSOLE_PROFILE_NAME:+1}:${KONSOLE_DBUS_SESSION:+1}\"\n    if [[ \"$_omz_termsupport_cwd_key\" != \"$cache_key\" ]]; then\n      local URL_HOST URL_PATH\n      URL_HOST=\"$(omz_urlencode -P \"$HOST\")\" || return 1\n      URL_PATH=\"$(omz_urlencode -P \"$PWD\")\" || return 1\n\n      # Konsole errors if the HOST is provided\n      [[ -z \"$KONSOLE_PROFILE_NAME\" && -z \"$KONSOLE_DBUS_SESSION\"  ]] || URL_HOST=\"\"\n\n      typeset -g _omz_termsupport_cwd_key=\"$cache_key\"\n      typeset -g _omz_termsupport_cwd_url=\"file://${URL_HOST}${URL_PATH}\"\n    fi\n\n    # common control sequence (OSC 7) to set current host and path\n    printf \"\\e]7;%s\\e\\\\\" \"$_omz_termsupport_cwd_url\"\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "gleam-b856a305b4",
+  "cost": 0.028556200000000004,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { compiler-core/src/strings.rs@v1 }\n  target { lines 105..112 }\n  first { let mut chars = string.chars(); }\n  last { pascal_case.push(char); }\n  with {\n    let mut is_word_boundary = true;\n\n    for char in string.chars() {\n        if char == '_' {\n            is_word_boundary = true;\n        } else if is_word_boundary {\n            pascal_case.push(char.to_ascii_uppercase());\n            is_word_boundary = false;\n        } else {\n            pascal_case.push(char);\n  }\n}\n\ninsert {\n  file { compiler-core/src/strings.rs }\n  place { before line }\n  where { /// Converts a string into its UTF-16 representation in bytes }\n  with {\n    #[test]\n    fn to_upper_camel_case_test() {\n        assert_eq!(to_upper_camel_case(\"login_user\"), \"LoginUser\");\n        assert_eq!(to_upper_camel_case(\"Int_Value\"), \"IntValue\");\n        assert_eq!(to_upper_camel_case(\"wibble\"), \"Wibble\");\n        assert_eq!(to_upper_camel_case(\"Wibble\"), \"Wibble\");\n        assert_eq!(to_upper_camel_case(\"wibble__wobble_\"), \"WibbleWobble\");\n        assert_eq!(to_upper_camel_case(\"\"), \"\");\n    }\n\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "okhttp-30aa589761",
+  "cost": 0.0407502,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { okhttp/src/commonJvmAndroid/kotlin/okhttp3/CertificatePinner.kt@v1 }\n  target { lines 293..294 }\n  first { fun matchesHostname(hostname: String): Boolean = }\n  last {\n    when {\n  }\n  with {\n    fun matchesHostname(hostname: String): Boolean {\n      // A hostname may carry a trailing dot for an absolute DNS name -- ConnectPlan derives it\n      // from address.url.host, which explicitly preserves one. A pin's pattern is\n      // developer-authored and never has one, so without this normalization the pin is silently\n      // skipped against the dotted spelling of an otherwise-identical hostname.\n      // OkHostnameVerifier already treats both spellings as equivalent for the same reason.\n      val hostname = if (hostname.endsWith(\".\")) hostname.dropLast(1) else hostname\n      return when {\n  }\n}\n\ninsert {\n  file { okhttp/src/commonJvmAndroid/kotlin/okhttp3/CertificatePinner.kt@v1 }\n  place { after lines 314..314 }\n  first {\n      }\n  }\n  last {\n      }\n  }\n  with {\n        }\n  }\n}\n\ninsert {\n  file { okhttp/src/jvmTest/kotlin/okhttp3/CertificatePinnerKotlinTest.kt }\n  place { before line }\n  where { @Test fun testMatchesSha256() { }\n  with {\n      @Test fun testMatchesHostnameWithTrailingDot() {\n        // https://github.com/lysine-dev/okhttp/issues/9724\n        val exactPin = Pin(\"example.com\", certA1Sha256Pin)\n        assertTrue(exactPin.matchesHostname(\"example.com\"))\n        assertTrue(exactPin.matchesHostname(\"example.com.\"))\n\n        val wildcardPin = Pin(\"*.example.com\", certA1Sha256Pin)\n        assertTrue(wildcardPin.matchesHostname(\"a.example.com\"))\n        assertTrue(wildcardPin.matchesHostname(\"a.example.com.\"))\n\n        val certificatePinner =\n          CertificatePinner\n            .Builder()\n            .add(\"example.com\", certA1Sha256Pin)\n            .build()\n        assertThat(certificatePinner.findMatchingPins(\"example.com.\")).containsExactly(exactPin)\n      }\n\n  }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 3: error: the value of `where` has braces that do not match --> program:37 | 37 | where { @Test fun testMatchesSha256() { } | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ note: tx read \"@Test fun testMatchesSha256() {\" as the text between \" { \" a",
+  "tx": true
+ },
+ {
+  "task": "tmux-377a810168",
+  "cost": 0.0248802,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { cmd-join-pane.c }\n  target { line }\n  where { $OpenBSD: cmd-join-pane.c,v 1.72 }\n  with { /* $OpenBSD: cmd-join-pane.c,v 1.73 2026/07/17 15:24:30 nicm Exp $ */ }\n}\n\ninsert {\n  file { cmd-join-pane.c@v1 }\n  place { before lines 190..190 }\n  first { events_fire_window }\n  last { events_fire_window }\n  with { \tredraw_invalidate_scene(w); }\n}\n\ninsert {\n  file { cmd-join-pane.c@v1 }\n  place { before lines 362..362 }\n  first { events_fire_window }\n  last { events_fire_window }\n  with { \tredraw_invalidate_scene(w); }\n}\n\ninsert {\n  file { cmd-join-pane.c@v1 }\n  place { before lines 401..401 }\n  first { events_fire_window }\n  last { events_fire_window }\n  with { \tredraw_invalidate_scene(w); }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "ghostty-241a7bca3b",
+  "cost": 0.0291502,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "sub {\n  file { src/cli/CommaSplitter.zig }\n  target { all lines }\n  find { d - '([aA])'; }\n  with { d - '${1}' + 10; }\n  expect { 2 }\n}\n\ninsert {\n  file { src/cli/CommaSplitter.zig }\n  place { before line }\n  where { // Windows-specific tests: backslash is literal outside quotes. }\n  with {\n    test \"splitter rejects oversized Unicode escape with letters\" {\n        if (comptime !escape_outside_quotes) return error.SkipZigTest;\n        const std = @import(\"std\");\n        const testing = std.testing;\n\n        var s: CommaSplitter = .init(\"\\\\u{aaaaaa}\");\n        try testing.expectError(error.IllegalEscape, s.next());\n    }\n\n    test \"splitter rejects oversized Unicode escape with uppercase letters\" {\n        if (comptime !escape_outside_quotes) return error.SkipZigTest;\n        const std = @import(\"std\");\n        const testing = std.testing;\n\n        var s: CommaSplitter = .init(\"\\\\u{AAAAAA}\");\n        try testing.expectError(error.IllegalEscape, s.next());\n    }\n\n    test \"splitter rejects oversized quoted Unicode escape with letters\" {\n        const std = @import(\"std\");\n        const testing = std.testing;\n\n        var s: CommaSplitter = .init(\"\\\"\\\\u{aaaaaa}\\\"\");\n        try testing.expectError(error.IllegalEscape, s.next());\n    }\n\n    test \"splitter rejects oversized quoted Unicode escape with uppercase letters\" {\n        const std = @import(\"std\");\n        const testing = std.testing;\n\n        var s: CommaSplitter = .init(\"\\\"\\\\u{AAAAAA}\\\"\");\n        try testing.expectError(error.IllegalEscape, s.next());\n    }\n\n  }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "tinygrad-3cb786f447",
+  "cost": 0.030838200000000003,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "insert {\n  file { test/unit/test_llm_server.py }\n  place { after line }\n  where { self.assertEqual(next(model.generate([0])), 42) }\n  with {\n    \n    def test_recurrent_live_state_reuse(self):\n      model = Transformer(TEST_CONFIG)\n      model.has_recurrent_block = True\n      model._cached_tokens = [1, 2, 3, 4, 5]\n      self.assertEqual(model.get_start_pos([1, 2, 3, 4, 5, 42, 10]), 5)\n      calls = []\n      def mock_call(self, tokens, start_pos, temperature, **kwargs):\n        calls.append((tokens.shape, start_pos))\n        return Tensor([[42]])\n      with patch.object(Transformer, '__call__', mock_call):\n        next(model.generate([1, 2, 3, 4, 5, 42, 10]))\n      self.assertEqual(calls, [((1, 1), V_START_POS.bind(5)), ((1, 1), V_START_POS.bind(6))])\n  }\n}\n\nsub {\n  file { test/unit/test_llm_server.py }\n  target { all lines }\n  find { def mock_call\\(self, tokens, start_pos, temperature\\): }\n  with { def mock_call(self, tokens, start_pos, temperature, **kwargs): }\n  expect { 4 }\n}\n",
+  "v": "LOUD",
+  "msg": "exit 3: error: the layout is not canonical --> program:6 | 6 | | ^^^^ remove the spaces from this empty line help: tx read your program as the program below; send it insert { file { test/unit/test_llm_server.py } place { after line } where { self.a",
+  "tx": true
+ },
+ {
+  "task": "tinygrad-86b42d7cb8",
+  "cost": 0.0439682,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "replace {\n  file { tinygrad/codegen/__init__.py }\n  target { line }\n  where { from tinygrad.uop.ops import _align_left }\n  with { from tinygrad.uop.ops import _broadcast_shape, identity_element }\n}\n\nreplace {\n  file { tinygrad/codegen/__init__.py }\n  target { block indent }\n  where { def broadcast_binary(x:UOp): }\n  with {\n    def expand_broadcast(x:UOp):\n      shapes = [u._shape for u in x.src]\n      if any(s is None for s in shapes) or all_same(shapes): return None\n      shape = _broadcast_shape(*shapes)\n      return x.replace(src=tuple([u.expand(shape) for u in x.src]))\n  }\n}\n\nreplace {\n  file { tinygrad/codegen/__init__.py@v1 }\n  target { lines 102..109 }\n  first { shaped_aligned = _align_left(*shapes) }\n  last { src.append(b.replace(src=tuple([x.index(*idx_c) for x in src_reshaped]))) }\n  with {\n    shape = _broadcast_shape(*shapes)\n    src_expanded = tuple([u.expand(shape+(u.shape[-1],)) for u in b.src])\n    src = []\n    for idx in itertools.product(*[range(i) for i in b.shape[:-1]]):\n      src.append(b.replace(src=tuple([x.index(*idx) for x in src_expanded])))\n  }\n}\n\nreplace {\n  file { tinygrad/codegen/__init__.py }\n  target { line }\n  where { unbroadcast = pm_wmma_add }\n  with { pm_expand_broadcast = pm_wmma_add+PatternMatcher([ }\n}\n\nreplace {\n  file { tinygrad/codegen/__init__.py }\n  target { line }\n  where { broadcast_binary), }\n  with { (UPat(GroupOp.Binary|GroupOp.Ternary|{Ops.STORE}, name=\"x\"), expand_broadcast), }\n}\n\nreplace {\n  file { tinygrad/codegen/__init__.py }\n  target { line }\n  where { unbroadcast / add loads }\n  with { sink = graph_rewrite(sink, symbolic_simple+pm_expand_broadcast+pm_add_loads, name=\"*** expand broadcast / add loads\") }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ },
+ {
+  "task": "okhttp-6846f1f679",
+  "cost": 0.08068420000000001,
+  "leaks": [],
+  "nblocks": 1,
+  "prog": "delete {\n  file { okhttp-dnsoverhttps/api/okhttp-dnsoverhttps.api }\n  target { line }\n  where { includeHttps ()Z }\n}\n\ninsert {\n  file { okhttp-dnsoverhttps/api/okhttp-dnsoverhttps.api }\n  place { after line }\n  where { includeIPv6 ()Z }\n  with { \tpublic final fun includeServiceMetadata ()Z }\n}\n\ndelete {\n  file { okhttp-dnsoverhttps/api/okhttp-dnsoverhttps.api }\n  target { line }\n  where { includeHttps (Z) }\n}\n\ninsert {\n  file { okhttp-dnsoverhttps/api/okhttp-dnsoverhttps.api }\n  place { after line }\n  where { includeIPv6 (Z) }\n  with { \tpublic final fun includeServiceMetadata (Z)Lokhttp3/dnsoverhttps/DnsOverHttps$Builder; }\n}\n\nsub {\n  file { okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt }\n  target { line }\n  where { val includeHttps: Boolean }\n  find { includeHttps }\n  with { includeServiceMetadata }\n  expect { 2 }\n}\n\nsub {\n  file { okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt }\n  target { line }\n  where { if (includeHttps && }\n  find { includeHttps }\n  with { includeServiceMetadata }\n  expect { 1 }\n}\n\nsub {\n  file { okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt }\n  target { line }\n  where { internal var includeHttps = false }\n  find { includeHttps = false }\n  with { includeServiceMetadata = true }\n  expect { 1 }\n}\n\nsub {\n  file { okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt }\n  target { line }\n  where { includeHttps, }\n  find { includeHttps }\n  with { includeServiceMetadata }\n  expect { 1 }\n}\n\ndelete {\n  file { okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt@v1 }\n  target { lines 281..282 }\n  first { * }\n  last { This is false by default }\n}\n\nsub {\n  file { okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt }\n  target { line }\n  where { fun includeHttps(includeHttps: Boolean) = }\n  find { includeHttps }\n  with { includeServiceMetadata }\n  expect { 2 }\n}\n\nsub {\n  file { okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt }\n  target { line }\n  where { this.includeHttps = includeHttps }\n  find { includeHttps }\n  with { includeServiceMetadata }\n  expect { 2 }\n}\n\nsub {\n  file { okhttp-dnsoverhttps/src/test/java/okhttp3/dnsoverhttps/DnsOverHttpsTest.kt }\n  target { all lines }\n  find { includeHttps = true }\n  with { includeServiceMetadata = true }\n  expect { 9 }\n}\n\nsub {\n  file { okhttp-dnsoverhttps/src/test/java/okhttp3/dnsoverhttps/DnsOverHttpsTest.kt }\n  target { line }\n  where { includeHttps: Boolean = false }\n  find { includeHttps }\n  with { includeServiceMetadata }\n  expect { 1 }\n}\n\nsub {\n  file { okhttp-dnsoverhttps/src/test/java/okhttp3/dnsoverhttps/DnsOverHttpsTest.kt }\n  target { line }\n  where { .includeHttps(includeHttps) }\n  find { includeHttps }\n  with { includeServiceMetadata }\n  expect { 2 }\n}\n",
+  "v": "PASS",
+  "msg": "",
+  "tx": false
+ }
+]

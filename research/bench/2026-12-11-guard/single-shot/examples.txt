@@ -1,0 +1,56 @@
+Example 1 (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example 2 (replace a span that has braces):
+replace {
+  file { src/total.js@v1 }
+  target { lines 10..16 }
+  first {
+    function total(items) {
+  }
+  last {
+    }
+  }
+  with {
+    function total(items) {
+      if (!items) {
+        return 0
+      }
+
+      return items.length
+    }
+  }
+}
+
+Example 3 (a line with a brace in it, an insert after a line):
+replace {
+  file { build.sh }
+  target { line }
+  where { cmd=$cmd }
+  with {
+    cmd=${cmd% }
+  }
+}
+
+insert {
+  file { src/config.js }
+  place { after line }
+  where { const defaults }
+  with { const opts = { retries: 3 }; }
+}
