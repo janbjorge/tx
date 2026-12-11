@@ -56,6 +56,8 @@ pub struct WorkspaceSnapshot {
     pub tx_log: Vec<TxRecord>,
     pub last_focus: Option<FocusInfo>,
     pub recent_conflicts: Vec<ConflictInfo>,
+    /// The version at which each actor last read each file.
+    pub reads: Vec<(String, PathBuf, u64)>,
 }
 
 impl TxRecord {
@@ -92,7 +94,6 @@ pub struct Workspace<S: FileStore> {
     recent_conflicts: Vec<ConflictInfo>,
     /// The version of each file that each actor last read with `peek` or
     /// `find`, keyed by actor and path.
-    // shortcut: reads live in memory only; after a daemon restart an anchored edit checks from the loaded version, which can report an edit the actor did read.
     pub(crate) reads: HashMap<(String, PathBuf), u64>,
 }
 
@@ -179,6 +180,7 @@ impl<S: FileStore> Workspace<S> {
             tx_log: self.tx_log.clone(),
             last_focus: self.last_focus.clone(),
             recent_conflicts: self.recent_conflicts.clone(),
+            reads: self.read_entries(),
         }
     }
 
@@ -192,6 +194,10 @@ impl<S: FileStore> Workspace<S> {
         self.tx_log = snapshot.tx_log;
         self.last_focus = snapshot.last_focus;
         self.recent_conflicts = snapshot.recent_conflicts;
+        self.reads.clear();
+        for (actor, rel, version) in snapshot.reads {
+            self.reads.insert((actor, rel), version);
+        }
         if self.recent_conflicts.len() > MAX_RECENT_CONFLICTS {
             let excess = self.recent_conflicts.len() - MAX_RECENT_CONFLICTS;
             self.recent_conflicts.drain(0..excess);
@@ -290,6 +296,16 @@ impl<S: FileStore> Workspace<S> {
         }
         self.reads
             .insert((actor.to_string(), rel.to_path_buf()), version);
+    }
+
+    /// Each (actor, file, version) read, sorted.
+    pub(crate) fn read_entries(&self) -> Vec<(String, PathBuf, u64)> {
+        let mut entries = Vec::with_capacity(self.reads.len());
+        for ((actor, rel), version) in &self.reads {
+            entries.push((actor.clone(), rel.clone(), *version));
+        }
+        entries.sort();
+        entries
     }
 
     /// The version at which `actor` last read `rel`, if it read it.

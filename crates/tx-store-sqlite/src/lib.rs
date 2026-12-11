@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, TransactionBehavior, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -29,6 +29,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (6, include_str!("../migrations/0006_buffer_bom.sql")),
     (7, include_str!("../migrations/0007_drop_metrics.sql")),
     (8, include_str!("../migrations/0008_events.sql")),
+    (9, include_str!("../migrations/0009_reads.sql")),
 ];
 
 pub struct SqliteStore {
@@ -57,13 +58,15 @@ impl SqliteStore {
         let recent_conflicts = load_recent_conflicts(&self.conn)?;
         let buffers = load_buffers(&self.conn)?;
         let tx_log = load_tx_log(&self.conn, log)?;
+        let reads = load_reads(&self.conn)?;
         drop(read);
         let has_data = meta_next_tx_id.is_some()
             || meta_state_seq.is_some()
             || last_focus.is_some()
             || !recent_conflicts.is_empty()
             || !buffers.is_empty()
-            || !tx_log.is_empty();
+            || !tx_log.is_empty()
+            || !reads.is_empty();
         if !has_data {
             return Ok(None);
         }
@@ -74,6 +77,7 @@ impl SqliteStore {
             tx_log,
             last_focus,
             recent_conflicts,
+            reads,
         }))
     }
 
@@ -256,6 +260,9 @@ fn write_delta(conn: &Connection, delta: &PersistDelta) -> Result<()> {
     }
     if !delta.upsert_client_sessions.is_empty() {
         upsert_client_sessions(conn, &delta.upsert_client_sessions)?;
+    }
+    if !delta.upsert_reads.is_empty() {
+        upsert_reads(conn, &delta.upsert_reads)?;
     }
     Ok(())
 }
@@ -495,11 +502,44 @@ fn upsert_client_sessions(conn: &Connection, sessions: &OrderedSessions) -> Resu
     Ok(())
 }
 
+// A read of a file without a stored buffer checks nothing, so it goes too.
 fn delete_buffers(conn: &Connection, paths: &BTreeSet<PathBuf>) -> Result<()> {
     let mut stmt = conn.prepare_cached("DELETE FROM buffers WHERE rel_path = ?1")?;
+    let mut reads = conn.prepare_cached("DELETE FROM reads WHERE rel_path = ?1")?;
     for path in paths {
         let rel_path = path.to_string_lossy();
         stmt.execute(params![rel_path])?;
+        reads.execute(params![rel_path])?;
+    }
+    Ok(())
+}
+
+fn load_reads(conn: &Connection) -> Result<Vec<(String, PathBuf, u64)>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT actor, rel_path, version FROM reads ORDER BY actor, rel_path")?;
+    let mut rows = stmt.query([])?;
+    let mut reads = Vec::new();
+    while let Some(row) = rows.next()? {
+        let actor: String = row.get(0)?;
+        let rel_path: String = row.get(1)?;
+        let version: i64 = row.get(2)?;
+        reads.push((
+            actor,
+            PathBuf::from(rel_path),
+            u64::try_from(version).unwrap_or(0),
+        ));
+    }
+    Ok(reads)
+}
+
+fn upsert_reads(conn: &Connection, reads: &BTreeMap<(String, PathBuf), u64>) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO reads (actor, rel_path, version) VALUES (?1, ?2, ?3)
+         ON CONFLICT(actor, rel_path) DO UPDATE SET version = excluded.version",
+    )?;
+    for ((actor, rel), version) in reads {
+        let version = i64::try_from(*version).unwrap_or(i64::MAX);
+        stmt.execute(params![actor, rel.to_string_lossy(), version])?;
     }
     Ok(())
 }

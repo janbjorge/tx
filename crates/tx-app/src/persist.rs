@@ -75,6 +75,8 @@ pub struct PersistDelta {
     pub delete_tx_ids: BTreeSet<u64>,
     pub upsert_client_sessions: OrderedSessions,
     pub delete_client_sessions: BTreeSet<String>,
+    /// The version at which an actor last read a file, by (actor, file).
+    pub upsert_reads: BTreeMap<(String, PathBuf), u64>,
 }
 
 impl PersistDelta {
@@ -90,6 +92,7 @@ impl PersistDelta {
             && self.delete_tx_ids.is_empty()
             && self.upsert_client_sessions.is_empty()
             && self.delete_client_sessions.is_empty()
+            && self.upsert_reads.is_empty()
     }
 
     pub fn merge(&mut self, other: Self) {
@@ -131,6 +134,7 @@ impl PersistDelta {
             self.upsert_client_sessions.remove(&session_id);
             self.delete_client_sessions.insert(session_id);
         }
+        self.upsert_reads.extend(other.upsert_reads);
     }
 }
 

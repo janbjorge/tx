@@ -43,6 +43,7 @@ fn seeded_snapshot(count: u64) -> WorkspaceSnapshot {
         tx_log,
         last_focus: None,
         recent_conflicts: Vec::new(),
+        reads: Vec::new(),
     }
 }
 
@@ -54,7 +55,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
     drop(store);
 
     let reopened = SqliteStore::open(&path).expect("open second");
@@ -62,7 +63,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version_after, 8);
+    assert_eq!(version_after, 9);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -77,7 +78,7 @@ fn open_rejects_a_database_from_a_newer_version() {
 
     let err = SqliteStore::open(&path).err().expect("newer db must fail");
     let text = format!("{err:#}");
-    assert!(text.contains("99") && text.contains('8'), "got: {text}");
+    assert!(text.contains("99") && text.contains('9'), "got: {text}");
     let _ = std::fs::remove_file(&path);
 }
 
@@ -129,6 +130,7 @@ fn snapshot_roundtrip_preserves_buffers_and_log() {
             path: "src/lib.rs".into(),
             reason: "CONFLICT".into(),
         }],
+        reads: Vec::new(),
     };
 
     store.save_snapshot(&snapshot).expect("save");
@@ -397,7 +399,7 @@ fn migration_v1_to_v2_to_v3_to_v4_preserves_sessions_and_defaults_base_version()
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
 
     let loaded = store
         .load_snapshot(LogDetail::Full)
@@ -563,6 +565,7 @@ fn buffer_base_version_survives_sqlite_roundtrip() {
         tx_log: Vec::new(),
         last_focus: None,
         recent_conflicts: Vec::new(),
+        reads: Vec::new(),
     };
 
     store.save_snapshot(&snapshot).expect("save");
@@ -616,5 +619,36 @@ fn merged_client_session_deltas_preserve_recency_order() {
     let ids: Vec<&str> = ordered.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(ids, vec!["sess-z", "sess-a"]);
 
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn reads_roundtrip_and_go_with_their_buffer() {
+    let path = temp_db_path("reads");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let rel = PathBuf::from("src/lib.rs");
+    let mut delta = PersistDelta::default();
+    delta.upsert_buffers.insert(
+        rel.clone(),
+        Buffer::from_bytes(rel.clone(), b"alpha\n").expect("buffer"),
+    );
+    delta
+        .upsert_reads
+        .insert(("agent-1".into(), rel.clone()), 3);
+    store.apply_delta(&delta).expect("write read");
+    let loaded = store
+        .load_snapshot(LogDetail::Summary)
+        .expect("load")
+        .expect("snapshot exists");
+    assert_eq!(loaded.reads, [("agent-1".to_string(), rel.clone(), 3)]);
+
+    let mut drop_buffer = PersistDelta::default();
+    drop_buffer.delete_buffers.insert(rel);
+    store.apply_delta(&drop_buffer).expect("delete buffer");
+    let reads = store
+        .load_snapshot(LogDetail::Summary)
+        .expect("load")
+        .map_or_default(|snapshot| snapshot.reads);
+    assert!(reads.is_empty(), "reads outlived their buffer: {reads:?}");
     let _ = std::fs::remove_file(&path);
 }

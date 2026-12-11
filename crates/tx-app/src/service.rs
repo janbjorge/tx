@@ -60,6 +60,7 @@ fn run<F: FileStore, S: Store>(files: F, store: &mut S, req: Request) -> Result<
         ws.restore_snapshot(snapshot);
     }
     let start_seq = ws.state_seq();
+    let reads_before = ws.read_entries();
     let (response, events, mut delta) = match req {
         Request::Snapshot { session, limit, by } => {
             let sessions = store.load_client_sessions()?;
@@ -79,6 +80,7 @@ fn run<F: FileStore, S: Store>(files: F, store: &mut S, req: Request) -> Result<
         other => apply_request(&mut ws, other),
     };
     populate_observation_delta(&ws, &events, &mut delta);
+    record_new_reads(&ws, &reads_before, &mut delta);
     store.apply(&delta)?;
     let mut numbered = Vec::with_capacity(events.len());
     for (offset, event) in events.into_iter().enumerate() {
@@ -392,6 +394,23 @@ fn put_client_state(
         delta.delete_client_sessions.insert(oldest);
     }
     (Response::ok("client state saved\n"), delta)
+}
+
+/// Save each changed read of a file whose buffer the store keeps. A file
+/// without a stored buffer has no history, so its reads check nothing.
+fn record_new_reads<F: FileStore>(
+    ws: &Workspace<F>,
+    before: &[(String, PathBuf, u64)],
+    delta: &mut PersistDelta,
+) {
+    let kept: BTreeSet<PathBuf> = persisted_buffer_paths(ws).into_iter().collect();
+    for entry in ws.read_entries() {
+        if before.binary_search(&entry).is_ok() || !kept.contains(&entry.1) {
+            continue;
+        }
+        let (actor, rel, version) = entry;
+        delta.upsert_reads.insert((actor, rel), version);
+    }
 }
 
 fn populate_observation_delta<F: FileStore>(

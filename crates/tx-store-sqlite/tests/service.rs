@@ -328,3 +328,51 @@ fn requests_for_the_daemon_fail_without_a_daemon() {
     }
     assert!(Path::new(&root.dir).join("src/a.txt").exists());
 }
+
+fn peek_all(actor: &str) -> Request {
+    Request::Peek {
+        path: "src/a.txt".into(),
+        start: Some(1),
+        end: Some(3),
+        block: None,
+        actor: actor.into(),
+    }
+}
+
+fn replace_line(actor: &str, find: &str, with: &str) -> Request {
+    Request::Exec {
+        program: format!(
+            "replace {{\n  file {{ src/a.txt }}\n  target {{ line }}\n  where {{ {find} }}\n  with {{ {with} }}\n}}\n"
+        ),
+        actor: actor.into(),
+        intent: format!("{find} to {with}"),
+        diff: false,
+    }
+}
+
+#[test]
+fn a_read_in_one_process_vouches_for_a_text_edit_in_the_next() {
+    let root = TempRoot::new("reads-persist");
+    assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
+    let other = root.run(replace_line("bot-b", "beta", "BETA"));
+    assert_eq!(other.exit_code, 0, "{}", other.output);
+    assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
+
+    let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    assert_eq!(
+        resp.exit_code, 0,
+        "the read of bot-a was lost: {}",
+        resp.output
+    );
+}
+
+#[test]
+fn a_text_edit_without_a_new_read_still_conflicts() {
+    let root = TempRoot::new("reads-stale");
+    assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
+    let other = root.run(replace_line("bot-b", "beta", "BETA"));
+    assert_eq!(other.exit_code, 0, "{}", other.output);
+
+    let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    assert_eq!(resp.exit_code, 2, "{}", resp.output);
+}
