@@ -132,7 +132,9 @@ Rules that models get wrong:
 - `replace` aligns `with` to the indent of the first target line, or
   refuses. `insert` and `sub` add no indentation: write it exactly.
 - A `sub` statement always needs `expect { N }`.
-- A numbered span needs `@vN` from a read.
+- Write `@vN` from your read with a numbered span. `tx` accepts the
+  span without it only when no edit since the file loaded moved or
+  changed those lines.
 - A `where` field must locate exactly one line.
 - Read the target before an anchored edit. If another agent changed
   it after your read, `tx` rejects the edit with exit code 2.

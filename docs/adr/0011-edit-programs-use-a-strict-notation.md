@@ -74,6 +74,9 @@ Targets use literal text. A `where` field locates exactly one line, and a
 block starts at that line. Zero or several lines reject the program. This
 adds no language parser. A numbered span uses `lines N..N` with `first`
 and `last` anchors. A wrong anchor rejects the program.
+A numbered span may leave out the version in `file`. `tx` then accepts
+the span only when every version since the file loaded gives the same
+lines. Otherwise it refuses and asks for the version.
 A `region` runs from the one line that `from` locates down to the line
 above the first line below it that contains the `until` text.
 
@@ -197,7 +200,23 @@ Two risks remain. One extra space inside the text, after `{`, gives another
 valid value, and no check can see it. A value that really ends with ` }`,
 written on one line without its closer, stays silent. This case is rare.
 
+On 2026-12-11, the owner let a `lines N..N` span leave out the version.
+The latest agent trial ([summary][guard]) had one refusal above all
+others: "`lines N..N` needs a version", in 9 of 24 rejects. In the
+transcripts, 14 replies hold this refusal. In 13 of them, the agent
+had read the file with `tx`. In 11, its next call was a `tx exec`
+that added the version.
+If no edit since the file loaded moved or changed those lines, every
+version gives the same lines, and the version adds nothing. `tx` tries
+each version from the load version to the current version. It uses the
+span when all of them agree.
+If an edit did move or change the lines, the version is real
+information, and `tx` refuses with the same headline. It also refuses
+when the history does not reach the load version, after a reload or a
+prune. `PATH@3`, a version without the `v`, stays an error.
+
 [research]: https://github.com/janbjorge/tx/blob/main/research/AGENT_NOTATIONS.md
 [model]: https://github.com/janbjorge/tx/blob/main/research/TURN_MODEL_2026-12-10.md
 [corpus]: https://github.com/janbjorge/tx/blob/main/research/TASK_CORPUS_2026-12-10.md
 [scan]: https://github.com/janbjorge/tx/blob/main/research/BYPASS_SCAN_2026-12-10.md
+[guard]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-11-guard/trial/summary.md

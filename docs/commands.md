@@ -58,7 +58,9 @@ Quote the heredoc delimiter, as in `tx exec <<'TX'`.
 An `OK` response confirms acceptance, but does not check code correctness.
 One `tx undo` reverts the whole program.
 
-A numbered span needs the buffer version from a read, as in `path@v1`.
+A numbered span takes the buffer version from a read, as in `path@v1`.
+`tx` accepts the span without it only when no edit since the file loaded
+moved or changed those lines.
 
 Exit code `2` means a selection or a check failed.
 For example, a `where` field located zero or several lines.

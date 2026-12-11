@@ -640,8 +640,10 @@ fn file_ref(number: usize, word: &str) -> Result<FileRef, Diagnostic> {
     })
 }
 
-/// `lone` is false for a `file` field with several paths, where one line
-/// cannot name the fix.
+/// A `lines N..N` span may leave out the version: tx decides at run time
+/// whether the version can change the lines. Only `PATH@3`, a version
+/// without the `v`, is an error here. `lone` is false for a `file` field
+/// with several paths, where one line cannot name the fix.
 fn check_version(
     number: usize,
     file: &FileRef,
@@ -651,7 +653,7 @@ fn check_version(
 ) -> Result<(), Diagnostic> {
     let pad = if nested { "    " } else { "  " };
     match (needs, file.version) {
-        (true, None) => Err(missing_version(number, file, pad, lone)),
+        (true, None) => bare_number_version(number, file, pad, lone).map_or(Ok(()), Err),
         (false, Some(version)) => {
             let error = Diagnostic::new(number, "a version is valid only with `lines N..N`")
                 .at(format!("@v{version}"));
@@ -667,38 +669,20 @@ fn check_version(
     }
 }
 
-fn missing_version(number: usize, file: &FileRef, pad: &str, lone: bool) -> Diagnostic {
-    if let Some((head, digits)) = file.path.rsplit_once('@')
-        && !head.is_empty()
-        && is_number(digits)
-    {
-        let error =
-            Diagnostic::new(number, "a version is `@v` and a number").at(format!("@{digits}"));
-        return if lone {
-            error.help("write").help_lines(indented(
-                field_lines("file", &[format!("{head}@v{digits}")]),
-                pad,
-            ))
-        } else {
-            error.help(format!("write `{head}@v{digits}`"))
-        };
+fn bare_number_version(number: usize, file: &FileRef, pad: &str, lone: bool) -> Option<Diagnostic> {
+    let (head, digits) = file.path.rsplit_once('@')?;
+    if head.is_empty() || !is_number(digits) {
+        return None;
     }
-    let error = Diagnostic::new(number, "`lines N..N` needs a version")
-        .at(file.path.as_str())
-        .label("no version");
-    if lone {
-        return error
-            .note("write the version from your read of the file in place of N")
-            .help("write")
-            .help_lines(indented(
-                field_lines("file", &[format!("{}@vN", file.path)]),
-                pad,
-            ));
-    }
-    error.help(format!(
-        "write `{}@vN` with the version from your read",
-        file.path
-    ))
+    let error = Diagnostic::new(number, "a version is `@v` and a number").at(format!("@{digits}"));
+    Some(if lone {
+        error.help("write").help_lines(indented(
+            field_lines("file", &[format!("{head}@v{digits}")]),
+            pad,
+        ))
+    } else {
+        error.help(format!("write `{head}@v{digits}`"))
+    })
 }
 
 fn is_lines(target: &Target) -> bool {

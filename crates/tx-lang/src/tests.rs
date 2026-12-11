@@ -740,27 +740,29 @@ fn rejects_expect_any_and_misplaced_expect() {
 }
 
 #[test]
-fn rejects_missing_and_unexpected_versions() {
+fn rejects_unexpected_versions_and_accepts_missing_ones() {
     let lines = "  target { lines 1..2 }\n  first { a }\n  last { b }\n";
+    let missing = [
+        format!("replace {{\n  file {{ a.py }}\n{lines}  with {{ x }}\n}}\n"),
+        format!("delete {{\n  file {{ a.py }}\n{lines}}}\n"),
+        "insert {\n  file { a.py }\n  place { before lines 1..2 }\n  first { a }\n  last { b }\n  with { x }\n}\n".to_string(),
+        "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after lines 1..2 }\n    first { a }\n    last { b }\n  }\n}\n".to_string(),
+        "move {\n  file { a.py }\n  target { lines 1..2 }\n  first { a }\n  last { b }\n  to {\n    file { b.py }\n    place { after last line }\n  }\n}\n".to_string(),
+        "sub {\n  file { a.py }\n  target { lines 1..2 }\n  first { a }\n  last { b }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n".to_string(),
+    ];
+    for source in &missing {
+        let program = parse(source).unwrap();
+        assert_eq!(program.to_string(), *source);
+    }
     rejects(
-        &format!("replace {{\n  file {{ a.py }}\n{lines}  with {{ x }}\n}}\n"),
+        &format!("delete {{\n  file {{ a.py@3 }}\n{lines}}}\n"),
         2,
-        "needs a version",
-    );
-    rejects(
-        &format!("delete {{\n  file {{ a.py }}\n{lines}}}\n"),
-        2,
-        "needs a version",
+        "a version is `@v` and a number",
     );
     rejects(
         "delete {\n  file { a.py@v1 }\n  target { line }\n  where { x }\n}\n",
         2,
         "valid only with `lines N..N`",
-    );
-    rejects(
-        "insert {\n  file { a.py }\n  place { before lines 1..2 }\n  first { a }\n  last { b }\n  with { x }\n}\n",
-        2,
-        "needs a version",
     );
     rejects(
         "insert {\n  file { a.py@v1 }\n  place { after last line }\n  with { x }\n}\n",
@@ -771,12 +773,6 @@ fn rejects_missing_and_unexpected_versions() {
     rejects(moved, 2, "valid only with");
     let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py@v1 }\n    place { after last line }\n  }\n}\n";
     rejects(moved, 6, "valid only with");
-    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after lines 1..2 }\n    first { a }\n    last { b }\n  }\n}\n";
-    rejects(moved, 6, "needs a version");
-    let moved = "move {\n  file { a.py }\n  target { lines 1..2 }\n  first { a }\n  last { b }\n  to {\n    file { b.py }\n    place { after last line }\n  }\n}\n";
-    rejects(moved, 2, "needs a version");
-    let scoped = "sub {\n  file { a.py }\n  target { lines 1..2 }\n  first { a }\n  last { b }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
-    rejects(scoped, 2, "needs a version");
     let all = "sub {\n  file { a.py@v1 }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
     rejects(all, 2, "valid only with");
 }
@@ -887,8 +883,8 @@ fn rejects_bad_versions_and_empty_path_with_lines_target() {
     };
     rejects(&source("a.py@v0"), 2, "whole number above 0");
     rejects(&source("a.py@v01"), 2, "whole number above 0");
-    rejects(&source("a.py@vx"), 2, "needs a version");
-    rejects(&source("a.py@"), 2, "needs a version");
+    parse(&source("a.py@vx")).unwrap();
+    parse(&source("a.py@")).unwrap();
     rejects(&source("@v3"), 2, "a path is empty");
 }
 
@@ -2074,9 +2070,9 @@ fn a_version_without_v_stays_a_path_for_line_and_block_targets() {
     }
     let lines = "  target { lines 1..2 }\n  first { a }\n  last { b }\n";
     let plain = format!("delete {{\n  file {{ a.py }}\n{lines}}}\n");
-    rejects(&plain, 2, "  file { a.py@vN }");
+    parse(&plain).unwrap();
     let word = format!("delete {{\n  file {{ a.py@vx }}\n{lines}}}\n");
-    rejects(&word, 2, "  file { a.py@vx@vN }");
+    parse(&word).unwrap();
 }
 
 #[test]
@@ -3851,8 +3847,11 @@ fn an_unknown_field_lists_the_fields() {
 #[test]
 fn a_statement_reads_values_with_braces_in_every_field() {
     let source = "delete {\n  file { a{b}.rs }\n  target { lines 1..2 }\n  first {\n    {\n  }\n  last {\n    }\n  }\n}\n";
-    let failure = failure_of(source);
-    assert_eq!(failure.errors[0].headline, "`lines N..N` needs a version");
+    let Verb::Delete { files, .. } = only_verb(source) else {
+        panic!("not a delete");
+    };
+    assert_eq!(files, vec![file("a{b}.rs", None)]);
+    assert_eq!(parse(source).unwrap().to_string(), source);
     let versioned = source.replace("a{b}.rs", "a{b}.rs@v3");
     let Verb::Delete { files, target, .. } = only_verb(&versioned) else {
         panic!("not a delete");
@@ -3868,6 +3867,24 @@ fn a_statement_reads_values_with_braces_in_every_field() {
         }
     );
     assert_eq!(parse(&versioned).unwrap().to_string(), versioned);
+}
+
+#[test]
+fn a_lines_span_without_a_version_prints_canonical() {
+    let source = "replace {\n  file { a.py }\n  target { lines 1..2 }\n  first { a }\n  last { b }\n  with { x }\n}\n";
+    let Verb::Replace { files, target, .. } = only_verb(source) else {
+        panic!("not a replace");
+    };
+    assert_eq!(files, vec![file("a.py", None)]);
+    assert!(matches!(
+        target,
+        Target::Lines {
+            start: 1,
+            end: 2,
+            ..
+        }
+    ));
+    assert_eq!(parse(source).unwrap().to_string(), source);
 }
 
 #[test]
@@ -3937,6 +3954,8 @@ fn a_block_without_its_close_gets_the_exact_reply() {
             "  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para",
             "",
             "  target { lines N..N }  a span from a read; write the file as PATH@vN",
+            "                         tx needs the version only when an edit since the",
+            "                         file loaded moved or changed those lines",
             "  first { TEXT }         TEXT is in the first line of the span",
             "  last { TEXT }          TEXT is in the last line of the span",
             "",

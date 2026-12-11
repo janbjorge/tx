@@ -46,6 +46,13 @@ If the second agent changed line `11`, `tx` cannot choose which edit you
 want.
 The agent must inspect the current text before preparing another edit.
 
+A version adds nothing when no edit since the file loaded moved or
+changed the target.
+Every version then gives the same lines, so `tx` accepts `lines N..N`
+without a version.
+If an edit did move or change them, `tx` refuses and asks for the
+version from your read.
+
 Internally, each applied change records a `LineDelta`.
 It stores the position, old length, new length, actor, and transaction ID.
 Those records let `tx` follow the target through later changes.

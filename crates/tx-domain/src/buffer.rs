@@ -247,6 +247,23 @@ impl Buffer {
         Ok((cur_start, cur_end, total_shift))
     }
 
+    /// The current span of lines `start..=end` when no version needs naming.
+    /// Every version from the first load to now must rebase the span to the
+    /// same current lines, without a conflict. An edit that moved or changed
+    /// the lines breaks that, and so does history that does not reach the
+    /// load version (a prune or a reload).
+    #[must_use]
+    pub fn version_free_span(&self, start: usize, end: usize) -> Option<(usize, usize)> {
+        let mut agreed = None;
+        for version in 1..=self.version {
+            let (cur_start, cur_end, _) = self.rebase_span(version, start, end).ok()?;
+            if *agreed.get_or_insert((cur_start, cur_end)) != (cur_start, cur_end) {
+                return None;
+            }
+        }
+        agreed
+    }
+
     /// Committed deltas that history keeps after a prune.
     pub const HISTORY_KEEP: usize = 256;
 
@@ -896,6 +913,54 @@ mod tests {
         assert!(err.reason.contains("pruned"), "{}", err.reason);
         assert!(buf.check_others_since(1, 3, 3, "observer").is_err());
         assert!(buf.rebase_span(buf.version - 257, 3, 3).is_ok());
+    }
+
+    #[test]
+    fn version_free_span_accepts_lines_that_no_edit_moved() {
+        let mut buf = distinct_buffer(10);
+        assert_eq!(buf.version_free_span(3, 4), Some((3, 4)));
+        buf.apply_splice(8, 1, vec!["below".into()], "agent-a", 1);
+        buf.apply_splice(10, 0, vec!["tail".into()], "agent-b", 2);
+        assert_eq!(buf.version_free_span(3, 4), Some((3, 4)));
+    }
+
+    #[test]
+    fn version_free_span_refuses_lines_that_an_edit_moved_or_changed() {
+        for (start, old_len, actor) in [(1, 0, "agent-a"), (1, 1, "agent-a"), (1, 0, "agent-b")] {
+            let mut buf = distinct_buffer(10);
+            buf.apply_splice(start, old_len, vec!["x".into(), "y".into()], actor, 1);
+            assert_eq!(buf.version_free_span(3, 4), None, "edit at {start}");
+        }
+        let mut buf = distinct_buffer(10);
+        buf.apply_splice(4, 1, vec!["inside".into()], "agent-a", 1);
+        assert_eq!(buf.version_free_span(3, 4), None);
+    }
+
+    #[test]
+    fn version_free_span_refuses_when_only_the_ends_agree() {
+        let mut buf = distinct_buffer(10);
+        buf.apply_splice(1, 0, vec!["x".into()], "agent-a", 1);
+        buf.apply_splice(1, 1, Vec::new(), "agent-a", 2);
+        assert_eq!(buf.rebase_span(1, 5, 6).unwrap().0, 5);
+        assert_eq!(buf.rebase_span(buf.version, 5, 6).unwrap().0, 5);
+        assert_eq!(buf.version_free_span(5, 6), None);
+    }
+
+    #[test]
+    fn version_free_span_refuses_a_reloaded_or_pruned_buffer() {
+        let mut reloaded = distinct_buffer(10);
+        reloaded.version = 3;
+        reloaded.base_version = 3;
+        reloaded.history.clear();
+        assert_eq!(reloaded.version_free_span(3, 4), None);
+
+        let mut pruned = distinct_buffer(10);
+        for round in 0..300 {
+            pruned.apply_splice(1, 1, vec![format!("r{round}")], "agent-a", 1);
+        }
+        pruned.base_version = pruned.version;
+        pruned.prune_history();
+        assert_eq!(pruned.version_free_span(3, 3), None);
     }
 
     #[test]

@@ -478,11 +478,7 @@ impl Site<'_> {
         (first, last): (&str, &str),
         head: usize,
     ) -> Result<(usize, usize), Failure> {
-        let version = self.file.version.unwrap_or(self.buf.version);
-        let (from, to, _) = self
-            .buf
-            .rebase_span(version, start, end)
-            .map_err(|conflict| self.conflict(conflict))?;
+        let (from, to) = self.current_span(start, end)?;
         let mut failed = Vec::new();
         if !self.buf.lines[from - 1].contains(first) {
             failed.push(Anchor {
@@ -505,6 +501,39 @@ impl Site<'_> {
             return Ok((from, to));
         };
         Err(self.anchor_failure(&head, failed.next().as_ref(), (from, to)))
+    }
+
+    /// The current lines of a span. Without a version, every version since
+    /// the file loaded must give the same lines.
+    fn current_span(&self, start: usize, end: usize) -> Result<(usize, usize), Failure> {
+        if let Some(version) = self.file.version {
+            let (from, to, _) = self
+                .buf
+                .rebase_span(version, start, end)
+                .map_err(|conflict| self.conflict(conflict))?;
+            return Ok((from, to));
+        }
+        if let Some(span) = self.buf.version_free_span(start, end) {
+            return Ok(span);
+        }
+        // A span outside the file is a conflict for every version.
+        self.buf
+            .rebase_span(self.buf.version, start, end)
+            .map_err(|conflict| self.conflict(conflict))?;
+        Err(self.needs_version())
+    }
+
+    fn needs_version(&self) -> Failure {
+        let pad = if self.prefix.is_empty() { "  " } else { "    " };
+        let diagnostic = Diagnostic::new(self.file_line, "`lines N..N` needs a version")
+            .label("no version")
+            .note(
+                "an edit since the file loaded moved or changed these lines, \
+                 so tx cannot tell which version they come from",
+            )
+            .help("write the version from your read of the file in place of N")
+            .help_lines([format!("{pad}file {{ {}@vN }}", self.file.path)]);
+        self.reject(diagnostic).marked_file(self.file)
     }
 
     fn anchor_failure(

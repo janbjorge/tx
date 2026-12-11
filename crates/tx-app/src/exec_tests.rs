@@ -621,6 +621,82 @@ fn lines_target_rebases_across_unrelated_staged_edit() {
     assert_eq!(workspace.tx_log.len(), 2);
 }
 
+const ECHO_SPAN: &str = "replace {\n  file { f.txt }\n  target { lines 5..5 }\n  first { echo }\n  last { echo }\n  with { ECHO }\n}\n";
+
+#[test]
+fn lines_without_a_version_on_a_fresh_file_stage_the_edit() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    run_ok(&mut workspace, ECHO_SPAN);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\nbravo\ncharlie\ndelta\nECHO\nfoxtrot\ngolf\nhotel\n"
+    );
+}
+
+#[test]
+fn lines_without_a_version_after_an_edit_above_are_refused() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let top = "insert {\n  file { f.txt }\n  place { before first line }\n  with { top }\n}\n";
+    let (response, _) = workspace.exec(top, "other", "above", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let response = run(&mut workspace, ECHO_SPAN);
+    assert_eq!(response.exit_code, 2, "{}", response.output);
+    assert!(
+        response
+            .output
+            .starts_with("error: `lines N..N` needs a version\n --> program:2\n"),
+        "{}",
+        response.output
+    );
+    assert!(
+        response.output.contains("no version"),
+        "{}",
+        response.output
+    );
+    assert!(
+        response
+            .output
+            .contains("so tx cannot tell which version they come from"),
+        "{}",
+        response.output
+    );
+    assert!(
+        response.output.contains("  file { f.txt@vN }"),
+        "{}",
+        response.output
+    );
+    assert_eq!(marked_text(&response.output), "f.txt");
+    assert_eq!(workspace.tx_log.len(), 1);
+    assert!(!text(&workspace, "f.txt").contains("ECHO"));
+
+    let versioned = ECHO_SPAN.replace("f.txt }", "f.txt@v1 }");
+    run_ok(&mut workspace, &versioned);
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "top\nalpha\nbravo\ncharlie\ndelta\nECHO\nfoxtrot\ngolf\nhotel\n"
+    );
+}
+
+#[test]
+fn lines_without_a_version_in_one_program_use_the_pre_program_lines() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let drop = "delete {\n  file { f.txt }\n  target { lines 2..2 }\n  first { bravo }\n  last { bravo }\n}\n";
+    run_ok(&mut workspace, &program(&[drop, ECHO_SPAN]));
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "alpha\ncharlie\ndelta\nECHO\nfoxtrot\ngolf\nhotel\n"
+    );
+}
+
+#[test]
+fn a_move_to_lines_without_a_version_works_on_a_fresh_file() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS), ("g.txt", "one\ntwo\n")]);
+    let source = "move {\n  file { f.txt }\n  target { line }\n  where { bravo }\n  to {\n    file { g.txt }\n    place { after lines 1..1 }\n    first { one }\n    last { one }\n  }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "g.txt"), "one\nbravo\ntwo\n");
+    assert!(!text(&workspace, "f.txt").contains("bravo"));
+}
+
 #[test]
 fn lines_target_conflicts_with_overlapping_earlier_edit() {
     let (mut workspace, _) = setup(&[("f.txt", WORDS)]);

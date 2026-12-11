@@ -231,12 +231,16 @@ Four target forms select lines in `replace`, `delete`, `move`, and scoped
 | --- | --- | --- |
 | `line` | `where` | The single line containing the literal, case-sensitive text. Zero or multiple matches fail. |
 | `block KIND` | `where` | The structural block starting at the single `where` line. `KIND` is `indent`, `brace`, `bracket`, `paren`, or `para`. |
-| `lines N..N` | `first`, `last` | A 1-based inclusive span from a prior read. Requires `PATH@vN` in `file`; `first` and `last` verify the boundary lines. |
+| `lines N..N` | `first`, `last` | A 1-based inclusive span from a prior read. Write `PATH@vN` in `file`; `tx` needs it only when an edit since the file loaded moved or changed the lines. `first` and `last` verify the boundary lines. |
 | `region` | `from`, `until` | From the single line containing `from` down to the line above the first line below it containing `until`. |
 
 Numbered spans (`lines N..N`) rebase automatically when another edit
 inserts or deletes lines above them, and reject overlapping edits with
 exit code `2`.
+Without a version, `tx` uses the span as written when every version since
+the file loaded gives the same lines.
+Otherwise `tx` refuses with exit code `2` and asks for the version from
+your read.
 Text-anchored targets (`line`, `block`, `region`) evaluate against the
 current buffer and check for edits by other actors since your last read.
 
@@ -329,6 +333,8 @@ TARGET is one of:
   where { TEXT }         contains TEXT
 
   target { lines N..N }  a span from a read; write the file as PATH@vN
+                         tx needs the version only when an edit since the
+                         file loaded moved or changed those lines
   first { TEXT }         TEXT is in the first line of the span
   last { TEXT }          TEXT is in the last line of the span
 
@@ -370,7 +376,7 @@ input byte for byte.
 | Order and count | Fields appear at most once and follow the synopsis order (`first` before `last`, `from` before `until`). |
 | Words | Lowercase keywords, no comments. Pass `--intent "..."` for the reason. |
 | Paths | Relative to the workspace root, with no spaces. Put multiple paths on separate lines in a `file` block. |
-| `@vN` | Required with `lines N..N`. Forbidden with every other target. |
+| `@vN` | Optional with `lines N..N`. Without it, `tx` refuses the span when an edit since the file loaded moved or changed those lines. Forbidden with every other target. |
 | `lines N..N` | Start cannot exceed end. One line is `lines 5..5`. |
 | Single-line fields | `where`, `first`, `last`, `from`, `until`, `find`, and `sub`'s `with` must be one line. |
 
