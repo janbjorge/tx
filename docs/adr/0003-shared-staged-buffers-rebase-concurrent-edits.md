@@ -1,6 +1,6 @@
-# ADR-0003: A local daemon owns buffers and rebases concurrent edits
+# ADR-0003: Shared staged buffers rebase concurrent edits
 
-Status: Accepted 2026-12-09; revised 2026-12-10
+Status: Accepted 2026-12-09; revised 2026-12-11
 
 ## Context
 
@@ -13,20 +13,20 @@ A local CLI does not need that distributed model.
 
 ## Decision
 
-One local daemon owns the open buffers in RAM for each canonical
-workspace root. The root defaults to the current directory; `--root`
-selects another directory. `tx` does not automatically find a Git root.
-The CLI starts the daemon when a command first needs it.
+Each workspace root has one set of staged buffers. They live in the
+state database `.tx/state.db` of that root (ADR-0012). Each `tx`
+command runs its request in its own process. The request opens a write
+transaction with `BEGIN IMMEDIATE`, loads the state, and applies the
+change. It then saves the change and commits. The write lock serializes
+concurrent requests. An error in a request rolls back all its writes.
 
-Clients use a Unix domain socket, normally
-`~/.cache/tx/<root-hash>.sock`. The hash identifies the canonical root.
 Each buffer tracks a monotonic `version` and a history of
 `LineDelta` records. Each record contains `version`, `start`, `old_len`,
 `new_len`, `actor`, and `tx_id`.
 A commit keeps only the newest 256 committed records.
 An edit that names an older version is a `CONFLICT`.
 
-For an edit with an older `base_version`, the daemon checks later deltas:
+For an edit with an older `base_version`, `tx` checks later deltas:
 
 - Deltas strictly above the target shift `start` and `end`.
 - Deltas strictly below the target cause no shift.
@@ -34,14 +34,10 @@ For an edit with an older `base_version`, the daemon checks later deltas:
   The response includes the current viewport and conflicting `tx_id`.
 
 A multi-file program runs against a staged clone of the affected buffers.
-It applies all changes to RAM atomically. A failed statement leaves every
-buffer unchanged. The daemon broadcasts focus (`peek`), applied
-transactions, reverts, and conflicts through an in-memory event bus.
-
-The daemon persists state asynchronously to a SQLite WAL database,
-normally `~/.cache/tx/<root-hash>.db`. This state includes staged edits
-and logs. Normal shutdown flushes pending writes. An abrupt
-crash can lose unflushed changes.
+It applies all changes to the clone atomically. A failed statement
+leaves every buffer unchanged. A request saves focus (`peek`), applied
+transactions, reverts, and conflicts as numbered events in its write
+transaction (ADR-0009).
 
 Rejected alternatives:
 
@@ -50,6 +46,10 @@ Rejected alternatives:
 - A Git worktree for each agent increases disk and build-cache use.
 - A CRDT DAG (Eg-walker / DeltaDB) adds distributed collaboration
   complexity. `LineDelta` rebasing handles non-overlapping local edits.
+- A local daemon that holds the buffers in RAM was the design until
+  2026-12-11. It needed a socket, a spawn, and a version handshake. It
+  could outlive an upgrade of the binary. An abrupt crash could lose
+  writes that it had not yet flushed.
 
 ## Consequences
 
@@ -58,6 +58,8 @@ Rejected alternatives:
 - Non-overlapping edits can rebase without a retry for shifted lines.
   Anchor checks and other validation still apply.
 - `tx undo` reverts only the latest staged transaction.
-  It applies inverse edits in RAM; it is not a constant-time operation.
-- A daemon restart restores persisted state without replacing source
-  files. Unflushed changes do not have this guarantee.
+  It applies inverse edits to the buffers; it is not a constant-time
+  operation.
+- A request that replies has saved its change. A crash loses only the
+  request that was running. Source files stay unchanged (ADR-0005).
+- A long request, such as `find` or `commit`, delays all other writers.

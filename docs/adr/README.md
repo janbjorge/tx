@@ -7,7 +7,7 @@ are never reused, so a dropped record leaves a gap.
 | --- | --- |
 | [0001](0001-decisions-are-recorded-by-subject.md) | How decisions are recorded |
 | [0002](0002-edits-target-verified-spans-and-universal-blocks-with-no-ast.md) | Edit addressing: verified spans, universal blocks, no AST |
-| [0003](0003-a-local-daemon-owns-buffers-and-rebases-concurrent-edits.md) | Local daemon, RAM buffers, concurrent line rebasing |
+| [0003](0003-shared-staged-buffers-rebase-concurrent-edits.md) | Shared staged buffers, concurrent line rebasing |
 | [0004](0004-tx-is-a-cli-first-binary-with-a-live-watch-tui.md) | CLI-first interface, no MCP requirement, live human TUI |
 | [0005](0005-disk-stays-untouched-until-commit.md) | Atomic disk commits |
 | [0006](0006-crates-depend-inward-around-a-synchronous-domain.md) | Hexagonal crate layers around a synchronous domain |
