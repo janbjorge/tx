@@ -2,9 +2,10 @@
 //! transaction, loads the state, runs the use case, saves the change and
 //! commits. A `tx` process and the daemon both call it.
 
+use crate::exec::program_paths;
 use crate::persist::{MAX_CLIENT_SESSIONS, PersistDelta};
 use crate::store::{FileStore, LogDetail, Store};
-use crate::workspace::{TxRecord, TxStatus, Workspace};
+use crate::workspace::{TxRecord, TxStatus, Workspace, WorkspaceSnapshot};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use tx_domain::protocol::{Event, Request, Response};
@@ -55,8 +56,9 @@ pub fn handle<F: FileStore, S: Store>(
 }
 
 fn run<F: FileStore, S: Store>(files: F, store: &mut S, req: Request) -> Result<Handled, String> {
+    let loaded = load(&files, store, &req)?;
     let mut ws = Workspace::new(files);
-    if let Some(snapshot) = store.load_snapshot(log_detail(&req))? {
+    if let Some(snapshot) = loaded {
         ws.restore_snapshot(snapshot);
     }
     let start_seq = ws.state_seq();
@@ -94,6 +96,42 @@ fn run<F: FileStore, S: Store>(files: F, store: &mut S, req: Request) -> Result<
         response,
         events: numbered,
     })
+}
+
+fn load<F: FileStore, S: Store>(
+    files: &F,
+    store: &S,
+    req: &Request,
+) -> Result<Option<WorkspaceSnapshot>, String> {
+    let log = log_detail(req);
+    match touched_paths(files, req) {
+        Some(paths) => store.load_snapshot_of(log, &paths),
+        None => store.load_snapshot(log),
+    }
+}
+
+/// The buffers that `req` reads, when it names them. Loading only those
+/// keeps a request fast in a workspace with many staged files. `None`
+/// means every buffer.
+fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>> {
+    let raw = match req {
+        Request::Log { .. }
+        | Request::Agents { .. }
+        | Request::Snapshot { .. }
+        | Request::PutClientState { .. } => Vec::new(),
+        Request::Peek { path, .. }
+        | Request::GetStagedFile { path }
+        | Request::GetTxFileDiff { path, .. } => vec![path.clone()],
+        // A program that does not parse fails before it reads a buffer.
+        Request::Exec { program, .. } => program_paths(program).unwrap_or_default(),
+        _ => return None,
+    };
+    let mut paths = Vec::with_capacity(raw.len());
+    for item in raw {
+        // A path that does not resolve fails in the use case with its own error.
+        paths.push(files.resolve_rel_path(&item).ok()?);
+    }
+    Some(paths)
 }
 
 fn validate_session_id(session: &str) -> Result<(), String> {

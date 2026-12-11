@@ -383,6 +383,41 @@ fn status_change_after_summary_load_keeps_diff_and_inverse_ops<S: Store>(open: O
     assert_eq!(full.tx_log[0].inverse_ops.len(), 1);
 }
 
+fn scoped_load_returns_only_the_named_buffers<S: Store>(open: Open<S>) {
+    let db = TempDb::new("scoped-load");
+    let mut store = open(&db.path());
+    write(&mut store, &edit_delta(2, "a.txt"));
+    write(&mut store, &edit_delta(3, "b.txt"));
+
+    let scoped = store
+        .load_snapshot_of(LogDetail::Summary, &[PathBuf::from("b.txt")])
+        .expect("load")
+        .expect("snapshot");
+    let paths: Vec<_> = scoped
+        .buffers
+        .iter()
+        .map(|buf| buf.rel_path.clone())
+        .collect();
+    assert_eq!(paths, [PathBuf::from("b.txt")]);
+    assert_eq!(scoped.next_tx_id, 3);
+    assert_eq!(
+        scoped.tx_log.len(),
+        2,
+        "the log does not depend on the paths"
+    );
+
+    let none = store
+        .load_snapshot_of(LogDetail::Summary, &[])
+        .expect("load")
+        .expect("snapshot");
+    assert!(none.buffers.is_empty());
+}
+
+#[test]
+fn sqlite_scoped_load_returns_only_the_named_buffers() {
+    scoped_load_returns_only_the_named_buffers(sqlite);
+}
+
 #[test]
 fn sqlite_rolled_back_delta_leaves_nothing() {
     rolled_back_delta_leaves_nothing(sqlite);

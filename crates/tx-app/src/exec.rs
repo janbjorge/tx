@@ -685,6 +685,28 @@ fn fold(text: &str) -> String {
     folded.to_lowercase()
 }
 
+/// The paths that a program names, or `None` when it does not parse.
+pub(crate) fn program_paths(source: &str) -> Option<Vec<String>> {
+    let program = tx_lang::parse(source).ok()?;
+    let mut paths = Vec::new();
+    for statement in &program.statements {
+        let (files, to_file) = match &statement.verb {
+            Verb::Replace { files, .. }
+            | Verb::Delete { files, .. }
+            | Verb::Insert { files, .. }
+            | Verb::Sub { files, .. } => (files, None),
+            Verb::Move { files, to_file, .. } => (files, Some(to_file)),
+        };
+        for file in files {
+            paths.push(file.path.clone());
+        }
+        if let Some(to_file) = to_file {
+            paths.push(to_file.path.clone());
+        }
+    }
+    Some(paths)
+}
+
 /// Each file of a statement, with the program line that names it.
 fn files_of<'a>(statement: &'a Statement, layout: &Layout) -> Vec<(&'a FileRef, usize)> {
     let line = statement.line;

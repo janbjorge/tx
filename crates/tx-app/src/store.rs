@@ -202,6 +202,12 @@ pub trait Store {
     fn rollback(&mut self) -> Result<(), String>;
     /// `None` means that the store holds no workspace state yet.
     fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>, String>;
+    /// As `load_snapshot`, with only the buffers and reads of `paths`.
+    fn load_snapshot_of(
+        &self,
+        log: LogDetail,
+        paths: &[PathBuf],
+    ) -> Result<Option<WorkspaceSnapshot>, String>;
     /// The newest client sessions, oldest first.
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String>;
     /// Write one delta. It needs an open write transaction.

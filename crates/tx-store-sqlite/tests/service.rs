@@ -251,6 +251,13 @@ impl Store for CrashAtCommit {
     fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>, String> {
         Store::load_snapshot(&self.0, log)
     }
+    fn load_snapshot_of(
+        &self,
+        log: LogDetail,
+        paths: &[PathBuf],
+    ) -> Result<Option<WorkspaceSnapshot>, String> {
+        Store::load_snapshot_of(&self.0, log, paths)
+    }
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
         Store::load_client_sessions(&self.0)
     }

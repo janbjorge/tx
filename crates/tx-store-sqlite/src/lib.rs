@@ -46,6 +46,23 @@ impl SqliteStore {
     }
 
     pub fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>> {
+        self.load_with(log, None)
+    }
+
+    /// As `load_snapshot`, with only the buffers and reads of `paths`.
+    pub fn load_snapshot_of(
+        &self,
+        log: LogDetail,
+        paths: &[PathBuf],
+    ) -> Result<Option<WorkspaceSnapshot>> {
+        self.load_with(log, Some(paths))
+    }
+
+    fn load_with(
+        &self,
+        log: LogDetail,
+        paths: Option<&[PathBuf]>,
+    ) -> Result<Option<WorkspaceSnapshot>> {
         // Outside a write transaction, one read transaction keeps the loads consistent.
         let read = if self.conn.is_autocommit() {
             Some(self.conn.unchecked_transaction()?)
@@ -56,9 +73,9 @@ impl SqliteStore {
         let meta_state_seq = load_meta_u64(&self.conn, "state_seq")?;
         let last_focus = load_last_focus(&self.conn)?;
         let recent_conflicts = load_recent_conflicts(&self.conn)?;
-        let buffers = load_buffers(&self.conn)?;
+        let buffers = load_buffers(&self.conn, paths)?;
         let tx_log = load_tx_log(&self.conn, log)?;
-        let reads = load_reads(&self.conn)?;
+        let reads = load_reads(&self.conn, paths)?;
         drop(read);
         let has_data = meta_next_tx_id.is_some()
             || meta_state_seq.is_some()
@@ -201,6 +218,14 @@ impl Store for SqliteStore {
 
     fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>, String> {
         SqliteStore::load_snapshot(self, log).map_err(|err| format!("{err:#}"))
+    }
+
+    fn load_snapshot_of(
+        &self,
+        log: LogDetail,
+        paths: &[PathBuf],
+    ) -> Result<Option<WorkspaceSnapshot>, String> {
+        SqliteStore::load_snapshot_of(self, log, paths).map_err(|err| format!("{err:#}"))
     }
 
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
@@ -365,43 +390,57 @@ fn load_recent_conflicts(conn: &Connection) -> Result<Vec<ConflictInfo>> {
     Ok(conflicts)
 }
 
-fn load_buffers(conn: &Connection) -> Result<Vec<Buffer>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT rel_path, disk_hash, base_version, version, trailing_newline, crlf,
-                base_lines_json, lines_json, history_json, bom
-         FROM buffers",
-    )?;
-    let mut rows = stmt.query([])?;
+/// Every buffer, or only the buffers of `paths`.
+fn load_buffers(conn: &Connection, paths: Option<&[PathBuf]>) -> Result<Vec<Buffer>> {
+    const COLUMNS: &str = "SELECT rel_path, disk_hash, base_version, version, trailing_newline,
+                crlf, base_lines_json, lines_json, history_json, bom
+         FROM buffers";
     let mut buffers = Vec::new();
-    while let Some(row) = rows.next()? {
-        let rel_path: String = row.get(0)?;
-        let disk_hash: String = row.get(1)?;
-        let base_version_raw: i64 = row.get(2)?;
-        let version_raw: i64 = row.get(3)?;
-        let trailing_newline: i64 = row.get(4)?;
-        let crlf: i64 = row.get(5)?;
-        let base_lines_json: String = row.get(6)?;
-        let lines_json: String = row.get(7)?;
-        let history_json: String = row.get(8)?;
-        let bom: i64 = row.get(9)?;
-        let base_lines: Vec<String> = serde_json::from_str(&base_lines_json)?;
-        let lines: Vec<String> = serde_json::from_str(&lines_json)?;
-        let history: Vec<LineDelta> = serde_json::from_str(&history_json)?;
-        buffers.push(Buffer {
-            rel_path: PathBuf::from(rel_path),
-            base_lines: Arc::new(base_lines),
-            lines,
-            trailing_newline: trailing_newline != 0,
-            crlf: crlf != 0,
-            bom: bom != 0,
-            disk_hash,
-            base_version: u64::try_from(base_version_raw).unwrap_or(1),
-            version: u64::try_from(version_raw).unwrap_or(1),
-            history,
-            disk_fingerprint: None,
-        });
+    let Some(paths) = paths else {
+        let mut stmt = conn.prepare_cached(COLUMNS)?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            buffers.push(buffer_from_row(row)?);
+        }
+        return Ok(buffers);
+    };
+    let mut stmt = conn.prepare_cached(&format!("{COLUMNS} WHERE rel_path = ?1"))?;
+    for path in paths {
+        let mut rows = stmt.query(params![path.to_string_lossy()])?;
+        while let Some(row) = rows.next()? {
+            buffers.push(buffer_from_row(row)?);
+        }
     }
     Ok(buffers)
+}
+
+fn buffer_from_row(row: &rusqlite::Row<'_>) -> Result<Buffer> {
+    let rel_path: String = row.get(0)?;
+    let disk_hash: String = row.get(1)?;
+    let base_version_raw: i64 = row.get(2)?;
+    let version_raw: i64 = row.get(3)?;
+    let trailing_newline: i64 = row.get(4)?;
+    let crlf: i64 = row.get(5)?;
+    let base_lines_json: String = row.get(6)?;
+    let lines_json: String = row.get(7)?;
+    let history_json: String = row.get(8)?;
+    let bom: i64 = row.get(9)?;
+    let base_lines: Vec<String> = serde_json::from_str(&base_lines_json)?;
+    let lines: Vec<String> = serde_json::from_str(&lines_json)?;
+    let history: Vec<LineDelta> = serde_json::from_str(&history_json)?;
+    Ok(Buffer {
+        rel_path: PathBuf::from(rel_path),
+        base_lines: Arc::new(base_lines),
+        lines,
+        trailing_newline: trailing_newline != 0,
+        crlf: crlf != 0,
+        bom: bom != 0,
+        disk_hash,
+        base_version: u64::try_from(base_version_raw).unwrap_or(1),
+        version: u64::try_from(version_raw).unwrap_or(1),
+        history,
+        disk_fingerprint: None,
+    })
 }
 
 fn load_tx_log(conn: &Connection, log: LogDetail) -> Result<Vec<TxRecord>> {
@@ -514,22 +553,40 @@ fn delete_buffers(conn: &Connection, paths: &BTreeSet<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn load_reads(conn: &Connection) -> Result<Vec<(String, PathBuf, u64)>> {
-    let mut stmt =
-        conn.prepare_cached("SELECT actor, rel_path, version FROM reads ORDER BY actor, rel_path")?;
-    let mut rows = stmt.query([])?;
+/// Every read, or only the reads of `paths`.
+fn load_reads(conn: &Connection, paths: Option<&[PathBuf]>) -> Result<Vec<(String, PathBuf, u64)>> {
     let mut reads = Vec::new();
-    while let Some(row) = rows.next()? {
-        let actor: String = row.get(0)?;
-        let rel_path: String = row.get(1)?;
-        let version: i64 = row.get(2)?;
-        reads.push((
-            actor,
-            PathBuf::from(rel_path),
-            u64::try_from(version).unwrap_or(0),
-        ));
+    let Some(paths) = paths else {
+        let mut stmt = conn.prepare_cached(
+            "SELECT actor, rel_path, version FROM reads ORDER BY actor, rel_path",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            reads.push(read_from_row(row)?);
+        }
+        return Ok(reads);
+    };
+    let mut stmt =
+        conn.prepare_cached("SELECT actor, rel_path, version FROM reads WHERE rel_path = ?1")?;
+    for path in paths {
+        let mut rows = stmt.query(params![path.to_string_lossy()])?;
+        while let Some(row) = rows.next()? {
+            reads.push(read_from_row(row)?);
+        }
     }
+    reads.sort();
     Ok(reads)
+}
+
+fn read_from_row(row: &rusqlite::Row<'_>) -> Result<(String, PathBuf, u64)> {
+    let actor: String = row.get(0)?;
+    let rel_path: String = row.get(1)?;
+    let version: i64 = row.get(2)?;
+    Ok((
+        actor,
+        PathBuf::from(rel_path),
+        u64::try_from(version).unwrap_or(0),
+    ))
 }
 
 fn upsert_reads(conn: &Connection, reads: &BTreeMap<(String, PathBuf), u64>) -> Result<()> {
