@@ -40,6 +40,8 @@ snapshots.
    `tx-domain` and `tx-app` contain no UI presentation types (ADR-0006).
 6. `tx watch` loads a snapshot first. Every 100 ms, it reads the events
    after the `state_seq` that it shows and applies them in order.
+   It keeps one connection open. While `PRAGMA data_version` stays the
+   same, no other connection has committed, so it skips the read.
    After a gap or a failed read, it loads a complete snapshot instead.
 
 Rejected alternatives:

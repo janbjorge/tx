@@ -652,3 +652,55 @@ fn reads_roundtrip_and_go_with_their_buffer() {
     assert!(reads.is_empty(), "reads outlived their buffer: {reads:?}");
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn open_skips_the_write_lock_when_the_schema_is_current() {
+    use std::sync::mpsc;
+
+    let path = temp_db_path("open_current_schema");
+    drop(SqliteStore::open(&path).expect("create schema"));
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let holder_path = path.clone();
+    let holder = thread::spawn(move || {
+        let conn = Connection::open(&holder_path).expect("holder open");
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .expect("holder begin immediate");
+        locked_tx.send(()).expect("signal lock acquired");
+        release_rx.recv().expect("wait for release");
+        conn.execute_batch("COMMIT;").expect("holder commit");
+    });
+
+    locked_rx.recv().expect("wait for lock");
+    let started = Instant::now();
+    let open_result = SqliteStore::open(&path);
+    let waited = started.elapsed();
+    release_tx.send(()).expect("release lock");
+    holder.join().expect("holder thread");
+
+    assert!(
+        open_result.is_ok(),
+        "open must not need the write lock: {:?}",
+        open_result.err()
+    );
+    assert!(
+        waited < Duration::from_secs(1),
+        "open waited {waited:?} for the write lock"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn data_version_changes_only_after_another_connection_commits() {
+    let path = temp_db_path("data_version");
+    let store = SqliteStore::open(&path).expect("open");
+    let before = store.data_version().expect("version");
+    assert_eq!(store.data_version().expect("version again"), before);
+
+    let other = Connection::open(&path).expect("other open");
+    other
+        .execute("INSERT INTO meta (key, value) VALUES ('probe', '1')", [])
+        .expect("other write");
+    assert_ne!(store.data_version().expect("version after commit"), before);
+    let _ = std::fs::remove_file(&path);
+}

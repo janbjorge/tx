@@ -139,6 +139,8 @@ The watch client first loads a snapshot.
 The snapshot supplies the workspace view and its sequence number.
 Every 100 ms, the client reads the events after that number and applies
 them in order.
+The client keeps one database connection open.
+It skips the read while no other connection has committed.
 
 The database keeps only the newest 1000 events.
 A missing number tells the client that it missed events.

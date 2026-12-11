@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tx_domain::protocol::{Event, FocusInfo, Request, Response, WorkspaceView};
-use tx_local::{events_after_local, send_local};
+use tx_local::{EventFeed, send_local};
 
 /// How often watch reads the store for new events.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -114,9 +114,31 @@ pub(crate) async fn load_snapshot(
     Ok(view)
 }
 
-async fn read_events_after(root: &Path, seq: u64) -> Result<Option<Vec<(u64, Event)>>> {
+/// Read the events after `seq` over `feed`, the kept connection. It
+/// opens the connection when there is none and drops it after a failure.
+async fn read_events_after(
+    root: &Path,
+    feed: &mut Option<EventFeed>,
+    seq: u64,
+) -> Result<Option<Vec<(u64, Event)>>> {
     let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || events_after_local(&root, seq)).await?
+    let held = feed.take();
+    let (held, result) = tokio::task::spawn_blocking(move || {
+        let mut held = match held {
+            Some(held) => held,
+            None => match EventFeed::open(&root) {
+                Ok(opened) => opened,
+                Err(err) => return (None, Err(err)),
+            },
+        };
+        let result = held.events_after(seq);
+        (Some(held), result)
+    })
+    .await?;
+    if result.is_ok() {
+        *feed = held;
+    }
+    result
 }
 
 /// One poll. It reads the events after `cursor`. Without a cursor, or
@@ -126,10 +148,11 @@ async fn poll_once(
     root: &Path,
     session: &str,
     filter: Option<&str>,
+    feed: &mut Option<EventFeed>,
     cursor: Option<u64>,
 ) -> (Option<u64>, Vec<SyncMessage>) {
     if let Some(seq) = cursor {
-        match read_events_after(root, seq).await {
+        match read_events_after(root, feed, seq).await {
             Ok(Some(events)) => {
                 let mut next = seq;
                 let mut messages = Vec::with_capacity(events.len());
@@ -170,13 +193,15 @@ pub(crate) fn spawn_sync_worker(
     let (sync_tx, sync_rx) = mpsc::channel::<SyncMessage>(256);
     tokio::spawn(async move {
         let mut cursor = Some(cursor);
+        let mut feed = None;
         loop {
             tokio::select! {
                 biased;
                 () = sync_tx.closed() => return,
                 () = tokio::time::sleep(POLL_INTERVAL) => {}
             }
-            let (next, messages) = poll_once(&root, &session, filter.as_deref(), cursor).await;
+            let (next, messages) =
+                poll_once(&root, &session, filter.as_deref(), &mut feed, cursor).await;
             cursor = next;
             for message in messages {
                 if sync_tx.send(message).await.is_err() {
@@ -440,7 +465,10 @@ mod tests {
                 let resp = send_local(&peek_root, peek).expect("peek");
                 assert_eq!(resp.exit_code, 0, "{}", resp.output);
             }
-            events_after_local(&peek_root, 0).expect("read events")
+            EventFeed::open(&peek_root)
+                .expect("open feed")
+                .events_after(0)
+                .expect("read events")
         })
         .await
         .expect("join peeks");

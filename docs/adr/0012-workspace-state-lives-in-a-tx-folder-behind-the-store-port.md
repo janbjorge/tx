@@ -34,6 +34,8 @@ The state stays in one SQLite file in WAL mode. Each request starts with
 `BEGIN IMMEDIATE` and waits up to 5 s for the lock. SQLite gives
 transactions across processes with no server. The schema and its
 migrations already existed, so the import is a file copy.
+Opening the store takes the lock only when the schema needs a
+migration. A current schema needs no lock, so opens do not wait.
 
 `tx-app` defines the `Store` port in `tx` terms, with no SQL types:
 begin, commit, rollback, load the state or the buffers of some paths,

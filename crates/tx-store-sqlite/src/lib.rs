@@ -45,6 +45,14 @@ impl SqliteStore {
         Ok(Self { conn })
     }
 
+    /// Changes after another connection commits to the database. A commit
+    /// on this connection leaves it as it is.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?)
+    }
+
     pub fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>> {
         self.load_with(log, None)
     }
@@ -295,8 +303,6 @@ fn write_delta(conn: &Connection, delta: &PersistDelta) -> Result<()> {
 fn configure_connection(conn: &Connection) -> Result<()> {
     conn.busy_timeout(Duration::from_millis(5000))
         .context("failed to set sqlite busy_timeout")?;
-    conn.execute_batch("PRAGMA busy_timeout = 5000;")
-        .context("failed to configure sqlite busy_timeout pragma")?;
     enable_wal_mode(conn)?;
     conn.execute_batch(
         "PRAGMA synchronous = NORMAL;
@@ -307,6 +313,14 @@ fn configure_connection(conn: &Connection) -> Result<()> {
 }
 
 fn enable_wal_mode(conn: &Connection) -> Result<()> {
+    // WAL mode persists in the file. Reading the mode takes no lock, but
+    // setting it can wait for one.
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .context("failed to read sqlite journal mode")?;
+    if mode.eq_ignore_ascii_case("wal") {
+        return Ok(());
+    }
     let deadline = Instant::now() + Duration::from_millis(5000);
     loop {
         match conn.execute_batch("PRAGMA journal_mode = WAL;") {
@@ -324,10 +338,15 @@ fn enable_wal_mode(conn: &Connection) -> Result<()> {
 }
 
 fn run_migrations(conn: &Connection) -> Result<()> {
+    let newest = MIGRATIONS.last().map_or(0, |&(version, _)| version);
+    // Nearly every open finds the schema current. Checking it first keeps
+    // those opens off the write lock.
+    if schema_version(conn)? == newest {
+        return Ok(());
+    }
     conn.execute_batch("BEGIN IMMEDIATE;")?;
     let apply_result = (|| -> Result<()> {
-        let current_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let newest = MIGRATIONS.last().map_or(0, |&(version, _)| version);
+        let current_version = schema_version(conn)?;
         if current_version > newest {
             anyhow::bail!(
                 "sqlite state has schema version {current_version}, but this tx knows version {newest}; upgrade tx"
@@ -349,6 +368,10 @@ fn run_migrations(conn: &Connection) -> Result<()> {
         return Err(err);
     }
     Ok(())
+}
+
+fn schema_version(conn: &Connection) -> Result<u32> {
+    Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
 }
 
 fn load_meta_u64(conn: &Connection, key: &str) -> Result<Option<u64>> {
