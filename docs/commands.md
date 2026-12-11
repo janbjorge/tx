@@ -16,11 +16,27 @@ Set these once in the shell or pass them with each command.
 | `--agent <name>` | `TX_AGENT` | Set the transaction actor. |
 | | `TX_EXEC_STDIN_TIMEOUT` | Set the seconds `exec` waits for a program on stdin (default 5, `0` waits forever). |
 
-The root defaults to the current directory, not the nearest Git root.
+Without `--root`, `tx` searches upward from the current directory for a
+`.tx/` directory.
+Outside a workspace, commands other than `tx init` fail with exit code `2`.
 Without an actor name, a Claude Code session uses `session-` and the
 first 8 characters of its session id.
 Otherwise the actor defaults to `agent`.
 Paths in requests are relative to the workspace root.
+Paths inside `.tx/` are refused.
+
+## Initialize a workspace
+
+Create `.tx/` in the current directory (or `--root`) before staging edits:
+
+```text
+tx init
+```
+
+`tx init` creates `.tx/state.db` and adds `.tx/` to `.git/info/exclude`
+when the folder is inside a Git repository.
+If an older `tx` left state for that root in `~/.cache/tx`, `tx init`
+migrates it into `.tx/state.db`.
 
 ## Find and read
 
@@ -91,8 +107,8 @@ A commit drops all but the newest 1000 committed or reverted
 transactions from the log.
 The `--qf` option produces editor quickfix output.
 `diff --qf` cannot combine with `--tx`.
-`diff --tx` shows a committed transaction only while the daemon
-keeps its history.
+`diff --tx` shows a committed transaction only while `.tx/state.db` keeps
+its history.
 A commit drops the oldest history, so an old committed transaction
 has no diff.
 `diff --by` leaves out files that a later commit already wrote.
@@ -110,7 +126,6 @@ Undo and reload change the staging area, with different effects.
 tx undo [tx_id]
 tx commit [path...] [--all] [--json]
 tx reload [path...]
-tx shutdown
 ```
 
 Undo reverses only the latest staged transaction, even when you supply an ID.
@@ -133,7 +148,6 @@ Reload discards staged content for the selected files.
 Without paths, it selects all loaded buffers.
 A multi-file staged transaction requires all its files in the reload request.
 Preserve needed work before reloading, as described in [recovery](recovery.md).
-Shutdown saves state and stops the daemon; it does not discard staged work.
 
 ## Watch, open, and integrate
 
@@ -153,7 +167,7 @@ The [agent guide](agents.md) explains optional hooks and shared workspaces.
 
 Read the error text with the exit code to choose the next action.
 An edit conflict and a command-line syntax error can both return `2`.
-The parser returns syntax errors before sending a request to the daemon.
+The parser returns syntax errors before opening the workspace.
 
 | Code | Meaning |
 | --- | --- |

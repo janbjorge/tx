@@ -74,8 +74,8 @@ tx commit            # write selected files to disk atomically per file
 - **Noisy tool round trips**: five verbs (`replace`, `delete`, `insert`,
   `move`, `sub`) let an agent target lines, blocks, or regions in one
   request without an MCP server or language-specific AST parsers.
-- **Safe handoff**: export staged work as a unified `.patch` or a
-  `.tar.gz` of numbered Git patches without touching the working tree.
+- **Safe handoff**: `tx diff` prints staged work as a unified patch that
+  `git apply` accepts, without touching the working tree.
 
 `tx` checks edit placement and expected match counts, not code
 correctness.

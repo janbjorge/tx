@@ -31,7 +31,7 @@ external change.
 
 ## What a transaction does not guarantee
 
-A transaction groups staged edits in memory.
+A transaction groups staged edits in `.tx/state.db`.
 It is not a database transaction across disk files.
 A commit is atomic per file, not across the whole selection.
 

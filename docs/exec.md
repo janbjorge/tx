@@ -2,7 +2,7 @@
 
 `tx exec` is the single edit interface in `tx`.
 It reads a short program of statements from stdin and stages every
-statement as one atomic transaction in memory, or it stages nothing.
+statement as one atomic transaction in `.tx/state.db`, or it stages nothing.
 Source files on disk stay unchanged until `tx commit` writes them, and
 one `tx undo` reverts the entire program.
 

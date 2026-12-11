@@ -2,7 +2,7 @@
 
 > Prepare text changes for a person to review, test, and use.
 > `tx` stages edits in `.tx/` until `tx commit` writes source files.
-> Export produces patches without replacing those source files.
+> `tx diff` prints unified patches without replacing those source files.
 
 ## Help the person complete the task
 
@@ -11,7 +11,7 @@ Keep work staged when the person asks for review before disk writes.
 Commit the required files when the task includes implementation and testing.
 Do not add an approval step that the request does not require.
 Explain the result, the checks performed, and any unresolved problem.
-Distinguish staged work, disk writes, exported patches, and Git commits.
+Distinguish staged work, disk writes, saved patches, and Git commits.
 
 The [agent skill](.agents/skills/tx/SKILL.md) explains the editing workflow,
 version checks, shared work, and recovery.
