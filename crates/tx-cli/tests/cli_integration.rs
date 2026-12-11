@@ -1918,3 +1918,26 @@ fn exec_block_with_holding_a_with_line_writes_that_exact_line() {
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     assert_eq!(repo.read("a.txt"), "one\nwith { x }\nthree\n");
 }
+
+#[test]
+fn exec_errors_when_stdin_never_closes() {
+    let repo = TestRepo::new("exec-stdin-timeout");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tx"))
+        .arg("--root")
+        .arg(&repo.dir)
+        .arg("exec")
+        .env_remove("TX_AGENT")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env("TX_EXEC_STDIN_TIMEOUT", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn tx binary");
+    // Hold stdin open, as a script that forgot the heredoc does.
+    let _stdin = child.stdin.take();
+    let out = child.wait_with_output().expect("wait for tx");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("no program on stdin"), "{stderr}");
+}

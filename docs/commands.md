@@ -52,6 +52,8 @@ tx exec [--intent TEXT] [--diff] < program
 
 `exec` reads the program from stdin.
 Quote the heredoc delimiter, as in `tx exec <<'TX'`.
+If stdin stays open with no program for 5 seconds, `exec` fails with exit 3.
+Set `TX_EXEC_STDIN_TIMEOUT` to change the seconds; `0` waits forever.
 `--intent` explains why the change is necessary.
 `--diff` adds the full diff after the report lines.
 `tx exec --help` prints the notation.

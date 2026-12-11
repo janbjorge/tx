@@ -5,6 +5,8 @@ use clap::{Parser, Subcommand};
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process;
+use std::sync::mpsc;
+use std::time::Duration;
 use tx_domain::protocol::{FileSummary, Request, StagedFile};
 use tx_domain::quickfix::{format_diff_quickfix, format_status_quickfix};
 
@@ -215,9 +217,28 @@ fn build_exec_request(actor: String, intent: String, diff: bool) -> Result<Reque
 }
 
 fn read_stdin_string() -> Result<String> {
-    let mut buf = String::new();
-    io::stdin().read_to_string(&mut buf)?;
-    Ok(buf)
+    let secs = std::env::var("TX_EXEC_STDIN_TIMEOUT")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(5);
+    let (send, recv) = mpsc::channel();
+    // A thread, so a caller that never closes stdin gets an error, not a hang.
+    std::thread::spawn(move || {
+        let mut buf = String::new();
+        let _ = send.send(io::stdin().read_to_string(&mut buf).map(|_| buf));
+    });
+    let got = if secs == 0 {
+        recv.recv().ok()
+    } else {
+        recv.recv_timeout(Duration::from_secs(secs)).ok()
+    };
+    match got {
+        Some(read) => Ok(read?),
+        None => Err(anyhow!(
+            "no program on stdin after {secs}s; pass it as a heredoc: tx exec <<'TX' ... TX \
+             (TX_EXEC_STDIN_TIMEOUT=0 waits forever)"
+        )),
+    }
 }
 
 fn main() {
