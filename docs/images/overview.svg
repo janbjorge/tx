@@ -84,10 +84,4 @@
   <path class="a" d="M360 174 L360 222" marker-end="url(#m)"/>
   <text x="370" y="204" class="s ink2 halo" text-anchor="start">live events &amp; diffs</text>
 
-  <rect class="box" x="530" y="226" width="166" height="66" rx="8"/>
-  <text x="544" y="252" class="h">Patch export</text>
-  <text x="544" y="274" class="mono ink2">tx export</text>
-
-  <path class="a" d="M454 156 L526 238" marker-end="url(#m)"/>
-  <text x="502" y="202" class="s muted halo" text-anchor="start">.patch / .tar.gz</text>
 </svg>

@@ -62,10 +62,10 @@ contain.
 
 A failed save adds a persistence warning to each edit, undo, and commit
 reply.
-Use an export when you need a separate artifact:
+Save the staged diff when you need a separate artifact:
 
 ```sh
-tx export --patch > ../staged-work.patch
+tx diff > ../staged-work.patch
 ```
 
 This command leaves source files unchanged and saves the staged diff in
@@ -146,7 +146,7 @@ A `tx commit` does not create a Git commit.
 Use Linux or macOS; `tx` does not support native Windows.
 The daemon coordinates one local workspace and does not synchronize edits
 between machines.
-Use exported patches or Git to transfer reviewed work.
+Use `tx diff` patches or Git to transfer reviewed work.
 
 People and agents use the same CLI.
 `tx` does not require an MCP server.

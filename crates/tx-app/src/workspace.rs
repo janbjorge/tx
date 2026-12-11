@@ -1,4 +1,4 @@
-use crate::export::filter_diff_for_path;
+use crate::pending::filter_diff_for_path;
 use crate::store::{FileStore, WriteAllError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

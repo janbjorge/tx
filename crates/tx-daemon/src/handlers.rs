@@ -265,8 +265,6 @@ fn apply_read_only_request(
         Request::Log { limit, json, by } => ws.log(limit, json, by.as_deref()),
         Request::Agents { json } => ws.agents(json),
         Request::Diff { path, tx_id, by } => ws.diff(path.as_deref(), tx_id, by.as_deref()),
-        Request::ExportPatch { by } => ws.diff(None, None, by.as_deref()),
-        Request::ExportTar { out_path, by } => ws.export_tar(&out_path, by.as_deref()),
         Request::NetDiff { by, path } => ws.net_diff(by.as_deref(), path.as_deref()),
         Request::GetStagedFile { path } => ws.get_staged_file(&path),
         Request::Shutdown => Response::ok("daemon stopped\n"),

@@ -8,8 +8,8 @@ A place to review file edits before they change your working files.
 An agent can change several files before you see its first result.
 With several agents, it can also become difficult to separate their work.
 `tx` keeps edits in a shared staging area until you choose to write them.
-You can inspect the changes, undo the latest staged transaction, or export
-a patch for someone else.
+You can inspect the changes, undo the latest staged transaction, or send
+the diff to someone else as a patch.
 
 `tx` is a transactional text file editor, written in Rust.
 People and agents use the same local CLI.

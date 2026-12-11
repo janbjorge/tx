@@ -98,8 +98,6 @@ An accepted edit changes those buffers, not the source files on disk.
 `tx commit` writes selected dirty buffers to their source files.
 This boundary lets the human or agent choose when builds see the change.
 
-Export produces a patch artifact instead of applying the staged source
-changes.
 Editor handoff writes a temporary preview, and persistence writes a cache
 database.
 These operations do not apply staged content to its source files.

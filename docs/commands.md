@@ -90,19 +90,20 @@ The `--qf` option produces editor quickfix output.
 keeps its history.
 A commit drops the oldest history, so an old committed transaction
 has no diff.
+`diff --by` leaves out files that a later commit already wrote.
+An actor-filtered diff can still depend on changes from other actors.
+Check the receiving base before applying it as a patch.
 
 ## Finish or recover
 
 Commit makes staged text available to builds, tests, and other disk tools.
 When later edits undo earlier ones, commit writes no file.
 It still marks those transactions committed.
-Export creates a patch without committing or clearing staged changes.
 Undo and reload change the staging area, with different effects.
 
 ```text
 tx undo [tx_id]
 tx commit [path...] [--all] [--json]
-tx export [--patch | --tar <file.tar.gz>] [--by <agent>]
 tx reload [path...]
 tx shutdown
 ```
@@ -122,13 +123,6 @@ A commit is atomic per file, not across multiple files.
 A commit writes every temporary file first.
 A temporary file error therefore writes nothing.
 A rename error can leave earlier files written, and the error lists them.
-
-An export without `--tar` prints a unified diff.
-The `--tar` path must stay inside the workspace.
-Export refuses a path that names an existing or staged file.
-Export and `diff --by` leave out files that a later commit already wrote.
-An actor-filtered export can still depend on changes from other actors.
-Check the receiving base before applying it.
 
 Reload discards staged content for the selected files.
 Without paths, it selects all loaded buffers.

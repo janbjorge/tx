@@ -90,7 +90,6 @@ A transaction groups accepted staged changes.
 
 Staged text exists in a buffer but has not yet been committed to disk.
 Commit means writing selected dirty buffers to disk.
-Export means producing a patch without replacing staged source files.
 An actor is the agent name recorded on a transaction.
 
 Use "Git commit" for a Git history entry.

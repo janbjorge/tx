@@ -158,7 +158,7 @@ In a real project, this is when builds and tests can read the changed text.
 ## Use the same cycle in your project
 
 The [workflow guide](workflow.md) explains how to undo, commit selected
-files, and export a patch.
+files, and send a patch.
 The [agent guide](agents.md) shows how an agent can prepare work for you.
 If an edit fails, read [recovery](recovery.md) before you retry it.
 

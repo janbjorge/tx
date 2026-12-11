@@ -77,14 +77,14 @@ for it.
 A deleted or unreadable disk file can also produce `STALE`.
 
 Suppose the affected file is `src/main.rs`.
-Inspect its staged diff and export any work you need before reloading:
+Inspect its staged diff and save any work you need before reloading:
 
 ```sh
 tx diff src/main.rs
-tx export --patch > ../staged-before-reload.patch
+tx diff > ../staged-before-reload.patch
 ```
 
-The export saves the workspace's staged diff, not only `src/main.rs`.
+The second command saves the workspace's staged diff, not only `src/main.rs`.
 It describes changes against the saved disk baseline.
 Inspect the current disk file with your editor to compare the external
 change.
@@ -159,7 +159,7 @@ Then saved state is incomplete, so compare the disk files and redo edits.
 If the final save fails, `tx shutdown` shows the warning and exits with
 code `3`.
 The daemon then exits with an error.
-Export important staged work before you stop the daemon.
+Save important staged work with `tx diff` before you stop the daemon.
 Check available disk space and permissions for its cache directory.
 The [architecture guide](architecture.md#persist-state-outside-the-workspace)
 shows where the daemon stores that cache.

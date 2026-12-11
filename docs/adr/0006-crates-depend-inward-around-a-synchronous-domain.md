@@ -24,7 +24,7 @@ The crates have these responsibilities:
   synchronous, with no I/O and no dependencies, not even on other
   workspace crates.
 - `tx-app` provides synchronous workspace use cases: `Workspace`, atomic
-  `exec`, `undo`, `commit`, and `export`. Its business logic
+  `exec`, `undo`, and `commit`. Its business logic
   depends on `tx-domain`, `tx-lang`, and the `FileStore` port.
   `OsFileStore` implements the port for production. An in-memory fake
   supports unit tests.

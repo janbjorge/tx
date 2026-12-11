@@ -1,7 +1,7 @@
 # tx
 
 `tx` is a local transactional text editor for people and coding agents.
-It stages file edits in memory so you can review, undo, or export them
+It stages file edits in memory so you can review or undo them
 before `tx commit` writes them to disk.
 
 An agent often changes several files before you see the first result.
@@ -66,8 +66,7 @@ One `tx undo` reverts the entire transaction.
 
 Every transaction records an actor name and a short `--intent`.
 You can filter diffs by file, actor, or transaction ID.
-You can also export a unified patch or a tarball of numbered Git patches
-without replacing the source files on disk.
+The output of `tx diff` is a unified patch that `git apply` accepts.
 
 `tx` fits into your existing tools.
 After `tx commit`, run your normal compiler, test suite, and Git

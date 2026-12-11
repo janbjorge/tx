@@ -3,14 +3,13 @@ name: tx
 description: >-
   Edit files through the tx transactional CLI instead of direct disk writes.
   Use when editing files in a tx workspace, running parallel agents,
-  supervising edits with tx watch, or exporting patch tarballs.
+  or supervising edits with tx watch.
 ---
 
 # Help a person complete a change with tx
 
 `tx` stages text edits in a local daemon.
 Source files stay unchanged until `tx commit` writes them.
-Export creates patches without replacing the staged source files.
 
 ## Follow the requested workflow
 
@@ -200,8 +199,7 @@ Wait for that agent, or review the file and run `tx commit --all <path>`.
 After a partial I/O failure, inspect status and disk before retrying.
 
 At handoff, explain the result and which checks you ran.
-State whether changes remain staged, reached disk, or became an exported
-patch.
+State whether changes remain staged or reached disk.
 Report any remaining work or unverified behavior.
 A `tx commit` is not a Git commit.
 

@@ -106,34 +106,15 @@ After an I/O failure, inspect `tx status` and the disk files before retrying.
 ## Send a patch instead
 
 You may want another person to apply the work in a different workspace.
-Export creates a patch without replacing the staged source files.
-Use a unified diff when you want one reviewable artifact.
+`tx diff` prints the staged changes as one unified patch.
+It does not commit or clear staged changes.
 
 ```sh
-tx export --patch
+tx diff > ../tx-changes.patch
 ```
 
-To save it outside the workspace, use shell redirection.
-
-```sh
-tx export --patch > ../tx-changes.patch
-```
-
-For transaction-by-transaction history, export an archive of numbered Git
-patches.
-
-```sh
-tx export --tar tx-changes.tar.gz
-```
-
-The archive contains one patch per staged transaction.
-Each patch records the actor and intent.
-Extract the archive before applying its patch files with `git am`.
-The receiving repository must have a compatible base for those patches.
-
-Export does not commit or clear staged changes.
-The archive path must stay inside the workspace.
-Shell redirection can write a unified patch outside the workspace.
+The recipient applies the patch with `git apply`.
+The receiving repository must have a compatible base for the patch.
 If you have not committed and tested the staged work, tell the recipient.
 
 ## Pause without discarding the work

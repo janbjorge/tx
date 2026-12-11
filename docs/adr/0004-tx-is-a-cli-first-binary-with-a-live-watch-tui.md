@@ -16,7 +16,7 @@ Tool output becomes input when the agent reads it.
 ## Decision
 
 `tx` ships as a single CLI binary. Agents invoke `find`, `peek`, `exec`,
-`undo`, `commit`, and `export` through stdin/stdout. Exit codes
+`undo`, and `commit` through stdin/stdout. Exit codes
 include `0` for success and `2` for edit conflicts or verification
 failures. Code `3` covers request, input, and I/O errors; code `4`
 reports stale disk content.

@@ -1,6 +1,6 @@
-# ADR-0005: Commit writes source files, and export writes patches
+# ADR-0005: Commit writes source files
 
-Status: Accepted 2026-12-09; revised 2026-12-10
+Status: Accepted 2026-12-09; revised 2026-12-11
 
 ## Context
 
@@ -16,15 +16,10 @@ All `tx` edits stage in daemon RAM. These edits do not replace source
 files until `tx commit`. Background persistence writes the daemon cache,
 not the staged source files.
 
-1. `tx commit [path...]` writes selected dirty buffers to disk.
-   It first writes a hidden temporary file for each file in its directory.
-   It then replaces each target through an atomic rename.
-2. `tx export --tar <file.tar.gz>` writes a tarball inside the workspace.
-   The tarball contains numbered, `git am`-compatible `.patch` files.
-   Each staged transaction produces one patch with actor and intent
-   headers. Export writes an artifact; it does not apply staged changes
-   to their source files.
-3. `tx export --patch` prints a single unified diff to stdout.
+`tx commit [path...]` writes selected dirty buffers to disk.
+It first writes a hidden temporary file for each file in its directory.
+It then replaces each target through an atomic rename.
+`tx diff` prints the staged changes as a unified patch.
 
 Commit is atomic per file, not across all selected files. If a later
 rename fails, earlier completed renames remain on disk.
@@ -47,9 +42,6 @@ Rejected alternatives:
 ## Consequences
 
 - Staging alone does not change source files in the working directory.
-  An exported tarball can appear as an untracked or modified file.
-- Cloud or sandboxed agents can return `.tar.gz` patch bundles for review
-  and `git am`.
 - Atomic rename avoids exposing a partially written target file.
   It does not provide an all-or-nothing multi-file commit.
 - Compilers and test runners read staged changes only after `tx commit`

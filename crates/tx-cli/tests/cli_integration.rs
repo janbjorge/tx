@@ -408,7 +408,7 @@ fn diff_flag_prints_full_diff_for_every_edit_command() {
 }
 
 #[test]
-fn exec_atomic_rollback_and_export_patch_and_tar() {
+fn exec_atomic_rollback_and_diff_by_actor() {
     let repo = TestRepo::new("atomic");
     repo.write("first.txt", "aaa\n");
     repo.write("second.txt", "bbb\n");
@@ -427,17 +427,11 @@ fn exec_atomic_rollback_and_export_patch_and_tar() {
     );
     assert_eq!(ok.status.code(), Some(0));
 
-    let patch = repo.run(&["export", "--patch", "--by", "exporter"], None);
+    let patch = repo.run(&["diff", "--by", "exporter"], None);
     assert_eq!(patch.status.code(), Some(0));
     let patch_text = stdout_str(&patch);
     assert!(patch_text.contains("+AAA"));
     assert!(patch_text.contains("+BBB"));
-
-    let tar_path = repo.dir.join("out.tar.gz");
-    let tar_str = tar_path.to_str().expect("utf8 tar path");
-    let tar_out = repo.run(&["export", "--tar", tar_str], None);
-    assert_eq!(tar_out.status.code(), Some(0));
-    assert!(tar_path.exists());
 }
 
 #[test]
@@ -1040,7 +1034,7 @@ fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_resta
     );
 }
 
-fn stage_export_transactions(repo: &TestRepo) {
+fn stage_sample_transactions(repo: &TestRepo) {
     let programs = [
         (
             "replace line",
@@ -1070,64 +1064,31 @@ fn stage_export_transactions(repo: &TestRepo) {
     }
 }
 
-fn extract_sorted_patches(repo_dir: &std::path::Path, archive_name: &str) -> Vec<PathBuf> {
-    let extract_dir = repo_dir.join("extracted");
-    fs::create_dir_all(&extract_dir).expect("create extract dir");
-    let untar = Command::new("tar")
-        .args(["-xzf", archive_name, "-C", "extracted"])
-        .current_dir(repo_dir)
-        .output()
-        .expect("extract patch archive");
-    assert!(
-        untar.status.success(),
-        "tar failed: {}",
-        String::from_utf8_lossy(&untar.stderr)
-    );
-
-    let mut patch_paths = Vec::new();
-    for entry in fs::read_dir(&extract_dir).expect("read extract dir") {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("patch") {
-            patch_paths.push(path);
-        }
-    }
-    patch_paths.sort();
-    patch_paths
-}
-
 #[test]
-fn export_tar_patches_pass_git_apply_check_and_apply_cleanly_in_sequence() {
-    let repo = TestRepo::new("export-git-apply");
+fn diff_output_passes_git_apply() {
+    let repo = TestRepo::new("diff-git-apply");
     repo.write("alpha.txt", "one\ntwo\nthree\nfour\n");
     repo.write("beta.txt", "foo = 1\nfoo = 2\nbar = 3\n");
     repo.write("empty.txt", "");
     init_git_repo(&repo);
-    stage_export_transactions(&repo);
+    stage_sample_transactions(&repo);
 
-    let no_actor = repo.run(&["export", "--tar", "none.tar.gz", "--by", "nobody"], None);
-    assert_eq!(no_actor.status.code(), Some(3), "{}", stdout_str(&no_actor));
+    let diff = repo.run(&["diff"], None);
+    assert_eq!(diff.status.code(), Some(0), "{}", stdout_str(&diff));
+    repo.write("staged.patch", &stdout_str(&diff));
 
-    let tar_out = repo.run(&["export", "--tar", "patches.tar.gz"], None);
-    assert_eq!(tar_out.status.code(), Some(0), "{}", stdout_str(&tar_out));
-
-    let patch_paths = extract_sorted_patches(&repo.dir, "patches.tar.gz");
-    assert_eq!(patch_paths.len(), 5, "expected 5 patches: {patch_paths:?}");
-
-    for patch_path in &patch_paths {
-        let patch_str = patch_path.to_str().expect("utf8 patch path");
-        let check = run_git(&repo.dir, &["apply", "--check", patch_str]);
-        assert!(
-            check.status.success(),
-            "git apply --check failed for {patch_str}: {}",
-            String::from_utf8_lossy(&check.stderr)
-        );
-        let apply = run_git(&repo.dir, &["apply", patch_str]);
-        assert!(
-            apply.status.success(),
-            "git apply failed for {patch_str}: {}",
-            String::from_utf8_lossy(&apply.stderr)
-        );
-    }
+    let check = run_git(&repo.dir, &["apply", "--check", "staged.patch"]);
+    assert!(
+        check.status.success(),
+        "git apply --check failed: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let apply = run_git(&repo.dir, &["apply", "staged.patch"]);
+    assert!(
+        apply.status.success(),
+        "git apply failed: {}",
+        String::from_utf8_lossy(&apply.stderr)
+    );
 
     assert_eq!(repo.read("alpha.txt"), "TWO\nthree\nfour\nfive\n");
     assert_eq!(repo.read("beta.txt"), "baz = 1\nbaz = 2\nbar = 3\n");

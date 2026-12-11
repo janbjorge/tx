@@ -139,16 +139,6 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Export staged edits as unified patch or .tar.gz of numbered patches
-    Export {
-        #[arg(long)]
-        tar: Option<String>,
-        /// Emit a unified patch (the default; accepted for scripts)
-        #[arg(long, conflicts_with = "tar")]
-        patch: bool,
-        #[arg(long)]
-        by: Option<String>,
-    },
     /// Reload buffer(s) from disk
     Reload { paths: Vec<String> },
     /// Live human TUI watching agent edits and focus
@@ -435,10 +425,6 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             actor,
             json,
             all,
-        }),
-        Cmd::Export { tar, patch: _, by } => Ok(match tar {
-            Some(out_path) => Request::ExportTar { out_path, by },
-            None => Request::ExportPatch { by },
         }),
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
         Cmd::Shutdown => Ok(Request::Shutdown),

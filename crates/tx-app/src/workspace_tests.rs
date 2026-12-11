@@ -694,39 +694,6 @@ fn undo_rejects_after_clean_committed_file_reloaded_externally() {
 }
 
 #[test]
-fn export_tar_rejects_path_escape() {
-    let (store, disk) = MemFileStore::with_files(&[("file.txt", "hello\n")]);
-    let mut ws = Workspace::new(store);
-    let op = replace_line("file.txt", 1, 1, "hello", "world");
-    assert_eq!(ws.exec(&op, "agent-a", "edit", false).0.exit_code, 0);
-
-    let bad_resp = ws.export_tar("../escape.tar.gz", None);
-    assert_eq!(bad_resp.exit_code, 3);
-    assert!(bad_resp.output.contains("escapes workspace root"));
-
-    let ok_resp = ws.export_tar("patches.tar.gz", None);
-    assert_eq!(ok_resp.exit_code, 0);
-    assert_ne!(disk.lock().unwrap()[Path::new("patches.tar.gz")].len(), 0);
-}
-
-#[test]
-fn export_tar_refuses_to_overwrite_existing_file_or_buffer() {
-    let (store, disk) = MemFileStore::with_files(&[("b.txt", "b1\n"), ("keep.txt", "keep\n")]);
-    let mut ws = Workspace::new(store);
-    let op = replace_line("b.txt", 1, 1, "b1", "B1\n");
-    assert_eq!(ws.exec(&op, "agent-a", "edit", false).0.exit_code, 0);
-
-    for target in ["b.txt", "keep.txt"] {
-        let before = disk.lock().unwrap()[Path::new(target)].clone();
-        let resp = ws.export_tar(target, None);
-        assert_eq!(resp.exit_code, 3, "{target}");
-        assert!(resp.output.contains("already exists"), "{target}");
-        assert_eq!(disk.lock().unwrap()[Path::new(target)], before, "{target}");
-    }
-    assert_eq!(ws.export_tar("new.tar.gz", None).exit_code, 0);
-}
-
-#[test]
 fn insert_into_empty_file_succeeds() {
     let (store, _) = MemFileStore::with_files(&[("empty.txt", "")]);
     let mut ws = Workspace::new(store);
@@ -1060,47 +1027,6 @@ fn out_of_order_undo_rejected_and_leaves_buffers_untouched() {
     assert_eq!(ws.tx_log[1].status, TxStatus::Staged);
 }
 
-#[test]
-fn export_tar_sanitizes_filenames_and_writes_valid_patches() {
-    use std::io::Read as _;
-
-    let (store, disk) = MemFileStore::with_files(&[("file.txt", "hello\n")]);
-    let mut ws = Workspace::new(store);
-    let op = replace_line("file.txt", 1, 1, "hello", "world");
-    assert_eq!(
-        ws.exec(&op, "../team/bot", "fix\nheader", false)
-            .0
-            .exit_code,
-        0
-    );
-
-    let resp = ws.export_tar("out.tar.gz", None);
-    assert_eq!(resp.exit_code, 0);
-
-    let archive_bytes = disk.lock().unwrap()[Path::new("out.tar.gz")].clone();
-    let decoder = flate2::read::GzDecoder::new(archive_bytes.as_slice());
-    let mut archive = tar::Archive::new(decoder);
-    let mut entries = Vec::new();
-    for entry_res in archive.entries().unwrap() {
-        let mut entry = entry_res.unwrap();
-        let path = entry.path().unwrap().display().to_string();
-        let mut content = String::new();
-        entry.read_to_string(&mut content).unwrap();
-        entries.push((path, content));
-    }
-
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].0, "0001-tx1-team-bot-fix-header.patch");
-    assert!(!entries[0].0.contains(".."));
-    assert!(!entries[0].0.contains('/'));
-    assert!(
-        entries[0]
-            .1
-            .contains("Subject: [PATCH 0001/1] fix header\n")
-    );
-    assert!(entries[0].1.contains("+world\n"));
-}
-
 /// One alice tx edits `a.txt` and `b.txt`; only `a.txt` is committed.
 fn partial_commit_workspace() -> (Workspace<MemFileStore>, MemDisk) {
     let (store, disk) =
@@ -1118,40 +1044,6 @@ fn partial_commit_workspace() -> (Workspace<MemFileStore>, MemDisk) {
         0
     );
     (ws, disk)
-}
-
-#[test]
-fn export_tar_omits_files_committed_after_partial_commit() {
-    use std::io::Read as _;
-    let (mut ws, disk) = partial_commit_workspace();
-    // A second tx whose only file is clean, but whose status is still Staged.
-    let op_c = replace_line("c.txt", 1, 1, "c1", "C1\n");
-    assert_eq!(ws.exec(&op_c, "alice", "edit c", false).0.exit_code, 0);
-    assert_eq!(
-        ws.commit(&["c.txt".into()], "alice", true, false)
-            .0
-            .exit_code,
-        0
-    );
-    ws.tx_log[1].status = TxStatus::Staged;
-
-    assert_eq!(ws.export_tar("out.tar.gz", None).exit_code, 0);
-    let archive_bytes = disk.lock().unwrap()[Path::new("out.tar.gz")].clone();
-    let decoder = flate2::read::GzDecoder::new(archive_bytes.as_slice());
-    let mut archive = tar::Archive::new(decoder);
-    let mut patches = Vec::new();
-    for entry_res in archive.entries().unwrap() {
-        let mut entry = entry_res.unwrap();
-        let mut content = String::new();
-        entry.read_to_string(&mut content).unwrap();
-        patches.push(content);
-    }
-
-    assert_eq!(patches.len(), 1);
-    assert!(patches[0].contains("[PATCH 0001/1]"));
-    assert!(patches[0].contains("+++ b/b.txt\n"));
-    assert!(!patches[0].contains("a.txt"));
-    assert!(!patches[0].contains("c.txt"));
 }
 
 #[test]

@@ -54,13 +54,6 @@ pub enum Request {
         #[serde(default)]
         all: bool,
     },
-    ExportPatch {
-        by: Option<String>,
-    },
-    ExportTar {
-        out_path: String,
-        by: Option<String>,
-    },
     Reload {
         paths: Vec<String>,
     },
