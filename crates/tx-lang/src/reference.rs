@@ -71,8 +71,6 @@ const TARGET_DEFINITION: &str = r"TARGET is one of:
   where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
 
   target { lines N..N }  a span from a read; write the file as PATH@vN
-                         tx needs the version only when an edit since the
-                         file loaded moved or changed those lines
   first { TEXT }         TEXT is in the first line of the span
   last { TEXT }          TEXT is in the last line of the span
 

@@ -3954,8 +3954,6 @@ fn a_block_without_its_close_gets_the_exact_reply() {
             "  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para",
             "",
             "  target { lines N..N }  a span from a read; write the file as PATH@vN",
-            "                         tx needs the version only when an edit since the",
-            "                         file loaded moved or changed those lines",
             "  first { TEXT }         TEXT is in the first line of the span",
             "  last { TEXT }          TEXT is in the last line of the span",
             "",
