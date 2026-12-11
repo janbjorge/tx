@@ -237,6 +237,8 @@ def run_task(d: Path, args, out: Path) -> dict:
     t0 = time.time()
     try:
         shutil.copytree(d / "before", ws, dirs_exist_ok=True)
+        # tx works only inside a folder with .tx/, so the workspace starts with one.
+        subprocess.run([str(TX_BIN_DIR / "tx"), "init"], cwd=ws, env=env, capture_output=True, check=True)
         diff = write_diff(d / "before", d / "after")
         arm = ARMS[args.arm]
         cmd = ["claude", "-p", "--model", args.model, "--safe-mode", "--strict-mcp-config",
