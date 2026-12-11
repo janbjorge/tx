@@ -1,65 +1,37 @@
-# Keep supported agent edits in tx
+# Keep agent edits in tx
 
-An agent host may provide direct file-edit tools alongside its shell.
-If the agent uses those tools, its changes can bypass the staging area.
-The optional hooks below redirect supported existing-file edits to `tx`.
-They help maintain the workflow without changing how you review the result.
+Optional hooks block direct edit tools on existing files so changes stay in
+`tx`.
+The snippets below configure edit events only, not `SessionStart` or `Stop`.
 
-## Choose when to enforce the workflow
+## Enforcement modes
 
-Configure the example for your host, then set `TX_ENFORCE=1` in its shell.
-The `tx hook` command blocks supported existing-file edit tools in that mode.
-Without the variable, edit events pass through unchanged.
-Use `tx hook --enforce` if the configured hook must always enforce edits.
-The `tx` binary must be on the host's `PATH`.
-The same configuration can work at project or user scope.
+- Set `TX_ENFORCE=1` to activate `tx hook`, or use `tx hook --enforce` for
+  always-on enforcement.
+- Put `tx` on `PATH`. Configure hooks at project or user scope.
+- The hook allows new-file creation, files `tx` cannot load, and files
+  outside the workspace root (`--root`, `TX_ROOT`, or nearest `.tx/` at or
+  above payload `cwd`). Outside a workspace, the hook blocks nothing.
+- The hook checks `notebook_path` alongside standard path fields.
+- Hooks do not block shell writes. Pair hooks with editing instructions.
 
-New-file creation remains allowed because `tx` edits existing files only.
-The hook also allows a file that `tx` refuses to edit.
-This includes a file outside the workspace root.
-It also includes a file that `tx` cannot load.
-The workspace root is `--root`, `TX_ROOT`, or the nearest directory at or
-above the `cwd` in the host payload that has a `.tx/` directory.
-Outside a workspace, the hook blocks nothing.
-The hook reads `notebook_path` as well as the other path fields.
-These hooks do not block every possible disk write, including shell writes.
-Give the agent the editing instructions as well as the hook configuration.
+## SessionStart and Stop hooks
 
-## Understand session-start and stop events
+Both run with or without `TX_ENFORCE=1`.
 
-The examples below configure edit events, not session-start or stop events.
-If you register `tx hook` for `SessionStart` (`sessionStart` in Cursor), it
-injects short `tx` workflow rules into the agent context on startup, resume,
-clear, and compact.
-That injection runs with or without `TX_ENFORCE=1`.
-
-If you also register `tx hook` for `Stop` events, it checks for staged work.
-That check runs with or without `TX_ENFORCE=1`.
-When staged edits remain, it tells the agent to run `tx commit`.
-With an actor name, the command lists only that actor's files.
-Only the edits of the stopping actor count.
-That actor is `TX_AGENT` or `--agent`, else the Claude Code session actor
-(`session-` and the first 8 characters of the session id), else `agent`.
-Staged edits of other actors do not block that agent.
-The message names `tx reload` for a commit that fails as stale.
-It also covers a commit that refuses a file with staged edits of other actors.
-The agent lets those actors commit first, or runs `tx commit --all <path>`.
-If the host sets `stop_hook_active`, the agent already continued once.
-The hook then allows the stop, so a failing commit cannot loop forever.
-Otherwise, it reports the files that this session committed through `tx`.
-With an actor name, it reports only the files of that actor.
-On `SessionStart`, the hook records the newest transaction id for the session.
-It reads that id from the workspace state.
-The report counts only the committed transactions after that id.
-Without a `SessionStart` hook, or without a session id, it reports nothing.
-The hook finds the workspace from `--root` or `TX_ROOT`.
-If neither is set, it uses the nearest directory at or above the `cwd` in
-the host payload that has a `.tx/` directory.
-
-A stop hook therefore conflicts with a handoff that intentionally leaves
-changes staged for human review.
-Use the edit hook alone for that workflow.
-The OpenCode example below implements only the edit guard.
+- `SessionStart` (`sessionStart` in Cursor): injects short `tx` workflow
+  rules on startup, resume, clear, and compact. Records the newest
+  transaction id in workspace state.
+- `Stop` (`stop` in Cursor): checks staged edits for the stopping actor
+  (`TX_AGENT`/`--agent`, else `session-<8 chars>`, else `agent`). Other
+  actors' staged edits do not block it.
+- When staged edits remain, `Stop` tells the agent to run `tx commit`,
+  `tx reload` if stale, or `tx commit --all <path>` if another actor also
+  staged that file.
+- If `stop_hook_active` is true, `Stop` allows exit so a failing commit
+  cannot loop. Otherwise it reports files committed by that actor since
+  `SessionStart` (or nothing without `SessionStart` or a session id).
+- Omit `Stop` if your workflow leaves edits staged for human review.
 
 ## Claude Code (`.claude/settings.json` or `~/.claude/settings.json`)
 
@@ -161,7 +133,8 @@ Project hooks run only after you trust the project in Codex.
 
 ## OpenCode (`.opencode/plugins/enforce-tx.ts`)
 
-OpenCode uses TypeScript plugins instead of JSON shell hooks.
+OpenCode uses TypeScript plugins. This example implements the edit guard
+only.
 
 ```ts
 import { existsSync } from "node:fs";
