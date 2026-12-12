@@ -171,7 +171,7 @@ fn all_targets() -> Vec<Target> {
     ] {
         targets.push(Target::Block {
             kind,
-            where_text: "x { y".to_string(),
+            where_text: "x { y ".to_string(),
         });
     }
     targets.push(Target::Region {
@@ -1227,7 +1227,7 @@ fn a_with_text_of_a_brace_is_not_a_close_line() {
     assert_eq!(error_lines(&source), vec![5, 11]);
     // A real close line directly before the error line ends the scan.
     let source = format!(
-        "replace {{\n  file {{ a.py }}\n  target {{ line }}\n  where {{\n    }}\n  }}\n}}\n{BAD_SUB}"
+        "replace {{\n  file {{ a.py }}\n  target {{ line }}\n  where {{\n    }} \n  }}\n}}\n{BAD_SUB}"
     );
     assert_eq!(error_lines(&source), vec![7, 10]);
 }
@@ -2355,7 +2355,7 @@ fn rejects_a_comment_after_the_close_brace() {
         5,
         "expected `}`\n --> program:5\n  |\n5 | } end",
     );
-    let text = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n    } # y\n  }\n}\n";
+    let text = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n    } # y\n    z\n  }\n}\n";
     assert!(parse(text).is_ok());
 }
 
@@ -3269,41 +3269,13 @@ fn fixes(text: &str) -> Vec<String> {
     fixes
 }
 
-const NO_MATCH: &str = "has braces that do not match";
-const ENDS_WITH_CLOSER: &str = "ends with \" }\"";
 const STARTS_WITH_FIELD: &str = "starts with a field name and a brace";
 const ENDS_WITH_SPACE: &str = "ends with a space or a tab";
 
 type RefusalCase = (&'static str, &'static str, &'static [&'static str]);
 
 /// Field line, tail of the headline, and each fix that the error shows.
-const REFUSALS: [RefusalCase; 14] = [
-    (
-        "  with { cmd=${cmd% }",
-        NO_MATCH,
-        &[
-            "  with {\n    cmd=${cmd%\n  }",
-            "  with {\n    cmd=${cmd% }\n  }",
-        ],
-    ),
-    (
-        "  with { cmd=${cmd% } }",
-        ENDS_WITH_CLOSER,
-        &[
-            "  with {\n    cmd=${cmd% }\n  }",
-            "  with {\n    cmd=${cmd%\n  }",
-        ],
-    ),
-    (
-        "  with { a } }",
-        ENDS_WITH_CLOSER,
-        &["  with {\n    a }\n  }", "  with { a }"],
-    ),
-    (
-        "  with { a} }",
-        NO_MATCH,
-        &["  with {\n    a}\n  }", "  with {\n    a} }\n  }"],
-    ),
+const REFUSALS: [RefusalCase; 7] = [
     (
         "  with { with { x } }",
         STARTS_WITH_FIELD,
@@ -3337,25 +3309,7 @@ const REFUSALS: [RefusalCase; 14] = [
     (
         "  with { x }  }",
         ENDS_WITH_SPACE,
-        &["  with {\n    x } \n  }", "  with {\n    x }\n  }"],
-    ),
-    (
-        "  last { } }",
-        NO_MATCH,
-        &["  last {\n    }\n  }", "  last {\n    } }\n  }"],
-    ),
-    (
-        "  where { if (x) { }",
-        NO_MATCH,
-        &[
-            "  where {\n    if (x) {\n  }",
-            "  where {\n    if (x) { }\n  }",
-        ],
-    ),
-    (
-        "  with { { }",
-        NO_MATCH,
-        &["  with {\n    {\n  }", "  with {\n    { }\n  }"],
+        &["  with {\n    x } \n  }", "  with { x } }"],
     ),
 ];
 
@@ -3415,6 +3369,30 @@ fn a_one_line_value_with_paired_braces_stays_on_one_line() {
 }
 
 #[test]
+fn a_one_line_value_keeps_braces_that_do_not_pair() {
+    let cases = [
+        ("  with { cmd=${cmd% }", "cmd=${cmd%"),
+        ("  with { cmd=${cmd% } }", "cmd=${cmd% }"),
+        ("  with { a } }", "a }"),
+        ("  with { a} }", "a}"),
+        ("  with { } }", "}"),
+        ("  with { { }", "{"),
+        ("  with { if (x) { }", "if (x) {"),
+        ("  with { if (x) { } }", "if (x) { }"),
+    ];
+    for (field, value) in cases {
+        let source = replace_with(field);
+        let Verb::Replace { with, .. } = only_verb(&source) else {
+            panic!("not a replace");
+        };
+        assert_eq!(with, vec![value.to_string()], "{field}");
+        assert_eq!(parse(&source).unwrap().to_string(), source, "{field}");
+    }
+    let anchors = "replace {\n  file { a.py@v1 }\n  target { lines 2..4 }\n  first { fn f() { }\n  last { } }\n  with { x }\n}\n";
+    assert_eq!(parse(anchors).unwrap().to_string(), anchors);
+}
+
+#[test]
 fn a_block_that_holds_a_one_line_value_is_refused_with_the_one_line_form() {
     let cases = [
         (replace_with("  with { ${1} }"), "  with { ${1} }"),
@@ -3426,6 +3404,8 @@ fn a_block_that_holds_a_one_line_value_is_refused_with_the_one_line_form() {
             "sub {\n  file { a.py }\n  target { all lines }\n  find { a{2,3} }\n  with { b }\n  expect { 1 }\n}\n".to_string(),
             "  find { a{2,3} }",
         ),
+        (replace_with("  with { if (x) { }"), "  with { if (x) { }"),
+        (replace_with("  with { } }"), "  with { } }"),
     ];
     for (one_line, field) in cases {
         let (name, text) = field.trim().split_once(" { ").unwrap_or_default();
@@ -3440,19 +3420,7 @@ fn a_block_that_holds_a_one_line_value_is_refused_with_the_one_line_form() {
 
 #[test]
 fn a_block_keeps_a_value_that_the_one_line_form_refuses() {
-    for value in [
-        "cmd=${cmd% }",
-        "}",
-        "{",
-        "if (x) {",
-        "x ",
-        "x\t",
-        "",
-        "with { x }",
-        " with { x }",
-        "a }",
-        "} }",
-    ] {
+    for value in ["x ", "x\t", "", "with { x }", " with { x }"] {
         let source =
             replace_with(&format!("  with {{\n    {value}\n  }}").replace("\n    \n", "\n\n"));
         let Verb::Replace { with, .. } = only_verb(&source) else {
@@ -3464,29 +3432,7 @@ fn a_block_keeps_a_value_that_the_one_line_form_refuses() {
 }
 
 #[test]
-fn braces_in_a_one_line_value_get_the_exact_reply() {
-    assert_reply(
-        &replace_with("  with { cmd=${cmd% }"),
-        &[
-            "error: the value of `with` has braces that do not match",
-            " --> program:5",
-            "  |",
-            "5 |   with { cmd=${cmd% }",
-            "  |   ^^^^^^^^^^^^^^^^^^^",
-            "note: tx read \"cmd=${cmd%\" as the text between \" { \" and the last \" }\"",
-            "note: it has 1 \"{\" and 0 \"}\"",
-            "note: reading 1: the value is \"cmd=${cmd%\". Write:",
-            "  with {",
-            "    cmd=${cmd%",
-            "  }",
-            "help: reading 2: the closing \" }\" of the field is missing and the value is \"cmd=${cmd% }\". Write:",
-            "  with {",
-            "    cmd=${cmd% }",
-            "  }",
-            "",
-            "error: program rejected with 1 error; nothing staged",
-        ],
-    );
+fn a_field_name_in_a_one_line_value_gets_the_exact_reply() {
     assert_reply(
         &replace_with("  with { with { x } }"),
         &[
@@ -3622,17 +3568,17 @@ fn a_block_closes_only_at_the_indent_of_its_field() {
         panic!("not a replace");
     };
     assert_eq!(with, vec!["  }".to_string(), "}".to_string()]);
-    let lone = replace_with("  with {\n    }\n  }");
+    let lone = replace_with("  with {\n    } \n  }");
     let Verb::Replace { with, .. } = only_verb(&lone) else {
         panic!("not a replace");
     };
-    assert_eq!(with, vec!["}".to_string()]);
+    assert_eq!(with, vec!["} ".to_string()]);
     assert_eq!(parse(&lone).unwrap().to_string(), lone);
 }
 
 #[test]
 fn the_notation_in_the_reference_example_round_trips() {
-    let source = "replace {\n  file { src/lib.rs }\n  target { block brace }\n  where {\n    fn main() {\n  }\n  with {\n    fn main() {\n        run();\n    }\n  }\n}\n";
+    let source = "replace {\n  file { src/lib.rs }\n  target { block brace }\n  where { fn main() { }\n  with {\n    fn main() {\n        run();\n    }\n  }\n}\n";
     let Verb::Replace { target, with, .. } = only_verb(source) else {
         panic!("not a replace");
     };
@@ -3657,7 +3603,7 @@ fn the_bar_form_names_the_brace_form() {
     assert_eq!(failure_of(&source).errors[0].line, 5);
     assert!(first_text(&source).ends_with("help: write\n  with { with|x }"));
     let braces = replace_with("  with|a { b }");
-    assert!(first_text(&braces).ends_with("help: write\n  with {\n    a { b }\n  }"));
+    assert!(first_text(&braces).ends_with("help: write\n  with { a { b } }"));
     let empty = replace_with("  with|");
     assert!(first_text(&empty).ends_with("help: write\n  with {\n\n  }"));
     rejects(
@@ -3856,7 +3802,8 @@ fn an_unknown_field_lists_the_fields() {
 
 #[test]
 fn a_statement_reads_values_with_braces_in_every_field() {
-    let source = "delete {\n  file { a{b}.rs }\n  target { lines 1..2 }\n  first {\n    {\n  }\n  last {\n    }\n  }\n}\n";
+    let source =
+        "delete {\n  file { a{b}.rs }\n  target { lines 1..2 }\n  first { { }\n  last { } }\n}\n";
     let Verb::Delete { files, .. } = only_verb(source) else {
         panic!("not a delete");
     };

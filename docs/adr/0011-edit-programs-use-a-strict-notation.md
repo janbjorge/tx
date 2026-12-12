@@ -1,6 +1,6 @@
 # ADR-0011: Edit programs use a strict notation
 
-Status: Accepted 2026-12-10; revised 2026-12-11
+Status: Accepted 2026-12-10; revised 2026-12-12
 
 ## Context
 
@@ -48,10 +48,10 @@ codes are not used (ADR-0004).
 A statement is a verb and a brace group. Each line inside it is one
 field, and each field is `NAME { value }`. A value of one line uses the
 one-line form, braces included. `tx` finds the text by position: it is the
-text between `NAME { ` and the last ` }` of the line. A value of one line
-needs a block when it is empty, starts with a field name and ` {`, ends
-with a space or a tab, ends with ` }`, or has a different number of `{` and
-`}`. A block that holds a value that the one-line form can take is an error.
+text between `NAME { ` and the last ` }` of the line. `tx` does not count
+the braces in the text. A value of one line needs a block when it is
+empty, starts with a field name and ` {`, or ends with a space or a tab.
+A block that holds a value that the one-line form can take is an error.
 A value of several lines uses a block: `NAME {`, the value lines with the
 indent of `NAME` plus two spaces, and `}`. In a block, `tx` removes that
 indent and keeps the rest as raw text, so a brace in the text is an
@@ -141,7 +141,8 @@ The Zen of Python guided each choice. These rules follow from it.
 7. Flat. A statement is one brace group, and statements do not nest.
 8. Words for operations. Symbols only delimit statements and text.
 9. Raw text. Text has no escape sequences. A one-line value may hold
-   braces. A value that a slip in its line could change goes in a block.
+   braces, paired or not. A value that is empty, starts with a field
+   name, or ends with white space goes in a block.
 10. Useful rejection. An error gives the line, the problem, and the text
     to write.
 
@@ -156,7 +157,7 @@ No agent trial compared them. Change a row only with new evidence.
 | --- | --- |
 | A brace group with one field on each line | One statement line with text lines below it |
 | A value in braces, one line or a block | Text that runs raw to the line end |
-| A one-line value with braces, and a block only where a slip could change the text | Escapes for a brace in a one-line value, and a ban on every brace in a one-line value |
+| A one-line value with any braces, and a block only for an empty value, a leading field name, or white space at the end | Escapes for a brace in a one-line value, a ban on every brace in a one-line value, and a block for braces that do not pair |
 | One name for a field with many lines | A name on each text line |
 | Several paths in one `file` field | A separate statement for each file |
 | `all lines` as a necessary scope line | No scope line for a full file |
@@ -203,6 +204,27 @@ Two risks remain. One extra space inside the text, after `{`, gives another
 valid value, and no check can see it. A value that really ends with ` }`,
 written on one line without its closer, stays silent. This case is rare.
 
+On 2026-12-12, the owner removed the brace guard. `tx` no longer refuses a
+one-line value that ends with ` }` or has a different number of `{` and
+`}`. A [single-shot test][notation] gave 21 tasks with braces to one
+model, two times each. `tx` refused 16 of the 42 programs for the form of
+a value: 14 for braces that do not match, 1 for a value that ends with
+` }`, and 1 for a block of one line. With each value read as written, 12
+of the 16 programs gave the correct files. The guard refused more correct
+edits than slips.
+
+This adds silent cases to the two above. An extra ` }` at the end of a
+field becomes text. A field that lacks its closer loses the last ` }` of
+its text. `tx` reports neither case. In the test, 2 of the 16 programs
+staged wrong files under this reading. Both had a wrong indent and
+correct braces. The guard for a leading field name stays, so
+`with { with { x } }` is still an error.
+
+A second run of the test used the new parser and the new help text on the
+same tasks. Refusals for the form of a value went from 16 of 42 programs
+to 1. Correct first programs went from 20 of 42 to 26. That gain is not
+significant (sign test by task, p = 0.388).
+
 On 2026-12-11, the owner let a `lines N..N` span leave out the version.
 The latest agent trial ([summary][guard]) had one refusal above all
 others: "`lines N..N` needs a version", in 9 of 24 rejects. In the
@@ -223,3 +245,4 @@ prune. `PATH@3`, a version without the `v`, stays an error.
 [corpus]: https://github.com/janbjorge/tx/blob/main/research/TASK_CORPUS_2026-12-10.md
 [scan]: https://github.com/janbjorge/tx/blob/main/research/BYPASS_SCAN_2026-12-10.md
 [guard]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-11-guard/trial/summary.md
+[notation]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-12-single-shot-notation/REPORT.md

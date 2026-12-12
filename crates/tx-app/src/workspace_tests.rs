@@ -231,7 +231,6 @@ fn with_lines(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     if let [only] = lines[..]
         && !only.is_empty()
-        && !only.contains(['{', '}'])
     {
         return format!("  with {{ {only} }}\n");
     }

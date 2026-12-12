@@ -117,12 +117,10 @@ fn program(parts: &[&str]) -> String {
     parts.join("\n")
 }
 
-/// True when the one-line form cannot hold the value: it is empty, ends with
-/// white space or " }", or has a different number of braces.
+/// True when the one-line form cannot hold the value: it is empty or ends
+/// with white space.
 fn needs_block(value: &str) -> bool {
-    let opens = value.matches('{').count();
-    let closes = value.matches('}').count();
-    value.is_empty() || value.ends_with([' ', '\t']) || value.ends_with(" }") || opens != closes
+    value.is_empty() || value.ends_with([' ', '\t'])
 }
 
 /// One field in its canonical form: one line when the value allows it.
@@ -2610,7 +2608,7 @@ fn region_until_in_no_line_is_rejected() {
 
 const QUERY: &str = "fn query() {\n    let a = 1;\n    let b = 2;\n}\n\nfn other() {}\n";
 const BOB_ADDS_C: &str = "replace {\n  file { f.rs }\n  target { line }\n  where {     let a = 1; }\n  with {\n        let a = 1;\n        let c = 3;\n  }\n}\n";
-const BODY_FROM_V1: &str = "replace {\n  file { f.rs }\n  target { block brace }\n  where {\n    fn query() {\n  }\n  with {\n    fn query() {\n        let a = 1;\n        let b = 20;\n    }\n  }\n}\n";
+const BODY_FROM_V1: &str = "replace {\n  file { f.rs }\n  target { block brace }\n  where { fn query() { }\n  with {\n    fn query() {\n        let a = 1;\n        let b = 20;\n    }\n  }\n}\n";
 
 fn peek_all(workspace: &mut Workspace<MemStore>, actor: &str) {
     let (response, _) = workspace.peek("f.rs", None, None, None, actor);
@@ -2661,7 +2659,7 @@ fn an_anchored_edit_ignores_own_edits_and_edits_outside_the_target() {
         workspace.exec(BOB_ADDS_C, "alice", "c", false).0.exit_code,
         0
     );
-    let far = "replace {\n  file { f.rs }\n  target { line }\n  where { fn other() {} }\n  with {\n    fn other() { 1 }\n  }\n}\n";
+    let far = "replace {\n  file { f.rs }\n  target { line }\n  where { fn other() {} }\n  with { fn other() { 1 } }\n}\n";
     assert_eq!(workspace.exec(far, "bob", "far", false).0.exit_code, 0);
 
     let (response, _) = workspace.exec(BODY_FROM_V1, "alice", "b", false);

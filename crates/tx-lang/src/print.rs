@@ -19,31 +19,25 @@ impl fmt::Display for Program {
 
 /// Why a value of one line cannot use the one-line form `NAME { TEXT }`.
 /// tx finds TEXT by position, so each reason is a case where a slip in
-/// the line would give a TEXT that the writer did not mean.
+/// the line would give a TEXT that the writer did not mean. A brace is
+/// not a reason: tx does not count braces (ADR-0011).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reason {
     Empty,
     FieldName,
     Space,
-    Closer,
-    Braces,
 }
 
 /// The first reason, in the order of the checks, that `value` needs a
 /// block. `None` means that the value has the one-line form. The parser
 /// and the printer both use this one check.
 pub(crate) fn block_reason(value: &str) -> Option<Reason> {
-    let (opens, closes) = brace_counts(value);
     if value.is_empty() {
         Some(Reason::Empty)
     } else if leading_field(value).is_some() {
         Some(Reason::FieldName)
     } else if value.ends_with([' ', '\t']) {
         Some(Reason::Space)
-    } else if value.ends_with(" }") {
-        Some(Reason::Closer)
-    } else if opens != closes {
-        Some(Reason::Braces)
     } else {
         None
     }
@@ -65,20 +59,6 @@ pub(crate) fn leading_field(value: &str) -> Option<&'static str> {
         }
     }
     None
-}
-
-/// The number of `{` and the number of `}` in a value.
-pub(crate) fn brace_counts(value: &str) -> (usize, usize) {
-    let mut opens = 0;
-    let mut closes = 0;
-    for ch in value.chars() {
-        match ch {
-            '{' => opens += 1,
-            '}' => closes += 1,
-            _ => {}
-        }
-    }
-    (opens, closes)
 }
 
 /// The lines of a field, not indented. An empty value line stays empty.

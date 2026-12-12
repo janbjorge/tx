@@ -384,9 +384,9 @@ input byte for byte.
 | --- | --- |
 | Layout | `VERB {`, then each field with two leading spaces, then `}`. No trailing spaces. |
 | Program | One or more statements with one blank line between them. End with a newline. |
-| One-line form | Required for a value of one line, braces included, except when the value needs a block. `tx` reads the text between `NAME { ` and the last ` }` of the line. |
-| Block form | Required for a multi-line value, and for a value of one line that is empty, starts with a field name and `{`, ends with a space or a tab, ends with ` }`, or has a different number of `{` and `}`. Indent each value line to the indent of `NAME` plus two spaces. A block that holds a value that the one-line form can take is an error. |
-| Braces in text | A `{` or `}` inside a block value is literal text. Only a `}` at the indent of `NAME` closes the block. |
+| One-line form | Required for a value of one line, braces included, except when the value needs a block. `tx` reads the text between `NAME { ` and the last ` }` of the line. It does not count the braces in the text. |
+| Block form | Required for a multi-line value, and for a value of one line that is empty, starts with a field name and `{`, or ends with a space or a tab. Indent each value line to the indent of `NAME` plus two spaces. A block that holds a value that the one-line form can take is an error. |
+| Braces in text | A `{` or `}` in a value is literal text, in the one-line form and in a block. Only a `}` at the indent of `NAME` closes a block. |
 | Empty line | Write a block with one empty value line inside `with`. |
 | Order and count | Fields appear at most once and follow the synopsis order (`first` before `last`, `from` before `until`). |
 | Words | Lowercase keywords, no comments. Pass `--intent "..."` for the reason. |
@@ -395,32 +395,26 @@ input byte for byte.
 | `lines N..N` | Start cannot exceed end. One line is `lines 5..5`. |
 | Single-line fields | `where`, `first`, `last`, `from`, `until`, `find`, and `sub`'s `with` must be one line. |
 
-A value with braces that pair stays on one line, and `tx` keeps the braces
-verbatim:
+A value of one line stays on one line. `tx` keeps its braces verbatim, and
+the braces do not need to pair:
 
 ```text
 replace {
-  file { notes.txt }
+  file { app.js }
   target { line }
-  where { old note }
-  with { ${1} }
+  where { if (ready) { }
+  with { if (ready && armed) { }
 }
 ```
 
-A value that ends with ` }` goes in a block. A forgotten closer looks the
-same as such a value, so `tx` refuses the one-line form. The error shows
-both readings, each with a fix that `tx` accepts:
+`tx` does not check the braces of a value. If a field lacks its closing
+` }` and its text ends with ` }`, `tx` reads a shorter text and reports
+no error.
 
-```text
-replace {
-  file { notes.txt }
-  target { line }
-  where { old note }
-  with {
-    cmd=${cmd% }
-  }
-}
-```
+A value that starts with a field name and `{`, or ends with a space or a
+tab, goes in a block. A slip looks the same as such a value, so `tx`
+refuses the one-line form. The error shows both readings, each with a fix
+that `tx` accepts.
 
 ## Results, errors, and exit codes
 

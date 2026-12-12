@@ -50,10 +50,10 @@ Layout: `VERB {`, then one field on each line after two spaces, then `}`.
 Words are lowercase, with one space between them. Fields keep the order shown.
 A field is `NAME { value }` on one line. The value is raw text: no quotes,
 no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
-Use this form for one line of text, braces included, except when the text:
-  is empty, starts with a field name and ` {`, ends with a space or a tab,
-  ends with ` }`, or has a different number of `{` and `}`.
-Use a block for those texts and for several lines:
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
   NAME {
     first line
     second line
@@ -135,15 +135,13 @@ Example (move a function, fix an import):
   }
   TX
 
-Example (replace a line span; block form for an unmatched `}`):
+Example (replace a line span; the one-line form for a `}`):
   tx exec --intent 'clamp timeout' <<'TX'
   replace {
     file { client.rs@v1 }
     target { lines 12..15 }
     first { fn timeout( }
-    last {
-      }
-    }
+    last { } }
     with {
       fn timeout(secs: u64) -> u64 {
           secs.clamp(1, 30)

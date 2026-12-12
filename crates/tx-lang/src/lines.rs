@@ -7,7 +7,7 @@ use crate::diagnose::{
     starts_comment,
 };
 use crate::diagnostic::Diagnostic;
-use crate::print::{Reason, block_reason, brace_counts, field_lines, leading_field, pad_lines};
+use crate::print::{Reason, block_reason, field_lines, leading_field, pad_lines};
 
 pub(crate) const FIELD_NAMES: [&str; 12] = [
     "file", "target", "place", "where", "first", "last", "from", "until", "find", "with", "expect",
@@ -196,25 +196,6 @@ fn inline_error(number: usize, name: &str, text: &str, reason: Reason) -> Diagno
                 "a one-line value cannot end with white space, because a typo looks the same",
             );
             readings(error, name, &[value, (claim, Some(fixed))])
-        }
-        Reason::Closer => {
-            let fixed = text.strip_suffix(" }").unwrap_or(text);
-            let claim = format!("the last \" }}\" is a typo and the value is \"{fixed}\"");
-            let error = head("ends with \" }\"")
-                .note(read)
-                .note("a value that ends with \" }\" goes in a block, because a missing closer looks the same");
-            readings(error, name, &[value, (claim, Some(fixed))])
-        }
-        Reason::Braces => {
-            let (opens, closes) = brace_counts(text);
-            let joined = format!("{text} }}");
-            let claim = format!(
-                "the closing \" }}\" of the field is missing and the value is \"{joined}\""
-            );
-            let error = head("has braces that do not match")
-                .note(read)
-                .note(format!("it has {opens} \"{{\" and {closes} \"}}\""));
-            readings(error, name, &[value, (claim, Some(&joined))])
         }
     }
 }
