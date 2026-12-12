@@ -33,7 +33,7 @@ Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and s
 | T18 | Not started | There is no man page and no completion script. The help shows the value of `TX_AGENT`, for example `[env: TX_AGENT=alice]`. |
 | T20 to T22 | Not started | T21 needs a new export, because 328714e removed `tx export`. |
 
-D2: the first-try pass was 23/40, 23/40 and 22/40 for the old, new and fix arms of [the A/B runs](research/bench/2026-12-11-ab/REPORT.md). The target is 90%. A later run on 31ce50a got 20/40. Its results are not in the repo yet. In that run, each of the 4 failed tasks had a shell command that the harness denied (`DENY` in `bench/run.py`).
+D2: the first-try pass was 23/40, 23/40 and 22/40 for the old, new and fix arms of [the A/B runs](research/bench/2026-12-11-ab/REPORT.md). The target is 90%. A later run on 31ce50a got 20/40. Its results are not in the repo yet. In that run, each of the 4 failed tasks had a shell command that the harness denied (`DENY` in `bench/run.py`). The baseline on ea1750f, after the `DENY` fix (51f7bb2), got 28/40 ([report](research/bench/2026-12-12-baseline/REPORT.md)).
 
 Work outside the plan:
 
@@ -41,6 +41,7 @@ Work outside the plan:
 - `tx export` is gone (328714e).
 - [The SQLite study](research/sqlite/2026-12-11-study.md) has the findings F1 to F10. Two commits change how tx uses the write lock (9038d03, 2294a66).
 - The tag v0.4.0 marks the release of tx 0.4.0.
+- The paper check of scope, each and copy found no win on most of their tasks, so none of them is built ([PAPER.md](research/bench/2026-12-12-shapes/PAPER.md)).
 
 ## Decisions
 

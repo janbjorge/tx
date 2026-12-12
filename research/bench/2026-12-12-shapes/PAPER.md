@@ -182,7 +182,9 @@ more (`bench/shapes.py transcripts`).
 
 ## Recommendation
 
-This is the recommendation of the main session. The owner decides.
+This is the recommendation of the main session. On 2026-12-12 the owner
+agreed: build a concept only when the data proves a win. So copy is not
+built (C3), and scope and each are dropped until new data shows a win.
 
 - D-c: C3, no copy.
 - Scope and each fail gate 1. The plan says to rework or drop a concept
