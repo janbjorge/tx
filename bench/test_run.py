@@ -98,6 +98,18 @@ use("5", "tx commit"), res("5", "COMMITTED 1 files"),
         self.assertEqual((m.help_calls, m.exec_calls, m.exec_rejects, m.first_exec_ok), (1, 2, 1, False))
         self.assertEqual(run.first_line(m.reject_texts[0]), "error: bad value")
 
+    def test_a_chained_command_does_not_hide_a_refusal(self):
+        m = run.parse_transcript([
+            use("1", "tx exec <<'TX'\nbad\nTX\ntx diff"),
+            res("1", "error: the value of `where` has braces that do not match\n\n"
+                     "error: program rejected with 1 error; nothing staged\n"),
+            use("2", "tx exec <<'TX'\nok\nTX\ntx diff | head -5"), res("2", "OK tx#1 line 1: replace a.c"),
+            use("3", "tx exec <<'TX'\nok\nTX\nfalse"), res("3", "Exit code 1\nOK tx#2 line 1: replace a.c", True),
+            use("4", "tx exec <<'TX' 2>&1 | head -2\nbad\nTX"), res("4", "error: bad value\n  --> program:2"),
+        ])
+        self.assertEqual((m.exec_calls, m.exec_rejects, m.first_exec_ok), (4, 2, False))
+        self.assertIn("nothing staged", m.reject_texts[0])
+
     def test_classify(self):
         m = run.parse_transcript(self.sample())
         self.assertIsNone(run.classify(m, True, False, None))

@@ -111,6 +111,8 @@ EXIT_CODE = re.compile(r"Exit code:? (\d+)")
 DENIED = re.compile(r"permission|denied|not allowed|requires approval|haven't granted", re.I)
 HELP_CALL = re.compile(r"\btx\b[^\n]*?(?:--help|\s-h\b)|\btx\s+help\b")
 PROGRAM = re.compile(r"<<|<\s*[^<\s]|\|\s*tx\b")  # shortcut: a program on stdin, found by shell shape; fine for agent calls
+REJECTED = re.compile(r"^error: program rejected with \d+ errors?; nothing staged", re.M)
+ERROR_LINE = re.compile(r"^error: ", re.M)
 
 
 @dataclass
@@ -122,7 +124,7 @@ class Metrics:
     denied_calls: int = 0
     non_tx_calls: int = 0
     committed: bool = False
-    first_exec_ok: bool = False  # the first exec that sent a program exited 0
+    first_exec_ok: bool = False  # tx accepted the first exec that sent a program
     result: dict | None = None
     init: dict | None = None
     reject_texts: list[str] = field(default_factory=list)
@@ -143,6 +145,14 @@ def first_line(text: str) -> str:
     return ""
 
 
+def exec_failed(code: int, text: str) -> bool:
+    """True when tx refused the program. The exit code alone misleads: after a
+    chained command such as tx diff, the shell exits with the code of that command."""
+    if REJECTED.search(text):
+        return True
+    return "OK tx#" not in text and (code != 0 or bool(ERROR_LINE.search(text)))
+
+
 def _record_shell_cmd(m: Metrics, cmd: str, code: int, text: str, seen_first_exec: bool) -> bool:
     if not re.match(r"\s*(cd [^;&|]*(&&|;)\s*)?tx\b", cmd):
         m.non_tx_calls += 1
@@ -153,9 +163,10 @@ def _record_shell_cmd(m: Metrics, cmd: str, code: int, text: str, seen_first_exe
     kinds = set(TX_CALL.findall(cmd))
     if "exec" in kinds and sends_program:
         m.exec_calls += 1
+        failed = exec_failed(code, text)
         if not seen_first_exec:
-            seen_first_exec, m.first_exec_ok = True, code == 0
-        if code != 0:
+            seen_first_exec, m.first_exec_ok = True, not failed
+        if failed:
             m.exec_rejects += 1
             m.reject_texts.append(text.strip()[:300])
     if "commit" in kinds and code == 0:
