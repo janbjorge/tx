@@ -23,3 +23,10 @@ pub use ast::{BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb
 pub use diagnostic::{Diagnostic, render_rejection};
 pub use parse::parse;
 pub use reference::reference;
+
+/// The lines of one field of a statement, in the one spelling that the
+/// parser accepts. An error of another crate shows a field with it.
+#[must_use]
+pub fn field_lines(name: &str, values: &[&str]) -> Vec<String> {
+    print::pad_lines(print::field_lines(name, values))
+}

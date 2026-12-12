@@ -733,18 +733,10 @@ fn path_twice(line: usize, file: &FileRef) -> Failure {
     Failure::new(3, Some(&file.path), diagnostic).marked_file(file)
 }
 
-/// The lines of a field as a help shows it: the one-line form when the
-/// value allows it, else the block form.
+/// The lines of a field as a help shows it, in the one spelling that the
+/// parser accepts.
 fn field_example(name: &str, value: &str) -> Vec<String> {
-    if value.is_empty() || value.contains(['{', '}']) {
-        vec![
-            format!("  {name} {{"),
-            format!("    {value}"),
-            "  }".to_string(),
-        ]
-    } else {
-        vec![format!("  {name} {{ {value} }}")]
-    }
+    tx_lang::field_lines(name, &[value])
 }
 
 /// The text of the op for a gap, or `None` when another op carries it. On an

@@ -982,6 +982,14 @@ fn a_blank_value_line_with_the_indent_of_its_block_is_an_empty_line() {
 }
 
 #[test]
+fn the_help_of_a_pattern_with_a_brace_has_the_one_line_form() {
+    let (mut workspace, _) = setup(&[("f.txt", "f() {\n")]);
+    let source = sub_all("f.txt", "f() {", "y", 1);
+    let output = assert_rejected(&mut workspace, &source, 3);
+    assert!(output.contains("\n  find { f\\(\\) \\{ }\n"), "{output}");
+}
+
+#[test]
 fn insert_into_an_empty_file_at_both_places() {
     for place in ["before first line", "after last line"] {
         let (mut workspace, _) = setup(&[("f.txt", "")]);
