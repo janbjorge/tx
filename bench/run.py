@@ -143,8 +143,62 @@ def first_line(text: str) -> str:
     return ""
 
 
+def _record_shell_cmd(m: Metrics, cmd: str, code: int, text: str, seen_first_exec: bool) -> bool:
+    if not re.match(r"\s*(cd [^;&|]*(&&|;)\s*)?tx\b", cmd):
+        m.non_tx_calls += 1
+    sends_program = bool(PROGRAM.search(cmd))
+    if HELP_CALL.search(cmd) and not sends_program:
+        m.help_calls += 1
+        return seen_first_exec
+    kinds = set(TX_CALL.findall(cmd))
+    if "exec" in kinds and sends_program:
+        m.exec_calls += 1
+        if not seen_first_exec:
+            seen_first_exec, m.first_exec_ok = True, code == 0
+        if code != 0:
+            m.exec_rejects += 1
+            m.reject_texts.append(text.strip()[:300])
+    if "commit" in kinds and code == 0:
+        m.committed = True
+    return seen_first_exec
+
+
+def _parse_cursor_tool_call(ev: dict, m: Metrics, seen_first_exec: bool) -> bool:
+    sub = ev.get("subtype")
+    if sub == "started":
+        m.tool_calls += 1
+        return seen_first_exec
+    if sub != "completed":
+        return seen_first_exec
+    tc = ev.get("tool_call") or {}
+    shell = tc.get("shellToolCall")
+    if shell is None:
+        m.non_tx_calls += 1
+        return seen_first_exec
+    cmd = (shell.get("args") or {}).get("command", "")
+    res = shell.get("result") or {}
+    if "success" in res:
+        payload = res["success"] or {}
+        code = payload.get("exitCode", 0)
+    elif "failure" in res:
+        payload = res["failure"] or {}
+        code = payload.get("exitCode", 1)
+    else:
+        payload = {}
+        code = 1
+    text = payload.get("interleavedOutput") or (
+        (payload.get("stdout") or "") + (payload.get("stderr") or "")
+    )
+    if not text and res:
+        text = json.dumps(res)
+    if "success" not in res and "failure" not in res and ("rejected" in res or DENIED.search(text)):
+        m.denied_calls += 1
+        return seen_first_exec
+    return _record_shell_cmd(m, cmd, code, text, seen_first_exec)
+
+
 def parse_transcript(lines: list[str]) -> Metrics:
-    """Metrics from stream-json lines."""
+    """Metrics from stream-json lines (Claude and Cursor formats)."""
     uses: dict[str, dict] = {}
     m = Metrics()
     seen_first_exec = False
@@ -158,6 +212,8 @@ def parse_transcript(lines: list[str]) -> Metrics:
             m.init = ev
         elif t == "result":
             m.result = ev
+        elif t == "tool_call":
+            seen_first_exec = _parse_cursor_tool_call(ev, m, seen_first_exec)
         elif t == "assistant":
             for b in ev.get("message", {}).get("content", []):
                 if b.get("type") == "tool_use":
@@ -179,22 +235,7 @@ def parse_transcript(lines: list[str]) -> Metrics:
                     if not mm and DENIED.search(text):
                         m.denied_calls += 1
                         continue
-                if not re.match(r"\s*(cd [^;&|]*(&&|;)\s*)?tx\b", cmd):
-                    m.non_tx_calls += 1
-                sends_program = bool(PROGRAM.search(cmd))
-                if HELP_CALL.search(cmd) and not sends_program:
-                    m.help_calls += 1
-                    continue
-                kinds = set(TX_CALL.findall(cmd))
-                if "exec" in kinds and sends_program:
-                    m.exec_calls += 1
-                    if not seen_first_exec:
-                        seen_first_exec, m.first_exec_ok = True, code == 0
-                    if code != 0:
-                        m.exec_rejects += 1
-                        m.reject_texts.append(text.strip()[:300])
-                if "commit" in kinds and code == 0:
-                    m.committed = True
+                seen_first_exec = _record_shell_cmd(m, cmd, code, text, seen_first_exec)
     return m
 
 
@@ -227,7 +268,7 @@ def run_task(d: Path, args, out: Path) -> dict:
     tid = task_id(d)
     meta = json.loads((d / "meta.json").read_text())
     row: dict[str, Any] = dict(task=tid, repo=meta["slug"], file_types=meta.get("file_types"),
-               edit_shape=meta.get("edit_shape"), arm=args.arm, model=args.model)
+               edit_shape=meta.get("edit_shape"), runner=args.runner, arm=args.arm, model=args.model)
     ws = Path(tempfile.mkdtemp(prefix=f"txbench-{tid}-"))
     env = {**os.environ, "PATH": f"{TX_BIN_DIR}:{os.environ['PATH']}",
            "TX_ROOT": str(ws), "TX_AGENT": "bench"}
@@ -240,18 +281,25 @@ def run_task(d: Path, args, out: Path) -> dict:
         # tx works only inside a folder with .tx/, so the workspace starts with one.
         subprocess.run([str(TX_BIN_DIR / "tx"), "init"], cwd=ws, env=env, capture_output=True, check=True)
         diff = write_diff(d / "before", d / "after")
-        arm = ARMS[args.arm]
-        cmd = ["claude", "-p", "--model", args.model, "--safe-mode", "--strict-mcp-config",
-               "--tools", arm["tools"], "--allowedTools", arm["allowed"],
-           "--permission-prompts", "none", "--permission-mode", args.permission_mode,
-               "--disallowedTools", DENY, "--disable-slash-commands", "--no-session-persistence",
-               "--output-format", "stream-json", "--verbose", "--max-budget-usd", "1"]
+        prompt = PROMPT.format(diff=diff)
+        if args.runner == "claude":
+            arm = ARMS[args.arm]
+            cmd = ["claude", "-p", "--model", args.model, "--safe-mode", "--strict-mcp-config",
+                   "--tools", arm["tools"], "--allowedTools", arm["allowed"],
+                   "--permission-prompts", "none", "--permission-mode", args.permission_mode,
+                   "--disallowedTools", DENY, "--disable-slash-commands", "--no-session-persistence",
+                   "--output-format", "stream-json", "--verbose", "--max-budget-usd", "1"]
+            run_kwargs: dict[str, Any] = dict(input=prompt)
+        else:
+            cmd = ["agent", "-p", "--output-format", "stream-json", "--model", args.model,
+                   "--trust", "--force", "--workspace", str(ws), prompt]
+            run_kwargs = {}
         try:
-            p = subprocess.run(cmd, input=PROMPT.format(diff=diff), cwd=ws, env=env,
-                               capture_output=True, text=True, timeout=TIMEOUT_S)
+            p = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, text=True,
+                               timeout=TIMEOUT_S, **run_kwargs)
             lines = p.stdout.splitlines()
             if p.returncode != 0 and not any('"type":"result"' in x.replace(" ", "") for x in lines):
-                harness_err = f"claude exit {p.returncode}: {p.stderr[-300:]}"
+                harness_err = f"{args.runner} exit {p.returncode}: {p.stderr[-300:]}"
         except subprocess.TimeoutExpired as e:
             timed_out = True
             out_b = e.stdout or ""
@@ -270,11 +318,12 @@ def run_task(d: Path, args, out: Path) -> dict:
     # init lists installed plugin names as metadata; scan everything after it.
     blob = "\n".join(x for x in lines if '"subtype":"init"' not in x.replace(" ", "")).lower()
     leaks = [k for k in LEAK_MARKERS if k in blob]
-    leaks += [f"init.{k}" for k in ("skills", "mcp_servers") if init.get(k)]
-    if init.get("permissionMode") != args.permission_mode:
-        leaks.append(f"init.permissionMode={init.get('permissionMode')}")
-    if init and sorted(init.get("tools", [])) != ["Bash"]:
-        leaks.append(f"init.tools={init.get('tools')}")
+    if args.runner == "claude":
+        leaks += [f"init.{k}" for k in ("skills", "mcp_servers") if init.get(k)]
+        if init.get("permissionMode") != args.permission_mode:
+            leaks.append(f"init.permissionMode={init.get('permissionMode')}")
+        if init and sorted(init.get("tools", [])) != ["Bash"]:
+            leaks.append(f"init.tools={init.get('tools')}")
     row.update(
         metric_fields(m),
         cost_usd=r.get("total_cost_usd"),
@@ -358,8 +407,9 @@ def main() -> int:
         rescore(Path(sys.argv[2]))
         return 0
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--runner", default="claude", choices=("claude", "cursor"))
     ap.add_argument("--arm", default="tx", choices=sorted(ARMS))
-    ap.add_argument("--model", default="sonnet")
+    ap.add_argument("--model", default=None)
     ap.add_argument("--sample", type=int)
     ap.add_argument("--per-repo", type=int, help="at most N tasks per repo")
     ap.add_argument("--seed", type=int, default=1)
@@ -368,6 +418,8 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
+    if args.model is None:
+        args.model = "sonnet" if args.runner == "claude" else "cursor-grok-4.6-high"
 
     subprocess.run(["cargo", "build", "--release", "-p", "tx-cli"], cwd=REPO, check=True,
                    capture_output=True)
