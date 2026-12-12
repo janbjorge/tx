@@ -1,0 +1,328 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+⚡️ Stop retaining flat dependency trees (#16065)
+
+Co-authored-by: Marcelo Trylesinski <marcelotryle@gmail.com>
+
+The change, as a unified diff:
+
+diff --git a/fastapi/routing.py b/fastapi/routing.py
+index f3ff6c1..125ab51 100644
+--- a/fastapi/routing.py
++++ b/fastapi/routing.py
+@@ -807,7 +807,7 @@ class APIWebSocketRoute(routing.WebSocketRoute):
+         self.path_regex, self.path_format, self.param_convertors = compile_path(path)
+         (
+             self.dependant,
+-            self._flat_dependant,
++            _,
+             self._embed_body_fields,
+         ) = _build_dependant_with_parameterless_dependencies(
+             path=self.path_format,
+@@ -944,7 +944,6 @@ class _APIRouteLike(Protocol):
+     description: str
+     response_fields: dict[int | str, ModelField]
+     dependant: Dependant
+-    _flat_dependant: Dependant
+     _embed_body_fields: bool
+     body_field: ModelField | None
+     is_sse_stream: bool
+@@ -1091,7 +1090,7 @@ def _populate_api_route_state(
+     assert callable(endpoint), "An endpoint must be a callable"
+     (
+         route.dependant,
+-        route._flat_dependant,
++        flat_dependant,
+         route._embed_body_fields,
+     ) = _build_dependant_with_parameterless_dependencies(
+         path=route.path_format,
+@@ -1099,7 +1098,7 @@ def _populate_api_route_state(
+         dependencies=route.dependencies,
+     )
+     route.body_field = get_body_field(
+-        flat_dependant=route._flat_dependant,
++        flat_dependant=flat_dependant,
+         name=route.unique_id,
+         embed_body_fields=route._embed_body_fields,
+     )
+@@ -1145,7 +1144,6 @@ class APIRoute(routing.Route):
+     description: str
+     response_fields: dict[int | str, ModelField]
+     dependant: Dependant
+-    _flat_dependant: Dependant
+     _embed_body_fields: bool
+     body_field: ModelField | None
+     is_sse_stream: bool
+@@ -1410,7 +1408,6 @@ class _EffectiveRouteContext:
+     description: str = ""
+     response_fields: dict[int | str, ModelField] = field(default_factory=dict)
+     dependant: Dependant | None = None
+-    _flat_dependant: Dependant | None = None
+     _embed_body_fields: bool = False
+     body_field: ModelField | None = None
+     is_sse_stream: bool = False
+@@ -1486,7 +1483,7 @@ class _EffectiveRouteContext:
+         )
+         (
+             context.dependant,
+-            context._flat_dependant,
++            _,
+             context._embed_body_fields,
+         ) = _build_dependant_with_parameterless_dependencies(
+             path="",
+@@ -2080,7 +2077,7 @@ class _FrontendRouteGroup(BaseRoute):
+         self.dependency_overrides_provider = dependency_overrides_provider
+         (
+             self.dependant,
+-            self._flat_dependant,
++            _,
+             self._embed_body_fields,
+         ) = _build_dependant_with_parameterless_dependencies(
+             path="",
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek fastapi/routing.py 806..814
+fastapi/routing.py@v1  806..814 (9/6405 lines)
+806|        self.dependencies = list(dependencies or [])
+807|        self.path_regex, self.path_format, self.param_convertors = compile_path(path)
+808|        (
+809|            self.dependant,
+810|            self._flat_dependant,
+811|            self._embed_body_fields,
+812|        ) = _build_dependant_with_parameterless_dependencies(
+813|            path=self.path_format,
+814|            call=self.endpoint,
+
+$ tx peek fastapi/routing.py 943..951
+fastapi/routing.py@v1  943..951 (9/6405 lines)
+943|    dependencies: list[params.Depends]
+944|    description: str
+945|    response_fields: dict[int | str, ModelField]
+946|    dependant: Dependant
+947|    _flat_dependant: Dependant
+948|    _embed_body_fields: bool
+949|    body_field: ModelField | None
+950|    is_sse_stream: bool
+951|    is_json_stream: bool
+
+$ tx peek fastapi/routing.py 1090..1106
+fastapi/routing.py@v1  1090..1106 (17/6405 lines)
+1090|
+1091|    assert callable(endpoint), "An endpoint must be a callable"
+1092|    (
+1093|        route.dependant,
+1094|        route._flat_dependant,
+1095|        route._embed_body_fields,
+1096|    ) = _build_dependant_with_parameterless_dependencies(
+1097|        path=route.path_format,
+1098|        call=route.endpoint,
+1099|        dependencies=route.dependencies,
+1100|    )
+1101|    route.body_field = get_body_field(
+1102|        flat_dependant=route._flat_dependant,
+1103|        name=route.unique_id,
+1104|        embed_body_fields=route._embed_body_fields,
+1105|    )
+1106|    # Detect generator endpoints that should stream as JSONL or SSE
+
+$ tx peek fastapi/routing.py 1144..1152
+fastapi/routing.py@v1  1144..1152 (9/6405 lines)
+1144|    dependencies: list[params.Depends]
+1145|    description: str
+1146|    response_fields: dict[int | str, ModelField]
+1147|    dependant: Dependant
+1148|    _flat_dependant: Dependant
+1149|    _embed_body_fields: bool
+1150|    body_field: ModelField | None
+1151|    is_sse_stream: bool
+1152|    is_json_stream: bool
+
+$ tx peek fastapi/routing.py 1409..1417
+fastapi/routing.py@v1  1409..1417 (9/6405 lines)
+1409|    dependencies: list[params.Depends] = field(default_factory=list)
+1410|    description: str = ""
+1411|    response_fields: dict[int | str, ModelField] = field(default_factory=dict)
+1412|    dependant: Dependant | None = None
+1413|    _flat_dependant: Dependant | None = None
+1414|    _embed_body_fields: bool = False
+1415|    body_field: ModelField | None = None
+1416|    is_sse_stream: bool = False
+1417|    is_json_stream: bool = False
+
+$ tx peek fastapi/routing.py 1485..1493
+fastapi/routing.py@v1  1485..1493 (9/6405 lines)
+1485|            dependency_overrides_provider=include_context.dependency_overrides_provider,
+1486|        )
+1487|        (
+1488|            context.dependant,
+1489|            context._flat_dependant,
+1490|            context._embed_body_fields,
+1491|        ) = _build_dependant_with_parameterless_dependencies(
+1492|            path="",
+1493|            call=_frontend_dependency_endpoint,
+
+$ tx peek fastapi/routing.py 2079..2087
+fastapi/routing.py@v1  2079..2087 (9/6405 lines)
+2079|        self.dependencies = list(dependencies or [])
+2080|        self.dependency_overrides_provider = dependency_overrides_provider
+2081|        (
+2082|            self.dependant,
+2083|            self._flat_dependant,
+2084|            self._embed_body_fields,
+2085|        ) = _build_dependant_with_parameterless_dependencies(
+2086|            path="",
+2087|            call=_frontend_dependency_endpoint,
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.

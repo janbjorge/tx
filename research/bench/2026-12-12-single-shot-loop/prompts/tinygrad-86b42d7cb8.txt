@@ -1,0 +1,297 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+clean up unbroadcast [PR] (#17182)
+
+also renamed
+unbroadcast -> pm_expand_broadcast,
+broadcast_binary -> expand_broadcast
+
+The change, as a unified diff:
+
+diff --git a/tinygrad/codegen/__init__.py b/tinygrad/codegen/__init__.py
+index 8da1a2a..cb52a3a 100644
+--- a/tinygrad/codegen/__init__.py
++++ b/tinygrad/codegen/__init__.py
+@@ -26,7 +26,7 @@ from tinygrad.codegen.late.linearizer import CFGContext, pm_split_ends, pm_add_c
+ from tinygrad.codegen.late.regalloc import LinearScanRegallocContext, pm_regalloc_rewrite
+ from tinygrad.codegen.late.coalesce import memory_coalescing, pm_simplify_add_image
+ from tinygrad.helpers import all_same, flatten, argsort, partition
+-from tinygrad.uop.ops import _align_left, _broadcast_shape, identity_element
++from tinygrad.uop.ops import _broadcast_shape, identity_element
+ from tinygrad.schedule.rangeify import BufferizeOpts
+ 
+ def do_number_param(ctx:list[int], x:UOp):
+@@ -88,25 +88,20 @@ expander2 = PatternMatcher([
+   (UPat(Ops.WMMA, name="u"), expand_wmma),
+ ])+pm_flatten_range+mop_cleanup
+ 
+-def broadcast_binary(x:UOp):
++def expand_broadcast(x:UOp):
+   shapes = [u._shape for u in x.src]
+   if any(s is None for s in shapes) or all_same(shapes): return None
+-  shaped_aligned = _align_left(*shapes)
+-  broadcasted = _broadcast_shape(*shapes)
+-  src_reshaped = [u.reshape(shp).expand(broadcasted) for u,shp in zip(x.src, shaped_aligned)]
+-  return x.replace(src=tuple(src_reshaped))
++  shape = _broadcast_shape(*shapes)
++  return x.replace(src=tuple([u.expand(shape) for u in x.src]))
+ 
+ def broadcast_and_devec_wmma(b:UOp):
+   shapes = [u.shape[:-1] for u in b.src]
+   if all_same(shapes): return None
+-  shaped_aligned = _align_left(*shapes)
+-  broadcasted = _broadcast_shape(*shapes)
+-  src_reshaped = [u.reshape(shp+(u.shape[-1],)).expand(broadcasted+(u.shape[-1],))
+-                  for u,shp in zip(b.src, shaped_aligned)]
++  shape = _broadcast_shape(*shapes)
++  src_expanded = tuple([u.expand(shape+(u.shape[-1],)) for u in b.src])
+   src = []
+   for idx in itertools.product(*[range(i) for i in b.shape[:-1]]):
+-    idx_c = [UOp.const(dtypes.weakint, i) for i in idx]
+-    src.append(b.replace(src=tuple([x.index(*idx_c) for x in src_reshaped])))
++    src.append(b.replace(src=tuple([x.index(*idx) for x in src_expanded])))
+   return UOp.stack(*src).reshape(b.shape)
+ 
+ pm_wmma_add = PatternMatcher([
+@@ -119,8 +114,8 @@ pm_wmma_add = PatternMatcher([
+     lambda wmma,reshape,permute,add: (wmma + add.permute(argsort(permute.arg)).reshape(wmma.shape)).reshape(reshape.shape).permute(permute.arg)),
+ ])
+ 
+-unbroadcast = pm_wmma_add+PatternMatcher([
+-  (UPat(GroupOp.Binary|GroupOp.Ternary|{Ops.STORE}, name="x"), broadcast_binary),
++pm_expand_broadcast = pm_wmma_add+PatternMatcher([
++  (UPat(GroupOp.Binary|GroupOp.Ternary|{Ops.STORE}, name="x"), expand_broadcast),
+   (UPat(Ops.WMMA, name="b"), broadcast_and_devec_wmma),
+ ])
+ 
+@@ -302,7 +297,7 @@ def full_rewrite_to_sink(ast:UOp, ren:Renderer, optimize:bool=True) -> UOp:
+ 
+   # **** optimizations are done, now we lower to actual code ****
+ 
+-  sink = graph_rewrite(sink, symbolic_simple+unbroadcast+pm_add_loads, name="*** unbroadcast / add loads")
++  sink = graph_rewrite(sink, symbolic_simple+pm_expand_broadcast+pm_add_loads, name="*** expand broadcast / add loads")
+ 
+   # devectorize
+   sink = graph_rewrite(sink, symbolic_simple+devectorizer2, ctx=ren, name="devectorize2")
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek tinygrad/codegen/__init__.py 25..33
+tinygrad/codegen/__init__.py@v1  25..33 (9/462 lines)
+25|from tinygrad.codegen.late.linearizer import CFGContext, pm_split_ends, pm_add_control_flow, linearize
+26|from tinygrad.codegen.late.regalloc import LinearScanRegallocContext, pm_regalloc_rewrite
+27|from tinygrad.codegen.late.coalesce import memory_coalescing, pm_simplify_add_image
+28|from tinygrad.helpers import all_same, flatten, argsort, partition
+29|from tinygrad.uop.ops import _align_left, _broadcast_shape, identity_element
+30|from tinygrad.schedule.rangeify import BufferizeOpts
+31|
+32|def do_number_param(ctx:list[int], x:UOp):
+33|  if x.arg.slot != -1: return None
+
+$ tx peek tinygrad/codegen/__init__.py 87..113
+tinygrad/codegen/__init__.py@v1  87..113 (27/462 lines)
+87|    .reshape(tuple([r.vmax+1 if i == ctx[r.arg[0]] else 1 for i in range(len(ctx))])) if r.arg[0] in ctx else None),
+88|  (UPat(Ops.WMMA, name="u"), expand_wmma),
+89|])+pm_flatten_range+mop_cleanup
+90|
+91|def broadcast_binary(x:UOp):
+92|  shapes = [u._shape for u in x.src]
+93|  if any(s is None for s in shapes) or all_same(shapes): return None
+94|  shaped_aligned = _align_left(*shapes)
+95|  broadcasted = _broadcast_shape(*shapes)
+96|  src_reshaped = [u.reshape(shp).expand(broadcasted) for u,shp in zip(x.src, shaped_aligned)]
+97|  return x.replace(src=tuple(src_reshaped))
+98|
+99|def broadcast_and_devec_wmma(b:UOp):
+100|  shapes = [u.shape[:-1] for u in b.src]
+101|  if all_same(shapes): return None
+102|  shaped_aligned = _align_left(*shapes)
+103|  broadcasted = _broadcast_shape(*shapes)
+104|  src_reshaped = [u.reshape(shp+(u.shape[-1],)).expand(broadcasted+(u.shape[-1],))
+105|                  for u,shp in zip(b.src, shaped_aligned)]
+106|  src = []
+107|  for idx in itertools.product(*[range(i) for i in b.shape[:-1]]):
+108|    idx_c = [UOp.const(dtypes.weakint, i) for i in idx]
+109|    src.append(b.replace(src=tuple([x.index(*idx_c) for x in src_reshaped])))
+110|  return UOp.stack(*src).reshape(b.shape)
+111|
+112|pm_wmma_add = PatternMatcher([
+113|  (UPat(Ops.WMMA, name="wmma") + UPat.var("add"),
+
+$ tx peek tinygrad/codegen/__init__.py 118..127
+tinygrad/codegen/__init__.py@v1  118..127 (10/462 lines)
+118|  (UPat(Ops.PERMUTE, src=(UPat(Ops.RESHAPE, src=(UPat(Ops.WMMA, name="wmma"), UPat()), name="reshape"),), name="permute") + UPat.var("add"),
+119|    lambda wmma,reshape,permute,add: (wmma + add.permute(argsort(permute.arg)).reshape(wmma.shape)).reshape(reshape.shape).permute(permute.arg)),
+120|])
+121|
+122|unbroadcast = pm_wmma_add+PatternMatcher([
+123|  (UPat(GroupOp.Binary|GroupOp.Ternary|{Ops.STORE}, name="x"), broadcast_binary),
+124|  (UPat(Ops.WMMA, name="b"), broadcast_and_devec_wmma),
+125|])
+126|
+127|def do_devectorize(b:UOp):
+
+$ tx peek tinygrad/codegen/__init__.py 301..309
+tinygrad/codegen/__init__.py@v1  301..309 (9/462 lines)
+301|  sink = graph_rewrite(sink, pm_add_gpudims, ctx=ren, name="add gpudims")
+302|
+303|  # **** optimizations are done, now we lower to actual code ****
+304|
+305|  sink = graph_rewrite(sink, symbolic_simple+unbroadcast+pm_add_loads, name="*** unbroadcast / add loads")
+306|
+307|  # devectorize
+308|  sink = graph_rewrite(sink, symbolic_simple+devectorizer2, ctx=ren, name="devectorize2")
+309|
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.

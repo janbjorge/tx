@@ -1,0 +1,325 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+fix presence keys colliding with object prototype chain
+
+The change, as a unified diff:
+
+diff --git a/assets/js/phoenix/presence.js b/assets/js/phoenix/presence.js
+index cfb5af6..01a4259 100644
+--- a/assets/js/phoenix/presence.js
++++ b/assets/js/phoenix/presence.js
+@@ -8,7 +8,7 @@ export default class Presence {
+ 
+   constructor(channel, opts = {}){
+     let events = opts.events || {state: "presence_state", diff: "presence_diff"}
+-    this.state = {}
++    this.state = Object.create(null)
+     this.pendingDiffs = []
+     this.channel = channel
+     this.joinRef = null
+@@ -66,9 +66,10 @@ export default class Presence {
+    * @returns {Presence}
+    */
+   static syncState(currentState, newState, onJoin, onLeave){
+-    let state = this.clone(currentState)
+-    let joins = {}
+-    let leaves = {}
++    let state = this.toNullProtoObj(this.clone(currentState))
++    newState = this.toNullProtoObj(newState)
++    let joins = Object.create(null)
++    let leaves = Object.create(null)
+ 
+     this.map(state, (key, presence) => {
+       if(!newState[key]){
+@@ -107,6 +108,7 @@ export default class Presence {
+    * @returns {Presence}
+    */
+   static syncDiff(state, diff, onJoin, onLeave){
++    state = this.toNullProtoObj(state)
+     let {joins, leaves} = this.clone(diff)
+     if(!onJoin){ onJoin = function (){ } }
+     if(!onLeave){ onLeave = function (){ } }
+@@ -158,5 +160,20 @@ export default class Presence {
+     return Object.getOwnPropertyNames(obj).map(key => func(key, obj[key]))
+   }
+ 
++  // Presence keys are chosen on the server and may collide with
++  // Object.prototype properties ("__proto__", "constructor", ...), so any
++  // object indexed by presence key must not have a prototype chain
++  //
++  // TODO: replace the null-prototype objects with Maps in Phoenix 2.0
++  // (breaking change for the lower-level static API)
++  static toNullProtoObj(obj){
++    if(Object.getPrototypeOf(obj) === null){ return obj }
++    let cleaned = Object.create(null)
++    Object.getOwnPropertyNames(obj).forEach(key => {
++      cleaned[key] = obj[key]
++    })
++    return cleaned
++  }
++
+   static clone(obj){ return JSON.parse(JSON.stringify(obj)) }
+ }
+diff --git a/assets/test/presence_test.js b/assets/test/presence_test.js
+index 09c22ae..b3861d6 100644
+--- a/assets/test/presence_test.js
++++ b/assets/test/presence_test.js
+@@ -132,6 +132,41 @@ describe("syncDiff", () => {
+   })
+ })
+ 
++describe("keys colliding with Object.prototype properties", () => {
++  // built via JSON.parse because a "__proto__" key in an object literal would
++  // set the prototype instead of creating an own property
++  const protoState = JSON.parse(`{
++    "__proto__": {"metas": [{"id": 1, "phx_ref": "1"}]},
++    "constructor": {"metas": [{"id": 2, "phx_ref": "2"}]},
++    "hasOwnProperty": {"metas": [{"id": 3, "phx_ref": "3"}]}
++  }`)
++
++  it("syncState joins and leaves them without touching the prototype", () => {
++    let joined = []
++    let state = Presence.syncState({}, protoState, key => joined.push(key))
++
++    expect(Object.getPrototypeOf(state)).toBe(null)
++    expect(joined).toEqual(["__proto__", "constructor", "hasOwnProperty"])
++    expect(Presence.list(state, (key, {metas}) => metas[0].id)).toEqual([1, 2, 3])
++
++    let left = []
++    state = Presence.syncState(state, {}, null, key => left.push(key))
++    expect(left).toEqual(["__proto__", "constructor", "hasOwnProperty"])
++    expect(Presence.list(state)).toEqual([])
++    expect(Object.prototype.metas).toBe(undefined)
++  })
++
++  it("syncDiff joins and leaves them without touching the prototype", () => {
++    let diff = JSON.parse(`{"joins": {"__proto__": {"metas": [{"id": 1, "phx_ref": "1"}]}}, "leaves": {}}`)
++    let state = Presence.syncDiff({}, diff)
++    expect(Presence.list(state, (key, {metas}) => [key, metas[0].id])).toEqual([["__proto__", 1]])
++
++    state = Presence.syncDiff(state, JSON.parse(`{"joins": {}, "leaves": {"__proto__": {"metas": [{"id": 1, "phx_ref": "1"}]}}}`))
++    expect(Presence.list(state)).toEqual([])
++    expect(Object.prototype.metas).toBe(undefined)
++  })
++})
++
+ describe("list", () => {
+   it("lists full presence by default", () => {
+     let state = fixtures.state()
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek assets/js/phoenix/presence.js 7..15
+assets/js/phoenix/presence.js@v1  7..15 (9/162 lines)
+7|export default class Presence {
+8|
+9|  constructor(channel, opts = {}){
+10|    let events = opts.events || {state: "presence_state", diff: "presence_diff"}
+11|    this.state = {}
+12|    this.pendingDiffs = []
+13|    this.channel = channel
+14|    this.joinRef = null
+15|    this.caller = {
+
+$ tx peek assets/js/phoenix/presence.js 65..75
+assets/js/phoenix/presence.js@v1  65..75 (11/162 lines)
+65|   *
+66|   * @returns {Presence}
+67|   */
+68|  static syncState(currentState, newState, onJoin, onLeave){
+69|    let state = this.clone(currentState)
+70|    let joins = {}
+71|    let leaves = {}
+72|
+73|    this.map(state, (key, presence) => {
+74|      if(!newState[key]){
+75|        leaves[key] = presence
+
+$ tx peek assets/js/phoenix/presence.js 105..114
+assets/js/phoenix/presence.js@v1  105..114 (10/162 lines)
+105|   * joining or leaving from a device.
+106|   *
+107|   * @returns {Presence}
+108|   */
+109|  static syncDiff(state, diff, onJoin, onLeave){
+110|    let {joins, leaves} = this.clone(diff)
+111|    if(!onJoin){ onJoin = function (){ } }
+112|    if(!onLeave){ onLeave = function (){ } }
+113|
+114|    this.map(joins, (key, newPresence) => {
+
+$ tx peek assets/js/phoenix/presence.js 156..162
+assets/js/phoenix/presence.js@v1  156..162 (7/162 lines)
+156|
+157|  static map(obj, func){
+158|    return Object.getOwnPropertyNames(obj).map(key => func(key, obj[key]))
+159|  }
+160|
+161|  static clone(obj){ return JSON.parse(JSON.stringify(obj)) }
+162|}
+
+$ tx peek assets/test/presence_test.js 127..136
+assets/test/presence_test.js@v1  127..136 (10/266 lines)
+127|    state = Presence.syncDiff(state, {joins: {}, leaves: {u1: {metas: [{id: 1, phx_ref: "1"}]}}})
+128|
+129|    expect(state).toEqual({
+130|      u1: {metas: [{id: 1, phx_ref: "1.2"}]},
+131|    })
+132|  })
+133|})
+134|
+135|describe("list", () => {
+136|  it("lists full presence by default", () => {
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.

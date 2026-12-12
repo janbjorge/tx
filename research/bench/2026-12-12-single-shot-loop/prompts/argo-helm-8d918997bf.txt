@@ -1,0 +1,438 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+docs(github): close Security Slam Chronicler documentation gaps (#4124)
+
+* docs(github): close Security Slam Chronicler documentation gaps
+
+What/Why
+
+Link the existing provenance, support, and governance docs from
+Security Insights, add build instructions to CONTRIBUTING.md, and add
+response-timeframe, SCA, and SAST sections to SECURITY.md for OSPS
+Baseline Level 3: DO-03.01, DO-03.02, DO-04.01, DO-05.01, DO-07.01,
+GV-01.02, GV-04.01, VM-01.01, VM-05.01, VM-05.02, VM-06.01.
+
+Proof it works
+
+cue vet passes against the v2.2.0 schema. The new link targets return
+200. The documented build steps package charts/argo-cd locally.
+
+Risk
+
+Low. Docs and metadata only. The SECURITY.md sections hold TODO
+placeholders for the maintainers to fill before merge.
+
+AI role
+
+Claude Opus 5.5 drafted the edits from the Security Slam chronicler
+skill and the OpenSSF OSPS Templates; jmeridth reviewed.
+
+Review focus
+
+The remediation windows and response timeframes the maintainers can
+commit to.
+
+Signed-off-by: jmeridth <jmeridth@gmail.com>
+
+* docs(github): match SECURITY.md and CONTRIBUTING.md to how the repo works
+
+## What/Why
+
+Address review on #4124: Renovate does not bump chart dependencies, releases have no automated findings gate, and the hardcoded Helm version would go stale.
+
+## Proof it works
+
+Checked against renovate.json (redis-ha rule has enabled: false), publish.yml (publishes every merge to charts/), and lint-and-test.yml (Helm version source).
+
+## Risk
+
+Low. Documentation only.
+
+## AI role
+
+Edits drafted by Claude Opus 5.5 from the reviewer's comments, reviewed and approved by a human.
+
+## Review focus
+
+Whether maintainers agree to the human merge gate described under Dependency Security.
+
+Signed-off-by: jmeridth <jmeridth@gmail.com>
+
+* docs(github): fill SECURITY.md response, dependency, and static analysis policy
+
+What/Why
+Replace every TODO(maintainers) placeholder with a concrete policy so the
+Chronicler and Defender controls (VM-01.01, VM-05.01, VM-05.02, VM-06.01)
+have real content. Dependency and static analysis rules use severity gates
+instead of day windows, so the project commits to as few deadlines as
+possible.
+
+Proof it works
+Ran the pvtr-github-repo-scanner matchers (origin/main d2c7cf3) against the
+new SECURITY.md: VM-05.01, VM-05.02, and VM-06.01 all match with no
+contradiction flagged.
+
+Risk
+Low. Documentation only, but each value is a public commitment: 10 business
+day response targets, 90 day disclosure, a fix for critical and high
+dependency CVEs in the first release after a fix exists, and the license
+list.
+
+AI role
+Drafted by Claude Opus 5.5, including the scanner verification. Response
+targets follow Marco Maurer's suggestion. jmeridth chose to fill the values
+now and let maintainers request changes.
+
+Review focus
+Each value in the PR description table, especially the critical and high
+CVE commitment and the license list.
+
+Signed-off-by: jmeridth <jmeridth@gmail.com>
+
+* docs(github): describe actual dependency practice in SECURITY.md
+
+What/Why
+Replace the critical and high CVE commitment and the before-merge release
+gate with a description of what maintainers actually do. Both promised
+practices the project does not run: argo-cd has shipped stale redis and
+HAProxy images since fixed tags appeared (see #4098), and no one has
+documented an exception for them.
+
+Proof it works
+The SECURITY.md text now matches renovate.json (redis-ha disabled, redis
+tracked) and values.yaml (HAProxy repository overridden without a tag).
+
+Risk
+Low. Documentation only. OSPS Baseline VM-05.01 and VM-05.02 return to
+Needs Review, as they were before this pull request. VM-06.01 is unchanged.
+
+AI role
+Drafted by Claude Opus 5.5 from tico24's review comments. jmeridth approved
+the wording.
+
+Review focus
+Whether the license paragraph should also go, since nothing enforces it
+automatically either.
+
+Signed-off-by: jmeridth <jmeridth@gmail.com>
+
+* docs(github): note that Renovate skips argo-cd's redis image too
+
+What/Why
+Renovate does not bump argo-cd's redis image either: the Dependency
+Dashboard lists 8.6.4-alpine with no update, though 8.6.6-alpine has been
+out since 18 September. Cover both images until #4099 fixes the rule, using
+tico24's suggested wording.
+
+Proof it works
+The Dependency Dashboard (#4137) lists redis 8.6.4-alpine with no pending
+update.
+
+Risk
+Low. Documentation only.
+
+AI role
+Applied by Claude Opus 5.5 from tico24's review suggestion. jmeridth
+approved.
+
+Review focus
+None beyond the wording tico24 proposed.
+
+Signed-off-by: jmeridth <jmeridth@gmail.com>
+
+---------
+
+Signed-off-by: jmeridth <jmeridth@gmail.com>
+Co-authored-by: Marco Maurer (-Kilchhofer) <mkilchhofer@users.noreply.github.com>
+
+The change, as a unified diff:
+
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index adb7529..d38c9b4 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -200,6 +200,18 @@ CI runs on every pull request. The `chart-test` job lints each changed chart wit
+ 
+ A pull request that adds or changes chart behavior behind a value must add or update a values file in that chart's `ci/` directory, so `ct install` exercises the new behavior. Reviewers ask for one when it is missing.
+ 
++## Building Charts
++
++You need [Helm](https://helm.sh/docs/intro/install/) (CI's version is in `.github/workflows/lint-and-test.yml`). Charts with dependencies, such as `argo-cd`, also need the chart repositories listed in [ct-lint.yaml](./.github/configs/ct-lint.yaml).
++
++```shell
++helm repo add dandydeveloper https://dandydeveloper.github.io/charts/
++helm dependency build charts/argo-cd
++helm package charts/argo-cd
++```
++
++Replace `argo-cd` with the chart you changed. `helm package` writes the chart archive to the current directory.
++
+ ## Publishing Changes
+ 
+ Changes are automatically publish whenever a commit is merged to the `main` branch by the CI job (see `./.github/workflows/publish.yml`).
+diff --git a/SECURITY.md b/SECURITY.md
+index 2c1d818..3d9326b 100644
+--- a/SECURITY.md
++++ b/SECURITY.md
+@@ -24,6 +24,32 @@ A repository owner/maintainer will respond as fast as possible to coordinate con
+ 
+ Thank you for helping to ensure this code stays secure.
+ 
++<!-- Adapted from the Coordinated Vulnerability Disclosure Policy template in the
++     OpenSSF OSPS Templates (ORBIT Definitions SIG), CC BY 4.0: https://github.com/eddie-knight/osps-templates -->
++## Response Timeframes
++
++Argo Helm is maintained by volunteers, so these are targets, not guarantees. We aim to acknowledge a report within 10 business days and to share an initial assessment (validity, severity, affected charts) within 10 business days of acknowledgement.
++
++Details stay private until a fix is released or 90 days have passed since confirmation, whichever comes first, unless the reporter and maintainers agree to a different timeline. We publish a GitHub Security Advisory with the affected chart versions and remediation steps, and credit the reporter unless they ask to stay anonymous.
++
++<!-- Adapted from the Software Composition Analysis Policy template in the
++     OpenSSF OSPS Templates (ORBIT Definitions SIG), CC BY 4.0: https://github.com/eddie-knight/osps-templates -->
++## Dependency Security
++
++Renovate tracks upstream application versions and container images. Dependabot tracks GitHub Actions. Chart dependencies (argo-cd's redis-ha) are bumped by hand. Vulnerabilities in the upstream Argo applications follow that application's security policy, linked above.
++
++Renovate opens a pull request when a container image it tracks publishes a new version, and maintainers merge those as review time allows. Nothing in CI scans dependencies for vulnerabilities, and releases are not gated on them. argo-cd's redis and HAProxy images aren't currently bumped by Renovate and can fall behind upstream fixes (see [#4098](https://github.com/argoproj/argo-helm/issues/4098)).
++
++Dependencies must use an OSI-approved license. A dependency with a disallowed license must be replaced or removed. Disallowed licenses are any license that is not OSI-approved, including source-available licenses such as SSPL-1.0, BUSL-1.1, and Elastic-2.0. A new dependency under a strong copyleft license, such as GPL or AGPL, needs maintainer review before it is added.
++
++<!-- Adapted from the Static Application Security Testing Policy template in the
++     OpenSSF OSPS Templates (ORBIT Definitions SIG), CC BY 4.0: https://github.com/eddie-knight/osps-templates -->
++## Static Analysis
++
++zizmor audits GitHub Actions workflows, and actionlint and shellcheck check workflows and scripts, on every pull request (see `.github/workflows/actions-lint.yaml`). All three are required status checks.
++
++Low, medium, and high severity findings must be fixed, or suppressed in `.github/zizmor.yml` with a documented reason, before the pull request merges.
++
+ ## Secrets Management
+ 
+ The workflows in this repository keep long-lived credentials to a minimum:
+diff --git a/security-insights.yaml b/security-insights.yaml
+index 0ea0c9a..45d351c 100644
+--- a/security-insights.yaml
++++ b/security-insights.yaml
+@@ -27,6 +27,8 @@ project:
+         Argo Helm is the repository for Argo project Helm charts.
+   documentation:
+     detailed-guide: https://github.com/argoproj/argo-helm/blob/main/README.md
++    signature-verification: https://github.com/argoproj/argo-helm/blob/main/README.md#verifying-chart-provenance
++    support-policy: https://github.com/argoproj/argo-helm/blob/main/README.md#version-support-policy
+     code-of-conduct: https://github.com/cncf/foundation/blob/master/code-of-conduct.md
+   vulnerability-reporting:
+     reports-accepted: true
+@@ -111,6 +113,8 @@ repository:
+   documentation:
+     contributing-guide: https://github.com/argoproj/argo-helm/blob/main/CONTRIBUTING.md
+     dependency-management-policy: https://github.com/argoproj/argo-helm/blob/main/CONTRIBUTING.md#new-application-versions
++    governance: https://github.com/argoproj/argoproj/blob/main/community/membership.md
++    security-policy: https://github.com/argoproj/argo-helm/blob/main/SECURITY.md
+   release:
+     automated-pipeline: true
+     distribution-points:
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek CONTRIBUTING.md 198..207
+CONTRIBUTING.md@v1  198..207 (10/209 lines)
+198|
+199|### Maintaining Tests
+200|
+201|A pull request that adds or changes chart behavior behind a value must add or update a values file in that chart's `ci/` directory, so `ct install` exercises the new behavior. Reviewers ask for one when it is missing.
+202|
+203|## Publishing Changes
+204|
+205|Changes are automatically publish whenever a commit is merged to the `main` branch by the CI job (see `./.github/workflows/publish.yml`).
+206|
+207|## Becoming a Maintainer
+
+$ tx peek SECURITY.md 22..31
+SECURITY.md@v1  22..31 (10/36 lines)
+22|
+23|A repository owner/maintainer will respond as fast as possible to coordinate confirmation of issue and remediation.
+24|
+25|Thank you for helping to ensure this code stays secure.
+26|
+27|## Secrets Management
+28|
+29|The workflows in this repository keep long-lived credentials to a minimum:
+30|
+31|* Each job gets a GitHub token limited to the permissions that job declares.
+
+$ tx peek security-insights.yaml 25..34
+security-insights.yaml@v1  25..34 (10/120 lines)
+25|      url: https://github.com/argoproj/argo-helm
+26|      comment: |
+27|        Argo Helm is the repository for Argo project Helm charts.
+28|  documentation:
+29|    detailed-guide: https://github.com/argoproj/argo-helm/blob/main/README.md
+30|    code-of-conduct: https://github.com/cncf/foundation/blob/master/code-of-conduct.md
+31|  vulnerability-reporting:
+32|    reports-accepted: true
+33|    bug-bounty-available: false
+34|    contact:
+
+$ tx peek security-insights.yaml 109..118
+security-insights.yaml@v1  109..118 (10/120 lines)
+109|          OSPS Baseline Level 3 weekly and on demand, and publishes
+110|          signed results to grc.store.
+111|  documentation:
+112|    contributing-guide: https://github.com/argoproj/argo-helm/blob/main/CONTRIBUTING.md
+113|    dependency-management-policy: https://github.com/argoproj/argo-helm/blob/main/CONTRIBUTING.md#new-application-versions
+114|  release:
+115|    automated-pipeline: true
+116|    distribution-points:
+117|      - uri: https://argoproj.github.io/argo-helm
+118|        comment: Argo Helm Chart Repository
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.

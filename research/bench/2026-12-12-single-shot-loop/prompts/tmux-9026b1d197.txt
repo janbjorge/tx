@@ -1,0 +1,292 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+Complete layout names and options again, GitHub issue 5731 from
+intertermux at gmail dot com.
+
+The change, as a unified diff:
+
+diff --git a/prompt.c b/prompt.c
+index 300b278..39261e2 100644
+--- a/prompt.c
++++ b/prompt.c
+@@ -1,4 +1,4 @@
+-/* $OpenBSD: prompt.c,v 1.7 2026/09/09 07:53:03 nicm Exp $ */
++/* $OpenBSD: prompt.c,v 1.8 2026/10/13 07:56:00 nicm Exp $ */
+ 
+ /*
+  * Copyright (c) 2026 Nicholas Marriott <nicholas.marriott@gmail.com>
+@@ -1555,14 +1555,25 @@ prompt_complete_add(char ***list, u_int *size, const char *s)
+ 
+ /* Build completion list. */
+ static char **
+-prompt_complete_commands(u_int *size, const char *s)
++prompt_complete_commands(u_int *size, const char *s, int at_start)
+ {
+-	char				**list = NULL, *tmp;
+-	const char			*value, *cp;
+-	const struct cmd_entry		**cmdent;
+-	size_t				 slen = strlen(s), valuelen;
+-	struct options_entry		*o;
+-	struct options_array_item	*a;
++	char				 **list = NULL, *tmp;
++	const char			 **layout, *value, *cp;
++	const struct cmd_entry		 **cmdent;
++	const struct options_table_entry  *oe;
++	size_t				  slen = strlen(s), valuelen;
++	struct options_entry		 *o;
++	struct options_array_item	 *a;
++	const char			 *layouts[] = {
++		"even-horizontal",
++		"even-vertical",
++		"main-horizontal",
++		"main-horizontal-mirrored",
++		"main-vertical",
++		"main-vertical-mirrored",
++		"tiled",
++		NULL
++	};
+ 
+ 	*size = 0;
+ 	for (cmdent = cmd_table; *cmdent != NULL; cmdent++) {
+@@ -1588,6 +1599,16 @@ prompt_complete_commands(u_int *size, const char *s)
+ 			a = options_array_next(a);
+ 		}
+ 	}
++	if (at_start)
++		return (list);
++	for (oe = options_table; oe->name != NULL; oe++) {
++		if (strncmp(oe->name, s, slen) == 0)
++			prompt_complete_add(&list, size, oe->name);
++	}
++	for (layout = layouts; *layout != NULL; layout++) {
++		if (strncmp(*layout, s, slen) == 0)
++			prompt_complete_add(&list, size, *layout);
++	}
+ 	return (list);
+ }
+ 
+@@ -1671,11 +1692,10 @@ prompt_complete(struct prompt *pr, const char *word, u_int offset)
+ 	char	**list = NULL, *out = NULL;
+ 	u_int	  size = 0, i;
+ 
+-	if (pr->type != PROMPT_TYPE_COMMAND || offset != 0 ||
+-	    *word == '\0')
++	if (pr->type != PROMPT_TYPE_COMMAND || *word == '\0')
+ 		return (NULL);
+ 
+-	list = prompt_complete_commands(&size, word);
++	list = prompt_complete_commands(&size, word, offset == 0);
+ 	if (size == 0) {
+ 		free(list);
+ 		return (NULL);
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek prompt.c 1..5
+prompt.c@v1  1..5 (5/1736 lines)
+1|/* $OpenBSD: prompt.c,v 1.7 2026/09/09 07:53:03 nicm Exp $ */
+2|
+3|/*
+4| * Copyright (c) 2026 Nicholas Marriott <nicholas.marriott@gmail.com>
+5| *
+
+$ tx peek prompt.c 1554..1569
+prompt.c@v1  1554..1569 (16/1736 lines)
+1554|}
+1555|
+1556|/* Build completion list. */
+1557|static char **
+1558|prompt_complete_commands(u_int *size, const char *s)
+1559|{
+1560|	char				**list = NULL, *tmp;
+1561|	const char			*value, *cp;
+1562|	const struct cmd_entry		**cmdent;
+1563|	size_t				 slen = strlen(s), valuelen;
+1564|	struct options_entry		*o;
+1565|	struct options_array_item	*a;
+1566|
+1567|	*size = 0;
+1568|	for (cmdent = cmd_table; *cmdent != NULL; cmdent++) {
+1569|		if (strncmp((*cmdent)->name, s, slen) == 0)
+
+$ tx peek prompt.c 1585..1594
+prompt.c@v1  1585..1594 (10/1736 lines)
+1585|			free(tmp);
+1586|
+1587|		next:
+1588|			a = options_array_next(a);
+1589|		}
+1590|	}
+1591|	return (list);
+1592|}
+1593|
+1594|/* Find longest prefix. */
+
+$ tx peek prompt.c 1670..1682
+prompt.c@v1  1670..1682 (13/1736 lines)
+1670|{
+1671|	char	**list = NULL, *out = NULL;
+1672|	u_int	  size = 0, i;
+1673|
+1674|	if (pr->type != PROMPT_TYPE_COMMAND || offset != 0 ||
+1675|	    *word == '\0')
+1676|		return (NULL);
+1677|
+1678|	list = prompt_complete_commands(&size, word);
+1679|	if (size == 0) {
+1680|		free(list);
+1681|		return (NULL);
+1682|	}
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.

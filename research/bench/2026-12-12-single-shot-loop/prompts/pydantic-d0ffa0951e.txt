@@ -1,0 +1,379 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+Use constant-time comparison for `SecretStr` and `SecretBytes` types (#13518)
+
+The change, as a unified diff:
+
+diff --git a/pydantic/types.py b/pydantic/types.py
+index 1892e4e..4a5f68d 100644
+--- a/pydantic/types.py
++++ b/pydantic/types.py
+@@ -5,6 +5,7 @@ from __future__ import annotations as _annotations
+ import base64
+ import dataclasses as _dataclasses
+ import re
++import secrets
+ from collections.abc import Callable, Hashable, Iterator
+ from datetime import date, datetime
+ from decimal import Decimal
+@@ -1583,7 +1584,7 @@ class Secret(_SecretBase[SecretType]):
+     """A generic base class used for defining a field with sensitive information that you do not want to be visible in logging or tracebacks.
+ 
+     You may either directly parametrize `Secret` with a type, or subclass from `Secret` with a parametrized type. The benefit of subclassing
+-    is that you can define a custom `_display` method, which will be used for `repr()` and `str()` methods. The examples below demonstrate both
++    is that you can define a custom `_display()` method, which will be used for [`repr()`][repr] and [`str()`][str] methods. The examples below demonstrate both
+     ways of using `Secret` to create a new secret type.
+ 
+     1. Directly parametrizing `Secret` with a type:
+@@ -1632,7 +1633,7 @@ class Secret(_SecretBase[SecretType]):
+     #> 2022-01-01
+     ```
+ 
+-    The value returned by the `_display` method will be used for `repr()` and `str()`.
++    The value returned by the `_display()` method will be used for [`repr()`][repr] and [`str()`][str].
+ 
+     You can enforce constraints on the underlying type through annotations:
+     For example:
+@@ -1683,6 +1684,11 @@ class Secret(_SecretBase[SecretType]):
+ 
+     1. The input value is not greater than 0, so it raises a validation error.
+     2. The input value is not an integer, so it raises a validation error because the `SecretPosInt` type has strict mode enabled.
++
++    Two `Secret` types compare equal if the secret values are equal. For the [`SecretStr`][pydantic.types.SecretStr] and
++    [`SecretBytes`][pydantic.types.SecretBytes] implementations, constant-time comparison is achieved
++    (using [`secrets.compare_digest()`][secrets.compare_digest]). If you need constant-time comparison on your `Secret`
++    subclass, you can do so by overriding [`__eq__()`][object.__eq__].
+     """
+ 
+     def _display(self) -> str | bytes:
+@@ -1813,7 +1819,10 @@ class SecretStr(_SecretField[str]):
+     """A string used for storing sensitive information that you do not want to be visible in logging or tracebacks.
+ 
+     When the secret value is nonempty, it is displayed as `'**********'` instead of the underlying value in
+-    calls to `repr()` and `str()`. If the value _is_ empty, it is displayed as `''`.
++    calls to [`repr()`][repr] and [`str()`][str]. If the value _is_ empty, it is displayed as `''`.
++
++    Two `SecretStr` types compare equal if the secret values are equal. Constant-time comparison is achieved
++    (using [`secrets.compare_digest()`][secrets.compare_digest]).
+ 
+     ```python
+     from pydantic import BaseModel, SecretStr
+@@ -1835,7 +1844,7 @@ class SecretStr(_SecretField[str]):
+     As seen above, by default, [`SecretStr`][pydantic.types.SecretStr] (and [`SecretBytes`][pydantic.types.SecretBytes])
+     will be serialized as `**********` when serializing to json.
+ 
+-    You can use the [`field_serializer`][pydantic.functional_serializers.field_serializer] to dump the
++    You can use a [field serializer](../concepts/serialization.md#field-serializers) to dump the
+     secret as plain-text when serializing to json.
+ 
+     ```python
+@@ -1872,6 +1881,15 @@ class SecretStr(_SecretField[str]):
+     def __len__(self) -> int:
+         return len(self._secret_value)
+ 
++    def __hash__(self) -> int:
++        return hash(self.get_secret_value())
++
++    def __eq__(self, other: Any) -> bool:
++        if not isinstance(other, self.__class__):
++            return False
++
++        return secrets.compare_digest(self.get_secret_value(), other.get_secret_value())
++
+     def _display(self) -> str:
+         return _secret_display(self._secret_value)
+ 
+@@ -1879,9 +1897,11 @@ class SecretStr(_SecretField[str]):
+ class SecretBytes(_SecretField[bytes]):
+     """A bytes used for storing sensitive information that you do not want to be visible in logging or tracebacks.
+ 
+-    It displays `b'**********'` instead of the string value on `repr()` and `str()` calls.
+     When the secret value is nonempty, it is displayed as `b'**********'` instead of the underlying value in
+-    calls to `repr()` and `str()`. If the value _is_ empty, it is displayed as `b''`.
++    calls to [`repr()`][repr] and [`str()`][str]. If the value _is_ empty, it is displayed as `b''`.
++
++    Two `SecretBytes` types compare equal if the secret values are equal. Constant-time comparison is achieved
++    (using [`secrets.compare_digest()`][secrets.compare_digest]).
+ 
+     ```python
+     from pydantic import BaseModel, SecretBytes
+@@ -1905,6 +1925,15 @@ class SecretBytes(_SecretField[bytes]):
+     def __len__(self) -> int:
+         return len(self._secret_value)
+ 
++    def __hash__(self) -> int:
++        return hash(self.get_secret_value())
++
++    def __eq__(self, other: Any) -> bool:
++        if not isinstance(other, self.__class__):
++            return False
++
++        return secrets.compare_digest(self.get_secret_value(), other.get_secret_value())
++
+     def _display(self) -> bytes:
+         return _secret_display(self._secret_value).encode()
+ 
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek pydantic/types.py 3..12
+pydantic/types.py@v1  3..12 (10/3302 lines)
+3|from __future__ import annotations as _annotations
+4|
+5|import base64
+6|import dataclasses as _dataclasses
+7|import re
+8|from collections.abc import Callable, Hashable, Iterator
+9|from datetime import date, datetime
+10|from decimal import Decimal
+11|from enum import Enum
+12|from pathlib import Path
+
+$ tx peek pydantic/types.py 1582..1590
+pydantic/types.py@v1  1582..1590 (9/3302 lines)
+1582|class Secret(_SecretBase[SecretType]):
+1583|    """A generic base class used for defining a field with sensitive information that you do not want to be visible in logging or tracebacks.
+1584|
+1585|    You may either directly parametrize `Secret` with a type, or subclass from `Secret` with a parametrized type. The benefit of subclassing
+1586|    is that you can define a custom `_display` method, which will be used for `repr()` and `str()` methods. The examples below demonstrate both
+1587|    ways of using `Secret` to create a new secret type.
+1588|
+1589|    1. Directly parametrizing `Secret` with a type:
+1590|
+
+$ tx peek pydantic/types.py 1631..1639
+pydantic/types.py@v1  1631..1639 (9/3302 lines)
+1631|    print(m.secret_date.get_secret_value())
+1632|    #> 2022-01-01
+1633|    ```
+1634|
+1635|    The value returned by the `_display` method will be used for `repr()` and `str()`.
+1636|
+1637|    You can enforce constraints on the underlying type through annotations:
+1638|    For example:
+1639|
+
+$ tx peek pydantic/types.py 1681..1690
+pydantic/types.py@v1  1681..1690 (10/3302 lines)
+1681|        '''
+1682|    ```
+1683|
+1684|    1. The input value is not greater than 0, so it raises a validation error.
+1685|    2. The input value is not an integer, so it raises a validation error because the `SecretPosInt` type has strict mode enabled.
+1686|    """
+1687|
+1688|    def _display(self) -> str | bytes:
+1689|        return '**********' if self.get_secret_value() else ''
+1690|
+
+$ tx peek pydantic/types.py 1812..1820
+pydantic/types.py@v1  1812..1820 (9/3302 lines)
+1812|class SecretStr(_SecretField[str]):
+1813|    """A string used for storing sensitive information that you do not want to be visible in logging or tracebacks.
+1814|
+1815|    When the secret value is nonempty, it is displayed as `'**********'` instead of the underlying value in
+1816|    calls to `repr()` and `str()`. If the value _is_ empty, it is displayed as `''`.
+1817|
+1818|    ```python
+1819|    from pydantic import BaseModel, SecretStr
+1820|
+
+$ tx peek pydantic/types.py 1834..1842
+pydantic/types.py@v1  1834..1842 (9/3302 lines)
+1834|
+1835|    As seen above, by default, [`SecretStr`][pydantic.types.SecretStr] (and [`SecretBytes`][pydantic.types.SecretBytes])
+1836|    will be serialized as `**********` when serializing to json.
+1837|
+1838|    You can use the [`field_serializer`][pydantic.functional_serializers.field_serializer] to dump the
+1839|    secret as plain-text when serializing to json.
+1840|
+1841|    ```python
+1842|    from pydantic import BaseModel, SecretBytes, SecretStr, field_serializer
+
+$ tx peek pydantic/types.py 1870..1888
+pydantic/types.py@v1  1870..1888 (19/3302 lines)
+1870|    _error_kind: ClassVar[str] = 'string_type'
+1871|
+1872|    def __len__(self) -> int:
+1873|        return len(self._secret_value)
+1874|
+1875|    def _display(self) -> str:
+1876|        return _secret_display(self._secret_value)
+1877|
+1878|
+1879|class SecretBytes(_SecretField[bytes]):
+1880|    """A bytes used for storing sensitive information that you do not want to be visible in logging or tracebacks.
+1881|
+1882|    It displays `b'**********'` instead of the string value on `repr()` and `str()` calls.
+1883|    When the secret value is nonempty, it is displayed as `b'**********'` instead of the underlying value in
+1884|    calls to `repr()` and `str()`. If the value _is_ empty, it is displayed as `b''`.
+1885|
+1886|    ```python
+1887|    from pydantic import BaseModel, SecretBytes
+1888|
+
+$ tx peek pydantic/types.py 1902..1911
+pydantic/types.py@v1  1902..1911 (10/3302 lines)
+1902|    _inner_schema: ClassVar[CoreSchema] = core_schema.bytes_schema()
+1903|    _error_kind: ClassVar[str] = 'bytes_type'
+1904|
+1905|    def __len__(self) -> int:
+1906|        return len(self._secret_value)
+1907|
+1908|    def _display(self) -> bytes:
+1909|        return _secret_display(self._secret_value).encode()
+1910|
+1911|
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.

@@ -1,0 +1,221 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+Clear :return_to session key after logging in (#6799)
+
+The change, as a unified diff:
+
+diff --git a/priv/templates/phx.gen.auth/auth.ex.eex b/priv/templates/phx.gen.auth/auth.ex.eex
+index 927ff53..e338e08 100644
+--- a/priv/templates/phx.gen.auth/auth.ex.eex
++++ b/priv/templates/phx.gen.auth/auth.ex.eex
+@@ -37,6 +37,7 @@ defmodule <%= inspect auth_module %> do
+ 
+     conn
+     |> create_or_extend_session(<%= schema.singular %>, params)
++    |> delete_session(:<%= schema.singular %>_return_to)
+     |> redirect(to: <%= schema.singular %>_return_to || signed_in_path(conn))
+   end
+ 
+diff --git a/priv/templates/phx.gen.auth/auth_test.exs.eex b/priv/templates/phx.gen.auth/auth_test.exs.eex
+index 3fef928..a83f628 100644
+--- a/priv/templates/phx.gen.auth/auth_test.exs.eex
++++ b/priv/templates/phx.gen.auth/auth_test.exs.eex
+@@ -64,6 +64,17 @@ defmodule <%= inspect auth_module %>Test do
+       assert redirected_to(conn) == "/hello"
+     end
+ 
++    test "clears the return-to path from the session after logging in", %{conn: conn, <%= schema.singular %>: <%= schema.singular %>} do
++      conn =
++        conn
++        |> assign(:<%= scope_config.scope.assign_key %>, <%= inspect scope_config.scope.alias %>.for_<%= schema.singular %>(<%= schema.singular %>))
++        |> put_session(:<%= schema.singular %>_return_to, "/hello")
++        |> <%= inspect schema.alias %>Auth.log_in_<%= schema.singular %>(<%= schema.singular %>)
++
++      assert redirected_to(conn) == "/hello"
++      refute get_session(conn, :<%= schema.singular %>_return_to)
++    end
++
+     test "writes a cookie if remember_me is configured", %{conn: conn, <%= schema.singular %>: <%= schema.singular %>} do
+       conn = conn |> fetch_cookies() |> <%= inspect schema.alias %>Auth.log_in_<%= schema.singular %>(<%= schema.singular %>, %{"remember_me" => "true"})
+       assert get_session(conn, :<%= schema.singular %>_token) == conn.cookies[@remember_me_cookie]
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek priv/templates/phx.gen.auth/auth.ex.eex 35..44
+priv/templates/phx.gen.auth/auth.ex.eex@v1  35..44 (10/321 lines)
+35|  def log_in_<%= schema.singular %>(conn, <%= schema.singular %>, params \\ %{}) do
+36|    <%= schema.singular %>_return_to = get_session(conn, :<%= schema.singular %>_return_to)
+37|
+38|    conn
+39|    |> create_or_extend_session(<%= schema.singular %>, params)
+40|    |> redirect(to: <%= schema.singular %>_return_to || signed_in_path(conn))
+41|  end
+42|
+43|  @doc """
+44|  Logs the <%= schema.singular %> out.
+
+$ tx peek priv/templates/phx.gen.auth/auth_test.exs.eex 60..69
+priv/templates/phx.gen.auth/auth_test.exs.eex@v1  60..69 (10/442 lines)
+60|    end
+61|
+62|    test "redirects to the configured path", %{conn: conn, <%= schema.singular %>: <%= schema.singular %>} do
+63|      conn = conn |> put_session(:<%= schema.singular %>_return_to, "/hello") |> <%= inspect schema.alias %>Auth.log_in_<%= schema.singular %>(<%= schema.singular %>)
+64|      assert redirected_to(conn) == "/hello"
+65|    end
+66|
+67|    test "writes a cookie if remember_me is configured", %{conn: conn, <%= schema.singular %>: <%= schema.singular %>} do
+68|      conn = conn |> fetch_cookies() |> <%= inspect schema.alias %>Auth.log_in_<%= schema.singular %>(<%= schema.singular %>, %{"remember_me" => "true"})
+69|      assert get_session(conn, :<%= schema.singular %>_token) == conn.cookies[@remember_me_cookie]
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.

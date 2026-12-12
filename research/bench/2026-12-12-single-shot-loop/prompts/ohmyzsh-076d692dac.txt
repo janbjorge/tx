@@ -1,0 +1,283 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+fix(per-directory-history): prevent fc -p from clearing preexec (#13815)
+
+Co-authored-by: Carlo Sala <carlosalag@protonmail.com>
+
+The change, as a unified diff:
+
+diff --git a/plugins/per-directory-history/per-directory-history.zsh b/plugins/per-directory-history/per-directory-history.zsh
+index 926373a..bdcf949 100644
+--- a/plugins/per-directory-history/per-directory-history.zsh
++++ b/plugins/per-directory-history/per-directory-history.zsh
+@@ -91,13 +91,14 @@ bindkey -M vicmd $PER_DIRECTORY_HISTORY_TOGGLE per-directory-history-toggle-hist
+ #-------------------------------------------------------------------------------
+ 
+ _per_directory_history_directory="$HISTORY_BASE${PWD:A}/history"
++_per_directory_history_global="$HISTFILE"
+ 
+ function _per-directory-history-change-directory() {
+   _per_directory_history_directory="$HISTORY_BASE${PWD:A}/history"
+   mkdir -p ${_per_directory_history_directory:h}
+   if [[ $_per_directory_history_is_global == false ]]; then
+     #save to the global history
+-    fc -AI $HISTFILE
++    fc -AI "$_per_directory_history_global"
+     #save history to previous file
+     local prev="$HISTORY_BASE${OLDPWD:A}/history"
+     mkdir -p ${prev:h}
+@@ -125,10 +126,9 @@ function _per-directory-history-addhistory() {
+       if [[ -o share_history ]] || \
+          [[ -o inc_append_history ]] || \
+          [[ -o inc_append_history_time ]]; then
+-          fc -AI $HISTFILE
++          fc -AI "$_per_directory_history_global"
+           fc -AI $_per_directory_history_directory
+       fi
+-      fc -p $_per_directory_history_directory
+   fi
+ }
+ 
+@@ -147,12 +147,13 @@ function _per-directory-history-precmd() {
+ }
+ 
+ function _per-directory-history-set-directory-history() {
+-  fc -AI $HISTFILE
++  fc -AI "$_per_directory_history_global"
+   local original_histsize=$HISTSIZE
+   HISTSIZE=0
+   HISTSIZE=$original_histsize
+   if [[ -e "$_per_directory_history_directory" ]]; then
+     fc -R "$_per_directory_history_directory"
++    fc -p "$_per_directory_history_directory"
+   fi
+ }
+ 
+@@ -161,8 +162,9 @@ function _per-directory-history-set-global-history() {
+   local original_histsize=$HISTSIZE
+   HISTSIZE=0
+   HISTSIZE=$original_histsize
+-  if [[ -e "$HISTFILE" ]]; then
+-    fc -R "$HISTFILE"
++  if [[ -e "$_per_directory_history_global" ]]; then
++    fc -R "$_per_directory_history_global"
++    fc -p "$_per_directory_history_global"
+   fi
+ }
+ 
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek plugins/per-directory-history/per-directory-history.zsh 89..104
+plugins/per-directory-history/per-directory-history.zsh@v1  89..104 (16/178 lines)
+89|#-------------------------------------------------------------------------------
+90|# implementation details
+91|#-------------------------------------------------------------------------------
+92|
+93|_per_directory_history_directory="$HISTORY_BASE${PWD:A}/history"
+94|
+95|function _per-directory-history-change-directory() {
+96|  _per_directory_history_directory="$HISTORY_BASE${PWD:A}/history"
+97|  mkdir -p ${_per_directory_history_directory:h}
+98|  if [[ $_per_directory_history_is_global == false ]]; then
+99|    #save to the global history
+100|    fc -AI $HISTFILE
+101|    #save history to previous file
+102|    local prev="$HISTORY_BASE${OLDPWD:A}/history"
+103|    mkdir -p ${prev:h}
+104|    fc -AI $prev
+
+$ tx peek plugins/per-directory-history/per-directory-history.zsh 124..135
+plugins/per-directory-history/per-directory-history.zsh@v1  124..135 (12/178 lines)
+124|      # instantly write history if set options require it.
+125|      if [[ -o share_history ]] || \
+126|         [[ -o inc_append_history ]] || \
+127|         [[ -o inc_append_history_time ]]; then
+128|          fc -AI $HISTFILE
+129|          fc -AI $_per_directory_history_directory
+130|      fi
+131|      fc -p $_per_directory_history_directory
+132|  fi
+133|}
+134|
+135|function _per-directory-history-precmd() {
+
+$ tx peek plugins/per-directory-history/per-directory-history.zsh 146..169
+plugins/per-directory-history/per-directory-history.zsh@v1  146..169 (24/178 lines)
+146|  fi
+147|}
+148|
+149|function _per-directory-history-set-directory-history() {
+150|  fc -AI $HISTFILE
+151|  local original_histsize=$HISTSIZE
+152|  HISTSIZE=0
+153|  HISTSIZE=$original_histsize
+154|  if [[ -e "$_per_directory_history_directory" ]]; then
+155|    fc -R "$_per_directory_history_directory"
+156|  fi
+157|}
+158|
+159|function _per-directory-history-set-global-history() {
+160|  fc -AI $_per_directory_history_directory
+161|  local original_histsize=$HISTSIZE
+162|  HISTSIZE=0
+163|  HISTSIZE=$original_histsize
+164|  if [[ -e "$HISTFILE" ]]; then
+165|    fc -R "$HISTFILE"
+166|  fi
+167|}
+168|
+169|mkdir -p ${_per_directory_history_directory:h}
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.

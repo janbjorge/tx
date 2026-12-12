@@ -1,0 +1,414 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+⚡️ Avoid flattening dependencies for body fields (#16071)
+
+The change, as a unified diff:
+
+diff --git a/fastapi/dependencies/utils.py b/fastapi/dependencies/utils.py
+index 88f6895..2799269 100644
+--- a/fastapi/dependencies/utils.py
++++ b/fastapi/dependencies/utils.py
+@@ -219,6 +219,16 @@ def get_flat_dependant(
+     return flat_dependant
+ 
+ 
++def _get_flat_body_params(dependant: Dependant) -> list[ModelField]:
++    body_params: list[ModelField] = []
++    dependants = [dependant]
++    while dependants:
++        current_dependant = dependants.pop()
++        body_params.extend(current_dependant.body_params)
++        dependants.extend(reversed(current_dependant.dependencies))
++    return body_params
++
++
+ def _get_flat_fields_from_params(fields: list[ModelField]) -> list[ModelField]:
+     if not fields:
+         return fields
+@@ -1043,8 +1053,8 @@ async def request_body_to_args(
+     return values, errors
+ 
+ 
+-def get_body_field(
+-    *, flat_dependant: Dependant, name: str, embed_body_fields: bool
++def _get_body_field(
++    *, body_params: list[ModelField], name: str, embed_body_fields: bool
+ ) -> ModelField | None:
+     """
+     Get a ModelField representing the request body for a path operation, combining
+@@ -1056,34 +1066,30 @@ def get_body_field(
+     This is **not** used to validate/parse the request body, that's done with each
+     individual body parameter.
+     """
+-    if not flat_dependant.body_params:
++    if not body_params:
+         return None
+-    first_param = flat_dependant.body_params[0]
++    first_param = body_params[0]
+     if not embed_body_fields:
+         return first_param
+     model_name = "Body_" + name
+-    BodyModel = create_body_model(
+-        fields=flat_dependant.body_params, model_name=model_name
+-    )
+-    required = any(
+-        True for f in flat_dependant.body_params if f.field_info.is_required()
+-    )
++    BodyModel = create_body_model(fields=body_params, model_name=model_name)
++    required = any(True for f in body_params if f.field_info.is_required())
+     BodyFieldInfo_kwargs: dict[str, Any] = {
+         "annotation": BodyModel,
+         "alias": "body",
+     }
+     if not required:
+         BodyFieldInfo_kwargs["default"] = None
+-    if any(isinstance(f.field_info, params.File) for f in flat_dependant.body_params):
++    if any(isinstance(f.field_info, params.File) for f in body_params):
+         BodyFieldInfo: type[params.Body] = params.File
+-    elif any(isinstance(f.field_info, params.Form) for f in flat_dependant.body_params):
++    elif any(isinstance(f.field_info, params.Form) for f in body_params):
+         BodyFieldInfo = params.Form
+     else:
+         BodyFieldInfo = params.Body
+ 
+         body_param_media_types = [
+             f.field_info.media_type
+-            for f in flat_dependant.body_params
++            for f in body_params
+             if isinstance(f.field_info, params.Body)
+         ]
+         if len(set(body_param_media_types)) == 1:
+diff --git a/fastapi/routing.py b/fastapi/routing.py
+index 125ab51..2cecfce 100644
+--- a/fastapi/routing.py
++++ b/fastapi/routing.py
+@@ -55,10 +55,10 @@ from fastapi.dependencies.models import (
+     _is_gen_callable,
+ )
+ from fastapi.dependencies.utils import (
++    _get_body_field,
++    _get_flat_body_params,
+     _should_embed_body_fields,
+-    get_body_field,
+     get_dependant,
+-    get_flat_dependant,
+     get_parameterless_sub_dependant,
+     get_stream_item_type,
+     get_typed_return_annotation,
+@@ -849,16 +849,16 @@ def _build_dependant_with_parameterless_dependencies(
+     path: str,
+     call: Callable[..., Any],
+     dependencies: Sequence[params.Depends],
+-) -> tuple[Dependant, Dependant, bool]:
++) -> tuple[Dependant, list[ModelField], bool]:
+     dependant = get_dependant(path=path, call=call, scope="function")
+     for depends in dependencies[::-1]:
+         dependant.dependencies.insert(
+             0,
+             get_parameterless_sub_dependant(depends=depends, path=path),
+         )
+-    flat_dependant = get_flat_dependant(dependant)
+-    embed_body_fields = _should_embed_body_fields(flat_dependant.body_params)
+-    return dependant, flat_dependant, embed_body_fields
++    body_params = _get_flat_body_params(dependant)
++    embed_body_fields = _should_embed_body_fields(body_params)
++    return dependant, body_params, embed_body_fields
+ 
+ 
+ class _RouteWithPath(Protocol):
+@@ -1090,15 +1090,15 @@ def _populate_api_route_state(
+     assert callable(endpoint), "An endpoint must be a callable"
+     (
+         route.dependant,
+-        flat_dependant,
++        body_params,
+         route._embed_body_fields,
+     ) = _build_dependant_with_parameterless_dependencies(
+         path=route.path_format,
+         call=route.endpoint,
+         dependencies=route.dependencies,
+     )
+-    route.body_field = get_body_field(
+-        flat_dependant=flat_dependant,
++    route.body_field = _get_body_field(
++        body_params=body_params,
+         name=route.unique_id,
+         embed_body_fields=route._embed_body_fields,
+     )
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek fastapi/dependencies/utils.py 215..224
+fastapi/dependencies/utils.py@v1  215..224 (10/1102 lines)
+215|        flat_dependant.cookie_params.extend(flat_sub.cookie_params)
+216|        flat_dependant.body_params.extend(flat_sub.body_params)
+217|        flat_dependant.dependencies.extend(flat_sub.dependencies)
+218|
+219|    return flat_dependant
+220|
+221|
+222|def _get_flat_fields_from_params(fields: list[ModelField]) -> list[ModelField]:
+223|    if not fields:
+224|        return fields
+
+$ tx peek fastapi/dependencies/utils.py 1042..1051
+fastapi/dependencies/utils.py@v1  1042..1051 (10/1102 lines)
+1042|            values[field.name] = v_
+1043|    return values, errors
+1044|
+1045|
+1046|def get_body_field(
+1047|    *, flat_dependant: Dependant, name: str, embed_body_fields: bool
+1048|) -> ModelField | None:
+1049|    """
+1050|    Get a ModelField representing the request body for a path operation, combining
+1051|    all body parameters into a single field if necessary.
+
+$ tx peek fastapi/dependencies/utils.py 1055..1090
+fastapi/dependencies/utils.py@v1  1055..1090 (36/1102 lines)
+1055|
+1056|    This is **not** used to validate/parse the request body, that's done with each
+1057|    individual body parameter.
+1058|    """
+1059|    if not flat_dependant.body_params:
+1060|        return None
+1061|    first_param = flat_dependant.body_params[0]
+1062|    if not embed_body_fields:
+1063|        return first_param
+1064|    model_name = "Body_" + name
+1065|    BodyModel = create_body_model(
+1066|        fields=flat_dependant.body_params, model_name=model_name
+1067|    )
+1068|    required = any(
+1069|        True for f in flat_dependant.body_params if f.field_info.is_required()
+1070|    )
+1071|    BodyFieldInfo_kwargs: dict[str, Any] = {
+1072|        "annotation": BodyModel,
+1073|        "alias": "body",
+1074|    }
+1075|    if not required:
+1076|        BodyFieldInfo_kwargs["default"] = None
+1077|    if any(isinstance(f.field_info, params.File) for f in flat_dependant.body_params):
+1078|        BodyFieldInfo: type[params.Body] = params.File
+1079|    elif any(isinstance(f.field_info, params.Form) for f in flat_dependant.body_params):
+1080|        BodyFieldInfo = params.Form
+1081|    else:
+1082|        BodyFieldInfo = params.Body
+1083|
+1084|        body_param_media_types = [
+1085|            f.field_info.media_type
+1086|            for f in flat_dependant.body_params
+1087|            if isinstance(f.field_info, params.Body)
+1088|        ]
+1089|        if len(set(body_param_media_types)) == 1:
+1090|            BodyFieldInfo_kwargs["media_type"] = body_param_media_types[0]
+
+$ tx peek fastapi/routing.py 53..65
+fastapi/routing.py@v1  53..65 (13/6402 lines)
+53|    _is_async_gen_callable,
+54|    _is_coroutine_callable,
+55|    _is_gen_callable,
+56|)
+57|from fastapi.dependencies.utils import (
+58|    _should_embed_body_fields,
+59|    get_body_field,
+60|    get_dependant,
+61|    get_flat_dependant,
+62|    get_parameterless_sub_dependant,
+63|    get_stream_item_type,
+64|    get_typed_return_annotation,
+65|    solve_dependencies,
+
+$ tx peek fastapi/routing.py 848..865
+fastapi/routing.py@v1  848..865 (18/6402 lines)
+848|    *,
+849|    path: str,
+850|    call: Callable[..., Any],
+851|    dependencies: Sequence[params.Depends],
+852|) -> tuple[Dependant, Dependant, bool]:
+853|    dependant = get_dependant(path=path, call=call, scope="function")
+854|    for depends in dependencies[::-1]:
+855|        dependant.dependencies.insert(
+856|            0,
+857|            get_parameterless_sub_dependant(depends=depends, path=path),
+858|        )
+859|    flat_dependant = get_flat_dependant(dependant)
+860|    embed_body_fields = _should_embed_body_fields(flat_dependant.body_params)
+861|    return dependant, flat_dependant, embed_body_fields
+862|
+863|
+864|class _RouteWithPath(Protocol):
+865|    path: str
+
+$ tx peek fastapi/routing.py 1089..1105
+fastapi/routing.py@v1  1089..1105 (17/6402 lines)
+1089|
+1090|    assert callable(endpoint), "An endpoint must be a callable"
+1091|    (
+1092|        route.dependant,
+1093|        flat_dependant,
+1094|        route._embed_body_fields,
+1095|    ) = _build_dependant_with_parameterless_dependencies(
+1096|        path=route.path_format,
+1097|        call=route.endpoint,
+1098|        dependencies=route.dependencies,
+1099|    )
+1100|    route.body_field = get_body_field(
+1101|        flat_dependant=flat_dependant,
+1102|        name=route.unique_id,
+1103|        embed_body_fields=route._embed_body_fields,
+1104|    )
+1105|    # Detect generator endpoints that should stream as JSONL or SSE
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.

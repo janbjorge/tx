@@ -1,0 +1,462 @@
+You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+
+A program is one or more statements, with one empty line between them.
+All statements stage as one transaction, or none do.
+Every statement sees the files as they were before the program.
+
+Layout: `VERB {`, then one field on each line after two spaces, then `}`.
+Words are lowercase, with one space between them. Fields keep the order shown.
+A field is `NAME { value }` on one line. The value is raw text: no quotes,
+no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
+Use this form for one line of text. tx does not count braces: a `{` or a `}`
+in the text is text, and `last { } }` has the text `}`.
+Use a block when the text is empty, starts with a field name and ` {`, or
+ends with a space or a tab. Use a block for several lines:
+  NAME {
+    first line
+    second line
+  }
+A block of one line that fits the one-line form is an error.
+tx removes the indent of NAME plus two spaces from each value line: 4 spaces
+for a field of a statement, such as `with`. tx keeps the rest as it is.
+A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.
+An empty line of the text is an empty line of the block.
+An empty text is a block of one empty line.
+
+replace: put new lines in the place of the target
+  replace {
+    file { PATH }
+    TARGET
+    with { TEXT }
+  }
+
+delete: remove the target
+  delete {
+    file { PATH }
+    TARGET
+  }
+
+insert: add new lines at a place
+  insert {
+    file { PATH }
+    PLACE
+    with { TEXT }
+  }
+
+move: take the target to a place, also in a different file
+  move {
+    file { PATH }
+    TARGET
+    to {
+      file { PATH }
+      PLACE
+    }
+  }
+
+sub: replace each match of a pattern in a scope
+  sub {
+    file { PATH }
+    SCOPE
+    find { PATTERN }
+    with { TEXT }
+    expect { N }
+  }
+
+TARGET is one of:
+  target { line }        the one line that contains TEXT
+  where { TEXT }
+
+  target { block KIND }  the block that starts at the one line that contains
+  where { TEXT }         TEXT; KIND: indent, brace, bracket, paren, para
+
+  target { lines N..N }  a span from a read; write the file as PATH@vN
+  first { TEXT }         TEXT is in the first line of the span
+  last { TEXT }          TEXT is in the last line of the span
+
+  target { region }      the lines from the one line that contains FROM down
+  from { FROM }          to the first line below it that contains UNTIL; that
+  until { UNTIL }        line is not part of the region
+
+PLACE is one of:
+  place { before TARGET }    TARGET: the head of a TARGET above, as in
+  place { after TARGET }     place { before line }, then its fields
+  place { before first line }
+  place { after last line }
+
+SCOPE is one of:
+  target { all lines }   the file field can then name several paths
+  TARGET
+
+Fields:
+  file     one or more paths, one on each line of a block; a statement runs
+           once for each path; each path must match exactly once, or the
+           program fails; a move takes one source path
+  where    literal and case-sensitive; it must locate exactly one line
+  with     the new lines; in replace, tx aligns them to the indent of the
+           first target line; in insert before or after a target, tx adds
+           that indent when the first new line has none
+           in sub: exactly one line; $1 and ${name} are groups, $$ is
+           one dollar sign
+           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+  find     a regular expression; put a backslash before . ( ) [ ] { } * +
+           ? ^ $ | \ for literal text
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
+  to       a block of fields for the destination of a move: file, place, and
+           the fields of the place
+
+Two statements in one program cannot edit the same line.
+
+Example (move a function, fix an import):
+move {
+  file { pipeline.py }
+  target { block indent }
+  where { def parse_kv_pairs( }
+  to {
+    file { parsers.py }
+    place { after last line }
+  }
+}
+
+sub {
+  file { pipeline.py }
+  target { all lines }
+  find { ^(from parsers import .*)$ }
+  with { $1, parse_kv_pairs }
+  expect { 1 }
+}
+
+Example (replace a line span; the one-line form for a `}`):
+replace {
+  file { client.rs@v1 }
+  target { lines 12..15 }
+  first { fn timeout( }
+  last { } }
+  with {
+    fn timeout(secs: u64) -> u64 {
+        secs.clamp(1, 30)
+    }
+  }
+}
+
+Files and versions: every file in this task is at version v1. Only with
+`target { lines N..N }`, write the file as PATH@v1, for example
+`file { src/app.js@v1 }`. With every other target, write the plain path.
+Line numbers are the numbers that tx peek shows, from the files before the
+change.
+The templates above are indented by two spaces for display. Write the program
+itself from column 1.
+TASK
+
+Make this change with one tx program.
+
+Commit message:
+Slightly simplify input and flash components (#6858)
+
+The change, as a unified diff:
+
+diff --git a/installer/templates/phx_web/components/core_components.ex.eex b/installer/templates/phx_web/components/core_components.ex.eex
+index 46b8797..36a4fb1 100644
+--- a/installer/templates/phx_web/components/core_components.ex.eex
++++ b/installer/templates/phx_web/components/core_components.ex.eex
+@@ -48,7 +48,6 @@ defmodule <%= @web_namespace %>.CoreComponents do
+   """
+   attr :id, :string, doc: "the optional id of flash container"
+   attr :flash, :map, default: %{}, doc: "the map of flash messages to display"
+-  attr :title, :string, default: nil
+   attr :kind, :atom, values: [:info, :error], doc: "used for styling and flash lookup"
+   attr :rest, :global, doc: "the arbitrary HTML attributes to add to the flash container"
+ 
+@@ -74,10 +73,7 @@ defmodule <%= @web_namespace %>.CoreComponents do
+       ]}>
+         <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
+         <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
+-        <div>
+-          <p :if={@title} class="font-semibold">{@title}</p>
+-          <p>{msg}</p>
+-        </div>
++        <div>{msg}</div>
+         <div class="flex-1" />
+         <button type="button" class="group self-start cursor-pointer" aria-label=<%= maybe_heex_attr_gettext.("close", @gettext) %>>
+           <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
+@@ -141,10 +137,6 @@ defmodule <%= @web_namespace %>.CoreComponents do
+ 
+     * For live file uploads, see `Phoenix.Component.live_file_input/1`
+ 
+-  See https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input
+-  for more information. Unsupported types, such as radio, are best
+-  written directly in your templates.
+-
+   ## Examples
+ 
+   ```heex
+@@ -178,8 +170,6 @@ defmodule <%= @web_namespace %>.CoreComponents do
+     doc: "a form field struct retrieved from the form, for example: @form[:email]"
+ 
+   attr :errors, :list, default: []
+-  attr :checked, :boolean, doc: "the checked flag for checkbox inputs"
+-  attr :prompt, :string, default: nil, doc: "the prompt for select inputs"
+   attr :options, :list, doc: "the options to pass to Phoenix.HTML.Form.options_for_select/2"
+   attr :multiple, :boolean, default: false, doc: "the multiple flag for select inputs"
+   attr :class, :any, default: nil, doc: "the input class to use over defaults"
+@@ -207,11 +197,6 @@ defmodule <%= @web_namespace %>.CoreComponents do
+   end
+ 
+   def input(%{type: "checkbox"} = assigns) do
+-    assigns =
+-      assign_new(assigns, :checked, fn ->
+-        Phoenix.HTML.Form.normalize_value("checkbox", assigns[:value])
+-      end)
+-
+     ~H"""
+     <div class="fieldset mb-2">
+       <label for={@id}>
+@@ -228,7 +213,7 @@ defmodule <%= @web_namespace %>.CoreComponents do
+             id={@id}
+             name={@name}
+             value="true"
+-            checked={@checked}
++            checked={Phoenix.HTML.Form.normalize_value("checkbox", assigns[:value])}
+             class={@class || "checkbox checkbox-sm"}
+             {@rest}
+           />{@label}
+@@ -251,7 +236,6 @@ defmodule <%= @web_namespace %>.CoreComponents do
+           multiple={@multiple}
+           {@rest}
+         >
+-          <option :if={@prompt} value="">{@prompt}</option>
+           {Phoenix.HTML.Form.options_for_select(@options, @value)}
+         </select>
+       </label>
+@@ -480,15 +464,12 @@ defmodule <%= @web_namespace %>.CoreComponents do
+   Translates an error message using gettext.
+   """<%= if @gettext do %>
+   def translate_error({msg, opts}) do
+-    # When using gettext, we typically pass the strings we want
+-    # to translate as a static argument:
++    # When using gettext, we pass the strings to translate as a static arguments:
+     #
+-    #     # Translate the number of files with plural rules
+     #     dngettext("errors", "1 file", "%{count} files", count)
+     #
+-    # However the error messages in our forms and APIs are generated
+-    # dynamically, so we need to translate them by calling Gettext
+-    # with our gettext backend as first argument. Translations are
++    # However, error messages are generated dynamically, so we translate them
++    # by calling Gettext with the backend as first argument. Translations are
+     # available in the errors.po file (as we use the "errors" domain).
+     if count = opts[:count] do
+       Gettext.dngettext(<%= @web_namespace %>.Gettext, "errors", msg, msg, count, opts)
+diff --git a/lib/mix/tasks/phx.gen.html.ex b/lib/mix/tasks/phx.gen.html.ex
+index b628305..4e7467b 100644
+--- a/lib/mix/tasks/phx.gen.html.ex
++++ b/lib/mix/tasks/phx.gen.html.ex
+@@ -198,11 +198,14 @@ defmodule Mix.Tasks.Phx.Gen.Html do
+ 
+     [
+       {:eex, "controller.ex.eex", Path.join([controller_pre, "#{singular}_controller.ex"])},
+-      {:eex, "edit.html.heex.eex", Path.join([controller_pre, "#{singular}_html", "edit.html.heex"])},
++      {:eex, "edit.html.heex.eex",
++       Path.join([controller_pre, "#{singular}_html", "edit.html.heex"])},
+       {:eex, "index.html.heex.eex",
+        Path.join([controller_pre, "#{singular}_html", "index.html.heex"])},
+-      {:eex, "new.html.heex.eex", Path.join([controller_pre, "#{singular}_html", "new.html.heex"])},
+-      {:eex, "show.html.heex.eex", Path.join([controller_pre, "#{singular}_html", "show.html.heex"])},
++      {:eex, "new.html.heex.eex",
++       Path.join([controller_pre, "#{singular}_html", "new.html.heex"])},
++      {:eex, "show.html.heex.eex",
++       Path.join([controller_pre, "#{singular}_html", "show.html.heex"])},
+       {:eex, "resource_form.html.heex.eex",
+        Path.join([controller_pre, "#{singular}_html", "#{singular}_form.html.heex"])},
+       {:eex, "html.ex.eex", Path.join([controller_pre, "#{singular}_html.ex"])},
+@@ -305,8 +308,10 @@ defmodule Mix.Tasks.Phx.Gen.Html do
+           field={f[#{inspect(key)}]}
+           type="select"
+           label="#{label(key)}"
+-          prompt="Choose a value"
+-          options={Ecto.Enum.values(#{inspect(schema.module)}, #{inspect(key)})}
++          options={
++            [{"Choose a value", ""}] ++
++              Ecto.Enum.values(#{inspect(schema.module)}, #{inspect(key)})
++          }
+         />
+         """
+ 
+diff --git a/lib/mix/tasks/phx.gen.live.ex b/lib/mix/tasks/phx.gen.live.ex
+index 7324b6c..2e55366 100644
+--- a/lib/mix/tasks/phx.gen.live.ex
++++ b/lib/mix/tasks/phx.gen.live.ex
+@@ -410,8 +410,10 @@ defmodule Mix.Tasks.Phx.Gen.Live do
+           field={@form[#{inspect(key)}]}
+           type="select"
+           label="#{label(key)}"
+-          prompt="Choose a value"
+-          options={Ecto.Enum.values(#{inspect(schema.module)}, #{inspect(key)})}
++          options={
++            [{"Choose a value", ""}] ++
++              Ecto.Enum.values(#{inspect(schema.module)}, #{inspect(key)})
++          }
+         />
+         """
+ 
+
+Before-file windows, as tx peek shows them (every file is at version v1):
+
+$ tx peek installer/templates/phx_web/components/core_components.ex.eex 47..55
+installer/templates/phx_web/components/core_components.ex.eex@v1  47..55 (9/520 lines)
+47|      </.flash>
+48|  """
+49|  attr :id, :string, doc: "the optional id of flash container"
+50|  attr :flash, :map, default: %{}, doc: "the map of flash messages to display"
+51|  attr :title, :string, default: nil
+52|  attr :kind, :atom, values: [:info, :error], doc: "used for styling and flash lookup"
+53|  attr :rest, :global, doc: "the arbitrary HTML attributes to add to the flash container"
+54|
+55|  slot :inner_block, doc: "the optional inner block that renders the flash message"
+
+$ tx peek installer/templates/phx_web/components/core_components.ex.eex 73..84
+installer/templates/phx_web/components/core_components.ex.eex@v1  73..84 (12/520 lines)
+73|        @kind == :error && "alert-error"
+74|      ]}>
+75|        <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
+76|        <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
+77|        <div>
+78|          <p :if={@title} class="font-semibold">{@title}</p>
+79|          <p>{msg}</p>
+80|        </div>
+81|        <div class="flex-1" />
+82|        <button type="button" class="group self-start cursor-pointer" aria-label=<%= maybe_heex_attr_gettext.("close", @gettext) %>>
+83|          <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
+84|        </button>
+
+$ tx peek installer/templates/phx_web/components/core_components.ex.eex 140..151
+installer/templates/phx_web/components/core_components.ex.eex@v1  140..151 (12/520 lines)
+140|    * `type="checkbox"` is used exclusively to render boolean values
+141|
+142|    * For live file uploads, see `Phoenix.Component.live_file_input/1`
+143|
+144|  See https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input
+145|  for more information. Unsupported types, such as radio, are best
+146|  written directly in your templates.
+147|
+148|  ## Examples
+149|
+150|  ```heex
+151|  <.input field={@form[:email]} type="email" />
+
+$ tx peek installer/templates/phx_web/components/core_components.ex.eex 177..186
+installer/templates/phx_web/components/core_components.ex.eex@v1  177..186 (10/520 lines)
+177|  attr :field, Phoenix.HTML.FormField,
+178|    doc: "a form field struct retrieved from the form, for example: @form[:email]"
+179|
+180|  attr :errors, :list, default: []
+181|  attr :checked, :boolean, doc: "the checked flag for checkbox inputs"
+182|  attr :prompt, :string, default: nil, doc: "the prompt for select inputs"
+183|  attr :options, :list, doc: "the options to pass to Phoenix.HTML.Form.options_for_select/2"
+184|  attr :multiple, :boolean, default: false, doc: "the multiple flag for select inputs"
+185|  attr :class, :any, default: nil, doc: "the input class to use over defaults"
+186|  attr :error_class, :any, default: nil, doc: "the input error class to use over defaults"
+
+$ tx peek installer/templates/phx_web/components/core_components.ex.eex 206..218
+installer/templates/phx_web/components/core_components.ex.eex@v1  206..218 (13/520 lines)
+206|    """
+207|  end
+208|
+209|  def input(%{type: "checkbox"} = assigns) do
+210|    assigns =
+211|      assign_new(assigns, :checked, fn ->
+212|        Phoenix.HTML.Form.normalize_value("checkbox", assigns[:value])
+213|      end)
+214|
+215|    ~H"""
+216|    <div class="fieldset mb-2">
+217|      <label for={@id}>
+218|        <input
+
+$ tx peek installer/templates/phx_web/components/core_components.ex.eex 227..235
+installer/templates/phx_web/components/core_components.ex.eex@v1  227..235 (9/520 lines)
+227|            type="checkbox"
+228|            id={@id}
+229|            name={@name}
+230|            value="true"
+231|            checked={@checked}
+232|            class={@class || "checkbox checkbox-sm"}
+233|            {@rest}
+234|          />{@label}
+235|        </span>
+
+$ tx peek installer/templates/phx_web/components/core_components.ex.eex 250..258
+installer/templates/phx_web/components/core_components.ex.eex@v1  250..258 (9/520 lines)
+250|          class={[@class || "w-full select", @errors != [] && (@error_class || "select-error")]}
+251|          multiple={@multiple}
+252|          {@rest}
+253|        >
+254|          <option :if={@prompt} value="">{@prompt}</option>
+255|          {Phoenix.HTML.Form.options_for_select(@options, @value)}
+256|        </select>
+257|      </label>
+258|      <.error :for={msg <- @errors}>{msg}</.error>
+
+$ tx peek installer/templates/phx_web/components/core_components.ex.eex 479..495
+installer/templates/phx_web/components/core_components.ex.eex@v1  479..495 (17/520 lines)
+479|  @doc """
+480|  Translates an error message using gettext.
+481|  """<%= if @gettext do %>
+482|  def translate_error({msg, opts}) do
+483|    # When using gettext, we typically pass the strings we want
+484|    # to translate as a static argument:
+485|    #
+486|    #     # Translate the number of files with plural rules
+487|    #     dngettext("errors", "1 file", "%{count} files", count)
+488|    #
+489|    # However the error messages in our forms and APIs are generated
+490|    # dynamically, so we need to translate them by calling Gettext
+491|    # with our gettext backend as first argument. Translations are
+492|    # available in the errors.po file (as we use the "errors" domain).
+493|    if count = opts[:count] do
+494|      Gettext.dngettext(<%= @web_namespace %>.Gettext, "errors", msg, msg, count, opts)
+495|    else
+
+$ tx peek lib/mix/tasks/phx.gen.html.ex 197..209
+lib/mix/tasks/phx.gen.html.ex@v1  197..209 (13/359 lines)
+197|    test_pre = Path.join([test_prefix, "controllers", web_path])
+198|
+199|    [
+200|      {:eex, "controller.ex.eex", Path.join([controller_pre, "#{singular}_controller.ex"])},
+201|      {:eex, "edit.html.heex.eex", Path.join([controller_pre, "#{singular}_html", "edit.html.heex"])},
+202|      {:eex, "index.html.heex.eex",
+203|       Path.join([controller_pre, "#{singular}_html", "index.html.heex"])},
+204|      {:eex, "new.html.heex.eex", Path.join([controller_pre, "#{singular}_html", "new.html.heex"])},
+205|      {:eex, "show.html.heex.eex", Path.join([controller_pre, "#{singular}_html", "show.html.heex"])},
+206|      {:eex, "resource_form.html.heex.eex",
+207|       Path.join([controller_pre, "#{singular}_html", "#{singular}_form.html.heex"])},
+208|      {:eex, "html.ex.eex", Path.join([controller_pre, "#{singular}_html.ex"])},
+209|      {:eex, "controller_test.exs.eex", Path.join([test_pre, "#{singular}_controller_test.exs"])}
+
+$ tx peek lib/mix/tasks/phx.gen.html.ex 304..313
+lib/mix/tasks/phx.gen.html.ex@v1  304..313 (10/359 lines)
+304|        <.input
+305|          field={f[#{inspect(key)}]}
+306|          type="select"
+307|          label="#{label(key)}"
+308|          prompt="Choose a value"
+309|          options={Ecto.Enum.values(#{inspect(schema.module)}, #{inspect(key)})}
+310|        />
+311|        """
+312|
+313|      {key, _} ->
+
+$ tx peek lib/mix/tasks/phx.gen.live.ex 409..418
+lib/mix/tasks/phx.gen.live.ex@v1  409..418 (10/453 lines)
+409|        <.input
+410|          field={@form[#{inspect(key)}]}
+411|          type="select"
+412|          label="#{label(key)}"
+413|          prompt="Choose a value"
+414|          options={Ecto.Enum.values(#{inspect(schema.module)}, #{inspect(key)})}
+415|        />
+416|        """
+417|
+418|      {key, _} ->
+
+Reply with one tx program in one fenced block (three backticks) and nothing else. Do not write a tx exec line, a heredoc line, or a commit.
