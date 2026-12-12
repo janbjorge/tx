@@ -36,6 +36,7 @@ ops on 2026-12-10. `exec` is the only edit interface, also for scripts.
 
 The notation has one spelling for each meaning. `parse` accepts a program
 only if the canonical print of the result equals the input byte for byte.
+One exception: spaces on an empty line do not count.
 
 An error is written for the repair. It has the shape of a Rust compiler
 diagnostic, because agents know that shape: a headline, the program line
@@ -225,6 +226,15 @@ same tasks. Refusals for the form of a value went from 16 of 42 programs
 to 1. Correct first programs went from 20 of 42 to 26. That gain is not
 significant (sign test by task, p = 0.388).
 
+On 2026-12-12, the owner let an empty line hold spaces. An agent often
+gives a blank line of a block the indent of the lines around it, and `tx`
+refused that line. In a [run of 186 tasks][loop], `tx` refused 65 of 558
+first programs for this reason only. With the spaces removed, 59 of the
+65 gave the correct files. A line of spaces that is not longer than the
+indent of its block holds no text, so `tx` reads it as an empty line. The
+same holds for the empty line between statements. The printer still
+writes an empty line with no spaces.
+
 On 2026-12-11, the owner let a `lines N..N` span leave out the version.
 The latest agent trial ([summary][guard]) had one refusal above all
 others: "`lines N..N` needs a version", in 9 of 24 rejects. In the
@@ -246,3 +256,4 @@ prune. `PATH@3`, a version without the `v`, stays an error.
 [scan]: https://github.com/janbjorge/tx/blob/main/research/BYPASS_SCAN_2026-12-10.md
 [guard]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-11-guard/trial/summary.md
 [notation]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-12-single-shot-notation/REPORT.md
+[loop]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-12-single-shot-loop/REPORT.md

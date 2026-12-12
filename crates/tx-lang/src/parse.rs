@@ -78,6 +78,13 @@ fn check_line_ends(source: &str) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+/// True for an empty line and for a line of spaces. An agent often gives a
+/// blank line of a block the indent of the lines around it. Those spaces
+/// hold no text, so tx reads the line as an empty line.
+fn only_spaces(line: &str) -> bool {
+    line.bytes().all(|byte| byte == b' ')
+}
+
 /// The error carries the canonical print, so the agent can send it back.
 fn check_canonical(source: &str, program: &Program) -> Result<(), Diagnostic> {
     let printed = program.to_string();
@@ -85,7 +92,7 @@ fn check_canonical(source: &str, program: &Program) -> Result<(), Diagnostic> {
     let actual: Vec<&str> = source.split('\n').collect();
     for index in 0..expected.len().max(actual.len()) {
         let (want, found) = (expected.get(index).copied(), actual.get(index).copied());
-        if want == found {
+        if want == found || (want == Some("") && found.is_some_and(only_spaces)) {
             continue;
         }
         let number = if want.is_none() {
@@ -318,7 +325,7 @@ impl Parser<'_> {
             if raw == closer {
                 break;
             }
-            if raw.is_empty() {
+            if only_spaces(raw) && raw.len() <= margin.len() {
                 values.push(String::new());
             } else if let Some(text) = raw.strip_prefix(margin.as_str()) {
                 values.push(text.to_string());

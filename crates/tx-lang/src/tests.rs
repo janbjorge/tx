@@ -3189,6 +3189,46 @@ fn a_trailing_space_gets_its_own_layout_label() {
 }
 
 #[test]
+fn a_blank_value_line_may_hold_spaces_up_to_its_indent() {
+    let canonical = replace_with("  with {\n    a\n\n    b\n  }");
+    for blank in ["    ", "  ", " "] {
+        let source = replace_with(&format!("  with {{\n    a\n{blank}\n    b\n  }}"));
+        let Verb::Replace { with, .. } = only_verb(&source) else {
+            panic!("not a replace");
+        };
+        let lines = vec!["a".to_string(), String::new(), "b".to_string()];
+        assert_eq!(with, lines, "{blank:?}");
+        assert_eq!(parse(&source).unwrap().to_string(), canonical, "{blank:?}");
+    }
+    let empty = replace_with("  with {\n    \n  }");
+    let printed = replace_with("  with {\n\n  }");
+    assert_eq!(parse(&empty).unwrap().to_string(), printed);
+}
+
+#[test]
+fn spaces_past_the_indent_of_a_blank_value_line_are_text() {
+    let source = replace_with("  with {\n    a\n      \n    b\n  }");
+    let Verb::Replace { with, .. } = only_verb(&source) else {
+        panic!("not a replace");
+    };
+    assert_eq!(
+        with,
+        vec!["a".to_string(), "  ".to_string(), "b".to_string()]
+    );
+    assert_eq!(parse(&source).unwrap().to_string(), source);
+    let tab = replace_with("  with {\n    a\n\t\n    b\n  }");
+    rejects(&tab, 7, "has too little indent");
+}
+
+#[test]
+fn spaces_on_the_empty_line_between_statements_do_not_count() {
+    let delete = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n";
+    let canonical = format!("{delete}\n{delete}");
+    let spaced = format!("{delete}  \n{delete}");
+    assert_eq!(parse(&spaced).unwrap().to_string(), canonical);
+}
+
+#[test]
 fn another_layout_error_keeps_the_write_label() {
     let source = "delete {\n    file { a.txt }\n  target { line }\n  where { x }\n}\n";
     rejects(source, 2, "write `  file { a.txt }`");

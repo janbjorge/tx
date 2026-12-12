@@ -378,11 +378,11 @@ TEXT   raw characters: no quotes and no escapes
 The notation has one canonical spelling for each meaning, and `tx` infers
 nothing.
 The parser accepts a program only when its canonical print equals the
-input byte for byte.
+input byte for byte. One exception: spaces on an empty line do not count.
 
 | Of | Rule |
 | --- | --- |
-| Layout | `VERB {`, then each field with two leading spaces, then `}`. No trailing spaces. |
+| Layout | `VERB {`, then each field with two leading spaces, then `}`. No trailing spaces. `tx` reads a line of spaces as an empty line, so a blank line of a block can have the indent of the lines around it. |
 | Program | One or more statements with one blank line between them. End with a newline. |
 | One-line form | Required for a value of one line, braces included, except when the value needs a block. `tx` reads the text between `NAME { ` and the last ` }` of the line. It does not count the braces in the text. |
 | Block form | Required for a multi-line value, and for a value of one line that is empty, starts with a field name and `{`, or ends with a space or a tab. Indent each value line to the indent of `NAME` plus two spaces. A block that holds a value that the one-line form can take is an error. |

@@ -973,6 +973,15 @@ fn insert_before_first_and_after_last_line() {
 }
 
 #[test]
+fn a_blank_value_line_with_the_indent_of_its_block_is_an_empty_line() {
+    let (mut workspace, _) = setup(&[("f.txt", "a\nb\n")]);
+    let source = "insert {\n  file { f.txt }\n  place { after last line }\n  with {\n    def c():\n        pass\n    \n    def d():\n        pass\n  }\n}\n";
+    run_ok(&mut workspace, source);
+    let expected = "a\nb\ndef c():\n    pass\n\ndef d():\n    pass\n";
+    assert_eq!(text(&workspace, "f.txt"), expected);
+}
+
+#[test]
 fn insert_into_an_empty_file_at_both_places() {
     for place in ["before first line", "after last line"] {
         let (mut workspace, _) = setup(&[("f.txt", "")]);
