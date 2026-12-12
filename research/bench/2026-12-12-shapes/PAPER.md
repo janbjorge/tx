@@ -176,9 +176,9 @@ first call. The agents report these causes:
 - `target { block para }` takes the whole run of non-blank lines around
   the head line, also the lines above it (group 1).
 
-Braces are also a top refusal class in the A/B runs of 2026-12-11: 32 of
-138 refusals. Only firstLast (33) and the mixed class other (33) have
-more (`bench/shapes.py transcripts`).
+Braces are also the top named refusal class in the A/B runs of 2026-12-11:
+52 of 272 refusals. Only the mixed class other (72) has more
+(`bench/shapes.py transcripts`, counted again after 05a36f7).
 
 ## Recommendation
 

@@ -2,6 +2,41 @@
 
 Date: 2026-12-11. Model: claude-sonnet-5-5. Runner: `bench/run.py` (mode A).
 
+## Correction of 2026-12-12
+
+The first counts in this report are wrong. Agents often chain `tx exec`
+with `tx diff` in one shell call, and the shell exits with the code of
+`tx diff`. `run.py` then counted a refused program as accepted. d8f4646
+fixes `run.py`, and `run.py rescore` counted each run again from its
+transcripts. The old rows are in `results.v1.jsonl`, and the `summary.md`
+of each run has the new numbers.
+
+Both runs of each build, 40 task runs for each build:
+
+| measure | old | new | fix | insert |
+|---|---|---|---|---|
+| final pass | 35/40 | 37/40 | 35/40 | 36/40 |
+| first-try pass | 8/40 | 15/40 | 15/40 | 16/40 |
+| pass with no refusal | 6/40 | 10/40 | 9/40 | 15/40 |
+| refusals / exec calls | 82/149 (55.0%) | 85/152 (55.9%) | 55/126 (43.7%) | 50/96 (52.1%) |
+
+The insert build is 31ce50a, with the insert alignment. Its runs are
+`insert-r1` and `insert-r2`.
+
+Refusal classes after 05a36f7 (`bench/shapes.py transcripts`):
+
+| class | old | new | fix | insert |
+|---|---|---|---|---|
+| braces | 15 | 14 | 12 | 11 |
+| `first` or `last` missing | 6 | 23 | 11 | 9 |
+| version | 14 | 10 | 7 | 3 |
+| too little indent | 15 | 8 | 5 | 1 |
+| block form | 11 | 6 | 3 | 4 |
+| ambiguous `where` | 2 | 1 | 3 | 6 |
+| other | 19 | 23 | 14 | 16 |
+
+The sections below keep the first counts.
+
 ## Summary
 
 - Refusals per `tx exec` call: 41/149 (27.5%) on the old build, 38/152 (25.0%) on b571d66, and 29/126 (23.0%) with the help fix.
