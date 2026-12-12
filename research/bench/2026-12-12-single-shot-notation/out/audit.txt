@@ -1,0 +1,45 @@
+1 labels
+  rows 126 keys 126 expected 126
+  rows whose prompt size is the size of the prompt file of their arm: 126
+  rows whose prompt size also fits a different arm: 0
+2 prompts
+  tasks with the same task text in the 3 arms: 21 of 21
+  prompts that start with the reference of their arm: 63
+  lines of the A reference that are not lines of the help:
+    | You write edit programs for tx, a transactional edit CLI. This is the reference for the notation.
+    | An empty line of the text is an empty line of the block.
+    | An empty text is a block of one empty line.
+    | Files and versions: every file in this task is at version v1. Only with
+    | `target { lines N..N }`, write the file as PATH@v1, for example
+    | `file { src/app.js@v1 }`. With every other target, write the plain path.
+    | Line numbers are the numbers that tx peek shows, from the files before the
+    | change.
+    | The templates above are indented by two spaces for display. Write the program
+    | itself from column 1.
+  A against B: lines removed 22, lines added 47
+  A against C: lines removed 10, lines added 8
+3 samples
+  A: tasks whose 2 programs are the same text: 1 of 21
+  B: tasks whose 2 programs are the same text: 3 of 21
+  C: tasks whose 2 programs are the same text: 3 of 21
+4 the form in the programs
+  A: one-line text fields 382, blocks of several lines 95, blocks of one line 22, programs not read 0
+  B: one-line text fields 0, blocks of several lines 66, blocks of one line 281, programs not read 9
+  C: one-line text fields 380, blocks of several lines 77, blocks of one line 0, programs not read 4
+5 the reader against tx, on A programs that tx parsed
+  programs 26 that the reader and the converter give back with no change: 26
+6 round trip of B and C programs: the program is the canonical print of what the checker read
+  B: programs 33, with a change in the round trip 0
+  C: programs 38, with a change in the round trip 0
+7 C programs that are also programs of today (no text that today's rule refuses): raw in tx
+  programs 13 with the same exit code and the same result as the score 13
+8 each program again, with diff -r and no code of the scorer
+  programs run 113 that differ from the score 0 []
+  A programs: the text sent to tx is the text of the model: 42 of 42
+9 counts again, from out/scores.jsonl
+  A: n 42 exit3 16 checker 0 exit2 3 exit0 23 correct 20
+  B: n 42 exit3 6 checker 9 exit2 2 exit0 25 correct 23
+  C: n 42 exit3 2 checker 4 exit2 4 exit0 32 correct 29
+10 the collision rate of today's notation in older data, on the tasks of this test
+  single-shot run of 2026-12-11 (other harness, other prompt tail): 18 programs {'correct': 9, 'form': 8, 'addressing': 1}
+  baseline agent runs, first tx exec of each run: 42 runs {'first refused: form': 17, 'first refused: addressing': 3, 'first refused: layout': 7, 'first refused: unbucketed': 1, 'first program accepted': 9, 'first refused: guards': 2, 'first refused: other': 2, 'first refused: place': 1}
