@@ -31,11 +31,13 @@ from pathlib import Path
 import re
 import sys
 
+from run import exec_failed
+
 BENCH_DIR = Path(__file__).resolve().parent
 CLOSER = re.compile(r"^\s*(?:[\]\)\}]+[,;)\]]*|end\b.*|fi|done|esac)\s*$")
 STR = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\x60[^\x60]*\x60")
 NUM = re.compile(r"\b\d+(?:\.\d+)?\b")
-DENIED = re.compile(r"has been denied")
+DENIED = re.compile(r"has been denied|was denied")
 FORMS = {
     "target lines": r"target \{ lines ",
     "target line": r"target \{ line \}",
@@ -304,7 +306,7 @@ def scan_transcript(path: str, cls: Counter, others: Counter, forms: Counter) ->
             execs += 1
             for name, pat in FORMS.items():
                 forms[name] += len(re.findall(pat, cmd))
-            if bl.get("is_error"):
+            if exec_failed(1 if bl.get("is_error") else 0, text):
                 mm = re.search(r"^error: (.*)$", text, re.M)
                 first = mm.group(1) if mm else text.strip().split("\n")[0]
                 k = refusal_class(first)

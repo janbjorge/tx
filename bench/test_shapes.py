@@ -152,6 +152,20 @@ class RefusalTest(unittest.TestCase):
         self.assertEqual(rep["forms"]["place line"], 3)
 
 
+class ChainTest(unittest.TestCase):
+    def test_chained_command_and_safety_denial(self):
+        events = [
+            use("1", CMD + "\ntx diff"),
+            res("1", "error: the line locates 3 lines\n\nerror: program rejected with 1 error; nothing staged", False),
+            use("2", CMD + "\nfalse"), res("2", "Exit code 1\nOK tx#1 line 1: insert f"),
+            use("3", CMD), res("3", "Permission for this command was denied by a built-in safety check"),
+        ]
+        with tempfile.TemporaryDirectory() as t:
+            write_run(Path(t), "x-r1", events)
+            rep = shapes.transcripts_report(Path(t))
+        self.assertEqual((rep["execs_sent"], rep["refusals"]), (2, {"ambiguous where": 1}))
+
+
 class CliTest(unittest.TestCase):
     def test_corpus_subcommand_prints_share_and_ids(self):
         with tempfile.TemporaryDirectory() as t:
