@@ -452,7 +452,7 @@ fn parses_sub_scoped_to_each_target_form() {
     for (scope_text, version) in scopes {
         let path = version.map_or("a.py".to_string(), |number| format!("a.py@v{number}"));
         let source = format!(
-            "sub {{\n  file {{ {path} }}\n  {scope_text}  find {{ x }}\n  with {{\n\n  }}\n  expect {{ 1 }}\n}}\n"
+            "sub {{\n  file {{ {path} }}\n  {scope_text}  find {{ x }}\n  with {{ }}\n  expect {{ 1 }}\n}}\n"
         );
         let Verb::Sub { scope, with, .. } = only_verb(&source) else {
             panic!("not a sub");
@@ -483,7 +483,7 @@ fn keeps_special_characters_in_text_exactly() {
 #[test]
 fn accepts_empty_with_text() {
     let Verb::Insert { with, .. } =
-        only_verb("insert {\n  file { a.py }\n  place { after last line }\n  with {\n\n  }\n}\n")
+        only_verb("insert {\n  file { a.py }\n  place { after last line }\n  with { }\n}\n")
     else {
         panic!("not an insert");
     };
@@ -818,23 +818,37 @@ fn rejects_bad_numbers() {
 #[test]
 fn rejects_empty_locating_text() {
     rejects(
-        "delete {\n  file { a.py }\n  target { line }\n  where {\n\n  }\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n  where { }\n}\n",
         4,
         "the text of `where` is empty",
     );
-    let lines = "delete {\n  file { a.py@v1 }\n  target { lines 1..2 }\n";
+    let region = "delete {\n  file { a.py }\n  target { region }\n";
     rejects(
-        &format!("{lines}  first {{\n\n  }}\n  last {{ b }}\n}}\n"),
-        4,
-        "the text of `first` is empty",
-    );
-    rejects(
-        &format!("{lines}  first {{ a }}\n  last {{\n\n  }}\n}}\n"),
+        &format!("{region}  from {{ a }}\n  until {{ }}\n}}\n"),
         5,
-        "the text of `last` is empty",
+        "the text of `until` is empty",
     );
-    let sub = "sub {\n  file { a.py }\n  target { all lines }\n  find {\n\n  }\n  with { y }\n  expect { 1 }\n}\n";
+    let sub = "sub {\n  file { a.py }\n  target { all lines }\n  find { }\n  with { y }\n  expect { 1 }\n}\n";
     rejects(sub, 4, "the text of `find` is empty");
+}
+
+#[test]
+fn an_empty_first_or_last_stands_for_a_line_with_no_text() {
+    let source =
+        "delete {\n  file { a.py@v1 }\n  target { lines 1..2 }\n  first { }\n  last { }\n}\n";
+    let Verb::Delete { target, .. } = only_verb(source) else {
+        panic!("not a delete");
+    };
+    assert_eq!(
+        target,
+        Target::Lines {
+            start: 1,
+            end: 2,
+            first: String::new(),
+            last: String::new(),
+        }
+    );
+    assert_eq!(parse(source).unwrap().to_string(), source);
 }
 
 #[test]
@@ -3200,9 +3214,6 @@ fn a_blank_value_line_may_hold_spaces_up_to_its_indent() {
         assert_eq!(with, lines, "{blank:?}");
         assert_eq!(parse(&source).unwrap().to_string(), canonical, "{blank:?}");
     }
-    let empty = replace_with("  with {\n    \n  }");
-    let printed = replace_with("  with {\n\n  }");
-    assert_eq!(parse(&empty).unwrap().to_string(), printed);
 }
 
 #[test]
@@ -3261,7 +3272,7 @@ fn region_rejects_a_wrong_form() {
     );
     rejects(&region("  from { a }\n"), 5, "has no `until` field");
     rejects(
-        &region("  from {\n\n  }\n  until { b }\n"),
+        &region("  from { }\n  until { b }\n"),
         4,
         "the text of `from` is empty",
     );
@@ -3374,10 +3385,35 @@ fn a_one_line_value_that_needs_a_block_is_refused_with_its_readings() {
 }
 
 #[test]
-fn an_empty_one_line_value_is_refused() {
-    let source = replace_with("  with {  }");
-    assert_eq!(first_message(&source), "an empty value goes in a block");
-    assert!(first_text(&source).ends_with("help: write\n  with {\n\n  }"));
+fn an_empty_value_has_the_one_line_form() {
+    let source = replace_with("  with { }");
+    let Verb::Replace { with, .. } = only_verb(&source) else {
+        panic!("not a replace");
+    };
+    assert_eq!(with, vec![String::new()]);
+    assert_eq!(parse(&source).unwrap().to_string(), source);
+}
+
+#[test]
+fn each_other_spelling_of_an_empty_value_gets_the_one_line_form() {
+    let fix = "help: write\n  with { }";
+    let wide = replace_with("  with {  }");
+    assert_eq!(
+        first_message(&wide),
+        "an empty value has one space in its braces"
+    );
+    assert!(first_text(&wide).ends_with(fix), "{}", first_text(&wide));
+    let block = replace_with("  with {\n\n  }");
+    assert_eq!(first_message(&block), "a value of one line has no block");
+    assert!(first_text(&block).ends_with(fix), "{}", first_text(&block));
+    let spaces = replace_with("  with {\n    \n  }");
+    assert_eq!(first_message(&spaces), "a value of one line has no block");
+    let tight = replace_with("  with {}");
+    assert_eq!(first_message(&tight), "`with` has a bad value in braces");
+    assert!(first_text(&tight).ends_with(fix), "{}", first_text(&tight));
+    let none = replace_with("  with {\n  }");
+    assert_eq!(first_message(&none), "`with {` has no value");
+    assert!(first_text(&none).contains("write `with { }` for an empty value"));
 }
 
 #[test]
@@ -3460,9 +3496,8 @@ fn a_block_that_holds_a_one_line_value_is_refused_with_the_one_line_form() {
 
 #[test]
 fn a_block_keeps_a_value_that_the_one_line_form_refuses() {
-    for value in ["x ", "x\t", "", "with { x }", " with { x }"] {
-        let source =
-            replace_with(&format!("  with {{\n    {value}\n  }}").replace("\n    \n", "\n\n"));
+    for value in ["x ", "x\t", "with { x }", " with { x }"] {
+        let source = replace_with(&format!("  with {{\n    {value}\n  }}"));
         let Verb::Replace { with, .. } = only_verb(&source) else {
             panic!("not a replace");
         };
@@ -3558,7 +3593,11 @@ fn values_round_trip_through_the_printer_and_the_parser() {
         assert_eq!(parsed.statements[0].verb, verb, "{value:?}");
         assert_eq!(parsed.statements[1].verb, sub, "{value:?}");
         assert_eq!(parsed.to_string(), printed, "{value:?}");
-        let one_line = format!("  with {{ {value} }}\n");
+        let one_line = if value.is_empty() {
+            "  with { }\n".to_string()
+        } else {
+            format!("  with {{ {value} }}\n")
+        };
         assert_eq!(printed.contains(&one_line), is_inline(value), "{value:?}");
     }
 }
@@ -3645,7 +3684,7 @@ fn the_bar_form_names_the_brace_form() {
     let braces = replace_with("  with|a { b }");
     assert!(first_text(&braces).ends_with("help: write\n  with { a { b } }"));
     let empty = replace_with("  with|");
-    assert!(first_text(&empty).ends_with("help: write\n  with {\n\n  }"));
+    assert!(first_text(&empty).ends_with("help: write\n  with { }"));
     rejects(
         "delete {\n  file { a.py }\n  target { line }\n  where|x\n}\n",
         4,
@@ -3723,17 +3762,10 @@ fn a_value_has_one_canonical_spelling() {
     assert_eq!(first_message(&simple), "a value of one line has no block");
     assert_eq!(failure_of(&simple).errors[0].line, 5);
     assert!(first_text(&simple).ends_with("help: write\n  with { y }"));
-    let empty = replace_with("  with {  }");
-    assert_eq!(first_message(&empty), "an empty value goes in a block");
-    assert!(first_text(&empty).ends_with("help: write\n  with {\n\n  }"));
     let none = replace_with("  with {\n  }");
     rejects(&none, 5, "`with {` has no value");
     let blank = replace_with("  with {\n\n  }");
-    let Verb::Replace { with, .. } = only_verb(&blank) else {
-        panic!("not a replace");
-    };
-    assert_eq!(with, vec![String::new()]);
-    assert_eq!(parse(&blank).unwrap().to_string(), blank);
+    rejects(&blank, 5, "a value of one line has no block");
     let two = "delete {\n  file { a.py }\n  target { line }\n  where {\n    a\n    b\n  }\n}\n";
     rejects(two, 6, "`where` takes one line");
     let one = "delete {\n  file { a.py }\n  target { line }\n  where {\n    a\n  }\n}\n";
@@ -3953,6 +3985,7 @@ fn a_block_without_its_close_gets_the_exact_reply() {
             "  target { lines N..N }  a span from a read; write the file as PATH@vN",
             "  first { TEXT }         TEXT is in the first line of the span",
             "  last { TEXT }          TEXT is in the last line of the span",
+            "                         an empty TEXT, as in `last { }`: the line has no text",
             "",
             "  target { region }      the lines from the one line that contains FROM down",
             "  from { FROM }          to the first line below it that contains UNTIL; that",

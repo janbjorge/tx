@@ -50,8 +50,9 @@ A statement is a verb and a brace group. Each line inside it is one
 field, and each field is `NAME { value }`. A value of one line uses the
 one-line form, braces included. `tx` finds the text by position: it is the
 text between `NAME { ` and the last ` }` of the line. `tx` does not count
-the braces in the text. A value of one line needs a block when it is
-empty, starts with a field name and ` {`, or ends with a space or a tab.
+the braces in the text. An empty value is `NAME { }`, with one space. A
+value of one line needs a block when it starts with a field name and
+` {`, or ends with a space or a tab.
 A block that holds a value that the one-line form can take is an error.
 A value of several lines uses a block: `NAME {`, the value lines with the
 indent of `NAME` plus two spaces, and `}`. In a block, `tx` removes that
@@ -142,8 +143,8 @@ The Zen of Python guided each choice. These rules follow from it.
 7. Flat. A statement is one brace group, and statements do not nest.
 8. Words for operations. Symbols only delimit statements and text.
 9. Raw text. Text has no escape sequences. A one-line value may hold
-   braces, paired or not. A value that is empty, starts with a field
-   name, or ends with white space goes in a block.
+   braces, paired or not. An empty value is `NAME { }`. A value that
+   starts with a field name, or ends with white space, goes in a block.
 10. Useful rejection. An error gives the line, the problem, and the text
     to write.
 
@@ -158,7 +159,7 @@ No agent trial compared them. Change a row only with new evidence.
 | --- | --- |
 | A brace group with one field on each line | One statement line with text lines below it |
 | A value in braces, one line or a block | Text that runs raw to the line end |
-| A one-line value with any braces, and a block only for an empty value, a leading field name, or white space at the end | Escapes for a brace in a one-line value, a ban on every brace in a one-line value, and a block for braces that do not pair |
+| A one-line value with any braces, and `NAME { }` for an empty value, and a block only for a leading field name or white space at the end | Escapes for a brace in a one-line value, a ban on every brace in a one-line value, and a block for braces that do not pair |
 | One name for a field with many lines | A name on each text line |
 | Several paths in one `file` field | A separate statement for each file |
 | `all lines` as a necessary scope line | No scope line for a full file |
@@ -235,6 +236,21 @@ indent of its block holds no text, so `tx` reads it as an empty line. The
 same holds for the empty line between statements. The printer still
 writes an empty line with no spaces.
 
+On 2026-12-12, the owner gave an empty value the one-line form
+`NAME { }`, and gave an empty `first` or `last` a meaning: the line has
+no text. Before, an empty value was a block with one empty line, and an
+empty `first` or `last` was an error. A span that starts or ends at a
+blank line had no valid program: `last { }` got "write
+`last { VALUE }`", `last {  }` got "an empty value goes in a block", and
+the block got "the text of `last` is empty". In [agent runs][agent] on
+42 tasks, 16 of the 99 refused `tx exec` calls held an empty `first` or
+`last`, in 9 of 84 runs. The agents wrote it on one line 17 times and
+as a block 4 times. The block with one empty line and `NAME {  }` are
+now errors, and each names `NAME { }`. `with { }` is one empty line. An
+empty `where`, `from`, `until`, or `find` stays an error. One more case
+is silent: `with { }`, written for a line that is `}`, gives an empty
+line.
+
 On 2026-12-11, the owner let a `lines N..N` span leave out the version.
 The latest agent trial ([summary][guard]) had one refusal above all
 others: "`lines N..N` needs a version", in 9 of 24 rejects. In the
@@ -257,3 +273,4 @@ prune. `PATH@3`, a version without the `v`, stays an error.
 [guard]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-11-guard/trial/summary.md
 [notation]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-12-single-shot-notation/REPORT.md
 [loop]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-12-single-shot-loop/REPORT.md
+[agent]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-12-agent-after-fixes/REPORT.md

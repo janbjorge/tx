@@ -397,6 +397,9 @@ impl Site<'_> {
         } else {
             " of `to`"
         };
+        if text.is_empty() {
+            return format!("`{name} {{ }}`{to}");
+        }
         format!("`{name} {{ {text} }}`{to}")
     }
 
@@ -502,7 +505,7 @@ impl Site<'_> {
     ) -> Result<(usize, usize), Failure> {
         let (from, to) = self.current_span(start, end)?;
         let mut failed = Vec::new();
-        if !self.buf.lines[from - 1].contains(first) {
+        if !edge_holds(&self.buf.lines[from - 1], first) {
             failed.push(Anchor {
                 name: "first",
                 text: first,
@@ -510,7 +513,7 @@ impl Site<'_> {
                 line: self.field_line("first", head),
             });
         }
-        if !self.buf.lines[to - 1].contains(last) {
+        if !edge_holds(&self.buf.lines[to - 1], last) {
             failed.push(Anchor {
                 name: "last",
                 text: last,
@@ -565,19 +568,26 @@ impl Site<'_> {
         (from, to): (usize, usize),
     ) -> Failure {
         let shown = |anchor: &Anchor| self.quote(anchor.name, anchor.text);
-        let mut diagnostic = Diagnostic::new(
-            head.line,
-            format!(
-                "{} is not in line {} of {}",
-                shown(head),
-                head.number,
-                self.tag()
-            ),
-        )
-        .label(format!("not in line {}", head.number));
+        let miss = |anchor: &Anchor| {
+            if anchor.text.is_empty() {
+                format!(
+                    "{} stands for a line with no text, not for line {}",
+                    shown(anchor),
+                    anchor.number
+                )
+            } else {
+                format!("{} is not in line {}", shown(anchor), anchor.number)
+            }
+        };
+        let label = if head.text.is_empty() {
+            format!("line {} has text", head.number)
+        } else {
+            format!("not in line {}", head.number)
+        };
+        let mut diagnostic =
+            Diagnostic::new(head.line, format!("{} of {}", miss(head), self.tag())).label(label);
         if let Some(other) = other {
-            diagnostic =
-                diagnostic.note(format!("{} is not in line {}", shown(other), other.number));
+            diagnostic = diagnostic.note(miss(other));
         }
         let mut checked = vec![from];
         if to != from {
@@ -737,6 +747,17 @@ fn path_twice(line: usize, file: &FileRef) -> Failure {
 /// parser accepts.
 fn field_example(name: &str, value: &str) -> Vec<String> {
     tx_lang::field_lines(name, &[value])
+}
+
+/// True when a line passes the check of a `first` or a `last` text. An
+/// empty text stands for a line with no text: an empty line, or a line
+/// of white space.
+fn edge_holds(line: &str, text: &str) -> bool {
+    if text.is_empty() {
+        line.trim().is_empty()
+    } else {
+        line.contains(text)
+    }
 }
 
 /// The text of the op for a gap, or `None` when another op carries it. On an

@@ -352,6 +352,7 @@ TARGET is one of:
   target { lines N..N }  a span from a read; write the file as PATH@vN
   first { TEXT }         TEXT is in the first line of the span
   last { TEXT }          TEXT is in the last line of the span
+                         an empty TEXT, as in `last { }`: the line has no text
 
   target { region }      the lines from the one line that contains FROM
   from { FROM }          down to the first line below it that contains
@@ -384,10 +385,10 @@ input byte for byte. One exception: spaces on an empty line do not count.
 | --- | --- |
 | Layout | `VERB {`, then each field with two leading spaces, then `}`. No trailing spaces. `tx` reads a line of spaces as an empty line, so a blank line of a block can have the indent of the lines around it. |
 | Program | One or more statements with one blank line between them. End with a newline. |
-| One-line form | Required for a value of one line, braces included, except when the value needs a block. `tx` reads the text between `NAME { ` and the last ` }` of the line. It does not count the braces in the text. |
-| Block form | Required for a multi-line value, and for a value of one line that is empty, starts with a field name and `{`, or ends with a space or a tab. Indent each value line to the indent of `NAME` plus two spaces. A block that holds a value that the one-line form can take is an error. |
+| One-line form | Required for a value of one line, braces included, except when the value needs a block. `tx` reads the text between `NAME { ` and the last ` }` of the line. It does not count the braces in the text. An empty value is `NAME { }`, with one space between the braces. |
+| Block form | Required for a multi-line value, and for a value of one line that starts with a field name and `{`, or ends with a space or a tab. Indent each value line to the indent of `NAME` plus two spaces. A block that holds a value that the one-line form can take is an error. |
 | Braces in text | A `{` or `}` in a value is literal text, in the one-line form and in a block. Only a `}` at the indent of `NAME` closes a block. |
-| Empty line | Write a block with one empty value line inside `with`. |
+| Empty value | `NAME { }` is the one spelling. `with { }` is one empty line, and in `sub` it is an empty replacement. An empty `first` or `last` stands for a line with no text. An empty `where`, `from`, `until`, or `find` is an error. |
 | Order and count | Fields appear at most once and follow the synopsis order (`first` before `last`, `from` before `until`). |
 | Words | Lowercase keywords, no comments. Pass `--intent "..."` for the reason. |
 | Paths | Relative to the workspace root, with no spaces. Put multiple paths on separate lines in a `file` block. |
@@ -415,6 +416,19 @@ A value that starts with a field name and `{`, or ends with a space or a
 tab, goes in a block. A slip looks the same as such a value, so `tx`
 refuses the one-line form. The error shows both readings, each with a fix
 that `tx` accepts.
+
+An empty `first` or `last` checks that the line has no text: the line is
+empty, or it holds only white space. Use it for a span that starts or
+ends at a blank line:
+
+```text
+delete {
+  file { notes.txt }
+  target { lines 4..6 }
+  first { old note }
+  last { }
+}
+```
 
 ## Results, errors, and exit codes
 

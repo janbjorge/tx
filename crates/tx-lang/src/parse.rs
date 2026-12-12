@@ -347,9 +347,9 @@ impl Parser<'_> {
             return Err(Diagnostic::new(number, format!("`{name} {{` has no value"))
                 .at(format!("{name} {{"))
                 .label("this block is empty")
-                .help(
-                    "write the value between the braces; write an empty line for an empty value",
-                ));
+                .help(format!(
+                    "write the value between the braces; write `{name} {{ }}` for an empty value"
+                )));
         }
         Ok(values)
     }

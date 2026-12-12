@@ -20,10 +20,10 @@ impl fmt::Display for Program {
 /// Why a value of one line cannot use the one-line form `NAME { TEXT }`.
 /// tx finds TEXT by position, so each reason is a case where a slip in
 /// the line would give a TEXT that the writer did not mean. A brace is
-/// not a reason: tx does not count braces (ADR-0011).
+/// not a reason: tx does not count braces (ADR-0011). An empty value is
+/// not a reason: its one spelling is `NAME { }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reason {
-    Empty,
     FieldName,
     Space,
 }
@@ -32,9 +32,7 @@ pub(crate) enum Reason {
 /// block. `None` means that the value has the one-line form. The parser
 /// and the printer both use this one check.
 pub(crate) fn block_reason(value: &str) -> Option<Reason> {
-    if value.is_empty() {
-        Some(Reason::Empty)
-    } else if leading_field(value).is_some() {
+    if leading_field(value).is_some() {
         Some(Reason::FieldName)
     } else if value.ends_with([' ', '\t']) {
         Some(Reason::Space)
@@ -62,11 +60,16 @@ pub(crate) fn leading_field(value: &str) -> Option<&'static str> {
 }
 
 /// The lines of a field, not indented. An empty value line stays empty.
+/// An empty value of one line is `NAME { }`, with one space.
 pub(crate) fn field_lines<T: AsRef<str>>(name: &str, values: &[T]) -> Vec<String> {
     if let [only] = values
         && is_inline(only.as_ref())
     {
-        return vec![format!("{name} {{ {} }}", only.as_ref())];
+        let text = only.as_ref();
+        if text.is_empty() {
+            return vec![format!("{name} {{ }}")];
+        }
+        return vec![format!("{name} {{ {text} }}")];
     }
     let mut lines = vec![format!("{name} {{")];
     for value in values {

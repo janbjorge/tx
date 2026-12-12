@@ -289,6 +289,13 @@ impl Reader {
         Ok(text.to_string())
     }
 
+    /// The text of `first` or `last`. An empty text is valid: it stands for
+    /// a line with no text.
+    fn edge(&mut self, name: &'static str, hint: &str) -> Result<String, Diagnostic> {
+        let field = self.take(name, hint)?;
+        Ok(one_line(&field)?.to_string())
+    }
+
     fn pad(&self) -> &'static str {
         if self.nested { "    " } else { "  " }
     }
@@ -344,8 +351,8 @@ impl Reader {
             TargetHead::Lines(start, end) => Target::Lines {
                 start,
                 end,
-                first: self.text("first", LINES_HINT)?,
-                last: self.text("last", "")?,
+                first: self.edge("first", LINES_HINT)?,
+                last: self.edge("last", "")?,
             },
             TargetHead::Line => Target::Line {
                 where_text: self.text("where", WHERE_HINT)?,

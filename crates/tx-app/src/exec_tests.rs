@@ -117,21 +117,18 @@ fn program(parts: &[&str]) -> String {
     parts.join("\n")
 }
 
-/// True when the one-line form cannot hold the value: it is empty or ends
-/// with white space.
+/// True when the one-line form cannot hold the value: it ends with white
+/// space.
 fn needs_block(value: &str) -> bool {
-    value.is_empty() || value.ends_with([' ', '\t'])
+    value.ends_with([' ', '\t'])
 }
 
 /// One field in its canonical form: one line when the value allows it.
 fn field(name: &str, value: &str) -> String {
     if needs_block(value) {
-        let line = if value.is_empty() {
-            String::new()
-        } else {
-            format!("    {value}")
-        };
-        format!("  {name} {{\n{line}\n  }}\n")
+        format!("  {name} {{\n    {value}\n  }}\n")
+    } else if value.is_empty() {
+        format!("  {name} {{ }}\n")
     } else {
         format!("  {name} {{ {value} }}\n")
     }
@@ -979,6 +976,32 @@ fn a_blank_value_line_with_the_indent_of_its_block_is_an_empty_line() {
     run_ok(&mut workspace, source);
     let expected = "a\nb\ndef c():\n    pass\n\ndef d():\n    pass\n";
     assert_eq!(text(&workspace, "f.txt"), expected);
+}
+
+#[test]
+fn an_empty_first_or_last_checks_a_line_with_no_text() {
+    let (mut workspace, _) = setup(&[("f.txt", "a\n\nb\n \t\nc\n")]);
+    let source = "delete {\n  file { f.txt@v1 }\n  target { lines 1..2 }\n  first { a }\n  last { }\n}\n\ndelete {\n  file { f.txt@v1 }\n  target { lines 4..4 }\n  first { }\n  last { }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "b\nc\n");
+}
+
+#[test]
+fn an_empty_last_on_a_line_with_text_is_refused() {
+    let (mut workspace, _) = setup(&[("f.txt", "a\nb\n")]);
+    let source =
+        "delete {\n  file { f.txt@v1 }\n  target { lines 1..2 }\n  first { a }\n  last { }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 2);
+    let head = "error: `last { }` stands for a line with no text, not for line 2 of f.txt@v1\n --> program:5\n";
+    assert!(output.starts_with(head), "{output}");
+}
+
+#[test]
+fn an_empty_with_is_one_empty_line_or_an_empty_replacement() {
+    let (mut workspace, _) = setup(&[("f.txt", "ax\nb\n")]);
+    let source = "insert {\n  file { f.txt }\n  place { after line }\n  where { b }\n  with { }\n}\n\nsub {\n  file { f.txt }\n  target { all lines }\n  find { x }\n  with { }\n  expect { 1 }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "a\nb\n\n");
 }
 
 #[test]

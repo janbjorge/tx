@@ -52,8 +52,9 @@ A field is `NAME { value }` on one line. The value is raw text: no quotes,
 no escapes. tx reads the text between `NAME { ` and the last ` }` of the line.
 Use this form for one line of text. tx does not count braces: a `{` or a `}`
 in the text is text, and `last { } }` has the text `}`.
-Use a block when the text is empty, starts with a field name and ` {`, or
-ends with a space or a tab. Use a block for several lines:
+An empty text is `NAME { }`, with one space between the braces.
+Use a block when the text starts with a field name and ` {`, or ends with
+a space or a tab. Use a block for several lines:
   NAME {
     first line
     second line
@@ -73,6 +74,7 @@ const TARGET_DEFINITION: &str = r"TARGET is one of:
   target { lines N..N }  a span from a read; write the file as PATH@vN
   first { TEXT }         TEXT is in the first line of the span
   last { TEXT }          TEXT is in the last line of the span
+                         an empty TEXT, as in `last { }`: the line has no text
 
   target { region }      the lines from the one line that contains FROM down
   from { FROM }          to the first line below it that contains UNTIL; that
@@ -96,6 +98,7 @@ const OUTRO: &str = r"Fields:
   with     the new lines; in replace, tx aligns them to the indent of the
            first target line; in insert before or after a target, tx adds
            that indent when the first new line has none
+           `with { }` is one empty line
            in sub: exactly one line; $1 and ${name} are groups, $$ is
            one dollar sign
            a group that the pattern lacks is an error: write ${1}_x, not $1_x

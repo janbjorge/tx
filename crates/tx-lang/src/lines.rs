@@ -91,9 +91,19 @@ pub(crate) fn read_head(number: usize, raw: &str) -> Result<Head, Diagnostic> {
     if after == " {" {
         return Ok(Head::Open { name, indent });
     }
+    if after == " { }" {
+        return Ok(Head::Inline {
+            name,
+            indent,
+            value: String::new(),
+        });
+    }
     if let Some(body) = after.strip_prefix(" { ")
         && let Some(value) = body.strip_suffix(" }")
     {
+        if value.is_empty() {
+            return Err(wide_empty(number, name));
+        }
         return Ok(Head::Inline {
             name,
             indent,
@@ -101,6 +111,14 @@ pub(crate) fn read_head(number: usize, raw: &str) -> Result<Head, Diagnostic> {
         });
     }
     Err(malformed(number, name, rest, after))
+}
+
+/// `NAME {  }`, an empty value with two spaces. Its one spelling has one.
+fn wide_empty(number: usize, name: &str) -> Diagnostic {
+    Diagnostic::new(number, "an empty value has one space in its braces")
+        .at(format!("{name} {{"))
+        .help("write")
+        .help_lines(pad_lines(field_lines(name, &[""])))
 }
 
 /// Check that a value uses the one spelling that the printer writes:
@@ -183,11 +201,6 @@ fn inline_error(number: usize, name: &str, text: &str, reason: Reason) -> Diagno
     let value = (format!("the value is \"{text}\""), Some(text));
     let head = |what: &str| Diagnostic::new(number, format!("the value of `{name}` {what}"));
     match reason {
-        Reason::Empty => Diagnostic::new(number, "an empty value goes in a block")
-            .at(format!("{name} {{"))
-            .note("the block holds one empty line")
-            .help("write")
-            .help_lines(pad_lines(field_lines(name, &[text]))),
         Reason::FieldName => field_name_error(number, name, text),
         Reason::Space => {
             let fixed = text.trim_end_matches([' ', '\t']);
@@ -297,10 +310,16 @@ fn malformed(number: usize, name: &'static str, rest: &str, after: &str) -> Diag
     if !after.starts_with(" {") && !after.starts_with('{') {
         return bare_error(number, rest, name, after);
     }
-    let guess = after.trim();
-    let guess = guess.strip_prefix('{').unwrap_or(guess);
+    let braces = after.trim();
+    let guess = braces.strip_prefix('{').unwrap_or(braces);
     let guess = guess.strip_suffix('}').unwrap_or(guess).trim();
-    let value = if guess.is_empty() { "VALUE" } else { guess };
+    // Braces with nothing between them are an empty value in a bad spelling.
+    let closed = braces.len() > 1 && braces.starts_with('{') && braces.ends_with('}');
+    let value = if guess.is_empty() && !closed {
+        "VALUE"
+    } else {
+        guess
+    };
     Diagnostic::new(number, format!("`{name}` has a bad value in braces"))
         .at(after.trim())
         .note(format!(
