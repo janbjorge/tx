@@ -35,7 +35,7 @@ TX_BIN_DIR = REPO / "target" / "release"
 TIMEOUT_S = 900
 LEAK_MARKERS = ("rekal", "caveman", "ponytail")
 # Read-only commands that default permission mode would auto-allow; the arm is tx only.
-DENY = "Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(grep:*) Bash(rg:*) Bash(find:*) Bash(wc:*) Bash(sed:*) Bash(awk:*) Bash(diff:*) Bash(git:*) Bash(sort:*) Bash(echo:*) Bash(printf:*) Bash(python3:*) Bash(cp:*) Bash(mv:*) Bash(rm:*)"
+DENY = "Bash(ls:*) Bash(cat:*)    Bash(rg:*) Bash(find:*)  Bash(sed:*) Bash(awk:*) Bash(diff:*) Bash(git:*)  Bash(echo:*) Bash(printf:*) Bash(python3:*) Bash(cp:*) Bash(mv:*) Bash(rm:*)"
 BT = chr(96)
 
 PROMPT = f"""Apply this change to the files in the current directory.

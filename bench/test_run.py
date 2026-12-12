@@ -116,5 +116,14 @@ class SampleTest(unittest.TestCase):
         self.assertEqual(s, run.sample(dirs, 10, 1, 2))
 
 
+class DenyTest(unittest.TestCase):
+    def test_pipe_targets_allowed_and_mutators_denied(self):
+        denied = {t[len("Bash("):-len(":*)")] for t in run.DENY.split()}
+        for c in ("head", "tail", "grep", "wc", "sort"):
+            self.assertNotIn(c, denied)
+        for c in ("cat", "sed", "rg", "find", "git", "cp", "mv", "rm", "python3"):
+            self.assertIn(c, denied)
+
+
 if __name__ == "__main__":
     unittest.main()
