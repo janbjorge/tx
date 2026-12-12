@@ -1,0 +1,45 @@
+delete {
+  file {
+    3.16-rc/windows/windowsservercore-ltsc2022/Dockerfile
+    3.16-rc/windows/windowsservercore-ltsc2025/Dockerfile
+  }
+  target { region }
+  from { # https://github.com/docker-library/python/pull/557 }
+  until { # PATH isn't actually set }
+}
+
+insert {
+  file { Dockerfile-windows.template }
+  place { before line }
+  where { def extension: }
+  with {
+    def rcVersion:
+    	env.version | rtrimstr("-rc")
+    ;
+  }
+}
+
+insert {
+  file { Dockerfile-windows.template }
+  place { after line }
+  where { SHELL ["powershell" }
+  with { {{ if rcVersion | IN("3.11", "3.12", "3.13", "3.14", "3.15") then ( -}} }
+}
+
+insert {
+  file { Dockerfile-windows.template }
+  place { before line }
+  where { # https://github.com/docker-library/python/pull/557 }
+  with { {{ # only set PYTHONIOENCODING on versions less than 3.16 -}} }
+}
+
+insert {
+  file { Dockerfile-windows.template }
+  place { after line }
+  where { ENV PYTHONIOENCODING UTF-8 }
+  with {
+    {{ # reproducer: docker run --rm python:{{ env.version }}-windowsservercore-{{ env.windowsRelease }} python -c 'print(chr(0x4e2d))' -}}
+    {{ # https://github.com/docker-library/python/pull/1144#pullrequestreview-5634536246 -}}
+    {{ ) else "" end -}}
+  }
+}

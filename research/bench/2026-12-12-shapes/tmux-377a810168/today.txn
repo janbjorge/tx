@@ -1,0 +1,30 @@
+replace {
+  file { cmd-join-pane.c }
+  target { line }
+  where { $OpenBSD: cmd-join-pane.c,v 1.72 2026/07/15 13:02:33 nicm }
+  with { /* $OpenBSD: cmd-join-pane.c,v 1.73 2026/07/17 15:24:30 nicm Exp $ */ }
+}
+
+insert {
+  file { cmd-join-pane.c@v1 }
+  place { before lines 190..190 }
+  first { events_fire_window("window-layout-changed", w); }
+  last { events_fire_window("window-layout-changed", w); }
+  with { redraw_invalidate_scene(w); }
+}
+
+insert {
+  file { cmd-join-pane.c@v1 }
+  place { before lines 362..362 }
+  first { events_fire_window("window-layout-changed", w); }
+  last { events_fire_window("window-layout-changed", w); }
+  with { redraw_invalidate_scene(w); }
+}
+
+insert {
+  file { cmd-join-pane.c@v1 }
+  place { before lines 401..401 }
+  first { events_fire_window("window-layout-changed", w); }
+  last { events_fire_window("window-layout-changed", w); }
+  with { redraw_invalidate_scene(w); }
+}

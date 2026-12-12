@@ -1,0 +1,66 @@
+insert {
+  file { src/terminal/search/active.zig }
+  place { before line }
+  where { // First up, add enough pages to cover the active area. }
+  with {
+    // An empty needle represents an inactive search and has no overlap
+    // or history to load.
+    if (self.window.needle.len == 0) return null;
+
+  }
+}
+
+insert {
+  file { src/terminal/search/sliding_window.zig }
+  place { before line }
+  where { const slices = slices: }
+  with {
+    // An empty needle represents an inactive search. Searching for it
+    // would otherwise produce a zero-length match, which highlight()
+    // cannot represent because its end offset is inclusive.
+    if (self.needle.len == 0) return null;
+
+  }
+}
+
+insert {
+  file { src/terminal/search/sliding_window.zig }
+  place { before line }
+  where { test "SlidingWindow single append" }
+  with {
+    test "SlidingWindow empty needle has no matches" {
+        const testing = std.testing;
+        const alloc = testing.allocator;
+
+        var w: SlidingWindow = try .init(alloc, .forward, "");
+        defer w.deinit();
+
+        var s = try Screen.init(alloc, .{
+            .cols = 80,
+            .rows = 24,
+            .max_scrollback = 0,
+        });
+        defer s.deinit();
+        try s.testWriteString("hello");
+
+        _ = try w.append(s.pages.pages.first.?);
+        try testing.expectEqual(null, w.next());
+    }
+
+  }
+}
+
+insert {
+  file { src/terminal/search/viewport.zig }
+  place { before line }
+  where { var node_ = fingerprint.nodes[0].prev; }
+  with { const overlap_len = self.window.needle.len -| 1; }
+}
+
+sub {
+  file { src/terminal/search/viewport.zig }
+  target { all lines }
+  find { added >= self\.window\.needle\.len - 1 }
+  with { added >= overlap_len }
+  expect { 2 }
+}

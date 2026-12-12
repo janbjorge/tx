@@ -1,0 +1,23 @@
+sub {
+  file { compiler-core/templates/prelude.mjs }
+  target { all lines }
+  find { ^(\s*(return toList\(array, tail\)|let t = tail \|\| List\$Empty\$const))$ }
+  with { ${1}; }
+  expect { 2 }
+}
+
+sub {
+  file { compiler-core/templates/prelude.mjs }
+  target { all lines }
+  find { (extends List|catch) \{ \}$ }
+  with { $1 {} }
+  expect { 2 }
+}
+
+sub {
+  file { compiler-core/templates/prelude.mjs }
+  target { all lines }
+  find { \*/\(segments\) }
+  with { */ (segments) }
+  expect { 2 }
+}

@@ -1,0 +1,78 @@
+sub {
+  file { src/middleware/etag/digest.ts }
+  target { all lines }
+  find { chunk = value\.subarray\(offset\) }
+  with { chunk = value.slice(offset) }
+  expect { 1 }
+}
+
+insert {
+  file { src/middleware/etag/index.test.ts }
+  place { before line }
+  where { describe('Etag Middleware' }
+  with {
+    const createPatternedBody = (length: number) => {
+      const body = new Uint8Array(length)
+      for (let i = 0; i < body.byteLength; i++) {
+        body[i] = i % 256
+      }
+      return body
+    }
+
+  }
+}
+
+insert {
+  file { src/middleware/etag/index.test.ts }
+  place { after line in block indent }
+  within { it('Should return the same etag regardless of ReadableStream chunk boundaries' }
+  where { app.use('/etag/*', etag()) }
+  with { const body = createPatternedBody(1_000_000) }
+}
+
+replace {
+  file { src/middleware/etag/index.test.ts }
+  target { line }
+  where { controller.enqueue(new Uint8Array(1_000_000)) }
+  with { controller.enqueue(body) }
+}
+
+replace {
+  file { src/middleware/etag/index.test.ts }
+  target { region }
+  from { controller.enqueue(new Uint8Array(1)) }
+  until { controller.close() }
+  with {
+    controller.enqueue(body.slice(0, 1))
+    controller.enqueue(body.slice(1, 32_769))
+    controller.enqueue(body.slice(32_769))
+  }
+}
+
+replace {
+  file { src/middleware/etag/index.test.ts }
+  target { line }
+  where { expect(res2.headers.get('ETag')).toBe(res1.headers.get('ETag')) }
+  with {
+    const expected = '"550563e0460b33a3540278a8446a70bb96eb5172"'
+    expect(res1.headers.get('ETag')).toBe(expected)
+    expect(res2.headers.get('ETag')).toBe(expected)
+  }
+}
+
+insert {
+  file { src/middleware/etag/index.test.ts }
+  place { before line }
+  where { it('Should not return etag header when the stream is empty' }
+  with {
+    it('Should preserve the SHA-1 digest for bodies up to 256 KiB', async () => {
+      const app = new Hono()
+      app.use('/etag/*', etag())
+      app.get('/etag', (c) => c.body(createPatternedBody(256 * 1024)))
+
+      const res = await app.request('http://localhost/etag')
+      expect(res.headers.get('ETag')).toBe('"37ef77696fc255bf53b4cdd014b223676f2dc8bb"')
+    })
+
+  }
+}

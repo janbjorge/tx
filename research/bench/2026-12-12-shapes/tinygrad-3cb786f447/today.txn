@@ -1,0 +1,28 @@
+insert {
+  file { test/unit/test_llm_server.py }
+  place { before line }
+  where { def test_template_starts_reasoning(self): }
+  with {
+      def test_recurrent_live_state_reuse(self):
+        model = Transformer(TEST_CONFIG)
+        model.has_recurrent_block = True
+        model._cached_tokens = [1, 2, 3, 4, 5]
+        self.assertEqual(model.get_start_pos([1, 2, 3, 4, 5, 42, 10]), 5)
+        calls = []
+        def mock_call(self, tokens, start_pos, temperature, **kwargs):
+          calls.append((tokens.shape, start_pos))
+          return Tensor([[42]])
+        with patch.object(Transformer, '__call__', mock_call):
+          next(model.generate([1, 2, 3, 4, 5, 42, 10]))
+        self.assertEqual(calls, [((1, 1), V_START_POS.bind(5)), ((1, 1), V_START_POS.bind(6))])
+
+  }
+}
+
+sub {
+  file { test/unit/test_llm_server.py }
+  target { all lines }
+  find { def mock_call\(self, tokens, start_pos, temperature\): }
+  with { def mock_call(self, tokens, start_pos, temperature, **kwargs): }
+  expect { 4 }
+}

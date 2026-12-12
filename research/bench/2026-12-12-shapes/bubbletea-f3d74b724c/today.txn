@@ -1,0 +1,18 @@
+replace {
+  file { tea.go@v1 }
+  target { lines 1397..1398 }
+  first { // recoverFromGoPanic recovers }
+  last { // signals for the program }
+  with {
+    // recoverFromGoPanic recovers from a goroutine panic, prints a stack trace,
+    // restores the terminal to a usable state, and signals the program to be killed.
+  }
+}
+
+replace {
+  file { tea.go@v1 }
+  target { lines 1404..1404 }
+  first { p.cancel() }
+  last { p.cancel() }
+  with { p.shutdown(true) }
+}

@@ -1,0 +1,29 @@
+insert {
+  file { format.c@v1 }
+  place { before lines 5429..5429 }
+  first { if (strchr(fm->argv[0], 'r') != NULL) }
+  last { if (strchr(fm->argv[0], 'r') != NULL) }
+  with {
+    				if (strchr(fm->argv[0], 'i') != NULL)
+    					sc->order = SORT_INDEX;
+    				else if (strchr(fm->argv[0], 'z') != NULL)
+    					sc->order = SORT_Z;
+    				else
+    					sc->order = SORT_CREATION;
+  }
+}
+
+replace {
+  file { tmux.1 }
+  target { line }
+  where { to reverse the sort order by pane index. }
+  with {
+    to reverse the sort order; by default panes are sorted by creation order.
+    .Ql P:\&
+    can also take
+    .Ql /i\&
+    to sort by pane index or
+    .Ql /z\&
+    to sort by z-index.
+  }
+}

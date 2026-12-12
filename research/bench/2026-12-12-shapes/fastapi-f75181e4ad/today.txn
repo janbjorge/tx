@@ -1,0 +1,81 @@
+replace {
+  file { docs/en/docs/tutorial/path-params-numeric-validations.md }
+  target { line }
+  where { A path parameter is always required as it has to be part of the path. }
+  with { A path parameter is always required because it has to be part of the URL path. Adding `None` to its type does not make it optional. A parameter declared with `Path` cannot have a default value. }
+}
+
+replace {
+  file { docs/en/docs/tutorial/query-params-str-validations.md }
+  target { region }
+  from { ### Required, can be `None` }
+  until { tutorial006c_an_py310.py hl[9] }
+  with {
+    ### Required parameters and `None` { #required-parameters-and-none }
+
+    The type `str | None` allows `None` as a Python value, but it does not make a query parameter optional. Without a default value, the parameter is still required:
+
+  }
+}
+
+insert {
+  file { docs/en/docs/tutorial/query-params-str-validations.md }
+  place { after line }
+  where { tutorial006c_an_py310.py hl[9] }
+  with {
+
+    Query parameter values arrive as strings and have no built-in representation of `None`. Sending `?q=None` or `?q=null` sends the strings `"None"` and `"null"`, respectively. Sending `?q=` sends an empty string, which fails the `min_length=3` validation in this example.
+
+    To allow clients to omit `q` and use `None` as its value, give it a default of `None`:
+
+    ```Python
+    q: Annotated[str | None, Query(min_length=3)] = None
+    ```
+
+    JSON request bodies, unlike query parameters, can contain an explicit `null` value.
+  }
+}
+
+replace {
+  file { tests/test_tutorial/test_query_params_str_validations/test_tutorial006c.py@v1 }
+  target { lines 25..47 }
+  first { @pytest.mark.xfail( }
+  last { def test_query_params_str_validations_q_query(client: TestClient): }
+  with {
+    def test_query_params_str_validations_no_query(client: TestClient):
+        response = client.get("/items/")
+        assert response.status_code == 422
+        assert response.json() == {
+            "detail": [
+                {
+                    "type": "missing",
+                    "loc": ["query", "q"],
+                    "msg": "Field required",
+                    "input": None,
+                }
+            ]
+        }
+
+
+    @pytest.mark.parametrize("q", ["query", "None", "null"])
+    def test_query_params_str_validations_q_query(client: TestClient, q: str):
+  }
+}
+
+replace {
+  file { tests/test_tutorial/test_query_params_str_validations/test_tutorial006c.py }
+  target { line }
+  where { def test_query_params_str_validations_q_short(client: TestClient): }
+  with {
+    @pytest.mark.parametrize("q", ["", "fa"])
+    def test_query_params_str_validations_q_short(client: TestClient, q: str):
+  }
+}
+
+sub {
+  file { tests/test_tutorial/test_query_params_str_validations/test_tutorial006c.py }
+  target { all lines }
+  find { "(q|input)": "(query|fa)" }
+  with { "${1}": q }
+  expect { 4 }
+}

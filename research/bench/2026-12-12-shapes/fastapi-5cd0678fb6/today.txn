@@ -1,0 +1,87 @@
+insert {
+  file { .github/workflows/bump-pre-commit-hooks.yml }
+  place { after line }
+  where { timeout-minutes: 10 }
+  with {
+    permissions:
+      contents: read
+      id-token: write
+  }
+}
+
+replace {
+  file { .github/workflows/prepare-release.yml }
+  target { region }
+  from { contents: write }
+  until { env: }
+  with {
+    contents: read
+    id-token: write
+  }
+}
+
+delete {
+  file {
+    .github/workflows/bump-pre-commit-hooks.yml
+    .github/workflows/prepare-release.yml
+  }
+  target { line }
+  where { token: ${{ secrets.FASTAPI_LATEST_CHANGES }} }
+}
+
+sub {
+  file {
+    .github/workflows/bump-pre-commit-hooks.yml
+    .github/workflows/prepare-release.yml
+  }
+  target { all lines }
+  find { persist-credentials: true }
+  with { persist-credentials: false }
+  expect { 2 }
+}
+
+insert {
+  file {
+    .github/workflows/bump-pre-commit-hooks.yml
+    .github/workflows/prepare-release.yml
+  }
+  place { before line }
+  where { - name: Create }
+  with {
+    - name: Get PR Submit token
+      id: pr-submit
+      uses: tiangolo/pr-submit@d802fdf59bde80bc3eb8bd3259f4cbeec63de4aa # 0.0.1
+  }
+}
+
+sub {
+  file {
+    .github/workflows/bump-pre-commit-hooks.yml
+    .github/workflows/prepare-release.yml
+  }
+  target { all lines }
+  find { (GH_TOKEN: \$.. )secrets\.FASTAPI_LATEST_CHANGES }
+  with { ${1}steps.pr-submit.outputs.token }
+  expect { 2 }
+}
+
+sub {
+  file {
+    .github/workflows/bump-pre-commit-hooks.yml
+    .github/workflows/prepare-release.yml
+  }
+  target { all lines }
+  find { github-actions\[bot\] }
+  with { pr-submit[bot] }
+  expect { 4 }
+}
+
+insert {
+  file {
+    .github/workflows/bump-pre-commit-hooks.yml
+    .github/workflows/prepare-release.yml
+  }
+  place { before line }
+  where { git push }
+  with { gh auth setup-git }
+}

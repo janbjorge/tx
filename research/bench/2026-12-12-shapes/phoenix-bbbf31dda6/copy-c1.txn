@@ -1,0 +1,25 @@
+copy {
+  file { test/phoenix/token_test.exs }
+  target { region }
+  from { # Plug.Crypto checks the age }
+  until { token = Token.sign( }
+  to {
+    file { test/phoenix/token_test.exs }
+    place { before line }
+    where { token = Token.encrypt(conn(), "secret", 1, signed_at: day_ago_seconds) }
+  }
+}
+
+delete {
+  file { test/phoenix/token_test.exs }
+  target { line }
+  where { day_ago_seconds = System.system_time(:second) - seconds_in_day }
+}
+
+sub {
+  file { test/phoenix/token_test.exs }
+  target { all lines }
+  find { (max_age: seconds_in_day [+-]) 1\) }
+  with { $1 10) }
+  expect { 2 }
+}

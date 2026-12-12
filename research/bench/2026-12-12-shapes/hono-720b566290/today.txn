@@ -1,0 +1,57 @@
+insert {
+  file { src/helper/proxy/index.test.ts }
+  place { before line }
+  where {
+    else if (req.url === 'https://example.com/set-cookie') {
+  }
+  with {
+    } else if (req.url === 'https://example.com/connection-listed') {
+      return Promise.resolve(
+        new Response('ok', {
+          headers: {
+            Connection: 'x-connection-scoped, bad name',
+            'X-Connection-Scoped': 'should not be forwarded',
+            'X-Normal': 'kept',
+          },
+        })
+      )
+  }
+}
+
+insert {
+  file { src/helper/proxy/index.test.ts }
+  place { before line }
+  where { it('modify header' }
+  with {
+    it('remove response headers listed in the Connection header', async () => {
+      const app = new Hono()
+      app.get('/proxy/:path', (c) => proxy(`https://example.com/${c.req.param('path')}`))
+      const res = await app.request('/proxy/connection-listed')
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Connection')).toBeNull()
+      expect(res.headers.get('X-Connection-Scoped')).toBeNull()
+      expect(res.headers.get('X-Normal')).toBe('kept')
+    })
+
+  }
+}
+
+insert {
+  file { src/helper/proxy/index.ts }
+  place { after line }
+  where { const resHeaders = new Headers(res.headers) }
+  with {
+
+    // https://datatracker.ietf.org/doc/html/rfc9110#section-7.6.1
+    // Remove headers listed in the response's own Connection header (MUST per RFC 9110)
+    const connectionValue = resHeaders.get('connection')
+    if (connectionValue) {
+      connectionValue
+        .split(',')
+        .map((h) => h.trim())
+        .filter((h) => ALLOWED_TOKEN_PATTERN.test(h))
+        .forEach((h) => resHeaders.delete(h))
+    }
+
+  }
+}

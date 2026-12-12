@@ -1,0 +1,47 @@
+sub {
+  file { src/helper/cookie/index.test.ts }
+  target { all lines }
+  find { (fortuneCookie|fruitCookie) \|\| 'INVALID' }
+  with { $1 === false ? 'INVALID' : $1 }
+  expect { 3 }
+}
+
+insert {
+  file { src/helper/cookie/index.test.ts }
+  place { before line }
+  where { describe('get null if the value is undefined' }
+  with {
+    it('Get signed cookie with empty string value', async () => {
+      const secret = 'secret lucky charm'
+      const emptySignedCookie = await generateSignedCookie('fortune_cookie', '', secret)
+      const req = new Request('http://localhost/cookie-signed-get-one')
+      req.headers.set('Cookie', emptySignedCookie)
+      const res = await app.request(req)
+      expect(res.headers.get('Fortune-Cookie')).toBe('')
+    })
+
+  }
+}
+
+insert {
+  file { src/utils/cookie.test.ts }
+  place { before line }
+  where { it('Should parse signed cookies and return "false" for corrupt signature' }
+  with {
+    it('Should parse signed cookie with empty string value', async () => {
+      const secret = 'secret ingredient'
+      const cookieString = await serializeSigned('empty_cookie', '', secret)
+      const cookie: SignedCookie = await parseSigned(cookieString, secret)
+      expect(cookie['empty_cookie']).toBe('')
+    })
+
+  }
+}
+
+sub {
+  file { src/utils/cookie.ts }
+  target { all lines }
+  find { signatureStartPos < 1 }
+  with { signatureStartPos < 0 }
+  expect { 1 }
+}

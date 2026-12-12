@@ -1,0 +1,53 @@
+delete {
+  file { okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/connection/ConnectPlan.kt }
+  target { region }
+  from { if (!retryOnConnectionFailure) return null }
+  until { // If this was an ECH retry }
+}
+
+insert {
+  file { okhttp/src/commonJvmAndroid/kotlin/okhttp3/internal/connection/ConnectPlan.kt }
+  place { before line }
+  where { // If the exception is not recoverable, don't retry. }
+  with {
+    // If recovery is configured off, don't retry.
+    if (!retryOnConnectionFailure) return null
+
+  }
+}
+
+sub {
+  file { okhttp/src/jvmTest/kotlin/okhttp3/EchOnFakeNetworkTest.kt }
+  target { all lines }
+  find { retry`\(\) }
+  with { retry`(retryOnConnectionFailure: Boolean) }
+  expect { 1 }
+}
+
+insert {
+  file { okhttp/src/jvmTest/kotlin/okhttp3/EchOnFakeNetworkTest.kt@v1 }
+  place { before lines 306..306 }
+  first { @Test }
+  last { @Test }
+  with {
+    /**
+     * This runs with [OkHttpClient.retryOnConnectionFailure] enabled and disabled. (We always want
+     * ECH retries, regardless of what this setting is.)
+     */
+  }
+}
+
+insert {
+  file { okhttp/src/jvmTest/kotlin/okhttp3/EchOnFakeNetworkTest.kt@v1 }
+  place { before lines 315..315 }
+  first { executeHttpExchange() }
+  last { executeHttpExchange() }
+  with {
+    client =
+      client
+        .newBuilder()
+        .retryOnConnectionFailure(retryOnConnectionFailure)
+        .build()
+
+  }
+}

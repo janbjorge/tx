@@ -1,0 +1,48 @@
+sub {
+  file {
+    okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt
+    okhttp-dnsoverhttps/src/test/java/okhttp3/dnsoverhttps/DnsOverHttpsTest.kt
+  }
+  target { all lines }
+  find { (["(.]|val |fun |= |, |^\s+)includeHttps }
+  with { ${1}includeServiceMetadata }
+  expect { 20 }
+}
+
+sub {
+  file { okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt }
+  target { all lines }
+  find { var includeHttps = false }
+  with { var includeServiceMetadata = true }
+  expect { 1 }
+}
+
+replace {
+  file { okhttp-dnsoverhttps/api/okhttp-dnsoverhttps.api }
+  target { region }
+  from { public final fun includeHttps ()Z }
+  until { public fun lookup ( }
+  with {
+    public final fun includeIPv6 ()Z
+    public final fun includeServiceMetadata ()Z
+  }
+}
+
+replace {
+  file { okhttp-dnsoverhttps/api/okhttp-dnsoverhttps.api }
+  target { region }
+  from { public final fun includeHttps (Z) }
+  until { public final fun post (Z) }
+  with {
+    public final fun includeIPv6 (Z)Lokhttp3/dnsoverhttps/DnsOverHttps$Builder;
+    public final fun includeServiceMetadata (Z)Lokhttp3/dnsoverhttps/DnsOverHttps$Builder;
+  }
+}
+
+replace {
+  file { okhttp-dnsoverhttps/src/main/kotlin/okhttp3/dnsoverhttps/DnsOverHttps.kt }
+  target { region }
+  from { necessary for [Encrypted Client Hello }
+  until { */ }
+  with { * necessary for [Encrypted Client Hello (ECH)](https://datatracker.ietf.org/doc/rfc9849/). }
+}

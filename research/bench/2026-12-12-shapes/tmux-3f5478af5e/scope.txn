@@ -1,0 +1,14 @@
+replace {
+  file { tty.c }
+  target { line }
+  where { $OpenBSD: tty.c,v 1.511 }
+  with { /* $OpenBSD: tty.c,v 1.512 2026/12/06 10:56:52 nicm Exp $ */ }
+}
+
+replace {
+  file { tty.c }
+  target { line in block brace }
+  within { if (~gc->us & COLOUR_FLAG_RGB) }
+  where { return; }
+  with { goto save; }
+}

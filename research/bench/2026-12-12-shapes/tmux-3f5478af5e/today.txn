@@ -1,0 +1,14 @@
+replace {
+  file { tty.c }
+  target { line }
+  where { $OpenBSD: tty.c,v 1.511 }
+  with { /* $OpenBSD: tty.c,v 1.512 2026/12/06 10:56:52 nicm Exp $ */ }
+}
+
+replace {
+  file { tty.c@v1 }
+  target { lines 3037..3037 }
+  first { return; }
+  last { return; }
+  with { goto save; }
+}

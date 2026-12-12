@@ -1,0 +1,102 @@
+insert {
+  file { fastapi/dependencies/utils.py }
+  place { before line }
+  where { def _get_flat_fields_from_params( }
+  with {
+    def _get_flat_body_params(dependant: Dependant) -> list[ModelField]:
+        body_params: list[ModelField] = []
+        dependants = [dependant]
+        while dependants:
+            current_dependant = dependants.pop()
+            body_params.extend(current_dependant.body_params)
+            dependants.extend(reversed(current_dependant.dependencies))
+        return body_params
+
+
+  }
+}
+
+replace {
+  file { fastapi/dependencies/utils.py }
+  target { block paren }
+  where { def get_body_field( }
+  with {
+    def _get_body_field(
+        *, body_params: list[ModelField], name: str, embed_body_fields: bool
+    ) -> ModelField | None:
+  }
+}
+
+replace {
+  file { fastapi/dependencies/utils.py }
+  target { block paren }
+  where { BodyModel = create_body_model( }
+  with { BodyModel = create_body_model(fields=body_params, model_name=model_name) }
+}
+
+replace {
+  file { fastapi/dependencies/utils.py }
+  target { block paren }
+  where { required = any( }
+  with { required = any(True for f in body_params if f.field_info.is_required()) }
+}
+
+sub {
+  file { fastapi/dependencies/utils.py }
+  target { all lines }
+  find { flat_dependant\.body_params(:|\[0\]|\)|$) }
+  with { body_params${1} }
+  expect { 5 }
+}
+
+replace {
+  file { fastapi/routing.py }
+  target { region }
+  from { _should_embed_body_fields, }
+  until { get_parameterless_sub_dependant, }
+  with {
+    _get_body_field,
+    _get_flat_body_params,
+    _should_embed_body_fields,
+    get_dependant,
+  }
+}
+
+sub {
+  file { fastapi/routing.py }
+  target { all lines }
+  find { tuple\[Dependant, Dependant, bool\] }
+  with { tuple[Dependant, list[ModelField], bool] }
+  expect { 1 }
+}
+
+replace {
+  file { fastapi/routing.py@v1 }
+  target { lines 859..861 }
+  first { flat_dependant = get_flat_dependant(dependant) }
+  last { return dependant, flat_dependant, embed_body_fields }
+  with {
+    body_params = _get_flat_body_params(dependant)
+    embed_body_fields = _should_embed_body_fields(body_params)
+    return dependant, body_params, embed_body_fields
+  }
+}
+
+sub {
+  file { fastapi/routing.py }
+  target { all lines }
+  find { ^(\s+)flat_dependant,$ }
+  with { ${1}body_params, }
+  expect { 1 }
+}
+
+replace {
+  file { fastapi/routing.py }
+  target { region }
+  from { route.body_field = get_body_field( }
+  until { name=route.unique_id, }
+  with {
+    route.body_field = _get_body_field(
+        body_params=body_params,
+  }
+}

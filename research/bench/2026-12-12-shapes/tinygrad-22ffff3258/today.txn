@@ -1,0 +1,91 @@
+replace {
+  file { examples/mlperf/model_train.py@v1 }
+  target { lines 1677..1678 }
+  first { grad_acc           = config["GRADIENT_ACC_STEPS"] }
+  last { GBS                = config["GLOBAL_BATCH_SIZE"] }
+  with {   GBS                = config["GLOBAL_BATCH_SIZE"]      = BS }
+}
+
+sub {
+  file { examples/mlperf/model_train.py }
+  target { block paren }
+  where { optim = GradAccClipAdamWGroup( }
+  find { grad_acc=grad_acc, }
+  with { grad_acc=1, }
+  expect { 2 }
+}
+
+replace {
+  file { examples/mlperf/model_train.py@v1 }
+  target { lines 1773..1773 }
+  first { def minibatch(tokens:Tensor): }
+  last { def minibatch(tokens:Tensor): }
+  with {   def step(tokens:Tensor): }
+}
+
+replace {
+  file { examples/mlperf/model_train.py }
+  target { region }
+  from { loss_cpu = loss.flatten().float().to("CPU") }
+  until { optim.fstep(grads, grad_norm) }
+  with {
+        Tensor.realize(loss, *grads)
+
+        grad_norm = clip_grads(grads, 1, 1.0)
+  }
+}
+
+replace {
+  file { examples/mlperf/model_train.py@v1 }
+  target { lines 1798..1802 }
+  first { lr_cpu = optim.lr.float().to("CPU") }
+  last { return lr_cpu, grad_norm_cpu }
+  with {
+        loss_cpu = loss.flatten().float().to("CPU")
+        lr_cpu = optim.lr.float().to("CPU")
+        grad_norm_cpu = grad_norm.float().to("CPU")
+        Tensor.realize(loss_cpu, lr_cpu, grad_norm_cpu, *grads, *fp8_inv_scales)
+
+        return loss_cpu, lr_cpu, grad_norm_cpu
+  }
+}
+
+replace {
+  file { examples/mlperf/model_train.py@v1 }
+  target { lines 1851..1874 }
+  first { stopped = False }
+  last { gbs_time = gt - st }
+  with {
+          ist = time.perf_counter()
+
+          try: tokens = next(train_iter)
+          except StopIteration: break
+          mst = time.perf_counter()
+          data_time = mst - ist
+
+          ret = step(tokens)
+          dev_time = time.perf_counter() - mst
+
+          loss, lr, grad_norm = ret[0].item(), ret[1].item(), ret[2].item()
+          et = time.perf_counter()
+
+          step_time = et - st
+  }
+}
+
+sub {
+  file { examples/mlperf/model_train.py@v1 }
+  target { lines 1884..1884 }
+  first { {gbs_time:.3f} s gbs }
+  last { {gbs_time:.3f} s gbs }
+  find { \{gbs_time:\.3f\} s gbs, \{optim_time:\.3f\} s optim, }
+  with { {dev_time:.3f} s dev, }
+  expect { 1 }
+}
+
+delete {
+  file { examples/mlperf/model_train.py@v1 }
+  target { lines 1894..1895 }
+  first { "train/gbs_time": gbs_time, }
+  last { "train/optim_time": optim_time, }
+}

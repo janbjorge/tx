@@ -1,0 +1,82 @@
+insert {
+  file { src/middleware/etag/index.ts }
+  place { before line }
+  where { const res = c.res as Response }
+  with {
+    if (
+      !(c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'QUERY') ||
+      !c.res.ok
+    ) {
+      return
+    }
+
+  }
+}
+
+replace {
+  file { src/middleware/etag/index.ts }
+  target { region }
+  from { const matched = }
+  until { if (matched) }
+  with {
+    const matched = ifNoneMatch === '*' || etagMatches(etag, ifNoneMatch)
+
+  }
+}
+
+replace {
+  file { src/middleware/etag/index.test.ts }
+  target { line }
+  where { Should not return 304 for `If-None-Match: *` on unsafe methods or error responses }
+  with {
+    it('Should not return 304 on unsafe methods or error responses', async () => {
+  }
+}
+
+sub {
+  file { src/middleware/etag/index.test.ts }
+  target { all lines }
+  find { c\.text\('(created', 201|not found', 404)\)\)$ }
+  with { c.text('${1}, { ETag: '"etag-123"' })) }
+  expect { 2 }
+}
+
+replace {
+  file { src/middleware/etag/index.test.ts }
+  target { line }
+  where { `*` does not apply to unsafe methods: }
+  with { // Unsafe methods: }
+}
+
+replace {
+  file { src/middleware/etag/index.test.ts }
+  target { line }
+  where { `*` does not apply when there is no current representation: }
+  with {
+    res = await app.request('http://localhost/etag/put', {
+      method: 'PUT',
+      headers: {
+        'If-None-Match': '"etag-123"',
+      },
+    })
+    expect(res.status).toBe(201)
+    expect(await res.text()).toBe('created')
+
+    // Error responses:
+  }
+}
+
+insert {
+  file { src/middleware/etag/index.test.ts }
+  place { after line }
+  where { expect(res.status).toBe(404) }
+  with {
+
+    res = await app.request('http://localhost/etag/not-found', {
+      headers: {
+        'If-None-Match': '"etag-123"',
+      },
+    })
+    expect(res.status).toBe(404)
+  }
+}

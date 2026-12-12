@@ -1,0 +1,45 @@
+insert {
+  file { plugins/per-directory-history/per-directory-history.zsh@v1 }
+  place { after lines 93..93 }
+  first { _per_directory_history_directory="$HISTORY_BASE${PWD:A}/history" }
+  last { _per_directory_history_directory="$HISTORY_BASE${PWD:A}/history" }
+  with { _per_directory_history_global="$HISTFILE" }
+}
+
+sub {
+  file { plugins/per-directory-history/per-directory-history.zsh }
+  target { all lines }
+  find { fc -AI \$HISTFILE }
+  with { fc -AI "$$_per_directory_history_global" }
+  expect { 3 }
+}
+
+delete {
+  file { plugins/per-directory-history/per-directory-history.zsh }
+  target { line }
+  where { fc -p $_per_directory_history_directory }
+}
+
+insert {
+  file { plugins/per-directory-history/per-directory-history.zsh }
+  place { after line }
+  where { fc -R "$_per_directory_history_directory" }
+  with { fc -p "$_per_directory_history_directory" }
+}
+
+replace {
+  file { plugins/per-directory-history/per-directory-history.zsh }
+  target { line }
+  where { if [[ -e "$HISTFILE" ]]; then }
+  with { if [[ -e "$_per_directory_history_global" ]]; then }
+}
+
+replace {
+  file { plugins/per-directory-history/per-directory-history.zsh }
+  target { line }
+  where { fc -R "$HISTFILE" }
+  with {
+    fc -R "$_per_directory_history_global"
+    fc -p "$_per_directory_history_global"
+  }
+}

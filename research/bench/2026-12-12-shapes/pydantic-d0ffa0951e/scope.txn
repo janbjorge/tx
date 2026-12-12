@@ -1,0 +1,106 @@
+insert {
+  file { pydantic/types.py }
+  place { after line }
+  where { import re }
+  with { import secrets }
+}
+
+sub {
+  file { pydantic/types.py }
+  target { all lines }
+  find { `_display` method(.*)`repr\(\)` and `str\(\)` }
+  with { `_display()` method${1}[`repr()`][repr] and [`str()`][str] }
+  expect { 2 }
+}
+
+sub {
+  file { pydantic/types.py }
+  target { all lines }
+  find { to `repr\(\)` and `str\(\)` }
+  with { to [`repr()`][repr] and [`str()`][str] }
+  expect { 2 }
+}
+
+insert {
+  file { pydantic/types.py }
+  place { after line }
+  where { 2. The input value is not an integer, so it raises a validation error because the `SecretPosInt` }
+  with {
+
+        Two `Secret` types compare equal if the secret values are equal. For the [`SecretStr`][pydantic.types.SecretStr] and
+        [`SecretBytes`][pydantic.types.SecretBytes] implementations, constant-time comparison is achieved
+        (using [`secrets.compare_digest()`][secrets.compare_digest]). If you need constant-time comparison on your `Secret`
+        subclass, you can do so by overriding [`__eq__()`][object.__eq__].
+  }
+}
+
+insert {
+  file { pydantic/types.py }
+  place { after line }
+  where { it is displayed as `''`. }
+  with {
+
+        Two `SecretStr` types compare equal if the secret values are equal. Constant-time comparison is achieved
+        (using [`secrets.compare_digest()`][secrets.compare_digest]).
+  }
+}
+
+insert {
+  file { pydantic/types.py }
+  place { after line }
+  where { it is displayed as `b''`. }
+  with {
+
+        Two `SecretBytes` types compare equal if the secret values are equal. Constant-time comparison is achieved
+        (using [`secrets.compare_digest()`][secrets.compare_digest]).
+  }
+}
+
+replace {
+  file { pydantic/types.py }
+  target { line }
+  where { You can use the [`field_serializer`][pydantic.functional_serializers.field_serializer] to dump the }
+  with { You can use a [field serializer](../concepts/serialization.md#field-serializers) to dump the }
+}
+
+delete {
+  file { pydantic/types.py }
+  target { line }
+  where { It displays `b'**********'` instead of the string value on }
+}
+
+insert {
+  file { pydantic/types.py }
+  place { after line in block indent }
+  within { class SecretStr(_SecretField[str]): }
+  where { return len(self._secret_value) }
+  with {
+
+        def __hash__(self) -> int:
+            return hash(self.get_secret_value())
+
+        def __eq__(self, other: Any) -> bool:
+            if not isinstance(other, self.__class__):
+                return False
+
+            return secrets.compare_digest(self.get_secret_value(), other.get_secret_value())
+  }
+}
+
+insert {
+  file { pydantic/types.py }
+  place { after line in block indent }
+  within { class SecretBytes(_SecretField[bytes]): }
+  where { return len(self._secret_value) }
+  with {
+
+        def __hash__(self) -> int:
+            return hash(self.get_secret_value())
+
+        def __eq__(self, other: Any) -> bool:
+            if not isinstance(other, self.__class__):
+                return False
+
+            return secrets.compare_digest(self.get_secret_value(), other.get_secret_value())
+  }
+}

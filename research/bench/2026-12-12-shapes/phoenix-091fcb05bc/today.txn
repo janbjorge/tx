@@ -1,0 +1,56 @@
+sub {
+  file { lib/phoenix/router.ex }
+  target { all lines }
+  find { prepare\.\(conn, metadata\) }
+  with { Phoenix.Router.Route.prepare(conn, metadata, prepare) }
+  expect { 3 }
+}
+
+replace {
+  file { lib/phoenix/router.ex }
+  target { region }
+  from { build_metadata(route, path_params)), }
+  until { end, &(unquote(Macro.var(pipe_name, __MODULE__)) / 1), unquote(dispatch) }
+  with {
+                {unquote(build_metadata(route, path_params)), unquote(prepare),
+  }
+}
+
+sub {
+  file { lib/phoenix/router.ex }
+  target { line }
+  where { end, &(unquote(Macro.var(pipe_name, __MODULE__)) / 1), unquote(dispatch) }
+  find { end, &\( }
+  with { &( }
+  expect { 1 }
+}
+
+replace {
+  file { lib/phoenix/router/route.ex }
+  target { line }
+  where { prepare: build_prepare(route) }
+  with {     prepare: Macro.escape({route.private, route.assigns}) }
+}
+
+delete {
+  file { lib/phoenix/router/route.ex }
+  target { region }
+  from { defp build_prepare(route) do }
+  until { defp build_dispatch( }
+}
+
+replace {
+  file { lib/phoenix/router/route.ex }
+  target { block indent }
+  where { defp build_params() do }
+  with {
+      @doc false
+      # Prepares the conn for the matched route. Every route shares this function
+      # and passes its compile-time private and assigns as data, instead of each
+      # route clause compiling its own closure: large routers compile faster.
+      def prepare(%{params: params} = conn, %{path_params: path_params}, {private, assigns}) do
+        conn = %{conn | params: merge_params(params, path_params), path_params: path_params}
+        conn = if private == %{}, do: conn, else: %{conn | private: Map.merge(conn.private, private)}
+        if assigns == %{}, do: conn, else: %{conn | assigns: Map.merge(conn.assigns, assigns)}
+  }
+}

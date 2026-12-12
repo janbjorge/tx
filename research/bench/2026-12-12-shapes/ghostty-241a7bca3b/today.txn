@@ -1,0 +1,49 @@
+sub {
+  file { src/cli/CommaSplitter.zig }
+  target { all lines }
+  find { d - '([aA])'; }
+  with { d - '${1}' + 10; }
+  expect { 2 }
+}
+
+insert {
+  file { src/cli/CommaSplitter.zig }
+  place { after block brace }
+  where { test "splitter 25" }
+  with {
+
+    test "splitter rejects oversized Unicode escape with letters" {
+        if (comptime !escape_outside_quotes) return error.SkipZigTest;
+        const std = @import("std");
+        const testing = std.testing;
+
+        var s: CommaSplitter = .init("\\u{aaaaaa}");
+        try testing.expectError(error.IllegalEscape, s.next());
+    }
+
+    test "splitter rejects oversized Unicode escape with uppercase letters" {
+        if (comptime !escape_outside_quotes) return error.SkipZigTest;
+        const std = @import("std");
+        const testing = std.testing;
+
+        var s: CommaSplitter = .init("\\u{AAAAAA}");
+        try testing.expectError(error.IllegalEscape, s.next());
+    }
+
+    test "splitter rejects oversized quoted Unicode escape with letters" {
+        const std = @import("std");
+        const testing = std.testing;
+
+        var s: CommaSplitter = .init("\"\\u{aaaaaa}\"");
+        try testing.expectError(error.IllegalEscape, s.next());
+    }
+
+    test "splitter rejects oversized quoted Unicode escape with uppercase letters" {
+        const std = @import("std");
+        const testing = std.testing;
+
+        var s: CommaSplitter = .init("\"\\u{AAAAAA}\"");
+        try testing.expectError(error.IllegalEscape, s.next());
+    }
+  }
+}

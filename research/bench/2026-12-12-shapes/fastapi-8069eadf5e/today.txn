@@ -1,0 +1,36 @@
+sub {
+  file { fastapi/routing.py }
+  target { all lines }
+  find { ^(\s+)(self|context)\._flat_dependant,$ }
+  with { ${1}_, }
+  expect { 3 }
+}
+
+sub {
+  file { fastapi/routing.py }
+  target { all lines }
+  find { route\._flat_dependant, }
+  with { flat_dependant, }
+  expect { 2 }
+}
+
+delete {
+  file { fastapi/routing.py@v1 }
+  target { lines 947..947 }
+  first { _flat_dependant: Dependant }
+  last { _flat_dependant: Dependant }
+}
+
+delete {
+  file { fastapi/routing.py@v1 }
+  target { lines 1148..1148 }
+  first { _flat_dependant: Dependant }
+  last { _flat_dependant: Dependant }
+}
+
+delete {
+  file { fastapi/routing.py@v1 }
+  target { lines 1413..1413 }
+  first { _flat_dependant: Dependant }
+  last { _flat_dependant: Dependant }
+}

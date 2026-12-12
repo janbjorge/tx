@@ -1,0 +1,116 @@
+delete {
+  file { examples/mlperf/model_train.py }
+  target { line in block indent }
+  within { def train_gptoss(): }
+  where { grad_acc           = config["GRADIENT_ACC_STEPS"] }
+}
+
+sub {
+  file { examples/mlperf/model_train.py }
+  target { line in block indent }
+  within { def train_gptoss(): }
+  where { GBS                = config["GLOBAL_BATCH_SIZE"] }
+  find { BS \* grad_acc }
+  with { BS }
+  expect { 1 }
+}
+
+sub {
+  file { examples/mlperf/model_train.py }
+  target { block paren }
+  where { optim = GradAccClipAdamWGroup( }
+  find { grad_acc=grad_acc, }
+  with { grad_acc=1, }
+  expect { 2 }
+}
+
+replace {
+  file { examples/mlperf/model_train.py }
+  target { line in block indent }
+  within { def train_gptoss(): }
+  where { def minibatch(tokens:Tensor): }
+  with {   def step(tokens:Tensor): }
+}
+
+replace {
+  file { examples/mlperf/model_train.py }
+  target { region }
+  from { loss_cpu = loss.flatten().float().to("CPU") }
+  until { optim.fstep(grads, grad_norm) }
+  with {
+        Tensor.realize(loss, *grads)
+
+        grad_norm = clip_grads(grads, 1, 1.0)
+  }
+}
+
+insert {
+  file { examples/mlperf/model_train.py }
+  place { before line in block indent }
+  within { def train_gptoss(): }
+  where { lr_cpu = optim.lr.float().to("CPU") }
+  with {     loss_cpu = loss.flatten().float().to("CPU") }
+}
+
+replace {
+  file { examples/mlperf/model_train.py }
+  target { line in block indent }
+  within { def train_gptoss(): }
+  where { Tensor.realize(lr_cpu, grad_norm_cpu, *grads, *fp8_inv_scales) }
+  with {     Tensor.realize(loss_cpu, lr_cpu, grad_norm_cpu, *grads, *fp8_inv_scales) }
+}
+
+replace {
+  file { examples/mlperf/model_train.py }
+  target { line in block indent }
+  within { def train_gptoss(): }
+  where { return lr_cpu, grad_norm_cpu }
+  with {     return loss_cpu, lr_cpu, grad_norm_cpu }
+}
+
+replace {
+  file { examples/mlperf/model_train.py@v1 }
+  target { lines 1851..1874 }
+  first { stopped = False }
+  last { gbs_time = gt - st }
+  with {
+          ist = time.perf_counter()
+
+          try: tokens = next(train_iter)
+          except StopIteration: break
+          mst = time.perf_counter()
+          data_time = mst - ist
+
+          ret = step(tokens)
+          dev_time = time.perf_counter() - mst
+
+          loss, lr, grad_norm = ret[0].item(), ret[1].item(), ret[2].item()
+          et = time.perf_counter()
+
+          step_time = et - st
+  }
+}
+
+sub {
+  file { examples/mlperf/model_train.py }
+  target { line in block indent }
+  within { def train_gptoss(): }
+  where { {gbs_time:.3f} s gbs }
+  find { \{gbs_time:\.3f\} s gbs, \{optim_time:\.3f\} s optim, }
+  with { {dev_time:.3f} s dev, }
+  expect { 1 }
+}
+
+delete {
+  file { examples/mlperf/model_train.py }
+  target { line in block indent }
+  within { def train_gptoss(): }
+  where { "train/gbs_time": gbs_time, }
+}
+
+delete {
+  file { examples/mlperf/model_train.py }
+  target { line in block indent }
+  within { def train_gptoss(): }
+  where { "train/optim_time": optim_time, }
+}

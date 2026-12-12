@@ -1,0 +1,73 @@
+replace {
+  file { grid-view.c }
+  target { line }
+  where { $OpenBSD: grid-view.c,v 1.40 2026/10/20 12:47:57 nicm }
+  with { /* $OpenBSD: grid-view.c,v 1.41 2026/11/24 07:24:28 nicm Exp $ */ }
+}
+
+insert {
+  file { grid-view.c }
+  place { before line }
+  where { /* Scroll region up. */ }
+  with {
+    /* Discard a line and its image spans. */
+    static void
+    grid_view_discard_line(struct grid *gd, u_int py, u_int bg)
+    {
+    	grid_free_lines(gd, py, 1);
+    	grid_empty_line(gd, py, bg);
+    	if (py != 0)
+    		gd->linedata[py - 1].flags &= ~GRID_LINE_WRAPPED;
+    }
+
+  }
+}
+
+insert {
+  file { grid-view.c }
+  place { before line }
+  where { if (gd->flags & GRID_HISTORY) }
+  with {
+    	u_int	n = rlower - rupper;
+
+  }
+}
+
+replace {
+  file { grid-view.c@v1 }
+  target { lines 120..121 }
+  first { rlower = grid_view_y(gd, rlower); }
+  last { grid_move_lines(gd, rupper, rupper + 1, rlower - rupper, bg); }
+  with {
+    		if (n == 0) {
+    			grid_view_discard_line(gd, rupper, bg);
+    			return;
+    		}
+    		grid_move_lines(gd, rupper, rupper + 1, n, bg);
+  }
+}
+
+replace {
+  file { grid-view.c@v1 }
+  target { lines 130..131 }
+  first { rupper = grid_view_y(gd, rupper); }
+  last { rlower = grid_view_y(gd, rlower); }
+  with {
+    	u_int	n = rlower - rupper;
+
+    	rupper = grid_view_y(gd, rupper);
+  }
+}
+
+replace {
+  file { grid-view.c }
+  target { line }
+  where { grid_move_lines(gd, rupper + 1, rupper, rlower - rupper, bg); }
+  with {
+    	if (n == 0) {
+    		grid_view_discard_line(gd, rupper, bg);
+    		return;
+    	}
+    	grid_move_lines(gd, rupper + 1, rupper, n, bg);
+  }
+}
