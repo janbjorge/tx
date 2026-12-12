@@ -1626,30 +1626,39 @@ fn keeps_the_messages_for_a_place_word_and_a_split_brace() {
 
 // The reference.
 
-fn example_of(text: &str) -> String {
-    let mut example = String::new();
-    let mut inside = false;
+fn examples_of(text: &str) -> Vec<String> {
+    let mut examples = Vec::new();
+    let mut current: Option<String> = None;
     for line in text.lines() {
         if line == "  TX" {
-            break;
+            if let Some(example) = current.take() {
+                examples.push(example);
+            }
+            continue;
         }
-        if inside {
+        if let Some(example) = &mut current {
             example.push_str(line.strip_prefix("  ").unwrap_or(line));
             example.push('\n');
+            continue;
         }
-        if line.starts_with("  tx exec ") {
-            inside = true;
+        if line.starts_with("  tx exec ") && line.ends_with("<<'TX'") {
+            current = Some(String::new());
         }
     }
-    example
+    assert!(current.is_none(), "unterminated example in reference");
+    examples
 }
 
 #[test]
 fn the_example_in_the_reference_parses() {
-    let example = example_of(&reference());
-    let program = parse(&example).unwrap();
-    assert_eq!(program.statements.len(), 2);
-    assert_eq!(program.to_string(), example);
+    let examples = examples_of(&reference());
+    assert_eq!(examples.len(), 2);
+    let counts = [2, 1];
+    for (example, expected_statements) in examples.iter().zip(counts) {
+        let program = parse(example).unwrap();
+        assert_eq!(program.statements.len(), expected_statements);
+        assert_eq!(program.to_string(), *example);
+    }
 }
 
 #[test]

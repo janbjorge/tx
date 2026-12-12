@@ -101,10 +101,12 @@ const OUTRO: &str = r"Fields:
            a group that the pattern lacks is an error: write ${1}_x, not $1_x
   find     a regular expression; put a backslash before . ( ) [ ] { } * +
            ? ^ $ | \ for literal text
-  expect   the exact number of substitutions in all files of the statement
+  expect   exact total substitutions across all files in the statement;
+           must be a whole number above 0
   to       a block of fields for the destination of a move: file, place, and
            the fields of the place
 
+Two statements in one program cannot edit the same line.
 An error names the program line and says what to write.
 A layout error returns the corrected program.
 Exit codes: 0 staged, 2 a selection or a check failed, 3 bad program,
@@ -130,6 +132,23 @@ Example (move a function, fix an import):
     find { ^(from parsers import .*)$ }
     with { $1, parse_kv_pairs }
     expect { 1 }
+  }
+  TX
+
+Example (replace a line span; block form for an unmatched `}`):
+  tx exec --intent 'clamp timeout' <<'TX'
+  replace {
+    file { client.rs@v1 }
+    target { lines 12..15 }
+    first { fn timeout( }
+    last {
+      }
+    }
+    with {
+      fn timeout(secs: u64) -> u64 {
+          secs.clamp(1, 30)
+      }
+    }
   }
   TX
 
