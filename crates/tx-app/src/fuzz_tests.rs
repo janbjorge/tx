@@ -11,6 +11,11 @@
 //! New lines carry no leading white space, so the alignment that `replace` and
 //! `insert` apply to the indent of the target is the identity.
 
+mod actors;
+mod indent;
+mod realistic;
+mod reject;
+
 use crate::test_support::{MemStore, assert_nothing_staged, run, setup, text};
 use crate::workspace::Workspace;
 use proptest::prelude::*;

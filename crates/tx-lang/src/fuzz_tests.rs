@@ -3,6 +3,8 @@
 //! The generator builds trees from the grammar of `tx exec --help`. Each
 //! restriction on a generated value cites the rule that forces it.
 
+mod repair;
+
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use proptest::strategy::ValueTree;

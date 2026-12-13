@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7ec7c97028dc00908c4b9c573b6523e0e9280d6945f4b635e0ccb2609c6dc74e # shrinks to case = Case { file: File { lines: ["k01 a", ""], eol: "\n", final_eol: false }, edit: Replace { target: Lines(2, 2), with: [""] } }
