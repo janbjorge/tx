@@ -91,8 +91,8 @@ const PLACE_DEFINITION: &str = r"PLACE is one of:
   place { before line }        before or after a TARGET: the words of its
   where { TEXT }               target field go in the place, and its other
                                fields go on the lines below
-  place { after lines N..N }
-  first { TEXT }
+  place { after lines N..N }   a place of one line, as in `after lines 7..7`,
+  first { TEXT }               may leave out first and last
   last { TEXT }
 
   place { before first line }

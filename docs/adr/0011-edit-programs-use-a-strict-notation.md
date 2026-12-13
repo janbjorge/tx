@@ -304,6 +304,14 @@ information, and `tx` refuses with the same headline. It also refuses
 when the history does not reach the load version, after a reload or a
 prune. `PATH@3`, a version without the `v`, stays an error.
 
+On 2026-12-13, the owner let a place of one line leave out `first` and
+`last`, as in `place { after lines 7..7 }`. In a Haiku run of 554 tasks,
+"expected `first`" was the top refusal, 39 of 159, and each one was an
+insert at a place of one line; 35 had neither anchor. The line number and
+the version name the line, and the reply shows the lines around the
+insert. A wider span, a lone anchor and every `target { lines N..N }`
+still need both.
+
 [research]: https://github.com/janbjorge/tx/blob/main/research/AGENT_NOTATIONS.md
 [model]: https://github.com/janbjorge/tx/blob/main/research/TURN_MODEL_2026-12-10.md
 [corpus]: https://github.com/janbjorge/tx/blob/main/research/TASK_CORPUS_2026-12-10.md

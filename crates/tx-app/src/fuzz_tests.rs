@@ -199,8 +199,18 @@ fn target_fields(target: Target) -> String {
     }
 }
 
+/// An even line takes the form with no anchors, `place { after lines N..N }`,
+/// so both forms of a place of one line run.
 fn place_fields(place: Place) -> String {
     match place {
+        Place::Before(line) | Place::After(line) if line % 2 == 0 => {
+            let word = if matches!(place, Place::Before(_)) {
+                "before"
+            } else {
+                "after"
+            };
+            format!("  place {{ {word} lines {line}..{line} }}\n")
+        }
         Place::Before(line) => {
             format!(
                 "  place {{ before line }}\n  where {{ {} }}\n",

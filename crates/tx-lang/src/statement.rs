@@ -347,7 +347,7 @@ impl Reader {
         let text = one_line(&field)?;
         let words = lowered(text);
         let head = target_head(&field, &as_strs(&words), TARGETS, (self.pad(), ""))?;
-        self.locate(head)
+        self.locate(head, false)
     }
 
     fn scope(&mut self) -> Result<Scope, Diagnostic> {
@@ -360,7 +360,7 @@ impl Reader {
         }
         let wanted = "`all lines`, `lines N..N`, `line`, `block KIND` or `region`";
         let head = target_head(&field, &names, wanted, (self.pad(), ""))?;
-        Ok(Scope::Target(self.locate(head)?))
+        Ok(Scope::Target(self.locate(head, false)?))
     }
 
     fn place(&mut self) -> Result<Place, Diagnostic> {
@@ -382,7 +382,7 @@ impl Reader {
             }
             [word @ ("before" | "after"), rest @ ..] => {
                 let head = target_head(&field, rest, PLACES, (pad, &format!("{word} ")))?;
-                let target = self.locate(head)?;
+                let target = self.locate(head, true)?;
                 Ok(if *word == "before" {
                     Place::Before(target)
                 } else {
@@ -393,14 +393,28 @@ impl Reader {
         }
     }
 
-    fn locate(&mut self, head: TargetHead) -> Result<Target, Diagnostic> {
+    /// `point` is true for a place: one of one line may leave out `first`
+    /// and `last`, because the line number and the version name the line.
+    fn locate(&mut self, head: TargetHead, point: bool) -> Result<Target, Diagnostic> {
         Ok(match head {
-            TargetHead::Lines(start, end) => Target::Lines {
-                start,
-                end,
-                first: self.edge("first", LINES_HINT)?,
-                last: self.edge("last", "")?,
-            },
+            TargetHead::Lines(start, end) => {
+                let next = self.items.front().map(|field| field.name);
+                if point && start == end && !matches!(next, Some("first" | "last")) {
+                    Target::Lines {
+                        start,
+                        end,
+                        first: None,
+                        last: None,
+                    }
+                } else {
+                    Target::Lines {
+                        start,
+                        end,
+                        first: Some(self.edge("first", LINES_HINT)?),
+                        last: Some(self.edge("last", "")?),
+                    }
+                }
+            }
             TargetHead::Line => Target::Line {
                 where_text: self.text("where", WHERE_HINT)?,
             },

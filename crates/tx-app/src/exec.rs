@@ -505,12 +505,14 @@ impl Site<'_> {
     fn span(
         &self,
         (start, end): (usize, usize),
-        (first, last): (&str, &str),
+        (first, last): (Option<&str>, Option<&str>),
         head: usize,
     ) -> Result<(usize, usize), Failure> {
         let (from, to) = self.current_span(start, end)?;
         let mut failed = Vec::new();
-        if !edge_holds(&self.buf.lines[from - 1], first) {
+        if let Some(first) = first
+            && !edge_holds(&self.buf.lines[from - 1], first)
+        {
             failed.push(Anchor {
                 name: "first",
                 text: first,
@@ -518,7 +520,9 @@ impl Site<'_> {
                 line: self.field_line("first", head),
             });
         }
-        if !edge_holds(&self.buf.lines[to - 1], last) {
+        if let Some(last) = last
+            && !edge_holds(&self.buf.lines[to - 1], last)
+        {
             failed.push(Anchor {
                 name: "last",
                 text: last,
@@ -617,7 +621,7 @@ impl Site<'_> {
                 end,
                 first,
                 last,
-            } => self.span((*start, *end), (first, last), head),
+            } => self.span((*start, *end), (first.as_deref(), last.as_deref()), head),
             Target::Line { where_text } => {
                 let found = self.locate("where", where_text, self.field_line("where", head))?;
                 Ok((found, found))

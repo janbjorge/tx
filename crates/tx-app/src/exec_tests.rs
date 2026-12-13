@@ -1039,6 +1039,24 @@ fn missing_file_is_exit_three() {
 }
 
 #[test]
+fn an_insert_after_one_line_needs_no_anchors() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    // Another actor's edit above moves the line; the version maps it back.
+    run_ok(
+        &mut workspace,
+        "insert {\n  file { f.txt@v1 }\n  place { before first line }\n  with { top }\n}\n",
+    );
+    run_ok(
+        &mut workspace,
+        "insert {\n  file { f.txt@v1 }\n  place { after lines 2..2 }\n  with { new }\n}\n",
+    );
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "top\nalpha\nbravo\nnew\ncharlie\ndelta\necho\nfoxtrot\ngolf\nhotel\n"
+    );
+}
+
+#[test]
 fn a_path_can_hold_a_space() {
     let (mut workspace, _) = setup(&[("my dir/f.txt", WORDS)]);
     run_ok(

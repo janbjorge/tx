@@ -5,7 +5,8 @@ It reads a short program of statements from stdin and stages every
 statement as one atomic transaction in `.tx/state.db`, or it stages nothing.
 Source files on disk stay unchanged until `tx commit` writes them, and
 one `tx undo` reverts the entire program.
-After an undo, the line numbers of a read from before the program are valid again.
+After an undo, the line numbers of a read from before the program are
+valid again.
 
 Six verbs cover every edit: `replace`, `delete`, `insert`, `move`, `sub`,
 and `create`.
@@ -274,7 +275,7 @@ Four target forms select lines in `replace`, `delete`, `move`, and scoped
 | --- | --- | --- |
 | `line` | `where` | The single line containing the literal, case-sensitive text. Zero or multiple matches fail. |
 | `block KIND` | `where` | The structural block starting at the single `where` line. `KIND` is `indent`, `brace`, `bracket`, `paren`, or `para`. |
-| `lines N..N` | `first`, `last` | A 1-based inclusive span from a prior read. Write `PATH@vN` in `file`; `tx` needs it only when an edit since the file loaded moved or changed the lines. `first` and `last` verify the boundary lines. |
+| `lines N..N` | `first`, `last` | A 1-based inclusive span from a prior read. Write `PATH@vN` in `file`; `tx` needs it only when an edit since the file loaded moved or changed the lines. `first` and `last` verify the boundary lines. A place of one line, as in `place { after lines 7..7 }`, may leave out both. |
 | `region` | `from`, `until` | From the single line containing `from` down to the line above the first line below it containing `until`. |
 
 Numbered spans (`lines N..N`) rebase automatically when another edit
@@ -396,8 +397,8 @@ PLACE is one of:
   place { before line }        before or after a TARGET: the words of its
   where { TEXT }               target field go in the place, and its other
                                fields go on the lines below
-  place { after lines N..N }
-  first { TEXT }
+  place { after lines N..N }   a place of one line, as in `after lines 7..7`,
+  first { TEXT }               may leave out first and last
   last { TEXT }
 
   place { before first line }

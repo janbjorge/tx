@@ -78,8 +78,8 @@ fn target() -> BoxedStrategy<Target> {
             |(start, extra, first, last)| Target::Lines {
                 start,
                 end: start + extra,
-                first,
-                last,
+                first: Some(first),
+                last: Some(last),
             }
         ),
         text().prop_map(|where_text| Target::Line { where_text }),
@@ -95,6 +95,20 @@ fn place() -> BoxedStrategy<Place> {
         Just(Place::AfterLastLine),
         target().prop_map(Place::Before),
         target().prop_map(Place::After),
+        // A place of one line may leave out `first` and `last`.
+        (1usize..2000, any::<bool>()).prop_map(|(line, before)| {
+            let target = Target::Lines {
+                start: line,
+                end: line,
+                first: None,
+                last: None,
+            };
+            if before {
+                Place::Before(target)
+            } else {
+                Place::After(target)
+            }
+        }),
     ]
     .boxed()
 }

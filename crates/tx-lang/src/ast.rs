@@ -61,11 +61,13 @@ pub struct FileRef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
+    /// `first` and `last` are `None` only in a place of one line, as in
+    /// `place { after lines 7..7 }`: the version already names that line.
     Lines {
         start: usize,
         end: usize,
-        first: String,
-        last: String,
+        first: Option<String>,
+        last: Option<String>,
     },
     Line {
         where_text: String,
@@ -111,7 +113,9 @@ impl Target {
     #[must_use]
     pub fn line_count(&self) -> usize {
         1 + match self {
-            Self::Lines { first, last, .. } => field_height(first) + field_height(last),
+            Self::Lines { first, last, .. } => {
+                first.as_deref().map_or(0, field_height) + last.as_deref().map_or(0, field_height)
+            }
             Self::Line { where_text } | Self::Block { where_text, .. } => field_height(where_text),
             Self::Region { from, until } => field_height(from) + field_height(until),
         }

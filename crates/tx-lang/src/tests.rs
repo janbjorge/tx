@@ -150,8 +150,8 @@ fn lines_target() -> Target {
     Target::Lines {
         start: 3,
         end: 4,
-        first: "a | b".to_string(),
-        last: "} \"c\" $1 \\ ".to_string(),
+        first: Some("a | b".to_string()),
+        last: Some("} \"c\" $1 \\ ".to_string()),
     }
 }
 
@@ -284,8 +284,8 @@ fn parses_replace_with_lines_target() {
             target: Target::Lines {
                 start: 5,
                 end: 5,
-                first: "f".to_string(),
-                last: "l".to_string(),
+                first: Some("f".to_string()),
+                last: Some("l".to_string()),
             },
             with: vec!["one".to_string(), String::new()],
         }
@@ -356,8 +356,8 @@ fn parses_every_insert_place() {
             Place::After(Target::Lines {
                 start: 2,
                 end: 3,
-                first: "a".to_string(),
-                last: "b".to_string(),
+                first: Some("a".to_string()),
+                last: Some("b".to_string()),
             }),
             Some(4),
         ),
@@ -429,7 +429,8 @@ fn a_field_inside_a_place_gets_the_place_and_its_fields() {
 
 #[test]
 fn a_lines_place_without_first_shows_the_two_fields() {
-    let source = "insert {\n  file { a.c }\n  place { after lines 4..4 }\n  with { x }\n}\n";
+    // A place of one line may leave out both anchors; a wider span may not.
+    let source = "insert {\n  file { a.c }\n  place { after lines 4..5 }\n  with { x }\n}\n";
     let text = failure_of(source).errors[0].to_string();
     assert!(text.contains("expected `first`"), "{text}");
     assert!(
@@ -442,10 +443,34 @@ fn a_lines_place_without_first_shows_the_two_fields() {
 fn the_place_definition_shows_the_fields_below_a_place() {
     let text = reference();
     assert!(
-        text.contains("  place { after lines N..N }\n  first { TEXT }\n  last { TEXT }\n"),
+        text.contains("  place { after lines N..N }   a place of one line, as in `after lines 7..7`,\n  first { TEXT }               may leave out first and last\n  last { TEXT }\n"),
         "{text}"
     );
     assert!(!text.contains("place { before TARGET }"), "{text}");
+}
+
+#[test]
+fn a_place_of_one_line_may_leave_out_first_and_last() {
+    let source = "insert {\n  file { a.py@v1 }\n  place { after lines 7..7 }\n  with { x }\n}\n";
+    let Verb::Insert { place, .. } = only_verb(source) else {
+        panic!("not an insert");
+    };
+    let bare = Target::Lines {
+        start: 7,
+        end: 7,
+        first: None,
+        last: None,
+    };
+    assert_eq!(place, Place::After(bare));
+    assert_eq!(parse(source).unwrap().to_string(), source);
+    // A span of several lines, and a target, still need both anchors.
+    let wide = source.replace("7..7", "7..9");
+    assert_eq!(first_message(&wide), "expected `first`");
+    let target = "delete {\n  file { a.py@v1 }\n  target { lines 7..7 }\n}\n";
+    assert!(parse(target).is_err());
+    // A lone anchor is still an error: tx wants both or neither.
+    let lone = source.replace("  with", "  last { y }\n  with");
+    assert_eq!(first_message(&lone), "expected `first`");
 }
 
 #[test]
@@ -960,8 +985,8 @@ fn an_empty_first_or_last_stands_for_a_line_with_no_text() {
         Target::Lines {
             start: 1,
             end: 2,
-            first: String::new(),
-            last: String::new(),
+            first: Some(String::new()),
+            last: Some(String::new()),
         }
     );
     assert_eq!(parse(source).unwrap().to_string(), source);
@@ -4036,8 +4061,8 @@ fn a_statement_reads_values_with_braces_in_every_field() {
         Target::Lines {
             start: 1,
             end: 2,
-            first: "{".to_string(),
-            last: "}".to_string()
+            first: Some("{".to_string()),
+            last: Some("}".to_string())
         }
     );
     assert_eq!(parse(&versioned).unwrap().to_string(), versioned);

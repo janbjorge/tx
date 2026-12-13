@@ -192,8 +192,11 @@ fn locator_lines(target: &Target) -> Vec<String> {
     let mut lines = Vec::new();
     match target {
         Target::Lines { first, last, .. } => {
-            lines.extend(field_lines("first", &[first]));
-            lines.extend(field_lines("last", &[last]));
+            for (name, text) in [("first", first), ("last", last)] {
+                if let Some(text) = text {
+                    lines.extend(field_lines(name, &[text]));
+                }
+            }
         }
         Target::Line { where_text } | Target::Block { where_text, .. } => {
             lines.extend(field_lines("where", &[where_text]));

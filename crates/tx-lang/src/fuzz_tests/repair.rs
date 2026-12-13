@@ -745,8 +745,8 @@ fn anchor_program() -> impl Strategy<Value = Program> {
                 target: Target::Lines {
                     start: 3,
                     end: 9,
-                    first: "fn x(".to_string(),
-                    last: anchor.to_string(),
+                    first: Some("fn x(".to_string()),
+                    last: Some(anchor.to_string()),
                 },
                 with: vec!["}".to_string()],
             },
