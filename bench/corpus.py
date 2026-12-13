@@ -6,7 +6,7 @@
 """Build the tx benchmark corpus from real commits (D12, T7). Stdlib only.
 
 select:  clone each source (bare, blobless, shallow) and filter commits.
-extract: write bench/corpus/tasks/<slug>/<short-sha>/ for picked commits.
+extract: add tasks under bench/corpus/tasks/<slug>/<short-sha>/; tasks already there stay.
 check:   offline validation of the stored corpus.
 """
 
@@ -44,8 +44,8 @@ META_FIELDS = (
     "created",
     "properties",
 )
-MAX_EDIT_TASKS_PER_REPO = 15
-MAX_CREATE_TASKS_PER_REPO = 3
+MAX_EDIT_TASKS_PER_REPO = 45
+MAX_CREATE_TASKS_PER_REPO = 5
 MAX_CHANGED_LINES = 60
 MAX_TASK_BYTES = 1_000_000
 LICENCE_NAMES = (
@@ -237,6 +237,13 @@ def pick_spread(items: list, count: int) -> list:
     if size <= count:
         return list(items)
     return [items[(2 * i + 1) * size // (2 * count)] for i in range(count)]
+
+
+def pick_more(commits: list[Commit], have: set[str], count: int) -> list[Commit]:
+    """Keep the commits in have (short shas), then spread new picks over the rest up to count."""
+    kept = [c for c in commits if c.sha[:SHORT_SHA] in have]
+    rest = [c for c in commits if c.sha[:SHORT_SHA] not in have]
+    return kept + pick_spread(rest, count - len(kept))
 
 
 # ------------------------------------------------------------------- git
@@ -488,11 +495,15 @@ def cmd_extract(sources: list[dict], corpus: Path = CORPUS_DIR) -> int:
         ]
         edits = [c for c in commits if not is_create(c)]
         creates = [c for c in commits if is_create(c)]
-        picked = pick_spread(edits, MAX_EDIT_TASKS_PER_REPO) + pick_spread(creates, MAX_CREATE_TASKS_PER_REPO)
         out_root = corpus / "tasks" / slug
-        shutil.rmtree(out_root, ignore_errors=True)
+        # Tasks from an earlier extract stay as they are, so old results still match them by id.
+        have = {p.name for p in out_root.iterdir()} if out_root.is_dir() else set()
+        picked = pick_more(edits, have, MAX_EDIT_TASKS_PER_REPO) + pick_more(creates, have, MAX_CREATE_TASKS_PER_REPO)
         repo = cache / "repos" / f"{slug}.git"
-        done = [(c, extract_commit(source, repo, c, out_root)) for c in picked]
+        done = [
+            (c, out_root / c.sha[:SHORT_SHA] if c.sha[:SHORT_SHA] in have else extract_commit(source, repo, c, out_root))
+            for c in picked
+        ]
         kept = [c for c, path in done if path is not None]
         print(f"{slug}: extracted {len(kept)} of {len(picked)} picked ({len(edits)} edit, {len(creates)} create candidates)")
         if kept:

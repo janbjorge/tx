@@ -124,6 +124,13 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(picked, [10, 30, 50, 70, 90])
         self.assertEqual(corpus.pick_spread([1, 2], 5), [1, 2])
 
+    def test_pick_more_keeps_earlier_picks(self) -> None:
+        commits = [make_commit(sha=str(i) * 40) for i in range(10)]
+        have = {"2" * 10, "7" * 10}
+        picked = corpus.pick_more(commits, have, 4)
+        self.assertEqual(len(picked), 4)
+        self.assertEqual({c.sha[:10] for c in picked} & have, have)
+
     def test_hunk_shapes(self) -> None:
         self.assertEqual(corpus.hunk_shapes(b"a\nb\n", b"a\nx\nb\n"), ["insert"])
         self.assertEqual(corpus.hunk_shapes(b"a\nx\nb\n", b"a\nb\n"), ["delete"])
