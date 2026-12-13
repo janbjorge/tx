@@ -7,17 +7,19 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 BENCH_DIR = Path(__file__).resolve().parent
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
-import run  # noqa: E402
+import run
+import strict_yaml
 
 
 def put(root: Path, rel: str, data: bytes) -> None:
@@ -161,6 +163,53 @@ class DenyTest(unittest.TestCase):
             self.assertNotIn(c, denied)
         for c in ("cat", "sed", "rg", "find", "git", "cp", "mv", "rm", "python3"):
             self.assertIn(c, denied)
+
+
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, pathlib, sys
+sys.stdin.read()
+with open(pathlib.Path(__file__).with_name("calls"), "a") as f:
+    f.write("call\\n")
+print(json.dumps({"type": "result", "total_cost_usd": 0.01, "duration_ms": 5, "num_turns": 1}))
+"""
+
+
+class RunAllTest(unittest.TestCase):
+    """run_all with a fake claude and a fake tx: no network, no build."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        task = self.root / "bench" / "corpus" / "tasks" / "demo" / "t1"
+        put(task, "before/a.txt", b"x\n")
+        put(task, "after/a.txt", b"x\n")
+        put(task, "meta.yml", b'slug: "demo"\n')
+        bin_dir = self.root / "target" / "release"
+        put(bin_dir, "tx", b"#!/bin/sh\nexit 0\n")
+        put(bin_dir, "claude", FAKE_CLAUDE.encode())
+        for name in ("tx", "claude"):
+            (bin_dir / name).chmod(0o755)
+        self.calls = bin_dir / "calls"
+        self.s = run.Settings(repo=self.root, out=self.root / "out", selection=run.Selection((), None, None, 1),
+                              runner="claude", model="m", permission_mode="default", jobs=2, repeat=2)
+
+    def run_all(self, s: run.Settings) -> list[dict]:
+        run.run_all(s, run.discover(s.tasks_dir))
+        return strict_yaml.read(s.out / "results.yml")
+
+    def test_repeat_runs_each_task_n_times(self):
+        rows = self.run_all(self.s)
+        self.assertEqual(sorted((r["task"], r["round"], r["pass"]) for r in rows),
+                         [("demo-t1", 1, True), ("demo-t1", 2, True)])
+        for k in (1, 2):
+            self.assertTrue((self.s.out / "transcripts" / f"demo-t1-r{k}.jsonl.gz").exists())
+
+    def test_resume_runs_only_missing_rounds(self):
+        self.run_all(dataclasses.replace(self.s, repeat=1))
+        rows = self.run_all(self.s)
+        self.assertEqual(sorted(r["round"] for r in rows), [1, 2])
+        self.assertEqual(self.calls.read_text().count("call"), 2)
 
 
 if __name__ == "__main__":

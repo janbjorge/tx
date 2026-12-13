@@ -6,7 +6,9 @@
 """Mode A runner (T7, D12): the agent gets the real diff of a corpus task and
 must make it with the tx CLI. Only the edit language is measured.
 
-  uv run --no-project --python 3.14 --script bench/run.py run --sample 3 --out /tmp/x
+Run the same command again to resume: rows already in results.yml are skipped.
+
+  uv run --no-project --python 3.14 --script bench/run.py run --sample 3 --repeat 2 --out /tmp/x
   uv run --no-project --python 3.14 --script bench/run.py rescore /tmp/x
 """
 
@@ -84,6 +86,7 @@ class Settings:
     model: str
     permission_mode: str
     jobs: int
+    repeat: int
     patterns: Patterns = field(default_factory=Patterns)
     timeout_s: int = 900
     # Plugins of the host setup: a transcript that names one was not isolated.
@@ -124,6 +127,7 @@ def make_settings(args: argparse.Namespace) -> Settings:
         model=args.model or {"claude": "sonnet", "cursor": "cursor-grok-4.6-high"}[args.runner],
         permission_mode=args.permission_mode,
         jobs=args.jobs,
+        repeat=args.repeat,
     )
 
 
@@ -136,6 +140,11 @@ def discover(tasks_dir: Path) -> list[Path]:
 
 def task_id(d: Path) -> str:
     return f"{d.parent.name}-{d.name}"
+
+
+def transcript_path(out: Path, task: str, round_no: int | None) -> Path:
+    name = f"{task}-r{round_no}" if round_no else task  # rows from before --repeat have no round
+    return out / "transcripts" / f"{name}.jsonl.gz"
 
 
 def sample(dirs: list[Path], n: int | None, seed: int, per_repo: int | None) -> list[Path]:
@@ -350,7 +359,7 @@ def isolation_leaks(lines: list[str], init: dict, s: Settings) -> list[str]:
     return leaks
 
 
-def run_task(d: Path, s: Settings) -> dict:
+def run_task(d: Path, s: Settings, round_no: int) -> dict:
     tid = task_id(d)
     meta = strict_yaml.read(d / "meta.yml")
     ws = Path(tempfile.mkdtemp(prefix=f"txbench-{tid}-"))
@@ -388,7 +397,7 @@ def run_task(d: Path, s: Settings) -> dict:
     passed = not problems and harness_err is None and not timed_out
     r = m.result or {}
     row = {
-        "task": tid, "repo": meta["slug"], "file_types": meta.get("file_types"),
+        "task": tid, "round": round_no, "repo": meta["slug"], "file_types": meta.get("file_types"),
         "edit_shape": meta.get("edit_shape"), "runner": s.runner, "model": s.model,
         **metric_fields(s.patterns, m),
         "cost_usd": r.get("total_cost_usd"),
@@ -397,8 +406,9 @@ def run_task(d: Path, s: Settings) -> dict:
         "problems": problems[:5], "harness_err": harness_err,
         "leaks": isolation_leaks(lines, m.init or {}, s), "pass": passed,
     }
-    (s.out / "transcripts").mkdir(parents=True, exist_ok=True)
-    with gzip.open(s.out / "transcripts" / f"{tid}.jsonl.gz", "wt") as f:
+    path = transcript_path(s.out, tid, round_no)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt") as f:
         f.write("\n".join(lines) + "\n")
     return row
 
@@ -455,24 +465,28 @@ def summarize(rows: list[dict]) -> str:
 # Commands
 
 
-def run_all(s: Settings) -> None:
-    dirs = select(discover(s.tasks_dir), s.selection)
-    subprocess.run(["cargo", "build", "--release", "-p", "tx-cli"], cwd=s.repo, check=True)
+def run_all(s: Settings, dirs: list[Path]) -> None:
+    """Run each task s.repeat times; rows already in results.yml are kept and not run again."""
     s.out.mkdir(parents=True, exist_ok=True)
     results = s.out / "results.yml"
-    results.write_text("")
-    rows, lock = [], threading.Lock()
+    rows = strict_yaml.read(results) if results.exists() and results.stat().st_size else []
+    done = {(r["task"], r.get("round", 1)) for r in rows}
+    if done:
+        print(f"resume: {len(done)} row(s) already in {results}", flush=True)
+    lock = threading.Lock()
 
-    def work(d: Path) -> None:
-        row = run_task(d, s)
+    def work(d: Path, round_no: int) -> None:
+        row = run_task(d, s, round_no)
         with lock:
             rows.append(row)
             with results.open("a") as f:
                 f.write(strict_yaml.dump([row]))
-            print(f"{row['task']}: {'PASS' if row['pass'] else 'FAIL ' + str(row['failure'])}", flush=True)
+            print(f"{row['task']} r{round_no}: {'PASS' if row['pass'] else 'FAIL ' + str(row['failure'])}", flush=True)
 
     with ThreadPoolExecutor(s.jobs) as ex:
-        list(ex.map(work, dirs))
+        jobs = [ex.submit(work, d, k) for k in range(1, s.repeat + 1) for d in dirs if (task_id(d), k) not in done]
+        for j in jobs:
+            j.result()
     (s.out / "summary.md").write_text(summarize(rows))
 
 
@@ -483,7 +497,7 @@ def rescore(p: Patterns, d: Path) -> None:
         shutil.copy(d / "results.yml", v1)
     rows = strict_yaml.read(v1)
     for row in rows:
-        with gzip.open(d / "transcripts" / f"{row['task']}.jsonl.gz", "rt") as f:
+        with gzip.open(transcript_path(d, row["task"], row.get("round")), "rt") as f:
             m = parse_transcript(p, f.read().splitlines())
         row.update(metric_fields(p, m), failure=classify(m, row["pass"], row["failure"] == "timeout", row["harness_err"]))
     strict_yaml.write(d / "results.yml", rows)
@@ -499,6 +513,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--sample", type=int)
     run.add_argument("--per-repo", type=int, help="at most N tasks per repo")
     run.add_argument("--seed", type=int, default=1)
+    run.add_argument("--repeat", type=int, default=1, help="run each task N times")
     run.add_argument("--runner", default="claude", choices=("claude", "cursor"))
     run.add_argument("--model")
     run.add_argument("--permission-mode", default="default", choices=("default", "auto"))
@@ -511,8 +526,11 @@ def main() -> None:
     args = parser().parse_args()
     if args.command == "rescore":
         rescore(Patterns(), args.dir)
-    else:
-        run_all(make_settings(args))
+        return
+    s = make_settings(args)
+    dirs = select(discover(s.tasks_dir), s.selection)
+    subprocess.run(["cargo", "build", "--release", "-p", "tx-cli"], cwd=s.repo, check=True)
+    run_all(s, dirs)
 
 
 if __name__ == "__main__":
