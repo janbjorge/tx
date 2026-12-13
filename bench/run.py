@@ -124,7 +124,7 @@ def make_settings(args: argparse.Namespace) -> Settings:
         selection=Selection(tasks=tuple(args.tasks or ()), sample=args.sample, per_repo=args.per_repo,
                             seed=args.seed),
         runner=args.runner,
-        model=args.model or {"claude": "sonnet", "cursor": "cursor-grok-4.6-high"}[args.runner],
+        model=args.model or {"claude": "haiku", "cursor": "cursor-grok-4.6-high"}[args.runner],
         permission_mode=args.permission_mode,
         jobs=args.jobs,
         repeat=args.repeat,
@@ -171,7 +171,9 @@ def select(dirs: list[Path], sel: Selection) -> list[Path]:
 def write_diff(before: Path, after: Path) -> str:
     """Unified diff before -> after with workspace-relative a/ b/ paths."""
     with tempfile.TemporaryDirectory(prefix="txbench-diff-") as tmp:
-        shutil.copytree(before, Path(tmp) / "a")
+        (Path(tmp) / "a").mkdir()
+        if before.is_dir():  # a task that only creates files has no before/
+            shutil.copytree(before, Path(tmp) / "a", dirs_exist_ok=True)
         shutil.copytree(after, Path(tmp) / "b")
         env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         r = subprocess.run(
@@ -371,7 +373,8 @@ def run_task(d: Path, s: Settings, round_no: int) -> dict:
     timed_out = False
     t0 = time.time()
     try:
-        shutil.copytree(d / "before", ws, dirs_exist_ok=True)
+        if (d / "before").is_dir():  # a task that only creates files has no before/
+            shutil.copytree(d / "before", ws, dirs_exist_ok=True)
         # tx works only inside a folder with .tx/, so the workspace starts with one.
         subprocess.run([s.tx_bin_dir / "tx", "init"], cwd=ws, env=env, capture_output=True, check=True)
         cmd, stdin = agent_command(s, ws, s.prompt.format(diff=write_diff(d / "before", d / "after")))
@@ -516,7 +519,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--repeat", type=int, default=1, help="run each task N times")
     run.add_argument("--runner", default="claude", choices=("claude", "cursor"))
     run.add_argument("--model")
-    run.add_argument("--permission-mode", default="default", choices=("default", "auto"))
+    run.add_argument("--permission-mode", default="auto", choices=("default", "auto"), help="default denies a heredoc that holds { and a quote")
     run.add_argument("--jobs", type=int, default=4)
     sub.add_parser("rescore", help="recompute metrics from saved transcripts").add_argument("dir", type=Path)
     return ap

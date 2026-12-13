@@ -157,7 +157,7 @@ class SampleTest(unittest.TestCase):
 class DenyTest(unittest.TestCase):
     def test_pipe_targets_allowed_and_mutators_denied(self):
         s = run.make_settings(run.parser().parse_args(["run", "--out", "x"]))
-        self.assertEqual(s.model, "sonnet")
+        self.assertEqual((s.model, s.permission_mode), ("haiku", "auto"))
         denied = {t[len("Bash("):-len(":*)")] for t in s.deny.split()}
         for c in ("head", "tail", "grep", "wc", "sort"):
             self.assertNotIn(c, denied)
@@ -204,6 +204,14 @@ class RunAllTest(unittest.TestCase):
                          [("demo-t1", 1, True), ("demo-t1", 2, True)])
         for k in (1, 2):
             self.assertTrue((self.s.out / "transcripts" / f"demo-t1-r{k}.jsonl.gz").exists())
+
+    def test_task_without_before_runs(self):
+        task = self.root / "bench" / "corpus" / "tasks" / "demo" / "t2"
+        put(task, "after/new.txt", b"y\n")
+        put(task, "meta.yml", b'slug: "demo"\n')
+        rows = self.run_all(dataclasses.replace(self.s, repeat=1))
+        row = next(r for r in rows if r["task"] == "demo-t2")
+        self.assertEqual((row["harness_err"], row["failure"]), (None, "no_commit"))
 
     def test_resume_runs_only_missing_rounds(self):
         self.run_all(dataclasses.replace(self.s, repeat=1))
