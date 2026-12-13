@@ -252,15 +252,11 @@ fn select_para_block(lines: &[String], idx: usize) -> Result<(usize, usize), Str
             idx + 1
         ));
     }
-    let mut start = idx;
-    while start > 0 && !is_blank(&lines[start - 1]) {
-        start -= 1;
-    }
     let mut end = idx;
     while end + 1 < lines.len() && !is_blank(&lines[end + 1]) {
         end += 1;
     }
-    Ok((start + 1, end + 1))
+    Ok((idx + 1, end + 1))
 }
 
 #[cfg(test)]
@@ -313,7 +309,7 @@ mod tests {
             .into_iter()
             .map(String::from)
             .collect();
-        assert_eq!(select_block(&lines, 3, BlockKind::Para).unwrap(), (2, 4));
+        assert_eq!(select_block(&lines, 3, BlockKind::Para).unwrap(), (3, 4));
     }
 
     #[test]

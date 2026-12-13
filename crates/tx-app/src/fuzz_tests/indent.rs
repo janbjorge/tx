@@ -815,8 +815,7 @@ proptest! {
 // ---- checks on the model and the generator --------------------------------------
 
 #[test]
-#[ignore = "finding: a para block starts at the top of the paragraph, not at the where line"]
-fn finding_para_block_starts_at_the_where_line() {
+fn para_block_starts_at_the_where_line() {
     let (mut workspace, _disk) = setup(&[(PATH, "alpha\nbravo\ncharlie\n\ndelta\n")]);
     let program = "delete {\n  file { f.txt }\n  target { block para }\n  where { bravo }\n}\n";
     let response = run(&mut workspace, program);
