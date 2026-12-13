@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import signal
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -218,6 +221,18 @@ class RunAllTest(unittest.TestCase):
         rows = self.run_all(self.s)
         self.assertEqual(sorted(r["round"] for r in rows), [1, 2])
         self.assertEqual(self.calls.read_text().count("call"), 2)
+
+    def test_ctrl_c_kills_the_agents_and_saves_no_cut_off_row(self):
+        claude = self.root / "target" / "release" / "claude"
+        claude.write_bytes(b"#!/bin/sh\nsleep 30\n")
+        # A real signal, as Ctrl-C sends: interrupt_main does not wake a blocked wait.
+        main = threading.main_thread().ident
+        threading.Timer(1, signal.pthread_kill, (main, signal.SIGINT)).start()
+        t0 = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_all(self.s)
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertFalse((self.s.out / "results.yml").exists())
 
 
 class ProgressTest(unittest.TestCase):

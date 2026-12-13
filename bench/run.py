@@ -21,6 +21,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -32,6 +33,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import strict_yaml
+
+# Ctrl-C sets STOP and kills the agents in LIVE; a task cut off that way saves no row.
+STOP = threading.Event()
+LIVE: set[subprocess.Popen] = set()
 
 # Settings
 
@@ -361,6 +366,14 @@ def isolation_leaks(lines: list[str], init: dict, s: Settings) -> list[str]:
     return leaks
 
 
+def kill(p: subprocess.Popen) -> None:
+    """Kill the agent and every command it started (its own process group)."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def run_task(d: Path, s: Settings, round_no: int) -> dict:
     tid = task_id(d)
     meta = strict_yaml.read(d / "meta.yml")
@@ -378,16 +391,20 @@ def run_task(d: Path, s: Settings, round_no: int) -> dict:
         # tx works only inside a folder with .tx/, so the workspace starts with one.
         subprocess.run([s.tx_bin_dir / "tx", "init"], cwd=ws, env=env, capture_output=True, check=True)
         cmd, stdin = agent_command(s, ws, s.prompt.format(diff=write_diff(d / "before", d / "after")))
+        p = subprocess.Popen(cmd, cwd=ws, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+        LIVE.add(p)
         try:
-            p = subprocess.run(cmd, cwd=ws, env=env, input=stdin, capture_output=True, text=True,
-                               timeout=s.timeout_s, check=False)
-            lines = p.stdout.splitlines()
-            if p.returncode != 0:
-                exit_err = f"{s.runner} exit {p.returncode}: {p.stderr[-300:]}"
-        except subprocess.TimeoutExpired as e:
+            out, err = p.communicate(stdin, timeout=s.timeout_s)
+        except subprocess.TimeoutExpired:
             timed_out = True
-            partial = e.stdout or ""
-            lines = (partial.decode(errors="replace") if isinstance(partial, bytes) else partial).splitlines()
+            kill(p)
+            out, err = p.communicate()
+        finally:
+            LIVE.discard(p)
+        lines = out.splitlines()
+        if p.returncode != 0 and not timed_out:
+            exit_err = f"{s.runner} exit {p.returncode}: {err[-300:]}"
         problems = compare_trees(ws, d / "after")
     except Exception as e:  # noqa: BLE001 - one broken task must not stop the run
         harness_err = f"{type(e).__name__}: {e}"
@@ -486,6 +503,7 @@ def summarize(rows: list[dict]) -> str:
 
 def run_all(s: Settings, dirs: list[Path]) -> None:
     """Run each task s.repeat times; rows already in results.yml are kept and not run again."""
+    STOP.clear()
     s.out.mkdir(parents=True, exist_ok=True)
     results = s.out / "results.yml"
     rows = strict_yaml.read(results) if results.exists() and results.stat().st_size else []
@@ -498,8 +516,12 @@ def run_all(s: Settings, dirs: list[Path]) -> None:
 
     def work(d: Path, round_no: int) -> None:
         nonlocal n_done
+        if STOP.is_set():
+            return
         row = run_task(d, s, round_no)
         with lock:
+            if STOP.is_set():
+                return
             rows.append(row)
             n_done += 1
             with results.open("a") as f:
@@ -507,8 +529,17 @@ def run_all(s: Settings, dirs: list[Path]) -> None:
             print(progress(row, rows, n_done, len(todo), time.time() - t0), flush=True)
 
     with ThreadPoolExecutor(s.jobs) as ex:
-        for j in [ex.submit(work, d, k) for d, k in todo]:
-            j.result()
+        jobs = [ex.submit(work, d, k) for d, k in todo]
+        try:
+            for j in jobs:
+                j.result()
+        except KeyboardInterrupt:
+            with lock:
+                STOP.set()
+            for p in list(LIVE):
+                kill(p)
+            print("stopped: tasks cut off are not saved; run the same command again to resume", flush=True)
+            raise
     (s.out / "summary.md").write_text(summarize(rows))
 
 
