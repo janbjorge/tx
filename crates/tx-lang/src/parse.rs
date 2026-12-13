@@ -86,13 +86,22 @@ fn only_spaces(line: &str) -> bool {
 }
 
 /// The error carries the canonical print, so the agent can send it back.
+/// The print writes a `with` of one line in the one-line form, and the
+/// source may hold that line in a block (`check_form`), so the walk keeps
+/// one position in each text.
 fn check_canonical(source: &str, program: &Program) -> Result<(), Diagnostic> {
     let printed = program.to_string();
     let expected: Vec<&str> = printed.split('\n').collect();
     let actual: Vec<&str> = source.split('\n').collect();
-    for index in 0..expected.len().max(actual.len()) {
-        let (want, found) = (expected.get(index).copied(), actual.get(index).copied());
+    let (mut at_want, mut index) = (0, 0);
+    while at_want < expected.len() || index < actual.len() {
+        let (want, found) = (expected.get(at_want).copied(), actual.get(index).copied());
         if want == found || (want == Some("") && found.is_some_and(only_spaces)) {
+            (at_want, index) = (at_want + 1, index + 1);
+            continue;
+        }
+        if want.is_some_and(|line| one_line_block(line, &actual[index..])) {
+            (at_want, index) = (at_want + 1, index + 3);
             continue;
         }
         let number = if want.is_none() {
@@ -112,6 +121,25 @@ fn check_canonical(source: &str, program: &Program) -> Result<(), Diagnostic> {
         return Err(error);
     }
     Ok(())
+}
+
+/// True when `want` is a printed `with { TEXT }` and `rest` starts with the
+/// block of that one line: `with {`, TEXT with two more spaces, and `}`.
+fn one_line_block(want: &str, rest: &[&str]) -> bool {
+    let field = want.trim_start();
+    let indent = &want[..want.len() - field.len()];
+    let Some(text) = field
+        .strip_prefix("with { ")
+        .and_then(|body| body.strip_suffix(" }"))
+    else {
+        return false;
+    };
+    let block = [
+        format!("{indent}with {{"),
+        format!("{indent}  {text}"),
+        format!("{indent}}}"),
+    ];
+    !text.is_empty() && rest.len() >= 3 && rest[..3] == block
 }
 
 /// The short fix for the first line where the source differs from the print.
@@ -297,7 +325,9 @@ impl Parser<'_> {
             Some(value) => vec![value],
             None => self.block_values(name, number, indent)?,
         };
-        check_form(number, name, field.block, &field.values)?;
+        // `sub` reads its `with` as one replacement text, not as lines.
+        let lines = name == "with" && self.verb != "sub";
+        check_form(number, name, field.block, lines, &field.values)?;
         Ok(field)
     }
 

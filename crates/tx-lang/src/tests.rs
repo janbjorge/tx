@@ -3419,6 +3419,12 @@ fn replace_with(field: &str) -> String {
     format!("replace {{\n  file {{ a.py }}\n  target {{ line }}\n  where {{ x }}\n{field}\n}}\n")
 }
 
+fn sub_with(field: &str) -> String {
+    format!(
+        "sub {{\n  file {{ a.py }}\n  target {{ all lines }}\n  find {{ x }}\n{field}\n  expect {{ 1 }}\n}}\n"
+    )
+}
+
 /// The fixes that an error shows: the lines after a line that ends with
 /// `Write:`, down to the first line without two spaces of indent.
 fn fixes(text: &str) -> Vec<String> {
@@ -3595,7 +3601,7 @@ fn a_one_line_value_keeps_braces_that_do_not_pair() {
 #[test]
 fn a_block_that_holds_a_one_line_value_is_refused_with_the_one_line_form() {
     let cases = [
-        (replace_with("  with { ${1} }"), "  with { ${1} }"),
+        (sub_with("  with { ${1} }"), "  with { ${1} }"),
         (
             "replace {\n  file { a.py }\n  target { line }\n  where { { .wc = 0x1F3CA, .width = 1 }, }\n  with { x }\n}\n".to_string(),
             "  where { { .wc = 0x1F3CA, .width = 1 }, }",
@@ -3604,8 +3610,8 @@ fn a_block_that_holds_a_one_line_value_is_refused_with_the_one_line_form() {
             "sub {\n  file { a.py }\n  target { all lines }\n  find { a{2,3} }\n  with { b }\n  expect { 1 }\n}\n".to_string(),
             "  find { a{2,3} }",
         ),
-        (replace_with("  with { if (x) { }"), "  with { if (x) { }"),
-        (replace_with("  with { } }"), "  with { } }"),
+        (sub_with("  with { if (x) { }"), "  with { if (x) { }"),
+        (sub_with("  with { } }"), "  with { } }"),
     ];
     for (one_line, field) in cases {
         let (name, text) = field.trim().split_once(" { ").unwrap_or_default();
@@ -3882,7 +3888,7 @@ fn a_field_given_twice_is_an_error() {
 
 #[test]
 fn a_value_has_one_canonical_spelling() {
-    let simple = replace_with("  with {\n    y\n  }");
+    let simple = sub_with("  with {\n    y\n  }");
     assert_eq!(first_message(&simple), "a value of one line has no block");
     assert_eq!(failure_of(&simple).errors[0].line, 5);
     assert!(first_text(&simple).ends_with("help: write\n  with { y }"));
@@ -3896,6 +3902,32 @@ fn a_value_has_one_canonical_spelling() {
     rejects(one, 4, "a value of one line has no block");
     let target = "delete {\n  file { a.py }\n  target {\n    line\n  }\n  where { x }\n}\n";
     rejects(target, 3, "a value of one line has no block");
+}
+
+#[test]
+fn a_with_that_holds_new_lines_may_hold_one_line_in_a_block() {
+    let insert = "insert {\n  file { a.py }\n  place { after line }\n  where { x }\n  with {\n    y\n  }\n}\n";
+    let create = "create {\n  file { b.py }\n  with {\n    y\n  }\n}\n";
+    for source in [
+        replace_with("  with {\n    y\n  }"),
+        insert.to_string(),
+        create.to_string(),
+    ] {
+        let program = parse(&source).unwrap_or_else(|failure| panic!("{failure}\n{source}"));
+        let (Verb::Replace { with, .. } | Verb::Insert { with, .. } | Verb::Create { with, .. }) =
+            &program.statements[0].verb
+        else {
+            panic!("no with in {source}");
+        };
+        assert_eq!(with, &vec!["y".to_string()], "{source}");
+    }
+}
+
+#[test]
+fn a_layout_error_after_a_one_line_with_block_names_its_own_line() {
+    let delete = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n";
+    let source = format!("{}\n\n{delete}", replace_with("  with {\n    y\n  }"));
+    rejects(&source, 10, "the layout is not canonical");
 }
 
 #[test]
@@ -4129,11 +4161,7 @@ fn rejects_only(source: &str, line: usize, fragment: &str) {
 #[test]
 fn block_errors_do_not_cascade() {
     let head = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n";
-    rejects_only(
-        &format!("{head}  with {{\n    x\n  }}\n}}\n"),
-        5,
-        "with { x }",
-    );
+    rejects_only(&sub_with("  with {\n    x\n  }"), 5, "with { x }");
     rejects_only(&format!("{head}  with {{\n  }}\n}}\n"), 5, "has no value");
     rejects_only(
         &format!("{head}  with {{\n  x\n  }}\n}}\n"),

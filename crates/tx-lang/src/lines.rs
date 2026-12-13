@@ -123,18 +123,22 @@ fn wide_empty(number: usize, name: &str) -> Diagnostic {
 
 /// Check that a value uses the one spelling that the printer writes:
 /// the one-line form for a single line that `block_reason` accepts, and
-/// the block form for every other value.
+/// the block form for every other value. `lines` is true for a field
+/// that holds the new lines of a file, the `with` of every verb but
+/// `sub`. Such a field may also hold one line in a block, when the line
+/// is not empty: agents write new code as a block.
 pub(crate) fn check_form(
     number: usize,
     name: &str,
     block: bool,
+    lines: bool,
     values: &[String],
 ) -> Result<(), Diagnostic> {
     let [only] = values else {
         return Ok(());
     };
     let Some(reason) = block_reason(only) else {
-        if !block {
+        if !block || (lines && !only.is_empty()) {
             return Ok(());
         }
         return Err(Diagnostic::new(number, "a value of one line has no block")

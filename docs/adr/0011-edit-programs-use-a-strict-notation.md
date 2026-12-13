@@ -36,7 +36,8 @@ ops on 2026-12-10. `exec` is the only edit interface, also for scripts.
 
 The notation has one spelling for each meaning. `parse` accepts a program
 only if the canonical print of the result equals the input byte for byte.
-One exception: spaces on an empty line do not count.
+Two exceptions: spaces on an empty line do not count, and the `with` of
+`replace`, `insert`, and `create` may hold one line in a block.
 
 An error is written for the repair. It has the shape of a Rust compiler
 diagnostic, because agents know that shape: a headline, the program line
@@ -53,7 +54,8 @@ text between `NAME { ` and the last ` }` of the line. `tx` does not count
 the braces in the text. An empty value is `NAME { }`, with one space. A
 value of one line needs a block when it starts with a field name and
 ` {`, or ends with a space or a tab.
-A block that holds a value that the one-line form can take is an error.
+A block that holds a value that the one-line form can take is an error,
+except in the `with` of `replace`, `insert`, and `create`.
 A value of several lines uses a block: `NAME {`, the value lines with the
 indent of `NAME` plus two spaces, and `}`. In a block, `tx` removes that
 indent and keeps the rest as raw text, so a brace in the text is an
@@ -258,6 +260,16 @@ one path and the lines of the file in `with`. `tx` refuses the path when
 a file has it, on disk or in a staged `create`. It refuses an empty
 `with`, so an empty file has no spelling. Another statement of the same
 program cannot edit the new file, so each new file has one spelling.
+
+On 2026-12-13, the owner let the `with` of `replace`, `insert`, and
+`create` hold one line in a block. In an agent run of 208 tasks, two runs
+each, `tx` refused the first `tx exec` of 133 of 396 runs. The programs of
+40 of these runs held a block of one line, and all 60 such blocks were a
+`with`. With the help of `tx` applied, the first program of 18 of these
+runs gave the correct files. The printer still writes the one-line form.
+The `with` of `sub` is one replacement text, so its block of one line
+stays an error. A block of one empty line, and a block of one line in any
+other field, also stay errors.
 
 On 2026-12-11, the owner let a `lines N..N` span leave out the version.
 The latest agent trial ([summary][guard]) had one refusal above all

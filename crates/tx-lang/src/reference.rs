@@ -65,7 +65,8 @@ a space or a tab. Use a block for several lines:
     first line
     second line
   }
-A block of one line that fits the one-line form is an error.
+A block of one line that fits the one-line form is an error, except in the
+`with` of replace, insert and create.
 tx removes the indent of NAME plus two spaces from each value line: 4 spaces
 for a field of a statement, such as `with`. tx keeps the rest as it is.
 A `{` or a `}` in a block is text. Only a `}` at the indent of NAME ends it.";
