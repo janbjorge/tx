@@ -87,8 +87,13 @@ const TARGET_DEFINITION: &str = r"TARGET is one of:
   until { UNTIL }        line is not part of the region";
 
 const PLACE_DEFINITION: &str = r"PLACE is one of:
-  place { before TARGET }    TARGET: the head of a TARGET above, as in
-  place { after TARGET }     place { before line }, then its fields
+  place { before line }        before or after a TARGET: the words of its
+  where { TEXT }               target field go in the place, and its other
+                               fields go on the lines below
+  place { after lines N..N }
+  first { TEXT }
+  last { TEXT }
+
   place { before first line }
   place { after last line }";
 

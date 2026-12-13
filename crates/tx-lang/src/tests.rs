@@ -377,6 +377,78 @@ fn parses_every_insert_place() {
 }
 
 #[test]
+fn a_field_inside_a_place_gets_the_place_and_its_fields() {
+    // Spellings from the agent runs of 2026-12-13.
+    let cases = [
+        (
+            "place { before target { lines 190..190 } }",
+            vec![
+                "place { before lines 190..190 }",
+                "first { TEXT }",
+                "last { TEXT }",
+            ],
+        ),
+        (
+            "place { after target { lines 185..185 } first { with self.assertRaises(KernelOptError) } last { with self.assertRaises(KernelOptError) } }",
+            vec![
+                "place { after lines 185..185 }",
+                "first { with self.assertRaises(KernelOptError) }",
+                "last { with self.assertRaises(KernelOptError) }",
+            ],
+        ),
+        (
+            "place { after where { self.window.clearAndRetainCapacity(); } }",
+            vec![
+                "place { after line }",
+                "where { self.window.clearAndRetainCapacity(); }",
+            ],
+        ),
+        (
+            "place { before target { block indent } where { def f(): } }",
+            vec!["place { before block indent }", "where { def f(): }"],
+        ),
+    ];
+    for (place, fix) in cases {
+        let source = format!("insert {{\n  file {{ a.c }}\n  {place}\n  with {{ x }}\n}}\n");
+        let failure = failure_of(&source);
+        let error = &failure.errors[0];
+        assert_eq!(
+            error.headline, "a place holds the words of a target, not a field",
+            "{failure}"
+        );
+        let shown: Vec<String> = fix.iter().map(|line| format!("  {line}")).collect();
+        let text = error.to_string();
+        assert!(text.contains(&shown.join("\n")), "{text}");
+        let fixed = format!(
+            "insert {{\n  file {{ a.c }}\n{}\n  with {{ x }}\n}}\n",
+            shown.join("\n")
+        );
+        assert!(parse(&fixed).is_ok(), "{fixed}");
+    }
+}
+
+#[test]
+fn a_lines_place_without_first_shows_the_two_fields() {
+    let source = "insert {\n  file { a.c }\n  place { after lines 4..4 }\n  with { x }\n}\n";
+    let text = failure_of(source).errors[0].to_string();
+    assert!(text.contains("expected `first`"), "{text}");
+    assert!(
+        text.contains("\n  first { TEXT }\n  last { TEXT }"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_place_definition_shows_the_fields_below_a_place() {
+    let text = reference();
+    assert!(
+        text.contains("  place { after lines N..N }\n  first { TEXT }\n  last { TEXT }\n"),
+        "{text}"
+    );
+    assert!(!text.contains("place { before TARGET }"), "{text}");
+}
+
+#[test]
 fn parses_move_with_located_and_end_destinations() {
     let verb = only_verb(
         "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { before line }\n    where { y }\n  }\n}\n",
@@ -1640,6 +1712,8 @@ fn explains_lines_without_first_and_line_without_where() {
         "4 |   where { x }",
         "  |   ^^^^^ found `where`",
         lines_hint,
+        "  first { TEXT }",
+        "  last { TEXT }",
     ]
     .join("\n");
     assert_eq!(first_text(source), expected);

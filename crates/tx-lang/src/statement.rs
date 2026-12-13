@@ -144,10 +144,17 @@ impl Reader {
         let error = Diagnostic::new(number, headline)
             .at(name)
             .label(format!("found `{name}`"));
-        if hint.is_empty() {
-            return error;
+        let error = if hint.is_empty() {
+            error
+        } else {
+            error.help(hint)
+        };
+        if wanted == Some("first") {
+            let mut lines = field_lines("first", &["TEXT"]);
+            lines.extend(field_lines("last", &["TEXT"]));
+            return error.help_lines(indented(lines, self.pad()));
         }
-        error.help(hint)
+        error
     }
 
     fn owner_with_article(&self) -> String {
@@ -351,6 +358,11 @@ impl Reader {
         let words = lowered(text);
         let names = as_strs(&words);
         let pad = self.pad();
+        if let [word @ ("before" | "after"), ..] = names.as_slice()
+            && let Some(error) = nested_place(&field, word, text, pad)
+        {
+            return Err(error);
+        }
         match names.as_slice() {
             ["before", "first", "line"] => Ok(Place::BeforeFirstLine),
             ["after", "last", "line"] => Ok(Place::AfterLastLine),
@@ -510,6 +522,73 @@ fn indented(lines: Vec<String>, pad: &str) -> Vec<String> {
         }
     }
     padded
+}
+
+/// A place that holds fields, as in `place { after target { lines 5..9 } }`.
+/// The place takes the words of a target field, and the other fields of
+/// the target go on the lines below it. The help is built from the text of
+/// the place, so the writer keeps their own values.
+fn nested_place(field: &Field, word: &str, text: &str, pad: &str) -> Option<Diagnostic> {
+    let rest = text.trim_start().get(word.len()..)?.trim_start();
+    let fields = inline_fields(rest)?;
+    let given = |name: &str| fields.iter().find(|(seen, _)| seen == name);
+    let head = match (given("target"), given("where")) {
+        (Some((_, head)), _) => head.clone(),
+        (None, Some(_)) => "line".to_string(),
+        (None, None) => return None,
+    };
+    let needs: &[&str] = match head.split_whitespace().next() {
+        Some("lines") => &["first", "last"],
+        Some("region") => &["from", "until"],
+        _ => &["where"],
+    };
+    let mut help = vec![format!("place {{ {word} {head} }}")];
+    for name in needs {
+        let value = given(name).map_or("TEXT", |(_, value)| value.as_str());
+        help.extend(field_lines(name, &[value]));
+    }
+    Some(
+        Diagnostic::new(
+            field.line,
+            "a place holds the words of a target, not a field",
+        )
+        .at(rest)
+        .note("the other fields of the target go on the lines below the place")
+        .help("write")
+        .help_lines(indented(help, pad)),
+    )
+}
+
+/// The `NAME { value }` groups of a text that holds fields one after
+/// another, as in `target { lines 5..9 } first { a }`. `None` when the
+/// text does not start with a field of a target.
+fn inline_fields(text: &str) -> Option<Vec<(String, String)>> {
+    let mut fields = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (name, after) = rest.split_once(" {")?;
+        if name != "target" && !LOCATORS.contains(&name) {
+            return None;
+        }
+        let after = after.strip_prefix(' ').unwrap_or(after);
+        let end = next_field(after).unwrap_or(after.len());
+        let value = after[..end].trim_end().strip_suffix('}')?.trim_end();
+        fields.push((name.to_string(), value.to_string()));
+        rest = after[end..].trim_start();
+    }
+    (!fields.is_empty()).then_some(fields)
+}
+
+/// The offset just past the `}` that closes a group, when another field
+/// of a target follows it.
+fn next_field(text: &str) -> Option<usize> {
+    let mut first: Option<usize> = None;
+    for name in ["target", "where", "first", "last", "from", "until"] {
+        if let Some(at) = text.find(&format!("}} {name} {{")) {
+            first = Some(first.map_or(at + 1, |seen| seen.min(at + 1)));
+        }
+    }
+    first
 }
 
 fn place_number_error(number: usize, word: &str, digits: &str, pad: &str) -> Diagnostic {
