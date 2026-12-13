@@ -519,7 +519,7 @@ fn rejects_a_create_with_a_version_two_files_no_text_or_a_target() {
     rejects(
         "create {\n  file { a.py@v1 }\n  with { x }\n}\n",
         2,
-        "a version is valid only with `lines N..N`",
+        "a create names a new file, so it has no version",
     );
     rejects(
         "create {\n  file {\n    a.py\n    b.py\n  }\n  with { x }\n}\n",
@@ -862,7 +862,7 @@ fn rejects_expect_any_and_misplaced_expect() {
 }
 
 #[test]
-fn rejects_unexpected_versions_and_accepts_missing_ones() {
+fn accepts_a_version_on_any_target_and_none_on_a_numbered_span() {
     let lines = "  target { lines 1..2 }\n  first { a }\n  last { b }\n";
     let missing = [
         format!("replace {{\n  file {{ a.py }}\n{lines}  with {{ x }}\n}}\n"),
@@ -881,22 +881,17 @@ fn rejects_unexpected_versions_and_accepts_missing_ones() {
         2,
         "a version is `@v` and a number",
     );
-    rejects(
+    let versioned = [
         "delete {\n  file { a.py@v1 }\n  target { line }\n  where { x }\n}\n",
-        2,
-        "valid only with `lines N..N`",
-    );
-    rejects(
         "insert {\n  file { a.py@v1 }\n  place { after last line }\n  with { x }\n}\n",
-        2,
-        "valid only with",
-    );
-    let moved = "move {\n  file { a.py@v1 }\n  target { line }\n  where { x }\n  to {\n    file { b.py }\n    place { after last line }\n  }\n}\n";
-    rejects(moved, 2, "valid only with");
-    let moved = "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py@v1 }\n    place { after last line }\n  }\n}\n";
-    rejects(moved, 6, "valid only with");
-    let all = "sub {\n  file { a.py@v1 }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
-    rejects(all, 2, "valid only with");
+        "move {\n  file { a.py@v1 }\n  target { line }\n  where { x }\n  to {\n    file { b.py@v1 }\n    place { after last line }\n  }\n}\n",
+        "sub {\n  file { a.py@v1 }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n",
+        "delete {\n  file { a.md@v1 }\n  target { region }\n  from { a }\n  until { b }\n}\n",
+    ];
+    for source in versioned {
+        let program = parse(source).unwrap_or_else(|failure| panic!("{failure}\n{source}"));
+        assert_eq!(program.to_string(), source);
+    }
 }
 
 #[test]
@@ -3206,11 +3201,11 @@ fn a_block_with_a_line_number_gets_the_exact_reply() {
 }
 
 #[test]
-fn a_version_on_a_wrong_file_form_gets_the_exact_reply() {
+fn a_version_on_a_create_gets_the_exact_reply() {
     assert_reply(
-        "delete {\n  file { f.txt@v2 }\n  target { line }\n  where { x }\n}\n",
+        "create {\n  file { f.txt@v2 }\n  with { x }\n}\n",
         &[
-            "error: a version is valid only with `lines N..N`",
+            "error: a create names a new file, so it has no version",
             " --> program:2",
             "  |",
             "2 |   file { f.txt@v2 }",
@@ -3401,9 +3396,6 @@ fn region_rejects_a_wrong_form() {
         "the text of `from` is empty",
     );
     rejects(&region("  where { a }\n"), 4, "expected `from`");
-    let versioned =
-        "delete {\n  file { a.md@v1 }\n  target { region }\n  from { a }\n  until { b }\n}\n";
-    rejects(versioned, 2, "a version is valid only with `lines N..N`");
 }
 
 #[test]

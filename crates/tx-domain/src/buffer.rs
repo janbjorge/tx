@@ -224,17 +224,18 @@ impl Buffer {
         bom_len + content_len + newline_count * sep_len
     }
 
-    /// Rebase a 1-based inclusive `(start, end)` span from `base_version` to `self.version`.
-    pub fn rebase_span(
+    /// Refuse a version that the buffer has not reached. `(start, end)` is
+    /// the span that the conflict shows.
+    pub fn check_reached(
         &self,
-        base_version: u64,
+        version: u64,
         start: usize,
         end: usize,
-    ) -> Result<(usize, usize, isize), ConflictError> {
-        if base_version > self.version {
+    ) -> Result<(), ConflictError> {
+        if version > self.version {
             return Err(self.conflict(
                 format!(
-                    "requested version v{base_version} is newer than current v{}",
+                    "requested version v{version} is newer than current v{}",
                     self.version
                 ),
                 None,
@@ -242,6 +243,17 @@ impl Buffer {
                 end,
             ));
         }
+        Ok(())
+    }
+
+    /// Rebase a 1-based inclusive `(start, end)` span from `base_version` to `self.version`.
+    pub fn rebase_span(
+        &self,
+        base_version: u64,
+        start: usize,
+        end: usize,
+    ) -> Result<(usize, usize, isize), ConflictError> {
+        self.check_reached(base_version, start, end)?;
         if start == 0 || end < start {
             return Err(self.conflict(
                 format!("invalid line range {start}..{end}"),
@@ -416,6 +428,7 @@ impl Buffer {
         end: usize,
         own: &str,
     ) -> Result<(), ConflictError> {
+        self.check_reached(base_version, start, end)?;
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
         self.check_history_reaches(base_version, start, end)?;
@@ -1136,6 +1149,18 @@ mod tests {
 
         let empty = Buffer::from_bytes(PathBuf::from("e.txt"), b"").unwrap();
         assert_eq!(empty.boundary_view(1, 0), "");
+    }
+
+    #[test]
+    fn check_others_since_refuses_a_version_that_the_buffer_has_not_reached() {
+        let mut buf = ten_lines();
+        buf.apply_splice(2, 1, vec!["x".into()], "bob", 1);
+        let err = buf.check_others_since(9, 5, 5, "alice").unwrap_err();
+        let want = format!(
+            "requested version v9 is newer than current v{}",
+            buf.version
+        );
+        assert_eq!(err.reason, want);
     }
 
     #[test]

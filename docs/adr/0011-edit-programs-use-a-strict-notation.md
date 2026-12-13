@@ -81,6 +81,9 @@ and `last` anchors. A wrong anchor rejects the program.
 A numbered span may leave out the version in `file`. `tx` then accepts
 the span only when every version since the file loaded gives the same
 lines. Otherwise it refuses and asks for the version.
+Every other target may name a version too. `tx` then checks the lines
+that the statement locates for edits by other actors since that version.
+A `create` names a new file and takes no version.
 A `region` runs from the one line that `from` locates down to the line
 above the first line below it that contains the `until` text.
 
@@ -270,6 +273,19 @@ runs gave the correct files. The printer still writes the one-line form.
 The `with` of `sub` is one replacement text, so its block of one line
 stays an error. A block of one empty line, and a block of one line in any
 other field, also stay errors.
+
+On 2026-12-13, the owner allowed a version in `file` for every target.
+Before, a version was an error for each target but `lines N..N`. `tx find`
+prints `PATH@vN`, and agents copy it. In the same agent run, 21 of the 133
+refused first programs held a version on another target, and 18 of the 29
+such errors were on `insert`. With the help of `tx` applied, the first
+program of 15 of these runs gave the correct files. The version now names
+the read that the statement comes from. For a text target, `tx` checks
+for edits by other actors since that version, in place of the last read.
+`insert`, `sub`, and the destination of `move` have no read check of
+their own, and a version adds one. An edge of the file locates no lines,
+so there `tx` checks only that the version exists. Edits of the same
+actor never conflict. A version in `create` stays an error.
 
 On 2026-12-11, the owner let a `lines N..N` span leave out the version.
 The latest agent trial ([summary][guard]) had one refusal above all

@@ -1170,6 +1170,7 @@ impl<S: FileStore> Workspace<S> {
                 let head = layout.field("place", 2, line);
                 for site in self.sites(&layout, line, files)? {
                     let at = site.place(place, head)?;
+                    self.check_place(&site, place, head, actor)?;
                     let mut edit = site.gap_edit("insert", (place, at), with.clone());
                     site.align_insert(place, head, &mut edit)?;
                     plan.gaps.push(edit);
@@ -1198,7 +1199,7 @@ impl<S: FileStore> Workspace<S> {
                     with,
                     expect: *expect,
                 };
-                plan.ranges = self.plan_sub(&job)?;
+                plan.ranges = self.plan_sub(&job, actor)?;
             }
         }
         Ok(plan)
@@ -1227,7 +1228,9 @@ impl<S: FileStore> Workspace<S> {
         let to = self.site(layout, line, (to_file, to_at), "to ")?;
         let (start, end) = from.target(target, layout.field("target", 2, line))?;
         self.check_read(&from, target, (start, end), actor)?;
-        let at = to.place(to_place, layout.field("place", 4, line))?;
+        let place_head = layout.field("place", 4, line);
+        let at = to.place(to_place, place_head)?;
+        self.check_place(&to, to_place, place_head, actor)?;
         let moved = from.buf.lines[start - 1..end].to_vec();
         plan.ranges
             .push(from.range_edit("move", (start, end), Vec::new()));
@@ -1235,28 +1238,45 @@ impl<S: FileStore> Workspace<S> {
         Ok(())
     }
 
-    /// A text anchor carries no version, so check the edit from the version
-    /// that the actor last read. Text written from an older view would
-    /// otherwise delete the lines that another actor changed since then.
+    /// Check a text target from the version that the statement was written
+    /// from: the version in `file`, else the version that the actor last
+    /// read. Text written from an older view would otherwise delete the
+    /// lines that another actor changed since then. A `lines N..N` span
+    /// rebases from its own version instead.
     fn check_read(
         &self,
         site: &Site<'_>,
         target: &Target,
-        (start, end): (usize, usize),
+        span: (usize, usize),
         actor: &str,
     ) -> Result<(), Failure> {
         if matches!(target, Target::Lines { .. }) {
             return Ok(());
         }
+        self.check_since(site, span, actor)
+    }
+
+    fn check_since(
+        &self,
+        site: &Site<'_>,
+        (start, end): (usize, usize),
+        actor: &str,
+    ) -> Result<(), Failure> {
         let read = self.last_read(actor, &site.rel);
-        let seen = read.unwrap_or(site.buf.base_version);
+        let (seen, since) = match (site.file.version, read) {
+            (Some(version), _) => (version, format!("v{version}, the version in `file`")),
+            (None, Some(read)) => (read, format!("your last read at v{read}")),
+            (None, None) => {
+                let loaded = site.buf.base_version;
+                (loaded, format!("the file loaded at v{loaded}"))
+            }
+        };
+        site.buf
+            .check_reached(seen, start, end)
+            .map_err(|conflict| site.conflict(conflict))?;
         site.buf
             .check_others_since(seen, start, end, actor)
             .map_err(|mut conflict| {
-                let since = match read {
-                    Some(_) => format!("your last read at v{seen}"),
-                    None => format!("the file loaded at v{seen}"),
-                };
                 conflict.reason = format!(
                     "{} since {since}; read the lines again before you write them",
                     conflict.reason
@@ -1265,7 +1285,52 @@ impl<S: FileStore> Workspace<S> {
             })
     }
 
-    fn plan_sub(&self, job: &SubJob<'_>) -> Result<Vec<RangeEdit>, Failure> {
+    /// `insert`, `sub`, and the destination of `move` have no read check
+    /// of their own. A version in `file` asks for the check of
+    /// `check_read` on the lines that the statement locates. `None` is an
+    /// edge of the file: it locates no lines, so tx checks only that the
+    /// version exists.
+    fn check_version(
+        &self,
+        site: &Site<'_>,
+        span: Option<(usize, usize)>,
+        actor: &str,
+    ) -> Result<(), Failure> {
+        let Some(version) = site.file.version else {
+            return Ok(());
+        };
+        match span {
+            Some(span) => self.check_since(site, span, actor),
+            None => site
+                .buf
+                .check_reached(version, 1, 1)
+                .map_err(|conflict| site.conflict(conflict)),
+        }
+    }
+
+    /// The version check of a `place`. A `lines N..N` span rebases from
+    /// its own version.
+    fn check_place(
+        &self,
+        site: &Site<'_>,
+        place: &Place,
+        head: usize,
+        actor: &str,
+    ) -> Result<(), Failure> {
+        if site.file.version.is_none() {
+            return Ok(());
+        }
+        match place.target() {
+            Some(Target::Lines { .. }) => Ok(()),
+            Some(target) => {
+                let span = site.target(target, head)?;
+                self.check_version(site, Some(span), actor)
+            }
+            None => self.check_version(site, None, actor),
+        }
+    }
+
+    fn plan_sub(&self, job: &SubJob<'_>, actor: &str) -> Result<Vec<RangeEdit>, Failure> {
         let regex = Regex::new(job.find).map_err(|err| invalid_pattern(job, &err))?;
         if let Some(reference) = undefined_reference(&regex, job.with) {
             return Err(undefined_group(job, &reference));
@@ -1277,6 +1342,9 @@ impl<S: FileStore> Workspace<S> {
                 Scope::AllLines => (1, site.buf.lines.len()),
                 Scope::Target(target) => site.target(target, job.scope_line())?,
             };
+            if !matches!(job.scope, Scope::Target(Target::Lines { .. })) {
+                self.check_version(&site, (from <= to).then_some((from, to)), actor)?;
+            }
             counts.push(scan_site(&site, &regex, job, (from, to), &mut edits));
         }
         check_sub_counts(job, &counts, &edits)?;

@@ -250,6 +250,17 @@ impl Reader {
                 .help("write one statement for each file"));
         }
         self.check_versions(&files, false)?;
+        if let Some((file, number)) = files.first()
+            && let Some(version) = file.version
+        {
+            return Err(Diagnostic::new(
+                *number,
+                "a create names a new file, so it has no version",
+            )
+            .at(format!("@v{version}"))
+            .help("write")
+            .help_lines(indented(field_lines("file", &[file.path.as_str()]), "  ")));
+        }
         let with = self.take("with", "")?;
         // `with { }` is one empty line, and nobody wants a file of one
         // empty line.
@@ -751,9 +762,11 @@ fn file_ref(number: usize, word: &str) -> Result<FileRef, Diagnostic> {
 }
 
 /// A `lines N..N` span may leave out the version: tx decides at run time
-/// whether the version can change the lines. Only `PATH@3`, a version
-/// without the `v`, is an error here. `lone` is false for a `file` field
-/// with several paths, where one line cannot name the fix.
+/// whether the version can change the lines. Every other target may name
+/// a version too: tx then checks the located lines from that version.
+/// Only `PATH@3` on a `lines N..N` span, a version without the `v`, is an
+/// error here. `lone` is false for a `file` field with several paths,
+/// where one line cannot name the fix.
 fn check_version(
     number: usize,
     file: &FileRef,
@@ -761,22 +774,11 @@ fn check_version(
     nested: bool,
     lone: bool,
 ) -> Result<(), Diagnostic> {
-    let pad = if nested { "    " } else { "  " };
-    match (needs, file.version) {
-        (true, None) => bare_number_version(number, file, pad, lone).map_or(Ok(()), Err),
-        (false, Some(version)) => {
-            let error = Diagnostic::new(number, "a version is valid only with `lines N..N`")
-                .at(format!("@v{version}"));
-            Err(if lone {
-                error
-                    .help("write")
-                    .help_lines(indented(field_lines("file", &[file.path.as_str()]), pad))
-            } else {
-                error.help(format!("write `{}` without a version", file.path))
-            })
-        }
-        _ => Ok(()),
+    if !needs || file.version.is_some() {
+        return Ok(());
     }
+    let pad = if nested { "    " } else { "  " };
+    bare_number_version(number, file, pad, lone).map_or(Ok(()), Err)
 }
 
 fn bare_number_version(number: usize, file: &FileRef, pad: &str, lone: bool) -> Option<Diagnostic> {

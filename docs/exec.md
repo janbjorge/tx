@@ -284,7 +284,10 @@ the file loaded gives the same lines.
 Otherwise `tx` refuses with exit code `2` and asks for the version from
 your read.
 Text-anchored targets (`line`, `block`, `region`) evaluate against the
-current buffer and check for edits by other actors since your last read.
+current buffer and check for edits by other actors since the version in
+`file`, or else since your last read.
+A version on `insert`, `sub`, or the destination of a `move` asks for the
+same check on the lines that the statement locates.
 
 ## Several files in one statement
 
@@ -427,7 +430,7 @@ input byte for byte. One exception: spaces on an empty line do not count.
 | Order and count | Fields appear at most once and follow the synopsis order (`first` before `last`, `from` before `until`). |
 | Words | Lowercase keywords, no comments. Pass `--intent "..."` for the reason. |
 | Paths | Relative to the workspace root, with no spaces. Put multiple paths on separate lines in a `file` block. |
-| `@vN` | Optional with `lines N..N`. Without it, `tx` refuses the span when an edit since the file loaded moved or changed those lines. Forbidden with every other target. |
+| `@vN` | Optional with `lines N..N`. Without it, `tx` refuses the span when an edit since the file loaded moved or changed those lines. With every other target, `tx` checks the located lines for edits by other actors since that version. A `create` takes no version. |
 | `lines N..N` | Start cannot exceed end. One line is `lines 5..5`. |
 | Single-line fields | `where`, `first`, `last`, `from`, `until`, `find`, and `sub`'s `with` must be one line. |
 

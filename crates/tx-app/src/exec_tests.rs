@@ -2810,6 +2810,71 @@ fn a_find_hit_counts_as_a_read() {
     assert_eq!(response.exit_code, 0, "{}", response.output);
 }
 
+#[test]
+fn a_version_in_file_checks_an_anchored_edit_from_that_version() {
+    let (mut workspace, _) = setup(&[("f.rs", QUERY)]);
+    peek_all(&mut workspace, "alice");
+    assert_eq!(workspace.exec(BOB_ADDS_C, "bob", "c", false).0.exit_code, 0);
+    peek_all(&mut workspace, "alice");
+    let from_v1 = BODY_FROM_V1.replace("file { f.rs }", "file { f.rs@v1 }");
+    let (stale, _) = workspace.exec(&from_v1, "alice", "b", false);
+    assert_eq!(stale.exit_code, 2, "{}", stale.output);
+    assert!(stale.output.contains("tx#1 bob"), "{}", stale.output);
+    assert!(
+        stale.output.contains("since v1, the version in `file`"),
+        "{}",
+        stale.output
+    );
+    // Without the version, the edit checks from the read at v2.
+    let (response, _) = workspace.exec(BODY_FROM_V1, "alice", "b", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+}
+
+#[test]
+fn a_version_in_file_ignores_own_edits() {
+    let (mut workspace, _) = setup(&[("f.rs", QUERY)]);
+    assert_eq!(
+        workspace.exec(BOB_ADDS_C, "alice", "c", false).0.exit_code,
+        0
+    );
+    let from_v1 = BODY_FROM_V1.replace("file { f.rs }", "file { f.rs@v1 }");
+    let (response, _) = workspace.exec(&from_v1, "alice", "b", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+}
+
+#[test]
+fn a_version_in_file_checks_the_located_lines_of_an_insert_and_a_sub() {
+    let (mut workspace, _) = setup(&[("f.rs", QUERY)]);
+    assert_eq!(workspace.exec(BOB_ADDS_C, "bob", "c", false).0.exit_code, 0);
+    let insert = "insert {\n  file { f.rs@v1 }\n  place { after line }\n  where {     let a = 1; }\n  with {\n        let d = 4;\n  }\n}\n";
+    let sub = "sub {\n  file { f.rs@v1 }\n  target { all lines }\n  find { query }\n  with { ask }\n  expect { 1 }\n}\n";
+    for source in [insert, sub] {
+        let (stale, _) = workspace.exec(source, "alice", "x", false);
+        assert_eq!(stale.exit_code, 2, "{}", stale.output);
+        assert!(stale.output.contains("tx#1 bob"), "{}", stale.output);
+    }
+    // Without a version, an insert has no read check.
+    let unversioned = insert.replace("f.rs@v1", "f.rs");
+    let (response, _) = workspace.exec(&unversioned, "alice", "d", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+}
+
+#[test]
+fn a_version_newer_than_the_file_is_a_conflict_for_every_target() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let delete = "delete {\n  file { f.txt@v9 }\n  target { line }\n  where { charlie }\n}\n";
+    let edge = "insert {\n  file { f.txt@v9 }\n  place { after last line }\n  with { india }\n}\n";
+    for source in [delete, edge] {
+        let output = assert_rejected(&mut workspace, source, 2);
+        assert!(
+            output.starts_with(
+                "error: CONFLICT f.txt@v1: requested version v9 is newer than current v1\n"
+            ),
+            "{output}"
+        );
+    }
+}
+
 fn three_files() -> (Workspace<MemStore>, Disk) {
     setup(&[
         ("a.txt", "one\nmark\n"),
