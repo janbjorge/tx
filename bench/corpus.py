@@ -16,7 +16,6 @@ import argparse
 from dataclasses import dataclass, field
 import difflib
 import itertools
-import json
 import os
 from pathlib import Path
 import re
@@ -24,7 +23,8 @@ import shutil
 import subprocess
 import sys
 import time
-import tomllib
+
+import strict_yaml
 
 BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parent
@@ -261,8 +261,11 @@ def cache_dir() -> Path:
 
 
 def load_sources(path: Path | None = None) -> list[dict]:
-    with (path or CORPUS_DIR / "sources.toml").open("rb") as handle:
-        return tomllib.load(handle)["repo"]
+    """Read sources.yml. A licence is an SPDX id on LICENCE_ALLOWLIST.
+
+    Every text file type is allowed; only generated files are filtered.
+    """
+    return strict_yaml.read(path or CORPUS_DIR / "sources.yml")["repos"]
 
 
 def clone_or_fetch(source: dict, cache: Path) -> Path:
@@ -396,7 +399,7 @@ def cmd_select(sources: list[dict]) -> int:
         print(f"{source['slug']}: select", flush=True)
         commits, timing = select_repo(source, cache)
         payload = {"timing": timing, "commits": [c.__dict__ | {"files": [f.__dict__ for f in c.files]} for c in commits]}
-        (cache / "select" / f"{source['slug']}.json").write_text(json.dumps(payload))
+        strict_yaml.write(cache / "select" / f"{source['slug']}.yml", payload)
         edits = sum(not is_create(c) for c in commits)
         print(
             f"{source['slug']}: clone {timing['clone_s']}s select {timing['select_s']}s "
@@ -448,7 +451,7 @@ def extract_commit(source: dict, repo: Path, commit: Commit, out_root: Path) -> 
         "properties": props,
         "changed_lines": sum(f.added + f.deleted for f in commit.files),
     }
-    (task_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    strict_yaml.write(task_dir / "meta.yml", meta)
     if dir_bytes(task_dir) >= MAX_TASK_BYTES:
         shutil.rmtree(task_dir)
         return None
@@ -474,14 +477,14 @@ def cmd_extract(sources: list[dict], corpus: Path = CORPUS_DIR) -> int:
     status = 0
     for source in sources:
         slug = source["slug"]
-        saved = cache / "select" / f"{slug}.json"
+        saved = cache / "select" / f"{slug}.yml"
         if not saved.exists():
             print(f"{slug}: no select result, skipped")
             status = 1
             continue
         commits = [
             Commit(**(item | {"files": [FileChange(**f) for f in item["files"]]}))
-            for item in json.loads(saved.read_text())["commits"]
+            for item in strict_yaml.read(saved)["commits"]
         ]
         edits = [c for c in commits if not is_create(c)]
         creates = [c for c in commits if is_create(c)]
@@ -506,10 +509,10 @@ def check_task(task_dir: Path, licences_dir: Path) -> list[str]:
     if not (task_dir / "task.md").is_file() or not (task_dir / "task.md").read_text().strip():
         return [f"{name}: task.md missing or empty"]
     try:
-        meta = json.loads((task_dir / "meta.json").read_text())
+        meta = strict_yaml.read(task_dir / "meta.yml")
     except (OSError, ValueError):
-        return [f"{name}: meta.json missing or invalid"]
-    errors = [f"{name}: meta.json lacks {key}" for key in META_FIELDS if key not in meta]
+        return [f"{name}: meta.yml missing or invalid"]
+    errors = [f"{name}: meta.yml lacks {key}" for key in META_FIELDS if key not in meta]
     if errors:
         return errors
     if meta["licence"] not in LICENCE_ALLOWLIST:
@@ -548,7 +551,7 @@ def cmd_check() -> int:
     errors = check_corpus()
     for source in load_sources():
         if source["licence"] not in LICENCE_ALLOWLIST:
-            errors.append(f"sources.toml: {source['slug']} licence {source['licence']} not allowed")
+            errors.append(f"sources.yml: {source['slug']} licence {source['licence']} not allowed")
     for error in errors:
         print(error)
     print("check: FAIL" if errors else "check: ok")

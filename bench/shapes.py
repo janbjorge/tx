@@ -32,6 +32,7 @@ import re
 import sys
 
 from run import exec_failed
+import strict_yaml
 
 BENCH_DIR = Path(__file__).resolve().parent
 CLOSER = re.compile(r"^\s*(?:[\]\)\}]+[,;)\]]*|end\b.*|fi|done|esac)\s*$")
@@ -219,7 +220,7 @@ def analyze_task(td: Path) -> dict:
 
 def corpus_report(tasks_dir: Path) -> dict:
     tasks = {}
-    for meta in sorted(glob.glob(os.path.join(tasks_dir, "*", "*", "meta.json"))):
+    for meta in sorted(glob.glob(os.path.join(tasks_dir, "*", "*", "meta.yml"))):
         td = Path(meta).parent
         tasks[os.path.relpath(td, tasks_dir)] = analyze_task(td)
     mod = {k: v for k, v in tasks.items() if v["modified"] > 0}
@@ -341,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("dir", type=Path)
     args = ap.parse_args(argv)
     rep = corpus_report(args.tasks_dir) if args.cmd == "corpus" else transcripts_report(args.dir)
-    print(json.dumps(rep, indent=1))
+    print(strict_yaml.dump(rep), end="")
     return 0
 
 

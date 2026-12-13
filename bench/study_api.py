@@ -28,6 +28,7 @@ from unittest.mock import patch
 import tiktoken
 
 import run_ab
+import strict_yaml
 from fixtures import FIXTURE_BUILDERS, materialize_fixture
 
 SCOPES = {
@@ -476,7 +477,7 @@ def main() -> None:
         help=f"tx binary built from revision {STUDY_REVISION}, with the removed commands",
     )
     parser.add_argument("--repeats", type=int, default=5)
-    parser.add_argument("--out", type=Path, default=Path("target/bench-api/study.json"))
+    parser.add_argument("--out", type=Path, default=Path("target/bench-api/study.yml"))
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
@@ -484,7 +485,7 @@ def main() -> None:
     require_old_binary(binary)
     report = study(binary, args.repeats)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(report, indent=2) + "\n")
+    strict_yaml.write(args.out, report)
     print("Verified CLI transcripts. Counts exclude prompts, reasoning, and history replay.")
     for row in report["rows"]:
         counts = row["counts"]["o200k_base"]

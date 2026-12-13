@@ -41,13 +41,14 @@ from typing import Any
 
 BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parent
-DEFAULT_TASKS_PATH = BENCH_DIR / "tasks.json"
+DEFAULT_TASKS_PATH = BENCH_DIR / "tasks.yml"
 SKILL_SRC_DIR = REPO_ROOT / ".agents" / "skills" / "tx"
 
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
 from fixtures import materialize_fixture  # noqa: E402
+import strict_yaml  # noqa: E402
 
 FIND_HEADER_RE = re.compile(r"^(.+)@v(\d+)$")
 FIND_HIT_RE = re.compile(r"^(\d+):(.*)$")
@@ -328,8 +329,8 @@ def load_tasks(
     tasks_path: Path = DEFAULT_TASKS_PATH,
     task_filter: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Load task definitions from tasks.json and optionally filter by ID."""
-    tasks: list[dict[str, Any]] = json.loads(tasks_path.read_text(encoding="utf-8"))
+    """Load task definitions from tasks.yml and optionally filter by ID."""
+    tasks: list[dict[str, Any]] = strict_yaml.read(tasks_path)
     if not task_filter:
         return tasks
 
@@ -1008,7 +1009,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--out",
         default=None,
-        help="Optional path to write full JSON benchmark report",
+        help="Optional path to write full YAML benchmark report",
     )
     return parser
 
@@ -1036,9 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(
-            json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8"
-        )
+        strict_yaml.write(out_path, report.to_dict())
 
     clean = all(
         c.native.passed and c.tx.passed and not c.native.contaminated

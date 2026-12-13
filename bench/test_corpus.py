@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -19,6 +18,7 @@ if str(BENCH_DIR) not in sys.path:
 
 import corpus  # noqa: E402
 from corpus import Commit, FileChange  # noqa: E402
+import strict_yaml  # noqa: E402
 
 
 def make_commit(**overrides) -> Commit:
@@ -161,7 +161,7 @@ class CheckTests(unittest.TestCase):
             "licence": "MIT", "file_types": [".c"], "edit_shape": "replace", "hunk_shapes": ["replace"],
             "files": ["a.c"], "created": [], "properties": {"a.c": []},
         } | meta_overrides
-        (task / "meta.json").write_text(json.dumps(meta))
+        strict_yaml.write(task / "meta.yml", meta)
         (root / "LICENSES").mkdir()
         (root / "LICENSES" / "demo.txt").write_text("MIT licence text\n")
         return task
@@ -206,9 +206,9 @@ class CheckTests(unittest.TestCase):
     def test_missing_meta_field_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             task = self.make_corpus(Path(tmp))
-            meta = json.loads((task / "meta.json").read_text())
+            meta = strict_yaml.read(task / "meta.yml")
             del meta["hunk_shapes"]
-            (task / "meta.json").write_text(json.dumps(meta))
+            strict_yaml.write(task / "meta.yml", meta)
             self.assertTrue(any("lacks hunk_shapes" in e for e in self.errors(Path(tmp))))
 
     def test_bad_licence_fails(self) -> None:

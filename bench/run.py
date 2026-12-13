@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import strict_yaml
+
 REPO = Path(__file__).resolve().parent.parent
 TASKS = REPO / "bench" / "corpus" / "tasks"
 TX_BIN_DIR = REPO / "target" / "release"
@@ -52,7 +54,7 @@ ARMS = {"tx": {"tools": "Bash", "allowed": "Bash(tx:*)"}}
 
 
 def discover() -> list[Path]:
-    return sorted(p.parent for p in TASKS.glob("*/*/meta.json"))
+    return sorted(p.parent for p in TASKS.glob("*/*/meta.yml"))
 
 
 def task_id(d: Path) -> str:
@@ -278,7 +280,7 @@ def metric_fields(m: Metrics) -> dict[str, Any]:
 
 def run_task(d: Path, args, out: Path) -> dict:
     tid = task_id(d)
-    meta = json.loads((d / "meta.json").read_text())
+    meta = strict_yaml.read(d / "meta.yml")
     row: dict[str, Any] = dict(task=tid, repo=meta["slug"], file_types=meta.get("file_types"),
                edit_shape=meta.get("edit_shape"), runner=args.runner, arm=args.arm, model=args.model)
     ws = Path(tempfile.mkdtemp(prefix=f"txbench-{tid}-"))
@@ -399,18 +401,16 @@ def summarize(rows: list[dict]) -> str:
 
 
 def rescore(d: Path) -> None:
-    """Recompute metrics from saved transcripts; the old rows stay in results.v1.jsonl."""
-    v1 = d / "results.v1.jsonl"
+    """Recompute metrics from saved transcripts; the old rows stay in results.v1.yml."""
+    v1 = d / "results.v1.yml"
     if not v1.exists():
-        shutil.copy(d / "results.jsonl", v1)
-    rows = []
-    for ln in v1.read_text().splitlines():
-        row = json.loads(ln)
+        shutil.copy(d / "results.yml", v1)
+    rows = strict_yaml.read(v1)
+    for row in rows:
         with gzip.open(d / "transcripts" / f"{row['task']}.jsonl.gz", "rt") as f:
             m = parse_transcript(f.read().splitlines())
         row.update(metric_fields(m), failure=classify(m, row["pass"], row["failure"] == "timeout", row["harness_err"]))
-        rows.append(row)
-    (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    strict_yaml.write(d / "results.yml", rows)
     (d / "summary.md").write_text(summarize(rows))
 
 
@@ -441,7 +441,7 @@ def main() -> int:
     dirs = sample(dirs, args.sample, args.seed, args.per_repo)
     args.out.mkdir(parents=True, exist_ok=True)
     rows, lock = [], threading.Lock()
-    res = args.out / "results.jsonl"
+    res = args.out / "results.yml"
     res.write_text("")
 
     def work(d: Path) -> None:
@@ -449,7 +449,7 @@ def main() -> int:
         with lock:
             rows.append(row)
             with res.open("a") as f:
-                f.write(json.dumps(row) + "\n")
+                f.write(strict_yaml.dump([row]))
             print(f"{row['task']}: {'PASS' if row['pass'] else 'FAIL ' + str(row['failure'])}", flush=True)
 
     with ThreadPoolExecutor(args.jobs) as ex:

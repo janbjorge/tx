@@ -21,6 +21,7 @@ if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
 import shapes  # noqa: E402
+import strict_yaml  # noqa: E402
 
 
 def lines(*rows: str) -> str:
@@ -30,7 +31,7 @@ def lines(*rows: str) -> str:
 def task(root: Path, repo: str, sha: str, before: dict[str, str], after: dict[str, str]) -> None:
     base = root / repo / sha
     base.mkdir(parents=True, exist_ok=True)
-    (base / "meta.json").write_text("{}")
+    (base / "meta.yml").write_text("{}\n")
     for side, files in (("before", before), ("after", after)):
         for rel, text in files.items():
             p = base / side / rel
@@ -174,7 +175,7 @@ class CliTest(unittest.TestCase):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 shapes.main(["corpus", "--tasks-dir", t])
-        rep = json.loads(out.getvalue())
+        rep = strict_yaml.load(out.getvalue())
         self.assertEqual(rep["tasks"], 2)
         self.assertEqual(rep["tasks_with_modified_files"], 2)
         self.assertEqual(rep["repos"], 1)

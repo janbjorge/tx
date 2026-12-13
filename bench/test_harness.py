@@ -27,6 +27,7 @@ TX_BIN = os.environ.get("TX_BIN")
 
 import fixtures  # noqa: E402
 import run_ab  # noqa: E402
+import strict_yaml  # noqa: E402
 
 
 class TxArmConfigTests(unittest.TestCase):
@@ -456,7 +457,7 @@ class EndToEndMockBenchmarkTests(unittest.TestCase):
 
     def test_cli_out_and_task_filter(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tx-bench-out-") as tmp:
-            out_file = Path(tmp) / "report.json"
+            out_file = Path(tmp) / "report.yml"
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 exit_code = run_ab.main(
@@ -469,7 +470,7 @@ class EndToEndMockBenchmarkTests(unittest.TestCase):
             self.assertEqual(exit_code, 0)
             self.assertIn("| `single_fn_edit` |", buf.getvalue())
             self.assertTrue(out_file.is_file())
-            payload = json.loads(out_file.read_text(encoding="utf-8"))
+            payload = strict_yaml.read(out_file)
             self.assertEqual(payload["runner"], "mock")
             self.assertEqual(len(payload["tasks"]), 1)
             self.assertEqual(payload["tasks"][0]["task_id"], "single_fn_edit")
