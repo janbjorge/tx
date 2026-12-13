@@ -5,6 +5,7 @@ It reads a short program of statements from stdin and stages every
 statement as one atomic transaction in `.tx/state.db`, or it stages nothing.
 Source files on disk stay unchanged until `tx commit` writes them, and
 one `tx undo` reverts the entire program.
+After an undo, the line numbers of a read from before the program are valid again.
 
 Six verbs cover every edit: `replace`, `delete`, `insert`, `move`, `sub`,
 and `create`.

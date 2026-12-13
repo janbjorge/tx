@@ -242,6 +242,8 @@ struct Read {
 #[derive(Clone, Debug)]
 struct StagedTx {
     actor: Actor,
+    /// The index of its touch, which names the tx.
+    tx: usize,
     before: Vec<String>,
     before_final_eol: bool,
     delta: Delta,
@@ -261,6 +263,9 @@ struct Delta {
 struct Touch {
     actor: Actor,
     delta: Delta,
+    /// The index of the edit's own touch; an undo carries the one it undid.
+    tx: usize,
+    undo: bool,
 }
 
 /// Reads kept for each actor, oldest first; an older one gives a stale version.
@@ -346,7 +351,7 @@ impl Model {
         any_actor: bool,
     ) -> bool {
         let (mut from, mut to) = (located.start, located.end);
-        for touch in self.touches[epoch..].iter().rev() {
+        for touch in self.live(epoch).into_iter().rev() {
             let Delta {
                 start,
                 old_len,
@@ -371,12 +376,28 @@ impl Model {
         false
     }
 
+    /// The touches after `epoch` that count. An edit and its undo that both
+    /// came after it change nothing together, so neither counts.
+    fn live(&self, epoch: usize) -> Vec<&Touch> {
+        let after = &self.touches[epoch..];
+        let undone: Vec<usize> = after
+            .iter()
+            .filter(|touch| touch.undo && touch.tx >= epoch)
+            .map(|touch| touch.tx)
+            .collect();
+        after
+            .iter()
+            .filter(|touch| !undone.contains(&touch.tx))
+            .collect()
+    }
+
     /// A span needs a read that no reload and no edit of the actor itself came
     /// after, because only then do its line numbers mean the same lines.
     fn span_read(&self, actor: Actor, index: usize) -> bool {
         let read = &self.reads[&actor][index];
         read.reloads == self.reloads
-            && self.touches[read.epoch..]
+            && self
+                .live(read.epoch)
                 .iter()
                 .all(|touch| touch.actor != actor)
     }
@@ -499,14 +520,21 @@ impl Model {
             old_len: range.len(),
             new_len: fresh.len(),
         };
+        let tx = self.touches.len();
         self.stack.push(StagedTx {
             actor,
+            tx,
             before: self.lines.clone(),
             before_final_eol: self.final_eol,
             delta,
         });
         self.lines.splice(range, fresh);
-        self.touches.push(Touch { actor, delta });
+        self.touches.push(Touch {
+            actor,
+            delta,
+            tx,
+            undo: false,
+        });
     }
 
     fn exec(&mut self, actor: Actor, seed: &Seed) {
@@ -547,7 +575,12 @@ impl Model {
                 old_len: staged.delta.new_len,
                 new_len: staged.delta.old_len,
             };
-            self.touches.push(Touch { actor, delta });
+            self.touches.push(Touch {
+                actor,
+                delta,
+                tx: staged.tx,
+                undo: true,
+            });
             self.lines = staged.before;
             self.final_eol = staged.before_final_eol;
         }

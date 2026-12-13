@@ -450,7 +450,7 @@ impl<S: FileStore> Workspace<S> {
         let inverses = self.tx_log[idx].inverse_ops.clone();
         for inv in inverses.into_iter().rev() {
             if let Some(buf) = self.buffers.get_mut(&inv.path) {
-                buf.splice_lines(
+                buf.undo_splice(
                     inv.start,
                     inv.inserted_len,
                     inv.removed_lines,

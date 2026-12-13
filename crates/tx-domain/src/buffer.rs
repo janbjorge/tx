@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +15,10 @@ pub struct LineDelta {
     pub new_len: usize,
     pub actor: String,
     pub tx_id: u64,
+    /// The splice that undid tx `tx_id`. That edit and its undo change
+    /// nothing together, so a rebase from a version before both skips them.
+    #[serde(default)]
+    pub undo: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -355,6 +360,27 @@ impl Buffer {
         Ok((cur_start, cur_end))
     }
 
+    /// Txs whose edit and undo both came after `base_version`. Together they
+    /// change nothing, so a rebase from that version skips their deltas. Undo
+    /// takes the newest staged tx first, so such pairs nest and never wrap a
+    /// delta that counts. A tx with no edit delta left (pruned) is not skipped.
+    fn undone_since(&self, base_version: u64) -> HashSet<u64> {
+        let undone: HashSet<u64> = self
+            .history
+            .iter()
+            .filter(|delta| delta.undo && delta.version > base_version)
+            .map(|delta| delta.tx_id)
+            .collect();
+        undone
+            .into_iter()
+            .filter(|tx_id| {
+                let mut deltas = self.history.iter().filter(|delta| delta.tx_id == *tx_id);
+                deltas.clone().any(|delta| !delta.undo)
+                    && deltas.all(|delta| delta.version > base_version)
+            })
+            .collect()
+    }
+
     fn walk_deltas(
         &self,
         base_version: u64,
@@ -364,8 +390,9 @@ impl Buffer {
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
         let mut total_shift: isize = 0;
 
+        let undone = self.undone_since(base_version);
         for delta in &self.history {
-            if delta.version <= base_version {
+            if delta.version <= base_version || undone.contains(&delta.tx_id) {
                 continue;
             }
             let d_start = isize::try_from(delta.start).unwrap_or(isize::MAX);
@@ -432,8 +459,9 @@ impl Buffer {
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
         self.check_history_reaches(base_version, start, end)?;
+        let undone = self.undone_since(base_version);
         for delta in self.history.iter().rev() {
-            if delta.version <= base_version {
+            if delta.version <= base_version || undone.contains(&delta.tx_id) {
                 continue;
             }
             let delta_start = isize::try_from(delta.start).unwrap_or(isize::MAX);
@@ -621,9 +649,26 @@ impl Buffer {
             new_len,
             actor: actor.to_string(),
             tx_id,
+            undo: false,
         });
 
         old_slice
+    }
+
+    /// Undo tx `tx_id` by the splice of its inverse. Its delta is marked, so a
+    /// rebase from a version before the edit passes through the pair unchanged.
+    pub fn undo_splice(
+        &mut self,
+        start_1based: usize,
+        old_len: usize,
+        new_lines: Vec<String>,
+        actor: &str,
+        tx_id: u64,
+    ) {
+        self.splice_lines(start_1based, old_len, new_lines, actor, tx_id);
+        if let Some(delta) = self.history.last_mut() {
+            delta.undo = true;
+        }
     }
 
     /// Apply a splice replacing `old_len` lines from `start_1based` with `new_lines`.
@@ -1277,6 +1322,20 @@ mod tests {
         let max_isize = usize::try_from(isize::MAX).unwrap();
         let err_max = buf.rebase_span(1, max_isize, max_isize).unwrap_err();
         assert_eq!(err_max.current_version, 2);
+    }
+
+    #[test]
+    fn an_undone_edit_does_not_conflict_with_a_span_from_before_it() {
+        let mut buf = distinct_buffer(10);
+        let removed = buf.splice_lines(4, 2, vec!["changed".into()], "agent-a", 1);
+        buf.undo_splice(4, 1, removed, "agent-a", 1);
+        assert_eq!(buf.version, 3);
+
+        // Both checks pass the edit and its undo by: the lines are as they were at v1.
+        assert_eq!(buf.rebase_span(1, 4, 5).unwrap(), (4, 5, 0));
+        buf.check_others_since(1, 4, 5, "agent-b").unwrap();
+        // A version between the edit and the undo still sees the undo.
+        assert!(buf.rebase_span(2, 4, 4).is_err());
     }
 
     #[test]
