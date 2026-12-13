@@ -316,7 +316,7 @@ still need both.
 [model]: https://github.com/janbjorge/tx/blob/main/research/TURN_MODEL_2026-12-10.md
 [corpus]: https://github.com/janbjorge/tx/blob/main/research/TASK_CORPUS_2026-12-10.md
 [scan]: https://github.com/janbjorge/tx/blob/main/research/BYPASS_SCAN_2026-12-10.md
-[guard]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-11-guard/trial/summary.md
-[notation]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-12-single-shot-notation/REPORT.md
-[loop]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-12-single-shot-loop/REPORT.md
-[agent]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-12-agent-after-fixes/REPORT.md
+[guard]: https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-11-guard/trial/summary.md
+[notation]: https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-12-single-shot-notation/REPORT.md
+[loop]: https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-12-single-shot-loop/REPORT.md
+[agent]: https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-12-agent-after-fixes/REPORT.md

@@ -33,7 +33,7 @@ Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and s
 | T18 | Not started | There is no man page and no completion script. The help shows the value of `TX_AGENT`, for example `[env: TX_AGENT=alice]`. |
 | T20 to T22 | Not started | T21 needs a new export, because 328714e removed `tx export`. |
 
-D2: counted again on 2026-12-12 with the fixed `run.py` (d8f4646), the first-try pass on the standard 20 tasks was 8/40, 15/40 and 15/40 for the old, new and fix arms of [the A/B runs](research/bench/2026-12-11-ab/REPORT.md), 16/40 for the insert arm on 31ce50a and 16/40 for [the baseline](research/bench/2026-12-12-baseline/REPORT.md) on ea1750f. The target is 90%. The first counts (23, 23, 22, 20 and 28 of 40) took a refused program for an accepted one when the agent ran `tx diff` after `tx exec` in the same shell call.
+D2: counted again on 2026-12-12 with the fixed `run.py` (d8f4646), the first-try pass on the standard 20 tasks was 8/40, 15/40 and 15/40 for the old, new and fix arms of [the A/B runs](https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-11-ab/REPORT.md), 16/40 for the insert arm on 31ce50a and 16/40 for [the baseline](https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-12-baseline/REPORT.md) on ea1750f. The target is 90%. The first counts (23, 23, 22, 20 and 28 of 40) took a refused program for an accepted one when the agent ran `tx diff` after `tx exec` in the same shell call.
 
 Work outside the plan:
 
@@ -41,7 +41,7 @@ Work outside the plan:
 - `tx export` is gone (328714e).
 - [The SQLite study](research/sqlite/2026-12-11-study.md) has the findings F1 to F10. Two commits change how tx uses the write lock (9038d03, 2294a66).
 - The tag v0.4.0 marks the release of tx 0.4.0.
-- The paper check of scope, each and copy found no win on most of their tasks, so none of them is built ([PAPER.md](research/bench/2026-12-12-shapes/PAPER.md)).
+- The paper check of scope, each and copy found no win on most of their tasks, so none of them is built ([PAPER.md](https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-12-shapes/PAPER.md)).
 
 ## Decisions
 
