@@ -6,7 +6,8 @@
 """Mode A runner (T7, D12): the agent gets the real diff of a corpus task and
 must make it with the tx CLI. Only the edit language is measured.
 
-  uv run --no-project --python 3.14 --script bench/run.py --sample 3 --out /tmp/x
+  uv run --no-project --python 3.14 --script bench/run.py run --sample 3 --out /tmp/x
+  uv run --no-project --python 3.14 --script bench/run.py rescore /tmp/x
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ import random
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -27,34 +27,111 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import strict_yaml
 
-REPO = Path(__file__).resolve().parent.parent
-TASKS = REPO / "bench" / "corpus" / "tasks"
-TX_BIN_DIR = REPO / "target" / "release"
-TIMEOUT_S = 900
-LEAK_MARKERS = ("rekal", "caveman", "ponytail")
-# Read-only commands that default permission mode would auto-allow; the arm is tx only.
-DENY = "Bash(ls:*) Bash(cat:*)    Bash(rg:*) Bash(find:*)  Bash(sed:*) Bash(awk:*) Bash(diff:*) Bash(git:*)  Bash(echo:*) Bash(printf:*) Bash(python3:*) Bash(cp:*) Bash(mv:*) Bash(rm:*)"
-BT = chr(96)
+# Settings
 
-PROMPT = f"""Apply this change to the files in the current directory.
-Use only the tx CLI to read and edit files: run {BT}tx --help{BT} and {BT}tx exec --help{BT} to learn it.
-Run {BT}tx commit{BT} when you are done.
+
+@dataclass(frozen=True)
+class Patterns:
+    """How the runner reads agent shell calls and tx output."""
+
+    tx_call: re.Pattern[str] = re.compile(r"(?:^|[;&|(\s])tx\s+(?:--\S+(?:\s+\S+)?\s+)*(exec|commit)\b")
+    tx_only: re.Pattern[str] = re.compile(r"\s*(cd [^;&|]*(&&|;)\s*)?tx\b")
+    exit_code: re.Pattern[str] = re.compile(r"Exit code:? (\d+)")
+    denied: re.Pattern[str] = re.compile(r"permission|denied|not allowed|requires approval|haven't granted",
+                                         re.IGNORECASE)
+    help_call: re.Pattern[str] = re.compile(r"\btx\b[^\n]*?(?:--help|\s-h\b)|\btx\s+help\b")
+    # shortcut: a program on stdin, found by shell shape; fine for agent calls
+    program: re.Pattern[str] = re.compile(r"<<|<\s*[^<\s]|\|\s*tx\b")
+    rejected: re.Pattern[str] = re.compile(r"^error: program rejected with \d+ errors?; nothing staged",
+                                           re.MULTILINE)
+    error_line: re.Pattern[str] = re.compile(r"^error: ", re.MULTILINE)
+
+    def exec_failed(self, code: int, text: str) -> bool:
+        """True when tx refused the program. The exit code alone misleads: after a
+        chained command such as tx diff, the shell exits with the code of that command."""
+        if self.rejected.search(text):
+            return True
+        return "OK tx#" not in text and (code != 0 or bool(self.error_line.search(text)))
+
+    def first_line(self, text: str) -> str:
+        """First line of a reject that says what went wrong (not the exit code line)."""
+        for ln in text.splitlines():
+            ln = ln.strip()
+            if ln and not self.exit_code.match(ln):
+                return ln[:120]
+        return ""
+
+
+class Selection(NamedTuple):
+    """Which corpus tasks a run takes."""
+
+    tasks: tuple[str, ...]  # task ids; empty means all
+    sample: int | None
+    per_repo: int | None
+    seed: int
+
+
+@dataclass(frozen=True)
+class Settings:
+    repo: Path
+    out: Path
+    selection: Selection
+    runner: str
+    model: str
+    permission_mode: str
+    jobs: int
+    patterns: Patterns = field(default_factory=Patterns)
+    timeout_s: int = 900
+    # Plugins of the host setup: a transcript that names one was not isolated.
+    leak_markers: tuple[str, ...] = ("rekal", "caveman", "ponytail")
+    # Read-only commands that default permission mode would auto-allow; the agent gets tx only.
+    denied_commands: tuple[str, ...] = ("ls", "cat", "rg", "find", "sed", "awk", "diff", "git", "echo",
+                                        "printf", "python3", "cp", "mv", "rm")
+    prompt: str = """Apply this change to the files in the current directory.
+Use only the tx CLI to read and edit files: run `tx --help` and `tx exec --help` to learn it.
+Run `tx commit` when you are done.
 Each shell call may hold only tx commands: the harness denies a call that holds any other command, such as echo, sed, grep, cat or a loop.
 
 The change, as a unified diff:
 
-""" + "{diff}"
+{diff}"""
 
-# Arms differ by prompt and tools only; tx is the only one for now.
-ARMS = {"tx": {"tools": "Bash", "allowed": "Bash(tx:*)"}}
+    @property
+    def tasks_dir(self) -> Path:
+        return self.repo / "bench" / "corpus" / "tasks"
+
+    @property
+    def tx_bin_dir(self) -> Path:
+        return self.repo / "target" / "release"
+
+    @property
+    def deny(self) -> str:
+        return " ".join(f"Bash({c}:*)" for c in self.denied_commands)
 
 
-def discover() -> list[Path]:
-    return sorted(p.parent for p in TASKS.glob("*/*/meta.yml"))
+def make_settings(args: argparse.Namespace) -> Settings:
+    """The settings of one run, read once from the command line."""
+    return Settings(
+        repo=Path(__file__).resolve().parent.parent,
+        out=args.out,
+        selection=Selection(tasks=tuple(args.tasks or ()), sample=args.sample, per_repo=args.per_repo,
+                            seed=args.seed),
+        runner=args.runner,
+        model=args.model or {"claude": "sonnet", "cursor": "cursor-grok-4.6-high"}[args.runner],
+        permission_mode=args.permission_mode,
+        jobs=args.jobs,
+    )
+
+
+# Tasks
+
+
+def discover(tasks_dir: Path) -> list[Path]:
+    return sorted(p.parent for p in tasks_dir.glob("*/*/meta.yml"))
 
 
 def task_id(d: Path) -> str:
@@ -73,6 +150,15 @@ def sample(dirs: list[Path], n: int | None, seed: int, per_repo: int | None) -> 
     return sorted(out[:n] if n else out)
 
 
+def select(dirs: list[Path], sel: Selection) -> list[Path]:
+    if sel.tasks:
+        unknown = set(sel.tasks) - {task_id(d) for d in dirs}
+        if unknown:
+            raise SystemExit(f"unknown task ids: {' '.join(sorted(unknown))}")
+        dirs = [d for d in dirs if task_id(d) in sel.tasks]
+    return sample(dirs, sel.sample, sel.seed, sel.per_repo)
+
+
 def write_diff(before: Path, after: Path) -> str:
     """Unified diff before -> after with workspace-relative a/ b/ paths."""
     with tempfile.TemporaryDirectory(prefix="txbench-diff-") as tmp:
@@ -81,7 +167,7 @@ def write_diff(before: Path, after: Path) -> str:
         env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
         r = subprocess.run(
             ["git", "-c", "core.quotepath=false", "diff", "--no-index", "--no-color", "a", "b"],
-            cwd=tmp, capture_output=True, env=env,
+            cwd=tmp, capture_output=True, env=env, check=False,
         )
     if r.returncode not in (0, 1):
         raise RuntimeError(r.stderr.decode(errors="replace"))
@@ -109,14 +195,7 @@ def compare_trees(workspace: Path, after: Path, ignore: tuple[str, ...] = (".tx"
     return problems
 
 
-TX_CALL = re.compile(r"(?:^|[;&|(\s])tx\s+(?:--\S+(?:\s+\S+)?\s+)*(exec|commit)\b")
-EXIT_CODE = re.compile(r"Exit code:? (\d+)")
-DENIED = re.compile(r"permission|denied|not allowed|requires approval|haven't granted", re.I)
-HELP_CALL = re.compile(r"\btx\b[^\n]*?(?:--help|\s-h\b)|\btx\s+help\b")
-PROGRAM = re.compile(r"<<|<\s*[^<\s]|\|\s*tx\b")  # shortcut: a program on stdin, found by shell shape; fine for agent calls
-REJECTED = re.compile(r"^error: program rejected with \d+ errors?; nothing staged", re.M)
-ERROR_LINE = re.compile(r"^error: ", re.M)
-
+# Transcripts
 
 @dataclass
 class Metrics:
@@ -127,129 +206,94 @@ class Metrics:
     denied_calls: int = 0
     non_tx_calls: int = 0
     committed: bool = False
-    first_exec_ok: bool = False  # tx accepted the first exec that sent a program
+    first_exec_ok: bool | None = None  # None until the first exec that sends a program
     result: dict | None = None
     init: dict | None = None
     reject_texts: list[str] = field(default_factory=list)
 
-
-def _text(content) -> str:
-    if isinstance(content, str):
-        return content
-    return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict))
-
-
-def first_line(text: str) -> str:
-    """First line of a reject that says what went wrong (not the exit code line)."""
-    for ln in text.splitlines():
-        ln = ln.strip()
-        if ln and not EXIT_CODE.match(ln):
-            return ln[:120]
-    return ""
-
-
-def exec_failed(code: int, text: str) -> bool:
-    """True when tx refused the program. The exit code alone misleads: after a
-    chained command such as tx diff, the shell exits with the code of that command."""
-    if REJECTED.search(text):
-        return True
-    return "OK tx#" not in text and (code != 0 or bool(ERROR_LINE.search(text)))
+    def shell(self, p: Patterns, cmd: str, code: int, text: str) -> None:
+        """Count one shell call that ran."""
+        if not p.tx_only.match(cmd):
+            self.non_tx_calls += 1
+        sends_program = bool(p.program.search(cmd))
+        if p.help_call.search(cmd) and not sends_program:
+            self.help_calls += 1
+            return
+        kinds = set(p.tx_call.findall(cmd))
+        if "exec" in kinds and sends_program:
+            self.exec_calls += 1
+            failed = p.exec_failed(code, text)
+            if self.first_exec_ok is None:
+                self.first_exec_ok = not failed
+            if failed:
+                self.exec_rejects += 1
+                self.reject_texts.append(text.strip()[:300])
+        if "commit" in kinds and code == 0:
+            self.committed = True
 
 
-def _record_shell_cmd(m: Metrics, cmd: str, code: int, text: str, seen_first_exec: bool) -> bool:
-    if not re.match(r"\s*(cd [^;&|]*(&&|;)\s*)?tx\b", cmd):
-        m.non_tx_calls += 1
-    sends_program = bool(PROGRAM.search(cmd))
-    if HELP_CALL.search(cmd) and not sends_program:
-        m.help_calls += 1
-        return seen_first_exec
-    kinds = set(TX_CALL.findall(cmd))
-    if "exec" in kinds and sends_program:
-        m.exec_calls += 1
-        failed = exec_failed(code, text)
-        if not seen_first_exec:
-            seen_first_exec, m.first_exec_ok = True, not failed
-        if failed:
-            m.exec_rejects += 1
-            m.reject_texts.append(text.strip()[:300])
-    if "commit" in kinds and code == 0:
-        m.committed = True
-    return seen_first_exec
+def claude_result(p: Patterns, m: Metrics, cmd: str, block: dict) -> None:
+    content = block.get("content")
+    text = content if isinstance(content, str) else "\n".join(
+        b.get("text", "") for b in content or [] if isinstance(b, dict))
+    code = 0
+    if block.get("is_error"):
+        exit_code = p.exit_code.search(text)
+        if not exit_code and p.denied.search(text):
+            m.denied_calls += 1
+            return
+        code = int(exit_code.group(1)) if exit_code else 1
+    m.shell(p, cmd, code, text)
 
 
-def _parse_cursor_tool_call(ev: dict, m: Metrics, seen_first_exec: bool) -> bool:
-    sub = ev.get("subtype")
-    if sub == "started":
+def cursor_tool_call(p: Patterns, m: Metrics, ev: dict) -> None:
+    if ev.get("subtype") == "started":
         m.tool_calls += 1
-        return seen_first_exec
-    if sub != "completed":
-        return seen_first_exec
-    tc = ev.get("tool_call") or {}
-    shell = tc.get("shellToolCall")
+    if ev.get("subtype") != "completed":
+        return
+    shell = (ev.get("tool_call") or {}).get("shellToolCall")
     if shell is None:
         m.non_tx_calls += 1
-        return seen_first_exec
-    cmd = (shell.get("args") or {}).get("command", "")
+        return
     res = shell.get("result") or {}
-    if "success" in res:
-        payload = res["success"] or {}
-        code = payload.get("exitCode", 0)
-    elif "failure" in res:
-        payload = res["failure"] or {}
-        code = payload.get("exitCode", 1)
-    else:
-        payload = {}
-        code = 1
-    text = payload.get("interleavedOutput") or (
-        (payload.get("stdout") or "") + (payload.get("stderr") or "")
-    )
+    outcome = next((k for k in ("success", "failure") if k in res), None)
+    payload = (res[outcome] or {}) if outcome else {}
+    text = payload.get("interleavedOutput") or (payload.get("stdout") or "") + (payload.get("stderr") or "")
     if not text and res:
         text = json.dumps(res)
-    if "success" not in res and "failure" not in res and ("rejected" in res or DENIED.search(text)):
+    if outcome is None and ("rejected" in res or p.denied.search(text)):
         m.denied_calls += 1
-        return seen_first_exec
-    return _record_shell_cmd(m, cmd, code, text, seen_first_exec)
+        return
+    code = payload.get("exitCode", 0 if outcome == "success" else 1)
+    m.shell(p, (shell.get("args") or {}).get("command", ""), code, text)
 
 
-def parse_transcript(lines: list[str]) -> Metrics:
+def parse_transcript(p: Patterns, lines: list[str]) -> Metrics:
     """Metrics from stream-json lines (Claude and Cursor formats)."""
-    uses: dict[str, dict] = {}
     m = Metrics()
-    seen_first_exec = False
+    commands: dict[str, str] = {}  # Claude tool_use id -> shell command
     for ln in lines:
         try:
             ev = json.loads(ln)
         except json.JSONDecodeError:
             continue
-        t = ev.get("type")
-        if t == "system" and ev.get("subtype") == "init":
-            m.init = ev
-        elif t == "result":
-            m.result = ev
-        elif t == "tool_call":
-            seen_first_exec = _parse_cursor_tool_call(ev, m, seen_first_exec)
-        elif t == "assistant":
-            for b in ev.get("message", {}).get("content", []):
-                if b.get("type") == "tool_use":
-                    m.tool_calls += 1
-                    uses[b["id"]] = b
-        elif t == "user":
-            c = ev.get("message", {}).get("content")
-            if not isinstance(c, list):
-                continue
-            for b in c:
-                if b.get("type") != "tool_result" or b.get("tool_use_id") not in uses:
-                    continue
-                cmd = (uses[b["tool_use_id"]].get("input") or {}).get("command", "")
-                text = _text(b.get("content"))
-                code = 0
-                if b.get("is_error"):
-                    mm = EXIT_CODE.search(text)
-                    code = int(mm.group(1)) if mm else 1
-                    if not mm and DENIED.search(text):
-                        m.denied_calls += 1
-                        continue
-                seen_first_exec = _record_shell_cmd(m, cmd, code, text, seen_first_exec)
+        match ev.get("type"):
+            case "system" if ev.get("subtype") == "init":
+                m.init = ev
+            case "result":
+                m.result = ev
+            case "tool_call":
+                cursor_tool_call(p, m, ev)
+            case "assistant":
+                for b in ev.get("message", {}).get("content", []):
+                    if b.get("type") == "tool_use":
+                        m.tool_calls += 1
+                        commands[b["id"]] = (b.get("input") or {}).get("command", "")
+            case "user":
+                content = ev.get("message", {}).get("content")
+                for b in content if isinstance(content, list) else []:
+                    if b.get("type") == "tool_result" and b.get("tool_use_id") in commands:
+                        claude_result(p, m, commands[b["tool_use_id"]], b)
     return m
 
 
@@ -269,87 +313,97 @@ def classify(m: Metrics, passed: bool, timed_out: bool, harness_err: str | None)
     return "wrong_result"
 
 
-def metric_fields(m: Metrics) -> dict[str, Any]:
-    return dict(
-        first_exec_ok=m.first_exec_ok, exec_calls=m.exec_calls, exec_rejects=m.exec_rejects,
-        help_calls=m.help_calls, tool_calls=m.tool_calls, denied_calls=m.denied_calls,
-        non_tx_calls=m.non_tx_calls, committed=m.committed, reject_texts=m.reject_texts[:3],
-        reject_lines=[first_line(t) for t in m.reject_texts],
-    )
+def metric_fields(p: Patterns, m: Metrics) -> dict[str, Any]:
+    return {
+        "first_exec_ok": bool(m.first_exec_ok), "exec_calls": m.exec_calls, "exec_rejects": m.exec_rejects,
+        "help_calls": m.help_calls, "tool_calls": m.tool_calls, "denied_calls": m.denied_calls,
+        "non_tx_calls": m.non_tx_calls, "committed": m.committed, "reject_texts": m.reject_texts[:3],
+        "reject_lines": [p.first_line(t) for t in m.reject_texts],
+    }
 
 
-def run_task(d: Path, args, out: Path) -> dict:
+# One task
+
+
+def agent_command(s: Settings, ws: Path, prompt: str) -> tuple[list[str], str | None]:
+    """The agent command line and its stdin."""
+    if s.runner == "cursor":
+        return ["agent", "-p", "--output-format", "stream-json", "--model", s.model,
+                "--trust", "--force", "--workspace", str(ws), prompt], None
+    return ["claude", "-p", "--model", s.model, "--safe-mode", "--strict-mcp-config",
+            "--tools", "Bash", "--allowedTools", "Bash(tx:*)",
+            "--permission-prompts", "none", "--permission-mode", s.permission_mode,
+            "--disallowedTools", s.deny, "--disable-slash-commands", "--no-session-persistence",
+            "--output-format", "stream-json", "--verbose", "--max-budget-usd", "1"], prompt
+
+
+def isolation_leaks(lines: list[str], init: dict, s: Settings) -> list[str]:
+    # init lists installed plugin names as metadata; scan everything after it.
+    blob = "\n".join(x for x in lines if '"subtype":"init"' not in x.replace(" ", "")).lower()
+    leaks = [k for k in s.leak_markers if k in blob]
+    if s.runner == "claude":
+        leaks += [f"init.{k}" for k in ("skills", "mcp_servers") if init.get(k)]
+        if init.get("permissionMode") != s.permission_mode:
+            leaks.append(f"init.permissionMode={init.get('permissionMode')}")
+        if init and sorted(init.get("tools", [])) != ["Bash"]:
+            leaks.append(f"init.tools={init.get('tools')}")
+    return leaks
+
+
+def run_task(d: Path, s: Settings) -> dict:
     tid = task_id(d)
     meta = strict_yaml.read(d / "meta.yml")
-    row: dict[str, Any] = dict(task=tid, repo=meta["slug"], file_types=meta.get("file_types"),
-               edit_shape=meta.get("edit_shape"), runner=args.runner, arm=args.arm, model=args.model)
     ws = Path(tempfile.mkdtemp(prefix=f"txbench-{tid}-"))
-    env = {**os.environ, "PATH": f"{TX_BIN_DIR}:{os.environ['PATH']}",
-           "TX_ROOT": str(ws), "TX_AGENT": "bench"}
+    env = {**os.environ, "PATH": f"{s.tx_bin_dir}:{os.environ['PATH']}", "TX_ROOT": str(ws), "TX_AGENT": "bench"}
     env.pop("TX_ENFORCE", None)
     lines: list[str] = []
-    timed_out, harness_err, problems = False, None, []
+    problems: list[str] = []
+    harness_err = exit_err = None
+    timed_out = False
     t0 = time.time()
     try:
         shutil.copytree(d / "before", ws, dirs_exist_ok=True)
         # tx works only inside a folder with .tx/, so the workspace starts with one.
-        subprocess.run([str(TX_BIN_DIR / "tx"), "init"], cwd=ws, env=env, capture_output=True, check=True)
-        diff = write_diff(d / "before", d / "after")
-        prompt = PROMPT.format(diff=diff)
-        if args.runner == "claude":
-            arm = ARMS[args.arm]
-            cmd = ["claude", "-p", "--model", args.model, "--safe-mode", "--strict-mcp-config",
-                   "--tools", arm["tools"], "--allowedTools", arm["allowed"],
-                   "--permission-prompts", "none", "--permission-mode", args.permission_mode,
-                   "--disallowedTools", DENY, "--disable-slash-commands", "--no-session-persistence",
-                   "--output-format", "stream-json", "--verbose", "--max-budget-usd", "1"]
-            run_kwargs: dict[str, Any] = dict(input=prompt)
-        else:
-            cmd = ["agent", "-p", "--output-format", "stream-json", "--model", args.model,
-                   "--trust", "--force", "--workspace", str(ws), prompt]
-            run_kwargs = {}
+        subprocess.run([s.tx_bin_dir / "tx", "init"], cwd=ws, env=env, capture_output=True, check=True)
+        cmd, stdin = agent_command(s, ws, s.prompt.format(diff=write_diff(d / "before", d / "after")))
         try:
-            p = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, text=True,
-                               timeout=TIMEOUT_S, **run_kwargs)
+            p = subprocess.run(cmd, cwd=ws, env=env, input=stdin, capture_output=True, text=True,
+                               timeout=s.timeout_s, check=False)
             lines = p.stdout.splitlines()
-            if p.returncode != 0 and not any('"type":"result"' in x.replace(" ", "") for x in lines):
-                harness_err = f"{args.runner} exit {p.returncode}: {p.stderr[-300:]}"
+            if p.returncode != 0:
+                exit_err = f"{s.runner} exit {p.returncode}: {p.stderr[-300:]}"
         except subprocess.TimeoutExpired as e:
             timed_out = True
-            out_b = e.stdout or ""
-            lines = (out_b.decode(errors="replace") if isinstance(out_b, bytes) else out_b).splitlines()
+            partial = e.stdout or ""
+            lines = (partial.decode(errors="replace") if isinstance(partial, bytes) else partial).splitlines()
         problems = compare_trees(ws, d / "after")
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - one broken task must not stop the run
         harness_err = f"{type(e).__name__}: {e}"
     finally:
         shutil.rmtree(ws, ignore_errors=True)
-    m = parse_transcript(lines)
-    r = m.result or {}
+
+    m = parse_transcript(s.patterns, lines)
     if m.result is None and not timed_out and harness_err is None:
-        harness_err = "no result event"
+        harness_err = exit_err or "no result event"
     passed = not problems and harness_err is None and not timed_out
-    init = m.init or {}
-    # init lists installed plugin names as metadata; scan everything after it.
-    blob = "\n".join(x for x in lines if '"subtype":"init"' not in x.replace(" ", "")).lower()
-    leaks = [k for k in LEAK_MARKERS if k in blob]
-    if args.runner == "claude":
-        leaks += [f"init.{k}" for k in ("skills", "mcp_servers") if init.get(k)]
-        if init.get("permissionMode") != args.permission_mode:
-            leaks.append(f"init.permissionMode={init.get('permissionMode')}")
-        if init and sorted(init.get("tools", [])) != ["Bash"]:
-            leaks.append(f"init.tools={init.get('tools')}")
-    row.update(
-        metric_fields(m),
-        cost_usd=r.get("total_cost_usd"),
-        duration_s=(r.get("duration_ms") or (time.time() - t0) * 1000) / 1000,
-        num_turns=r.get("num_turns"), failure=classify(m, passed, timed_out, harness_err),
-        problems=problems[:5], harness_err=harness_err, leaks=leaks,
-    )
-    row["pass"] = passed
-    (out / "transcripts").mkdir(parents=True, exist_ok=True)
-    with gzip.open(out / "transcripts" / f"{tid}.jsonl.gz", "wt") as f:
+    r = m.result or {}
+    row = {
+        "task": tid, "repo": meta["slug"], "file_types": meta.get("file_types"),
+        "edit_shape": meta.get("edit_shape"), "runner": s.runner, "model": s.model,
+        **metric_fields(s.patterns, m),
+        "cost_usd": r.get("total_cost_usd"),
+        "duration_s": r["duration_ms"] / 1000 if r.get("duration_ms") else time.time() - t0,
+        "num_turns": r.get("num_turns"), "failure": classify(m, passed, timed_out, harness_err),
+        "problems": problems[:5], "harness_err": harness_err,
+        "leaks": isolation_leaks(lines, m.init or {}, s), "pass": passed,
+    }
+    (s.out / "transcripts").mkdir(parents=True, exist_ok=True)
+    with gzip.open(s.out / "transcripts" / f"{tid}.jsonl.gz", "wt") as f:
         f.write("\n".join(lines) + "\n")
     return row
+
+
+# Summary
 
 
 def pct(a: int, b: int) -> str:
@@ -358,27 +412,26 @@ def pct(a: int, b: int) -> str:
 
 def summarize(rows: list[dict]) -> str:
     n = len(rows)
-    ok = sum(r["pass"] for r in rows)
-    first = sum(r["pass"] and r["first_exec_ok"] for r in rows)
-    cost = sum(r["cost_usd"] or 0 for r in rows)
-    dur = sum(r["duration_s"] or 0 for r in rows)
+
+    def total(k: str) -> float:
+        return sum(r[k] or 0 for r in rows)
+
     out = ["# Mode A trial summary", "",
-           f"- tasks: {n}", f"- final pass: {pct(ok, n)}",
-           f"- first-try pass (pass and first exec ok): {pct(first, n)}",
+           f"- tasks: {n}", f"- final pass: {pct(sum(r['pass'] for r in rows), n)}",
+           f"- first-try pass (pass and first exec ok): {pct(sum(r['pass'] and r['first_exec_ok'] for r in rows), n)}",
            f"- pass with no reject: {pct(sum(r['pass'] and not r['exec_rejects'] for r in rows), n)}",
-           f"- cost total: USD {cost:.2f}", f"- duration total: {dur:.0f}s",
-           f"- exec calls: {sum(r['exec_calls'] for r in rows)}, rejects: {sum(r['exec_rejects'] for r in rows)}, "
-           f"help calls: {sum(r['help_calls'] for r in rows)}, "
-           f"tool calls: {sum(r['tool_calls'] for r in rows)}, denied: {sum(r['denied_calls'] for r in rows)}",
+           f"- cost total: USD {total('cost_usd'):.2f}", f"- duration total: {total('duration_s'):.0f}s",
+           (f"- exec calls: {total('exec_calls')}, rejects: {total('exec_rejects')}, "
+            f"help calls: {total('help_calls')}, tool calls: {total('tool_calls')}, denied: {total('denied_calls')}"),
            f"- isolation leaks: {sum(bool(r['leaks']) for r in rows)} task(s)", ""]
 
-    def table(title: str, key) -> None:
-        g = defaultdict(list)
+    def table(title: str, keys) -> None:
+        groups = defaultdict(list)
         for r in rows:
-            for k in key(r):
-                g[k].append(r)
+            for k in keys(r):
+                groups[k].append(r)
         out.extend([f"## {title}", "", "| key | n | pass | first-try | cost USD |", "|---|---|---|---|---|"])
-        for k, rs in sorted(g.items()):
+        for k, rs in sorted(groups.items()):
             out.append(f"| {k} | {len(rs)} | {pct(sum(x['pass'] for x in rs), len(rs))} | "
                        f"{pct(sum(x['pass'] and x['first_exec_ok'] for x in rs), len(rs))} | "
                        f"{sum(x['cost_usd'] or 0 for x in rs):.2f} |")
@@ -386,11 +439,10 @@ def summarize(rows: list[dict]) -> str:
 
     table("By repo", lambda r: [r["repo"]])
     table("By file type", lambda r: r["file_types"] or ["?"])
-    rej = Counter(x for r in rows for x in r["reject_lines"])
+    rejects = Counter(x for r in rows for x in r["reject_lines"])
     out += ["## Rejects by error text", ""]
-    out += [f"- {c}x {t}" for t, c in rej.most_common()] or ["none"]
-    out.append("")
-    out += ["## Failures", ""]
+    out += [f"- {c}x {t}" for t, c in rejects.most_common()] or ["none"]
+    out += ["", "## Failures", ""]
     fails = [r for r in rows if not r["pass"]]
     for r in fails:
         why = (r["reject_texts"] or r["problems"] or [r["harness_err"] or ""])[0]
@@ -400,7 +452,31 @@ def summarize(rows: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
-def rescore(d: Path) -> None:
+# Commands
+
+
+def run_all(s: Settings) -> None:
+    dirs = select(discover(s.tasks_dir), s.selection)
+    subprocess.run(["cargo", "build", "--release", "-p", "tx-cli"], cwd=s.repo, check=True)
+    s.out.mkdir(parents=True, exist_ok=True)
+    results = s.out / "results.yml"
+    results.write_text("")
+    rows, lock = [], threading.Lock()
+
+    def work(d: Path) -> None:
+        row = run_task(d, s)
+        with lock:
+            rows.append(row)
+            with results.open("a") as f:
+                f.write(strict_yaml.dump([row]))
+            print(f"{row['task']}: {'PASS' if row['pass'] else 'FAIL ' + str(row['failure'])}", flush=True)
+
+    with ThreadPoolExecutor(s.jobs) as ex:
+        list(ex.map(work, dirs))
+    (s.out / "summary.md").write_text(summarize(rows))
+
+
+def rescore(p: Patterns, d: Path) -> None:
     """Recompute metrics from saved transcripts; the old rows stay in results.v1.yml."""
     v1 = d / "results.v1.yml"
     if not v1.exists():
@@ -408,55 +484,36 @@ def rescore(d: Path) -> None:
     rows = strict_yaml.read(v1)
     for row in rows:
         with gzip.open(d / "transcripts" / f"{row['task']}.jsonl.gz", "rt") as f:
-            m = parse_transcript(f.read().splitlines())
-        row.update(metric_fields(m), failure=classify(m, row["pass"], row["failure"] == "timeout", row["harness_err"]))
+            m = parse_transcript(p, f.read().splitlines())
+        row.update(metric_fields(p, m), failure=classify(m, row["pass"], row["failure"] == "timeout", row["harness_err"]))
     strict_yaml.write(d / "results.yml", rows)
     (d / "summary.md").write_text(summarize(rows))
 
 
-def main() -> int:
-    if sys.argv[1:2] == ["rescore"]:
-        rescore(Path(sys.argv[2]))
-        return 0
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--runner", default="claude", choices=("claude", "cursor"))
-    ap.add_argument("--arm", default="tx", choices=sorted(ARMS))
-    ap.add_argument("--model", default=None)
-    ap.add_argument("--sample", type=int)
-    ap.add_argument("--per-repo", type=int, help="at most N tasks per repo")
-    ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--tasks", nargs="*", help="task ids, e.g. ghostty-5bc6588e43")
-    ap.add_argument("--permission-mode", default="default", help="default or auto")
-    ap.add_argument("--jobs", type=int, default=4)
-    ap.add_argument("--out", type=Path, required=True)
-    args = ap.parse_args()
-    if args.model is None:
-        args.model = "sonnet" if args.runner == "claude" else "cursor-grok-4.6-high"
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="run the agent on corpus tasks")
+    run.add_argument("--out", type=Path, required=True)
+    run.add_argument("--tasks", nargs="*", help="task ids, e.g. ghostty-5bc6588e43")
+    run.add_argument("--sample", type=int)
+    run.add_argument("--per-repo", type=int, help="at most N tasks per repo")
+    run.add_argument("--seed", type=int, default=1)
+    run.add_argument("--runner", default="claude", choices=("claude", "cursor"))
+    run.add_argument("--model")
+    run.add_argument("--permission-mode", default="default", choices=("default", "auto"))
+    run.add_argument("--jobs", type=int, default=4)
+    sub.add_parser("rescore", help="recompute metrics from saved transcripts").add_argument("dir", type=Path)
+    return ap
 
-    subprocess.run(["cargo", "build", "--release", "-p", "tx-cli"], cwd=REPO, check=True,
-                   capture_output=True)
-    dirs = discover()
-    if args.tasks:
-        dirs = [d for d in dirs if task_id(d) in set(args.tasks)]
-    dirs = sample(dirs, args.sample, args.seed, args.per_repo)
-    args.out.mkdir(parents=True, exist_ok=True)
-    rows, lock = [], threading.Lock()
-    res = args.out / "results.yml"
-    res.write_text("")
 
-    def work(d: Path) -> None:
-        row = run_task(d, args, args.out)
-        with lock:
-            rows.append(row)
-            with res.open("a") as f:
-                f.write(strict_yaml.dump([row]))
-            print(f"{row['task']}: {'PASS' if row['pass'] else 'FAIL ' + str(row['failure'])}", flush=True)
-
-    with ThreadPoolExecutor(args.jobs) as ex:
-        list(ex.map(work, dirs))
-    (args.out / "summary.md").write_text(summarize(rows))
-    return 0
+def main() -> None:
+    args = parser().parse_args()
+    if args.command == "rescore":
+        rescore(Patterns(), args.dir)
+    else:
+        run_all(make_settings(args))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

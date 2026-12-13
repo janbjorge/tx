@@ -82,7 +82,7 @@ use("5", "tx commit"), res("5", "COMMITTED 1 files"),
         ]
 
     def test_counts(self):
-        m = run.parse_transcript(self.sample())
+        m = run.parse_transcript(run.Patterns(), self.sample())
         self.assertEqual((m.tool_calls, m.exec_calls, m.exec_rejects), (6, 2, 1))
         self.assertEqual((m.denied_calls, m.committed, m.first_exec_ok), (1, True, False))
         self.assertEqual((m.non_tx_calls, m.help_calls), (1, 1))
@@ -90,16 +90,16 @@ use("5", "tx commit"), res("5", "COMMITTED 1 files"),
         self.assertEqual((m.result or {})["num_turns"], 6)
 
     def test_help_exec_is_not_the_first_exec(self):
-        m = run.parse_transcript([
+        m = run.parse_transcript(run.Patterns(), [
             use("1", "tx exec --help"), res("1", "usage"),
             use("2", "tx exec <<'TX'\nbad\nTX"), res("2", "Exit code 3\nerror: bad value", True),
             use("3", "tx exec <<'TX'\nok\nTX"), res("3", "OK tx#1"),
         ])
         self.assertEqual((m.help_calls, m.exec_calls, m.exec_rejects, m.first_exec_ok), (1, 2, 1, False))
-        self.assertEqual(run.first_line(m.reject_texts[0]), "error: bad value")
+        self.assertEqual(run.Patterns().first_line(m.reject_texts[0]), "error: bad value")
 
     def test_a_chained_command_does_not_hide_a_refusal(self):
-        m = run.parse_transcript([
+        m = run.parse_transcript(run.Patterns(), [
             use("1", "tx exec <<'TX'\nbad\nTX\ntx diff"),
             res("1", "error: the value of `where` has braces that do not match\n\n"
                      "error: program rejected with 1 error; nothing staged\n"),
@@ -111,13 +111,37 @@ use("5", "tx commit"), res("5", "COMMITTED 1 files"),
         self.assertIn("nothing staged", m.reject_texts[0])
 
     def test_classify(self):
-        m = run.parse_transcript(self.sample())
+        m = run.parse_transcript(run.Patterns(), self.sample())
         self.assertIsNone(run.classify(m, True, False, None))
         self.assertEqual(run.classify(m, False, False, None), "wrong_result")
         self.assertEqual(run.classify(m, False, True, None), "timeout")
         self.assertEqual(run.classify(m, False, False, "boom"), "harness")
         m.committed = False
         self.assertEqual(run.classify(m, False, False, None), "tool_denied")
+
+
+def cursor(sub: str, cmd: str, result: dict) -> str:
+    call = {"shellToolCall": {"args": {"command": cmd}, "result": result}}
+    return json.dumps({"type": "tool_call", "subtype": sub, "tool_call": call})
+
+
+class CursorTranscriptTest(unittest.TestCase):
+    def test_counts(self):
+        bad, ok = "tx exec <<'TX'\nbad\nTX", "tx exec <<'TX'\nok\nTX"
+        m = run.parse_transcript(run.Patterns(), [
+            cursor("started", bad, {}),
+            cursor("completed", bad, {"failure": {"exitCode": 3, "stderr": "error: bad value"}}),
+            cursor("started", ok, {}),
+            cursor("completed", ok, {"success": {"stdout": "OK tx#1"}}),
+            cursor("started", "cat a.c", {}),
+            cursor("completed", "cat a.c", {"rejected": {"reason": "denied"}}),
+            json.dumps({"type": "tool_call", "subtype": "completed", "tool_call": {"readToolCall": {}}}),
+            cursor("started", "tx commit", {}),
+            cursor("completed", "tx commit", {"success": {"exitCode": 0, "stdout": "COMMITTED"}}),
+        ])
+        self.assertEqual((m.tool_calls, m.exec_calls, m.exec_rejects, m.first_exec_ok), (4, 2, 1, False))
+        self.assertEqual((m.denied_calls, m.non_tx_calls, m.committed), (1, 1, True))
+        self.assertIn("error: bad value", m.reject_texts[0])
 
 
 class SampleTest(unittest.TestCase):
@@ -130,7 +154,9 @@ class SampleTest(unittest.TestCase):
 
 class DenyTest(unittest.TestCase):
     def test_pipe_targets_allowed_and_mutators_denied(self):
-        denied = {t[len("Bash("):-len(":*)")] for t in run.DENY.split()}
+        s = run.make_settings(run.parser().parse_args(["run", "--out", "x"]))
+        self.assertEqual(s.model, "sonnet")
+        denied = {t[len("Bash("):-len(":*)")] for t in s.deny.split()}
         for c in ("head", "tail", "grep", "wc", "sort"):
             self.assertNotIn(c, denied)
         for c in ("cat", "sed", "rg", "find", "git", "cp", "mv", "rm", "python3"):
