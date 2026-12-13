@@ -1,89 +1,17 @@
 use super::*;
 use crate::store::FileStore;
+use crate::test_support::{Disk, MemStore, assert_nothing_staged, run, setup, text};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-type Disk = Arc<Mutex<BTreeMap<PathBuf, Vec<u8>>>>;
-
-struct MemStore {
-    files: Disk,
-}
-
-impl FileStore for MemStore {
-    fn root_display(&self) -> String {
-        "/mem".into()
-    }
-
-    fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String> {
-        if raw.contains("..") {
-            return Err(format!("path '{raw}' escapes workspace root"));
-        }
-        Ok(PathBuf::from(raw))
-    }
-
-    fn exists(&self, rel: &Path) -> bool {
-        self.files.lock().unwrap().contains_key(rel)
-    }
-
-    fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
-        self.files
-            .lock()
-            .unwrap()
-            .get(rel)
-            .cloned()
-            .ok_or_else(|| format!("missing {}", rel.display()))
-    }
-
-    fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
-        self.files
-            .lock()
-            .unwrap()
-            .insert(rel.to_path_buf(), bytes.to_vec());
-        Ok(())
-    }
-
-    fn list_files(&self, _search_roots: &[PathBuf]) -> Vec<PathBuf> {
-        self.files.lock().unwrap().keys().cloned().collect()
-    }
-}
-
 const WORDS: &str = "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\ngolf\nhotel\n";
-
-fn setup(entries: &[(&str, &str)]) -> (Workspace<MemStore>, Disk) {
-    let mut map = BTreeMap::new();
-    for (path, content) in entries {
-        map.insert(PathBuf::from(path), content.as_bytes().to_vec());
-    }
-    let disk = Arc::new(Mutex::new(map));
-    let store = MemStore {
-        files: Arc::clone(&disk),
-    };
-    (Workspace::new(store), disk)
-}
-
-fn run(workspace: &mut Workspace<MemStore>, program: &str) -> Response {
-    workspace.exec(program, "agent", "test intent", false).0
-}
 
 #[track_caller]
 fn run_ok(workspace: &mut Workspace<MemStore>, program: &str) -> Response {
     let response = run(workspace, program);
     assert_eq!(response.exit_code, 0, "{}", response.output);
     response
-}
-
-fn text(workspace: &Workspace<MemStore>, path: &str) -> String {
-    let buf = &workspace.buffers[Path::new(path)];
-    String::from_utf8(buf.to_bytes()).unwrap()
-}
-
-fn assert_nothing_staged(workspace: &Workspace<MemStore>) {
-    assert!(workspace.tx_log.is_empty());
-    for buf in workspace.buffers.values() {
-        assert!(!buf.is_dirty());
-        assert_eq!(buf.version, 1);
-    }
 }
 
 #[track_caller]

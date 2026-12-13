@@ -2,11 +2,15 @@ mod align;
 mod edit;
 mod exec;
 mod find;
+#[cfg(test)]
+mod fuzz_tests;
 mod pending;
 mod persist;
 mod service;
 mod store;
 mod sub;
+#[cfg(test)]
+mod test_support;
 mod workspace;
 
 pub use persist::{MAX_CLIENT_SESSIONS, OrderedSessions, PersistDelta};
