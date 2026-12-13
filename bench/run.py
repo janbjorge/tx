@@ -41,6 +41,7 @@ BT = chr(96)
 PROMPT = f"""Apply this change to the files in the current directory.
 Use only the tx CLI to read and edit files: run {BT}tx --help{BT} and {BT}tx exec --help{BT} to learn it.
 Run {BT}tx commit{BT} when you are done.
+Each shell call may hold only tx commands: the harness denies a call that holds any other command, such as echo, sed, grep, cat or a loop.
 
 The change, as a unified diff:
 
