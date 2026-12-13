@@ -423,6 +423,23 @@ def pct(a: int, b: int) -> str:
     return f"{100 * a / b:.0f}% ({a}/{b})" if b else "n/a"
 
 
+def why(r: dict) -> str:
+    """The first reject, tree difference or harness error of a run, on one line."""
+    return " ".join(str((r["reject_texts"] or r["problems"] or [r["harness_err"] or ""])[0]).split())[:160]
+
+
+def progress(row: dict, rows: list[dict], n_done: int, n_todo: int, elapsed_s: float) -> str:
+    """One line per finished run: the run, the totals over all rows so far, and the time left."""
+    verdict = ("PASS first-try" if row["first_exec_ok"] else "PASS") if row["pass"] else f"FAIL {row['failure']}"
+    left_min = elapsed_s / n_done * (n_todo - n_done) / 60
+    line = (f"[{n_done}/{n_todo}] {row['task']} r{row['round']}: {verdict} | exec {row['exec_calls']} "
+            f"rej {row['exec_rejects']} {row['duration_s']:.0f}s ${row['cost_usd'] or 0:.3f} | "
+            f"pass {pct(sum(r['pass'] for r in rows), len(rows))} "
+            f"first-try {pct(sum(r['pass'] and r['first_exec_ok'] for r in rows), len(rows))} "
+            f"${sum(r['cost_usd'] or 0 for r in rows):.2f} | {left_min:.0f}m left")
+    return line + f"\n    {why(row)}" if not row["pass"] or row["exec_rejects"] else line
+
+
 def summarize(rows: list[dict]) -> str:
     n = len(rows)
 
@@ -458,8 +475,7 @@ def summarize(rows: list[dict]) -> str:
     out += ["", "## Failures", ""]
     fails = [r for r in rows if not r["pass"]]
     for r in fails:
-        why = (r["reject_texts"] or r["problems"] or [r["harness_err"] or ""])[0]
-        out.append(f"- {r['task']}: {r['failure']}: {' '.join(str(why).split())[:160]}")
+        out.append(f"- {r['task']}: {r['failure']}: {why(r)}")
     if not fails:
         out.append("none")
     return "\n".join(out) + "\n"
@@ -477,18 +493,21 @@ def run_all(s: Settings, dirs: list[Path]) -> None:
     if done:
         print(f"resume: {len(done)} row(s) already in {results}", flush=True)
     lock = threading.Lock()
+    todo = [(d, k) for k in range(1, s.repeat + 1) for d in dirs if (task_id(d), k) not in done]
+    t0, n_done = time.time(), 0
 
     def work(d: Path, round_no: int) -> None:
+        nonlocal n_done
         row = run_task(d, s, round_no)
         with lock:
             rows.append(row)
+            n_done += 1
             with results.open("a") as f:
                 f.write(strict_yaml.dump([row]))
-            print(f"{row['task']} r{round_no}: {'PASS' if row['pass'] else 'FAIL ' + str(row['failure'])}", flush=True)
+            print(progress(row, rows, n_done, len(todo), time.time() - t0), flush=True)
 
     with ThreadPoolExecutor(s.jobs) as ex:
-        jobs = [ex.submit(work, d, k) for k in range(1, s.repeat + 1) for d in dirs if (task_id(d), k) not in done]
-        for j in jobs:
+        for j in [ex.submit(work, d, k) for d, k in todo]:
             j.result()
     (s.out / "summary.md").write_text(summarize(rows))
 

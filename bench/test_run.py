@@ -220,5 +220,24 @@ class RunAllTest(unittest.TestCase):
         self.assertEqual(self.calls.read_text().count("call"), 2)
 
 
+class ProgressTest(unittest.TestCase):
+    def row(self, **kw) -> dict:
+        return {"task": "demo-t1", "round": 1, "pass": True, "first_exec_ok": True, "failure": None,
+                "exec_calls": 1, "exec_rejects": 0, "duration_s": 12.0, "cost_usd": 0.004,
+                "reject_texts": [], "problems": [], "harness_err": None} | kw
+
+    def test_line_has_run_totals_time_left_and_first_error(self):
+        ok = self.row()
+        bad = self.row(task="demo-t2", first_exec_ok=False, failure="wrong_result", exec_rejects=1,
+                       reject_texts=["error: expected `where`\n  --> program:3"], **{"pass": False})
+        self.assertEqual(run.progress(ok, [ok], 1, 4, 30.0),
+                         "[1/4] demo-t1 r1: PASS first-try | exec 1 rej 0 12s $0.004 | "
+                         "pass 100% (1/1) first-try 100% (1/1) $0.00 | 2m left")
+        self.assertEqual(run.progress(bad, [ok, bad], 2, 4, 60.0),
+                         "[2/4] demo-t2 r1: FAIL wrong_result | exec 1 rej 1 12s $0.004 | "
+                         "pass 50% (1/2) first-try 50% (1/2) $0.01 | 1m left\n"
+                         "    error: expected `where` --> program:3")
+
+
 if __name__ == "__main__":
     unittest.main()
