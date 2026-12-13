@@ -177,6 +177,29 @@ impl Buffer {
         })
     }
 
+    /// A buffer for the file of a `create`. The file is not on disk yet:
+    /// an empty `disk_hash` marks that, because no SHA-256 digest is empty.
+    pub fn new_file(rel_path: PathBuf) -> Self {
+        Self {
+            rel_path,
+            base_lines: Arc::new(Vec::new()),
+            lines: Vec::new(),
+            trailing_newline: true,
+            crlf: false,
+            bom: false,
+            disk_hash: String::new(),
+            base_version: 1,
+            version: 1,
+            history: Vec::new(),
+            disk_fingerprint: None,
+        }
+    }
+
+    /// True for a buffer of `new_file` that no commit wrote yet.
+    pub fn is_new(&self) -> bool {
+        self.disk_hash.is_empty()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.lines != *self.base_lines
     }

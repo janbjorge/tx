@@ -25,7 +25,7 @@ Workflow:
      TX
   4. tx commit                         # write staged buffers to disk
 
-Program verbs: replace, delete, insert, move, sub. tx exec --help prints the notation.
+Program verbs: replace, delete, insert, move, sub, create. tx exec --help prints the notation.
 Line numbers from path@vN stay valid after edits to other lines; tx rebases them.
 Review on demand: tx diff, tx status.
 Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>

@@ -1560,7 +1560,7 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
     assert!(top.contains("tx exec"), "{top}");
     assert!(
         top.contains(
-            "Program verbs: replace, delete, insert, move, sub. tx exec --help prints the notation.\n"
+            "Program verbs: replace, delete, insert, move, sub, create. tx exec --help prints the notation.\n"
         ),
         "{top}"
     );

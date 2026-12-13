@@ -251,6 +251,14 @@ empty `where`, `from`, `until`, or `find` stays an error. One more case
 is silent: `with { }`, written for a line that is `}`, gives an empty
 line.
 
+On 2026-12-13, the owner added the `create` verb (decision D6 of the
+roadmap). In the [agent runs][agent], 6 of the 10 failed runs were the 3
+tasks that add a file, and `tx` had no program for them. `create` takes
+one path and the lines of the file in `with`. `tx` refuses the path when
+a file has it, on disk or in a staged `create`. It refuses an empty
+`with`, so an empty file has no spelling. Another statement of the same
+program cannot edit the new file, so each new file has one spelling.
+
 On 2026-12-11, the owner let a `lines N..N` span leave out the version.
 The latest agent trial ([summary][guard]) had one refusal above all
 others: "`lines N..N` needs a version", in 9 of 24 rejects. In the

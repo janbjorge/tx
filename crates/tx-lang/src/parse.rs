@@ -214,6 +214,7 @@ impl Parser<'_> {
             "delete" => reader.delete()?,
             "insert" => reader.insert()?,
             "move" => reader.move_verb()?,
+            "create" => reader.create()?,
             _ => reader.sub()?,
         };
         reader.finish()?;

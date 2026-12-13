@@ -9,7 +9,7 @@ pub(crate) struct VerbEntry {
     pub parts: &'static [&'static str],
 }
 
-pub(crate) const VERB_TABLE: [VerbEntry; 5] = [
+pub(crate) const VERB_TABLE: [VerbEntry; 6] = [
     VerbEntry {
         name: "replace",
         summary: "put new lines in the place of the target",
@@ -39,6 +39,12 @@ pub(crate) const VERB_TABLE: [VerbEntry; 5] = [
         summary: "replace each match of a pattern in a scope",
         form: "sub {\n  file { PATH }\n  SCOPE\n  find { PATTERN }\n  with { TEXT }\n  expect { N }\n}",
         parts: &["SCOPE"],
+    },
+    VerbEntry {
+        name: "create",
+        summary: "make a new file; no file has the path yet",
+        form: "create {\n  file { PATH }\n  with { TEXT }\n}",
+        parts: &[],
     },
 ];
 
@@ -93,12 +99,14 @@ const SCOPE_DEFINITION: &str = r"SCOPE is one of:
 const OUTRO: &str = r"Fields:
   file     one or more paths, one on each line of a block; a statement runs
            once for each path; each path must match exactly once, or the
-           program fails; a move takes one source path
+           program fails; a move takes one source path; a create takes
+           one path, and no file has that path yet
   where    literal and case-sensitive; it must locate exactly one line
   with     the new lines; in replace, tx aligns them to the indent of the
            first target line; in insert before or after a target, tx adds
            that indent when the first new line has none
            `with { }` is one empty line
+           in create: the lines of the new file, with a line end after the last
            in sub: exactly one line; $1 and ${name} are groups, $$ is
            one dollar sign
            a group that the pattern lacks is an error: write ${1}_x, not $1_x

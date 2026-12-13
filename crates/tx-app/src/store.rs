@@ -257,6 +257,10 @@ impl OsFileStore {
         let mode = fs::metadata(&abs).map_or(0o666, |meta| meta.permissions().mode());
         let write_err =
             |err: std::io::Error| format!("failed writing temp file for {}: {err}", rel.display());
+        // The file of a `create` can be in a folder that does not exist yet.
+        if let Some(dir) = tmp_path.parent() {
+            fs::create_dir_all(dir).map_err(write_err)?;
+        }
         let mut tmp = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -482,6 +486,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+
+    #[test]
+    fn write_all_atomic_creates_missing_parent_folders() {
+        let dir = TempDir::new("new-parents");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        let files = vec![(PathBuf::from("a/b/new.txt"), b"one\n".to_vec())];
+        assert!(store.write_all_atomic(&files).is_ok());
+        assert_eq!(
+            fs::read(dir.path().join("a/b/new.txt")).expect("read"),
+            b"one\n"
+        );
     }
 
     #[test]

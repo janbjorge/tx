@@ -71,9 +71,9 @@ tx commit            # write selected files to disk atomically per file
   (`src/main.rs@v3`) and rebases line numbers past earlier edits above
   your target. Overlapping edits return a conflict instead of overwriting
   work.
-- **Noisy tool round trips**: five verbs (`replace`, `delete`, `insert`,
-  `move`, `sub`) let an agent target lines, blocks, or regions in one
-  request without an MCP server or language-specific AST parsers.
+- **Noisy tool round trips**: six verbs (`replace`, `delete`, `insert`,
+  `move`, `sub`, `create`) let an agent target lines, blocks, or regions
+  in one request without an MCP server or language-specific AST parsers.
 - **Safe handoff**: `tx diff` prints staged work as a unified patch that
   `git apply` accepts, without touching the working tree.
 
@@ -108,7 +108,7 @@ cargo install --locked --git https://github.com/janbjorge/tx tx-cli
 
 Follow [install and try tx](docs/getting-started.md) to run a complete
 first edit in two minutes.
-Read [edit programs](docs/exec.md) to see all five verbs with visual
+Read [edit programs](docs/exec.md) to see all six verbs with visual
 examples, and [review, test, and share changes](docs/workflow.md) for the
 daily workflow.
 

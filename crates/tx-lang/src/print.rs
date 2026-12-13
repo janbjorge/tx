@@ -152,6 +152,11 @@ fn statement_lines(statement: &Statement) -> Vec<String> {
             body.extend(field_lines("expect", &[expect.to_string()]));
             ("sub", body)
         }
+        Verb::Create { files, with } => {
+            let mut body = file_lines(files);
+            body.extend(field_lines("with", with));
+            ("create", body)
+        }
     };
     let mut lines = vec![format!("{name} {{")];
     lines.extend(pad_lines(body));

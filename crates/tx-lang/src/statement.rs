@@ -55,6 +55,7 @@ impl Reader {
                 | ("insert", "place" | "with")
                 | ("move", "target" | "to")
                 | ("sub", "target" | "find" | "with" | "expect")
+                | ("create", "with")
         )
     }
 
@@ -232,6 +233,29 @@ impl Reader {
             target,
             to_file,
             to_place,
+        })
+    }
+
+    pub(crate) fn create(&mut self) -> Result<Verb, Diagnostic> {
+        let files = self.files()?;
+        if let Some((_, number)) = files.get(1) {
+            return Err(Diagnostic::new(*number, "a create has more than one file")
+                .help("write one statement for each file"));
+        }
+        self.check_versions(&files, false)?;
+        let with = self.take("with", "")?;
+        // `with { }` is one empty line, and nobody wants a file of one
+        // empty line.
+        if with.values == [""] {
+            return Err(Diagnostic::new(with.line, "a create has no text")
+                .at("with")
+                .help(
+                    "write the lines of the new file in `with`; tx does not create an empty file",
+                ));
+        }
+        Ok(Verb::Create {
+            files: refs(files),
+            with: with.values,
         })
     }
 

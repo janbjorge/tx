@@ -6,8 +6,8 @@ statement as one atomic transaction in `.tx/state.db`, or it stages nothing.
 Source files on disk stay unchanged until `tx commit` writes them, and
 one `tx undo` reverts the entire program.
 
-Five verbs cover every edit: `replace`, `delete`, `insert`, `move`, and
-`sub`.
+Six verbs cover every edit: `replace`, `delete`, `insert`, `move`, `sub`,
+and `create`.
 A line of text can locate most targets directly, so you often skip a
 separate read turn.
 
@@ -29,7 +29,7 @@ tx exec [--intent <INTENT>] [--root <ROOT>] [--agent <AGENT>] [--diff] < program
 `--diff` prints the full unified diff instead of the compact boundary view.
 `tx exec --help` prints the full notation, every verb, and an example.
 
-## The five verbs
+## The six verbs
 
 Every statement starts with a verb, names one or more files, selects a
 target or place, and gives any new text.
@@ -239,6 +239,31 @@ statement together.
 `sub` is textual and does not resolve language symbols, so it will also
 match text inside comments or strings unless your pattern excludes them.
 
+### create
+
+`create` makes a new file with the lines in `with`.
+No file can have the path yet, on disk or in a staged `create`.
+`tx` makes the folders of the path when `tx commit` writes the file.
+
+```text
+create {
+  file { src/slug.py }
+  with {
+    def slugify(text):
+        return text.lower().replace(" ", "-")
+  }
+}
+```
+
+A `create` statement takes exactly one path, with no version.
+The new file ends with a line end.
+`tx` does not create an empty file, so `with { }` is an error in
+`create`.
+Until the commit, the new file is a staged buffer: `tx peek` and later
+programs see it, but `tx find` does not search it.
+Another statement of the same program cannot edit the new file, so put
+all of its lines in the `create`.
+
 ## Targets and places
 
 Four target forms select lines in `replace`, `delete`, `move`, and scoped
@@ -340,6 +365,11 @@ sub {
   find { PATTERN }
   with { TEXT }
   expect { N }
+}
+
+create {
+  file { PATH }
+  with { TEXT }
 }
 
 TARGET is one of:
@@ -485,9 +515,9 @@ replace {
 | Code | Meaning |
 | --- | --- |
 | `0` | `tx` staged the program. |
-| `2` | A selection or check failed: ambiguous `where`, `expect` or anchor mismatch, overlapping statements, or a conflict. |
+| `2` | A selection or check failed: ambiguous `where`, `expect` or anchor mismatch, overlapping statements, a conflict, or a `create` path that has a file. |
 | `3` | The program failed to parse, a regex is invalid, or a file is missing. |
-| `4` | A staged file changed externally on disk. |
+| `4` | A staged file changed externally on disk, or a file appeared at the path of a staged `create`. |
 
 If multiple statements fail, the exit code matches the first error.
 
@@ -495,9 +525,9 @@ If multiple statements fail, the exit code matches the first error.
 
 Version 0 includes only proven needs.
 These features wait for a measured task that justifies them: `each` over
-all matching lines, `expect any`, regex in `where`, literal `find`, file
-creation or rename inside a program, including leading comments in a
-block, scoped targets for verbs other than `sub`, and conditional inserts.
+all matching lines, `expect any`, regex in `where`, literal `find`, a file
+rename inside a program, including leading comments in a block, scoped
+targets for verbs other than `sub`, and conditional inserts.
 
 Variables, conditions, loops, multi-line patterns, anchor snapping, and
 paths with spaces are not planned.

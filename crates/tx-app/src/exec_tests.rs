@@ -1154,6 +1154,100 @@ fn commit_writes_the_staged_program() {
     );
 }
 
+const NEW_FILE: &str = "create {\n  file { src/new.txt }\n  with {\n    one\n    two\n  }\n}\n";
+
+#[test]
+fn create_stages_a_new_file_that_commit_writes() {
+    let (mut workspace, disk) = setup(&[("f.txt", WORDS)]);
+    let response = run_ok(
+        &mut workspace,
+        &program(&[NEW_FILE, &replace_line("alpha", "ALPHA")]),
+    );
+    assert!(
+        response
+            .output
+            .starts_with("OK tx#1 line 1: create src/new.txt@v2 1..2 (+2)\n"),
+        "{}",
+        response.output
+    );
+    assert_eq!(text(&workspace, "src/new.txt"), "one\ntwo\n");
+    assert!(!disk.lock().unwrap().contains_key(Path::new("src/new.txt")));
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let disk = disk.lock().unwrap();
+    assert_eq!(disk[Path::new("src/new.txt")], b"one\ntwo\n");
+    assert!(disk[Path::new("f.txt")].starts_with(b"ALPHA\n"));
+}
+
+#[test]
+fn create_refuses_a_file_on_disk_or_in_a_staged_create() {
+    let (mut workspace, _) = setup(&[("src/new.txt", "old\n")]);
+    let output = assert_rejected(&mut workspace, NEW_FILE, 2);
+    assert!(output.contains("src/new.txt exists"), "{output}");
+    let (mut workspace, _) = setup(&[]);
+    run_ok(&mut workspace, NEW_FILE);
+    let response = run(&mut workspace, NEW_FILE);
+    assert_eq!(response.exit_code, 2, "{}", response.output);
+    assert!(
+        response.output.contains("src/new.txt exists"),
+        "{}",
+        response.output
+    );
+}
+
+#[test]
+fn a_program_that_creates_a_file_does_not_also_edit_it() {
+    let (mut workspace, _) = setup(&[]);
+    let edit =
+        "insert {\n  file { src/new.txt }\n  place { after last line }\n  with { three }\n}\n";
+    let output = assert_rejected(&mut workspace, &program(&[NEW_FILE, edit]), 3);
+    assert!(
+        output.contains("this program creates src/new.txt"),
+        "{output}"
+    );
+}
+
+#[test]
+fn a_staged_new_file_takes_later_edits() {
+    let (mut workspace, _) = setup(&[]);
+    run_ok(&mut workspace, NEW_FILE);
+    run_ok(
+        &mut workspace,
+        "insert {\n  file { src/new.txt }\n  place { after line }\n  where { one }\n  with { x }\n}\n",
+    );
+    assert_eq!(text(&workspace, "src/new.txt"), "one\nx\ntwo\n");
+}
+
+#[test]
+fn commit_refuses_a_new_file_that_appeared_on_disk() {
+    let (mut workspace, disk) = setup(&[]);
+    run_ok(&mut workspace, NEW_FILE);
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("src/new.txt"), b"other\n".to_vec());
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 4, "{}", response.output);
+    assert!(
+        response.output.starts_with("STALE src/new.txt"),
+        "{}",
+        response.output
+    );
+    assert_eq!(disk.lock().unwrap()[Path::new("src/new.txt")], b"other\n");
+}
+
+#[test]
+fn undo_of_a_create_leaves_no_file_to_write() {
+    let (mut workspace, disk) = setup(&[]);
+    run_ok(&mut workspace, NEW_FILE);
+    let (response, _) = workspace.undo(None, "agent");
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    assert!(!disk.lock().unwrap().contains_key(Path::new("src/new.txt")));
+    run_ok(&mut workspace, NEW_FILE);
+    assert_eq!(text(&workspace, "src/new.txt"), "one\ntwo\n");
+}
+
 #[test]
 fn report_for_move_and_sub_on_two_files() {
     let (mut workspace, _) = setup(&[("a.txt", "one\ntwo\nthree\n"), ("b.txt", "x1\nx2\n")]);

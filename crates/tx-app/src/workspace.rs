@@ -225,6 +225,10 @@ impl<S: FileStore> Workspace<S> {
                 }
                 Err(err) => {
                     let buf = self.buffers.get(rel).expect("checked contains_key");
+                    // A staged `create` is not on disk until its commit.
+                    if buf.is_new() && buf.is_dirty() {
+                        return Ok(self.buffers.get_mut(rel).expect("checked contains_key"));
+                    }
                     if buf.is_dirty() {
                         return Err((
                             4,
@@ -961,6 +965,7 @@ impl<S: FileStore> Workspace<S> {
                         ));
                     }
                 }
+                Err(_) if buf.is_new() => {}
                 Err(_) => {
                     return Err(Response::err(
                         4,

@@ -210,7 +210,7 @@ fn verb_error(number: usize, text: &str) -> Option<Diagnostic> {
             .note("the notation cannot rename a file")
             .help("write a sub to change text in files")
             .help_lines(SUB_FORM),
-        "copy" | "create" | "new" | "write" => unknown.label("no such verb").with_form(Help::Verbs),
+        "copy" | "new" | "write" => unknown.label("no such verb").with_form(Help::Verbs),
         "find" | "peek" | "commit" | "undo" | "diff" | "status" => Diagnostic::new(
             number,
             format!("`{word}` is a tx command, not a verb of a program"),

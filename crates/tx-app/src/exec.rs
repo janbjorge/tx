@@ -704,7 +704,8 @@ pub(crate) fn program_paths(source: &str) -> Option<Vec<String>> {
             Verb::Replace { files, .. }
             | Verb::Delete { files, .. }
             | Verb::Insert { files, .. }
-            | Verb::Sub { files, .. } => (files, None),
+            | Verb::Sub { files, .. }
+            | Verb::Create { files, .. } => (files, None),
             Verb::Move { files, to_file, .. } => (files, Some(to_file)),
         };
         for file in files {
@@ -724,7 +725,8 @@ fn files_of<'a>(statement: &'a Statement, layout: &Layout) -> Vec<(&'a FileRef, 
         Verb::Replace { files, .. }
         | Verb::Delete { files, .. }
         | Verb::Insert { files, .. }
-        | Verb::Sub { files, .. } => (files, None),
+        | Verb::Sub { files, .. }
+        | Verb::Create { files, .. } => (files, None),
         Verb::Move { files, to_file, .. } => (files, Some(to_file)),
     };
     let mut named = Vec::new();
@@ -735,6 +737,14 @@ fn files_of<'a>(statement: &'a Statement, layout: &Layout) -> Vec<(&'a FileRef, 
         named.push((to_file, layout.path(4, line, 0)));
     }
     named
+}
+
+/// A statement that edits the file that a `create` of the same program
+/// makes.
+fn edits_new_file(line: usize, file: &FileRef) -> Failure {
+    let diagnostic = Diagnostic::new(line, format!("this program creates {}", file.path))
+        .help("write all lines of the new file in its `create`");
+    Failure::new(3, Some(&file.path), diagnostic).marked_file(file)
 }
 
 /// A path that one statement names twice.
@@ -994,6 +1004,7 @@ impl<S: FileStore> Workspace<S> {
         loaded: &mut BTreeSet<PathBuf>,
     ) -> Option<Failure> {
         let layout = Layout::new(statement);
+        let creates = matches!(statement.verb, Verb::Create { .. });
         for (file, line) in files_of(statement, &layout) {
             let rel = match self.store.resolve_rel_path(&file.path) {
                 Ok(rel) => rel,
@@ -1003,7 +1014,17 @@ impl<S: FileStore> Workspace<S> {
                 let diagnostic = Diagnostic::new(line, refusal);
                 return Some(Failure::new(2, None, diagnostic).marked_path(&file.path));
             }
+            if creates {
+                return self.open_new_file(rel, file, line, loaded);
+            }
             if loaded.contains(&rel) {
+                let made_here = self
+                    .buffers
+                    .get(&rel)
+                    .is_some_and(|buf| buf.is_new() && !buf.is_dirty());
+                if made_here {
+                    return Some(edits_new_file(line, file));
+                }
                 continue;
             }
             let Err((code, message)) = self.ensure_loaded(&rel) else {
@@ -1019,6 +1040,30 @@ impl<S: FileStore> Workspace<S> {
             };
             return Some(failure);
         }
+        None
+    }
+
+    /// Give a `create` an empty buffer for its file. The file must exist
+    /// neither on disk nor in a staged `create`, and no other statement of
+    /// the program may name it before.
+    fn open_new_file(
+        &mut self,
+        rel: PathBuf,
+        file: &FileRef,
+        line: usize,
+        loaded: &mut BTreeSet<PathBuf>,
+    ) -> Option<Failure> {
+        let staged = self.buffers.get(&rel).is_some_and(Buffer::is_dirty);
+        if loaded.contains(&rel) || staged || self.store.exists(&rel) {
+            let diagnostic = Diagnostic::new(line, format!("{} exists", file.path))
+                .help("write a path that no file has, or edit the file with another verb");
+            return Some(Failure::new(2, Some(&file.path), diagnostic).marked_file(file));
+        }
+        if !self.buffers.get(&rel).is_some_and(Buffer::is_new) {
+            self.buffers
+                .insert(rel.clone(), Buffer::new_file(rel.clone()));
+        }
+        loaded.insert(rel);
         None
     }
 
@@ -1128,6 +1173,12 @@ impl<S: FileStore> Workspace<S> {
                     let mut edit = site.gap_edit("insert", (place, at), with.clone());
                     site.align_insert(place, head, &mut edit)?;
                     plan.gaps.push(edit);
+                }
+            }
+            Verb::Create { files, with } => {
+                for site in self.sites(&layout, line, files)? {
+                    let at = (&Place::BeforeFirstLine, 1);
+                    plan.gaps.push(site.gap_edit("create", at, with.clone()));
                 }
             }
             Verb::Move { .. } => self.plan_move(statement, &layout, actor, &mut plan)?,
@@ -1630,7 +1681,9 @@ impl<S: FileStore> Workspace<S> {
             Verb::Replace { .. } | Verb::Delete { .. } => {
                 ranges.map(|range| self.range_report(plan, range)).collect()
             }
-            Verb::Insert { .. } => gaps.map(|gap| self.gap_report(plan, gap, None)).collect(),
+            Verb::Insert { .. } | Verb::Create { .. } => {
+                gaps.map(|gap| self.gap_report(plan, gap, None)).collect()
+            }
             Verb::Move { .. } => {
                 let (Some(gap), Some(range)) = (gaps.next(), ranges.next()) else {
                     return Vec::new();
@@ -1671,7 +1724,7 @@ impl<S: FileStore> Workspace<S> {
         let label = span_label(start, length);
         let view = self.buffers[&gap.origin.rel].boundary_view(start, length);
         let Some(from) = source else {
-            let mut header = format!("insert {tag} {label} (+{length})");
+            let mut header = format!("{} {tag} {label} (+{length})", gap.origin.verb);
             if let Some(note) = &gap.note {
                 let _ = write!(header, "\nnote: {note}");
             }

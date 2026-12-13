@@ -89,4 +89,4 @@ boundaries.
 
 Next: [install and try tx](getting-started.md) walks through a complete
 first edit in two minutes.
-Then read [edit programs](exec.md) to see all five verbs in action.
+Then read [edit programs](exec.md) to see all six verbs in action.

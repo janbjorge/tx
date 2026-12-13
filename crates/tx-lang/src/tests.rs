@@ -423,6 +423,55 @@ fn parses_move_to_lines_destination_with_version() {
 }
 
 #[test]
+fn parses_create_with_the_lines_of_a_new_file() {
+    let source =
+        "create {\n  file { src/new.py }\n  with {\n    import os\n\n    print(os.sep)\n  }\n}\n";
+    assert_eq!(
+        only_verb(source),
+        Verb::Create {
+            files: vec![file("src/new.py", None)],
+            with: vec![
+                "import os".to_string(),
+                String::new(),
+                "print(os.sep)".to_string()
+            ],
+        }
+    );
+    assert_eq!(parse(source).unwrap().to_string(), source);
+    let one = "create {\n  file { a.txt }\n  with { one line }\n}\n";
+    assert_eq!(parse(one).unwrap().to_string(), one);
+}
+
+#[test]
+fn rejects_a_create_with_a_version_two_files_no_text_or_a_target() {
+    rejects(
+        "create {\n  file { a.py@v1 }\n  with { x }\n}\n",
+        2,
+        "a version is valid only with `lines N..N`",
+    );
+    rejects(
+        "create {\n  file {\n    a.py\n    b.py\n  }\n  with { x }\n}\n",
+        4,
+        "a create has more than one file",
+    );
+    rejects(
+        "create {\n  file { a.py }\n  with { }\n}\n",
+        3,
+        "a create has no text",
+    );
+    rejects(
+        "create {\n  file { a.py }\n}\n",
+        3,
+        "create statement has no `with` field",
+    );
+    rejects(
+        "create {\n  file { a.py }\n  target { line }\n  where { x }\n  with { y }\n}\n",
+        3,
+        "`target` is not a field of a create statement",
+    );
+}
+
+#[test]
 fn parses_sub_with_all_lines_and_many_files() {
     let verb = only_verb(
         "sub {\n  file {\n    a.py\n    b.py\n    c.py\n  }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 3 }\n}\n",
@@ -1324,7 +1373,7 @@ fn display_of_delete_has_no_place_or_scope_definition() {
     assert_eq!(count(&text, "TARGET is one of:"), 1);
 }
 
-const VERBS_NOTE: &str = "note: the verbs are replace, delete, insert, move, and sub; tx exec --help prints the notation";
+const VERBS_NOTE: &str = "note: the verbs are replace, delete, insert, move, sub, and create; tx exec --help prints the notation";
 
 #[test]
 fn display_has_a_verbs_note_for_an_unknown_verb_and_an_empty_program() {
@@ -2022,6 +2071,7 @@ fn line_counts_match_the_printed_layout_of_every_verb() {
                 assert_place_layout(&printed, place_at, to_place);
                 assert_eq!(printed[place_at + to_place.line_count()], "  }");
             }
+            Verb::Create { .. } => assert_eq!(name(at), "with"),
             Verb::Sub { scope, .. } => {
                 assert_eq!(name(at), "target");
                 if let Scope::Target(target) = scope {
@@ -2285,7 +2335,7 @@ sub {
         let note = "note: the notation cannot rename a file\n";
         assert_eq!(text.contains(note), word == "rename", "{text}");
     }
-    for word in ["copy", "create", "new", "write"] {
+    for word in ["copy", "new", "write"] {
         let failure = failure_of(&format!("{word}\n"));
         assert_eq!(failure.errors[0].headline, format!("unknown verb `{word}`"));
         assert_eq!(failure.errors[0].form, Help::Verbs);
@@ -3130,7 +3180,7 @@ fn an_unknown_verb_gets_the_exact_reply_with_the_verbs_note() {
             "  | ^^^^^^^^^^ not a verb",
             "help: write one verb of the notation, then ` {`",
             "",
-            "note: the verbs are replace, delete, insert, move, and sub; tx exec --help prints the notation",
+            "note: the verbs are replace, delete, insert, move, sub, and create; tx exec --help prints the notation",
             "",
             "error: program rejected with 1 error; nothing staged",
         ],

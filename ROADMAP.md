@@ -24,7 +24,7 @@ Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and s
 | T8 | Started | The harness runs the tx arm in mode A, on Sonnet by default. The A/B runs have 2 runs per arm. Not done: the str_replace, apply_patch and sed arms, 4 or more model families, 3 seeds and mode B. |
 | T9 | Not started | There is no catalogue test. |
 | T10 | Not started | The codes are not the D7 codes. Today: 0 ok, 2 conflict, mismatch or usage error, 3 request or I/O failure, 4 stale on disk. In `tx exec`, a bad program exits 3 and a failed selection exits 2. |
-| T11 | Not started | The verbs are replace, delete, insert, move and sub. |
+| T11 | Done | 2026-12-13: `create` makes a new file in the same transaction as other edits. It refuses a path that has a file, on disk or in a staged `create`. T8 has not measured it yet. |
 | T12 | Not started | There is no code. |
 | T13 | Not started | An `insert` with no blank line between two functions gives no note. |
 | T14 | Not started | There is no `tx report`. |

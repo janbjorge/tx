@@ -45,6 +45,11 @@ pub enum Verb {
         with: String,
         expect: usize,
     },
+    /// `files` holds exactly one path: the parser rejects several.
+    Create {
+        files: Vec<FileRef>,
+        with: Vec<String>,
+    },
 }
 
 /// `version` is `Some(n)` when the path was written as `path@vN`.
