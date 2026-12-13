@@ -19,6 +19,9 @@ mod statement;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod fuzz_tests;
+
 pub use ast::{BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb};
 pub use diagnostic::{Diagnostic, render_rejection};
 pub use parse::parse;

@@ -5,7 +5,10 @@ use crate::lines::{Field, Head, check_form, read_head, to_error};
 use crate::reference::verb_entry;
 use crate::statement::Reader;
 
-/// Read a program. The text must equal the canonical print of the result.
+/// Read a program. The text must equal the canonical print of the result,
+/// except in two forms that ADR-0011 allows: the `with` of replace, insert
+/// and create may hold one line in a block, and a block line of no more
+/// spaces than the block indent reads as an empty line.
 /// The parser reports one error for each bad statement.
 /// One leading byte order mark is dropped, because editors add it and
 /// `trim` keeps it. The canonical print never has one, so a program

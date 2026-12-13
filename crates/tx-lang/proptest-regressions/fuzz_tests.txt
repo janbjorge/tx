@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2e98536d20760e89ec5b60a0ed05315b37ce8da320b3aa93759fc833a4f125a3 # shrinks to source = "insert {\n  file {\n    -\n    _\n  }\n  place { before first line }\n  with {\n     \n \n  }\n}\n"
+cc 545aac1542ad5590a688a18029219f96a742e555941afc968a2e674231ed1159 # shrinks to source = "delete {\n  file { 0 }\n  target { region }\n  from { _ }\n  until { _ }\n}\n\ncreate {\n  file { a }\n  with {\n    }\n  }\n}\n\nreplace {\n  file {\n    _\n    __\n  }\n  target { lines 1..1 }\n  first { }\n  last { }\n  with {\n\n\n  }\n}\n"
