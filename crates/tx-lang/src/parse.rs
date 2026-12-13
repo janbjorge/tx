@@ -6,9 +6,10 @@ use crate::reference::verb_entry;
 use crate::statement::Reader;
 
 /// Read a program. The text must equal the canonical print of the result,
-/// except in two forms that ADR-0011 allows: the `with` of replace, insert
-/// and create may hold one line in a block, and a block line of no more
-/// spaces than the block indent reads as an empty line.
+/// except in three forms that ADR-0011 allows: the `with` of replace, insert
+/// and create may hold one line in a block, a block line of no more
+/// spaces than the block indent reads as an empty line, and a program
+/// whose every line has the same extra indent reads as one without it.
 /// The parser reports one error for each bad statement.
 /// One leading byte order mark is dropped, because editors add it and
 /// `trim` keeps it. The canonical print never has one, so a program
@@ -18,6 +19,8 @@ pub fn parse(source: &str) -> Result<Program, ParseFailure> {
     if let Err(error) = check_line_ends(source) {
         return Err(failure(source, vec![error], false));
     }
+    let dedented = dedent(source);
+    let source = dedented.as_deref().unwrap_or(source);
     let mut lines: Vec<&str> = source.split('\n').collect();
     if lines.last() == Some(&"") {
         lines.pop();
@@ -86,6 +89,24 @@ fn check_line_ends(source: &str) -> Result<(), Diagnostic> {
 /// hold no text, so tx reads the line as an empty line.
 fn only_spaces(line: &str) -> bool {
     line.bytes().all(|byte| byte == b' ')
+}
+
+/// An agent that indents its heredoc gives every line the same extra
+/// indent. The program means the same without it, so tx drops it.
+fn dedent(source: &str) -> Option<String> {
+    let lead = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let first = source.split('\n').find(|line| !only_spaces(line))?;
+    let indent = lead(first);
+    let shallower = |line: &&str| !only_spaces(line) && lead(line) < indent;
+    if indent == 0 || source.split('\n').any(|line| shallower(&line)) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for line in source.split('\n') {
+        // A line of spaces keeps those past the indent: they can be a value.
+        lines.push(&line[indent.min(line.len())..]);
+    }
+    Some(lines.join("\n"))
 }
 
 /// The error carries the canonical print, so the agent can send it back.

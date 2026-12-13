@@ -207,6 +207,7 @@ enum Mutation {
     CrlfLine(Index),
     Bom,
     NoFinalNewline,
+    IndentAll(usize),
     BlankStart,
     BlankEnd,
     BlankRemove(Index),
@@ -240,6 +241,7 @@ fn layout_mutation() -> BoxedStrategy<Mutation> {
         1 => pick().prop_map(Mutation::CrlfLine),
         1 => Just(Mutation::Bom),
         1 => Just(Mutation::NoFinalNewline),
+        1 => (1usize..5).prop_map(Mutation::IndentAll),
         1 => Just(Mutation::BlankStart),
         1 => Just(Mutation::BlankEnd),
         2 => pick().prop_map(Mutation::BlankRemove),
@@ -640,6 +642,19 @@ fn apply(mutation: &Mutation, printed: &str) -> (String, Kind) {
             return (printed.trim_end_matches('\n').to_string(), Kind::Same);
         }
         Mutation::BlankStart => return (format!("\n{printed}"), Kind::Same),
+        // An agent that indents its heredoc indents every line alike.
+        Mutation::IndentAll(count) => {
+            let pad = " ".repeat(*count);
+            let mut lines = Vec::new();
+            for line in printed.split('\n') {
+                lines.push(if line.is_empty() {
+                    String::new()
+                } else {
+                    format!("{pad}{line}")
+                });
+            }
+            return (lines.join("\n"), Kind::Same);
+        }
         Mutation::BlankEnd => return (format!("{printed}\n"), Kind::Same),
         _ => {}
     }
@@ -668,7 +683,7 @@ enum Must {
 
 fn expectation(mutation: &Mutation, kind: Kind) -> Must {
     match mutation {
-        Mutation::Bom | Mutation::PadBlankValue(..) => Must::Accept,
+        Mutation::Bom | Mutation::PadBlankValue(..) | Mutation::IndentAll(_) => Must::Accept,
         Mutation::SpaceBlank(..)
         | Mutation::OneLineAsBlock(_)
         | Mutation::BlockAsInline(_)

@@ -1129,6 +1129,22 @@ fn reports_layout_mistakes_with_the_canonical_line() {
     }
 }
 
+#[test]
+fn an_indent_that_every_line_shares_is_dropped() {
+    let plain = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n    y\n\n    z\n  }\n}\n\ndelete {\n  file { a.py }\n  target { line }\n  where { w }\n}\n";
+    let mut indented = String::new();
+    for line in plain.split_inclusive('\n') {
+        if line != "\n" {
+            indented.push_str("  ");
+        }
+        indented.push_str(line);
+    }
+    assert_eq!(parse(&indented).unwrap().to_string(), plain);
+    // A line with less indent than the first keeps the layout error.
+    let ragged = indented.replacen("  }\n\n", "}\n\n", 1);
+    assert_eq!(first_message(&ragged), "the layout is not canonical");
+}
+
 /// The program that a layout error asks the agent to send.
 fn corrected(source: &str) -> String {
     let failure = parse(source).unwrap_err();

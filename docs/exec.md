@@ -418,7 +418,8 @@ TEXT   raw characters: no quotes and no escapes
 The notation has one canonical spelling for each meaning, and `tx` infers
 nothing.
 The parser accepts a program only when its canonical print equals the
-input byte for byte. One exception: spaces on an empty line do not count.
+input byte for byte. Two exceptions: spaces on an empty line do not count,
+and `tx` drops an indent that every line of the program shares.
 
 | Of | Rule |
 | --- | --- |

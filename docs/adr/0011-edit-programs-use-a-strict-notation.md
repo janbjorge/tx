@@ -36,8 +36,10 @@ ops on 2026-12-10. `exec` is the only edit interface, also for scripts.
 
 The notation has one spelling for each meaning. `parse` accepts a program
 only if the canonical print of the result equals the input byte for byte.
-Two exceptions: spaces on an empty line do not count, and the `with` of
-`replace`, `insert`, and `create` may hold one line in a block.
+Three exceptions: spaces on an empty line do not count, the `with` of
+`replace`, `insert`, and `create` may hold one line in a block, and an
+indent that every line of the program shares is dropped (2026-12-13: 9 of
+159 refusals in a Haiku run were a heredoc indented as a whole).
 
 An error is written for the repair. It has the shape of a Rust compiler
 diagnostic, because agents know that shape: a headline, the program line
