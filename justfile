@@ -55,6 +55,10 @@ docs-serve:
 test *args:
     cargo test --workspace {{args}}
 
+# Run the property tests with many cases in release mode.
+fuzz-deep cases="1000000":
+    PROPTEST_CASES="$1" cargo test --release -p tx-lang -p tx-app fuzz_tests
+
 # Run the A/B token-savings benchmark harness.
 bench *args:
     uv run --script bench/run_ab.py {{args}}

@@ -90,6 +90,7 @@ just layers        # hexagonal crate boundary check
 just docs          # skill sync, doc sources, and checker tests
 just test          # cargo test --workspace
 just check         # runs all five gates above
+just fuzz-deep     # property tests, 1000000 cases, release (CI runs 100000)
 ```
 
 For site changes, also run `just docs-build` with mdBook `0.5.4`.
