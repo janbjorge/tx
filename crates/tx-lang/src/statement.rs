@@ -710,24 +710,11 @@ fn check_path_text(number: usize, text: &str, pad: &str) -> Result<(), Diagnosti
         }
     }
     let quoted = text.starts_with(['"', '\'']) || text.ends_with(['"', '\'']);
-    if quoted && !bare.is_empty() && !bare.contains(char::is_whitespace) {
+    if quoted && !bare.trim().is_empty() {
         return Err(Diagnostic::new(number, "a path has no quotes")
             .at(text)
             .help("write")
-            .help_lines(indented(field_lines("file", &[bare.as_str()]), pad)));
-    }
-    if text.contains(char::is_whitespace) {
-        let mut words = Vec::new();
-        for word in text.split_whitespace() {
-            words.push(word);
-        }
-        return Err(
-            Diagnostic::new(number, "list several files one per line in a block")
-                .at(text)
-                .note("a path cannot contain a space")
-                .help("write")
-                .help_lines(indented(field_lines("file", &words), pad)),
-        );
+            .help_lines(indented(field_lines("file", &[bare.trim()]), pad)));
     }
     Ok(())
 }

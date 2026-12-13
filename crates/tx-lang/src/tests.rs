@@ -1058,11 +1058,6 @@ fn rejects_move_without_destination_parts() {
         8,
         "the `to` field has no `where` field",
     );
-    rejects(
-        &nested("    file { a.py b.py }\n    place { after last line }\n"),
-        6,
-        "a path cannot contain a space",
-    );
 }
 #[test]
 fn rejects_carriage_return() {
@@ -2674,31 +2669,23 @@ fn keeps_paths_with_quote_characters_inside_or_other_marks() {
 }
 
 #[test]
-fn explains_several_words_in_a_path() {
-    for source in [
-        "delete {\n  file { a.py b.py }\n  target { line }\n  where { x }\n}\n",
-        "delete {\n  file { my file.py }\n  target { line }\n  where { x }\n}\n",
-        "delete {\n  file { \"my file.py\" }\n  target { line }\n  where { x }\n}\n",
-        "replace {\n  file { a.py b.py }\n  target { line }\n  where { x }\n  with { y }\n}\n",
-        "move {\n  file { a.py }\n  target { line }\n  where { x }\n  to {\n    file { b.py c.py }\n    place { after last line }\n  }\n}\n",
+fn a_path_can_hold_a_space() {
+    for path in [
+        "my file.py",
+        "a.py b.py",
+        "macos/Secure Input/Overlay.swift",
     ] {
-        assert_eq!(
-            first_message(source),
-            "list several files one per line in a block",
-            "for {source}"
-        );
-        let text = first_text(source);
-        assert!(
-            text.contains("note: a path cannot contain a space\n"),
-            "{text}"
-        );
-        assert!(text.contains("help: write\n"), "{text}");
+        let source =
+            format!("delete {{\n  file {{ {path} }}\n  target {{ line }}\n  where {{ x }}\n}}\n");
+        let Verb::Delete { files, .. } = only_verb(&source) else {
+            panic!("not a delete");
+        };
+        assert_eq!(files, vec![file(path, None)], "for {path}");
+        assert_eq!(parse(&source).unwrap().to_string(), source);
     }
-    let text = first_text("delete {\n  file { a.py b.py }\n  target { line }\n  where { x }\n}\n");
-    assert!(
-        text.ends_with("help: write\n  file {\n    a.py\n    b.py\n  }"),
-        "{text}"
-    );
+    let quoted = "delete {\n  file { \"my file.py\" }\n  target { line }\n  where { x }\n}\n";
+    assert_eq!(first_message(quoted), "a path has no quotes");
+    assert!(first_text(quoted).ends_with("help: write\n  file { my file.py }"));
     for verb in ["delete", "replace"] {
         let with = if verb == "replace" {
             "  with { y }\n"
@@ -3938,12 +3925,6 @@ fn a_block_needs_its_indent_and_its_close() {
 
 #[test]
 fn a_file_field_holds_one_path_on_each_line() {
-    let one = "delete {\n  file { a.rs b.rs }\n  target { line }\n  where { x }\n}\n";
-    assert_eq!(
-        first_message(one),
-        "list several files one per line in a block"
-    );
-    assert!(first_text(one).ends_with("help: write\n  file {\n    a.rs\n    b.rs\n  }"));
     for verb in ["delete", "replace"] {
         let with = if verb == "replace" {
             "  with { y }\n"

@@ -187,8 +187,13 @@ fn path_failure(line: usize, file: &FileRef, reason: &str) -> Failure {
 }
 
 fn missing_file(line: usize, file: &FileRef) -> Failure {
-    let diagnostic = Diagnostic::new(line, format!("file {} does not exist", file.path))
+    let mut diagnostic = Diagnostic::new(line, format!("file {} does not exist", file.path))
         .note("a path is relative to the workspace root");
+    if file.path.contains(char::is_whitespace) {
+        diagnostic = diagnostic.note(
+            "a path can hold spaces: to name several files, write one path on each line of a block",
+        );
+    }
     Failure::new(3, None, diagnostic).marked_path(&file.path)
 }
 

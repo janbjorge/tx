@@ -430,7 +430,7 @@ input byte for byte. One exception: spaces on an empty line do not count.
 | Empty value | `NAME { }` is the one spelling. `with { }` is one empty line, and in `sub` it is an empty replacement. An empty `first` or `last` stands for a line with no text. An empty `where`, `from`, `until`, or `find` is an error. |
 | Order and count | Fields appear at most once and follow the synopsis order (`first` before `last`, `from` before `until`). |
 | Words | Lowercase keywords, no comments. Pass `--intent "..."` for the reason. |
-| Paths | Relative to the workspace root, with no spaces. Put multiple paths on separate lines in a `file` block. |
+| Paths | Relative to the workspace root; a path can hold spaces. Put multiple paths on separate lines in a `file` block. |
 | `@vN` | Optional with `lines N..N`. Without it, `tx` refuses the span when an edit since the file loaded moved or changed those lines. With every other target, `tx` checks the located lines for edits by other actors since that version. A `create` takes no version. |
 | `lines N..N` | Start cannot exceed end. One line is `lines 5..5`. |
 | Single-line fields | `where`, `first`, `last`, `from`, `until`, `find`, and `sub`'s `with` must be one line. |
@@ -538,8 +538,8 @@ all matching lines, `expect any`, regex in `where`, literal `find`, a file
 rename inside a program, including leading comments in a block, scoped
 targets for verbs other than `sub`, and conditional inserts.
 
-Variables, conditions, loops, multi-line patterns, anchor snapping, and
-paths with spaces are not planned.
+Variables, conditions, loops, multi-line patterns, and anchor snapping are
+not planned.
 The [decision record][adr] explains the design rationale.
 
 [adr]: https://github.com/janbjorge/tx/blob/main/docs/adr/0011-edit-programs-use-a-strict-notation.md

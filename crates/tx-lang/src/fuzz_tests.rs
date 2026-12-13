@@ -46,19 +46,18 @@ fn text() -> impl Strategy<Value = String> {
     })
 }
 
-// A path has no white space and no quote, and a `@` would read as a version.
+// A path has no quote and no white space at an end, and a `@` would read as a version.
 fn files(most: usize) -> impl Strategy<Value = Vec<FileRef>> {
     // A map keeps the paths distinct: the parser rejects a path named twice.
     // A version is a whole number above 0, and every verb but `create` may name one.
-    prop::collection::btree_map("[a-z0-9_./é-]{1,10}", prop::option::of(1u64..), 1..=most).prop_map(
-        |paths| {
-            let mut files = Vec::new();
-            for (path, version) in paths {
-                files.push(FileRef { path, version });
-            }
-            files
-        },
-    )
+    let path = "[a-z0-9_./é-]{1,6}( [a-z0-9_./é-]{1,4})?";
+    prop::collection::btree_map(path, prop::option::of(1u64..), 1..=most).prop_map(|paths| {
+        let mut files = Vec::new();
+        for (path, version) in paths {
+            files.push(FileRef { path, version });
+        }
+        files
+    })
 }
 
 fn block_kind() -> impl Strategy<Value = BlockKind> {

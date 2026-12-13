@@ -29,7 +29,7 @@ use std::cmp::Reverse;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-const PATHS: [&str; 2] = ["a.txt", "b.txt"];
+const PATHS: [&str; 2] = ["a.txt", "b c.txt"];
 const ABSENT: &str = "~absent~";
 /// A one-line value that starts with one of these and " {" needs the block form.
 const FIELD_NAMES: [&str; 12] = [

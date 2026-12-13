@@ -1039,6 +1039,24 @@ fn missing_file_is_exit_three() {
 }
 
 #[test]
+fn a_path_can_hold_a_space() {
+    let (mut workspace, _) = setup(&[("my dir/f.txt", WORDS)]);
+    run_ok(
+        &mut workspace,
+        "delete {\n  file { my dir/f.txt }\n  target { line }\n  where { alpha }\n}\n",
+    );
+    assert!(!text(&workspace, "my dir/f.txt").contains("alpha"));
+    let source =
+        "delete {\n  file { my dir/f.txt nope.txt }\n  target { line }\n  where { x }\n}\n";
+    let (mut fresh, _) = setup(&[("my dir/f.txt", WORDS)]);
+    let output = assert_rejected(&mut fresh, source, 3);
+    assert!(
+        output.contains("note: a path can hold spaces: to name several files, write one path on each line of a block\n"),
+        "{output}"
+    );
+}
+
+#[test]
 fn failing_second_statement_stages_nothing_of_the_first() {
     let (mut workspace, _) = setup(&[("f.txt", WORDS), ("g.txt", "q\n")]);
     let source = program(&[
