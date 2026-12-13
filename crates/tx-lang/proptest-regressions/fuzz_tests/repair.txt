@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b00aafd5201c989514ac9834377356d9ea6ee1431b2cb520cc7413f37627e3f2 # shrinks to case = Case { original: Program { statements: [Statement { line: 1, verb: Insert { files: [FileRef { path: "é", version: None }], place: BeforeFirstLine, with: ["", " "] } }] }, text: " insert {\n   file { é }\n   place { before first line }\n   with {\n\n      \n   }\n }\n", kind: Same, must: Accept }
