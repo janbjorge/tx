@@ -1,0 +1,7 @@
+replace {
+  file { f.txt }
+  target { lines 1..2 }
+  first { alpha }
+  last { bravo }
+  with { AB }
+}

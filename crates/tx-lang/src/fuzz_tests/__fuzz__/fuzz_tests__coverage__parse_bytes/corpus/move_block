@@ -1,0 +1,9 @@
+move {
+  file { f.txt }
+  target { line }
+  where { delta }
+  to {
+    file { f.txt }
+    place { before first line }
+  }
+}

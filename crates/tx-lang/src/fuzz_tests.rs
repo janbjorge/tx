@@ -3,6 +3,7 @@
 //! The generator builds trees from the grammar of `tx exec --help`. Each
 //! restriction on a generated value cites the rule that forces it.
 
+mod coverage;
 mod repair;
 
 use proptest::prelude::*;

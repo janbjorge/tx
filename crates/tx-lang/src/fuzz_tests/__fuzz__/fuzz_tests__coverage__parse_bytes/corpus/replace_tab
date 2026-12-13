@@ -1,0 +1,8 @@
+replace {
+  file { f.txt }
+  target { line }
+  where { alpha }
+  with {
+    	indented
+  }
+}

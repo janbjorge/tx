@@ -1,0 +1,9 @@
+replace {
+  file {
+    f.txt
+    g.txt
+  }
+  target { line }
+  where { alpha }
+  with { A }
+}

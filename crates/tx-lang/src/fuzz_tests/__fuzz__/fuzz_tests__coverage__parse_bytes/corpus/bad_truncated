@@ -1,0 +1,3 @@
+replace {
+  file { f.txt }
+  target { line }

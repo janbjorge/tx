@@ -1,0 +1,7 @@
+sub {
+  file { f.txt }
+  target { all lines }
+  find { a(l|n) }
+  with { ${1}X }
+  expect { 1 }
+}

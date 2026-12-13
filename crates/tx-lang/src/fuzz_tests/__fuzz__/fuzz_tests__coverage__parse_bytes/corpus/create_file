@@ -1,0 +1,7 @@
+create {
+  file { g.txt }
+  with {
+    hello
+    world
+  }
+}

@@ -12,6 +12,7 @@
 //! `insert` apply to the indent of the target is the identity.
 
 mod actors;
+mod coverage;
 mod indent;
 mod realistic;
 mod reject;

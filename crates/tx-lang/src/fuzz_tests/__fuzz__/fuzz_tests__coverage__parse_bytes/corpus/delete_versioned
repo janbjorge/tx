@@ -1,0 +1,6 @@
+delete {
+  file { f.txt@v1 }
+  target { lines 2..3 }
+  first { bravo }
+  last { charlie }
+}

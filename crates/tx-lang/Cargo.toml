@@ -11,3 +11,4 @@ workspace = true
 
 [dev-dependencies]
 proptest = "1"
+bolero = "0.13"

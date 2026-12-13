@@ -1,0 +1,5 @@
+delete {
+  file { f.txt }
+  target { line }
+  where { delta }
+}

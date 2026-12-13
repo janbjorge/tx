@@ -18,3 +18,4 @@ tx-lang = { path = "../tx-lang" }
 [dev-dependencies]
 proptest = "1"
 proptest-state-machine = "0.9"
+bolero = "0.13"

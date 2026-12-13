@@ -1,0 +1,6 @@
+replace {
+  file { f.txt }
+  target { block para }
+  where { delta }
+  with { D }
+}

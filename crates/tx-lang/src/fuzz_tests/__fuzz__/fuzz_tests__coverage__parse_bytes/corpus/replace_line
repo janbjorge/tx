@@ -1,0 +1,6 @@
+replace {
+  file { f.txt }
+  target { line }
+  where { bravo }
+  with { BRAVO }
+}

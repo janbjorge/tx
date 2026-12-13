@@ -59,6 +59,10 @@ test *args:
 fuzz-deep cases="1000000":
     PROPTEST_CASES="$1" cargo test --release -p tx-lang -p tx-app fuzz_tests
 
+# Run one coverage-guided fuzz target with libFuzzer (needs nightly and cargo-bolero).
+fuzz-cover package target time="60s":
+    cargo +nightly bolero test -p "$1" "$2" -T "$3"
+
 # Run the A/B token-savings benchmark harness.
 bench *args:
     uv run --script bench/run_ab.py {{args}}
