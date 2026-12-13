@@ -1025,7 +1025,6 @@ fn generator_health() {
 }
 
 #[test]
-#[ignore = "finding: a help-write fix for a field inside `to` has the indent of a statement field"]
 fn write_fix_inside_to_keeps_the_indent() {
     let mutant = "move {\n  file { _ }\n  target { lines 1..1 }\n  first { }\n  last { }\n  to {\n    file {é }\n    place { before first line }\n  }\n}\n";
     let failure = parse(mutant).unwrap_err();
@@ -1046,7 +1045,6 @@ fn offers_corrected_program(mutant: &str) -> bool {
 }
 
 #[test]
-#[ignore = "finding: a block head without its indent gets two opposite errors and no corrected program"]
 fn block_head_without_indent_offers_the_corrected_program() {
     let mutant =
         "replace {\n  file { a }\n  target { line }\n  where { x }\nwith {\n    y\n    z\n  }\n}\n";
@@ -1058,7 +1056,6 @@ fn block_head_without_indent_offers_the_corrected_program() {
 }
 
 #[test]
-#[ignore = "finding: a block head with one space too many gets 'no closing }' and no corrected program"]
 fn block_head_with_a_wrong_indent_offers_the_corrected_program() {
     let mutant = "replace {\n  file { a }\n  target { line }\n  where { x }\n with {\n    y\n    z\n  }\n}\n";
     assert!(
@@ -1069,7 +1066,6 @@ fn block_head_with_a_wrong_indent_offers_the_corrected_program() {
 }
 
 #[test]
-#[ignore = "finding: a space after the } of a value block gets 'no closing }' and no corrected program"]
 fn block_close_with_a_trailing_space_offers_the_corrected_program() {
     let mutant = "replace {\n  file { a }\n  target { line }\n  where { x }\n  with {\n    y\n    z\n  } \n}\n";
     assert!(

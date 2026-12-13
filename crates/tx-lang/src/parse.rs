@@ -1,7 +1,7 @@
 use crate::ast::{Help, ParseFailure, Program, Statement};
 use crate::diagnose::{each_error, top_level};
 use crate::diagnostic::Diagnostic;
-use crate::lines::{Field, Head, check_form, read_head, to_error};
+use crate::lines::{FIELD_NAMES, Field, Head, check_form, read_head, to_error};
 use crate::reference::verb_entry;
 use crate::statement::Reader;
 
@@ -190,6 +190,14 @@ pub(crate) fn is_header(raw: &str) -> bool {
     starts_flush && raw.trim_end().ends_with('{') && raw.trim_end() != "{"
 }
 
+/// A field that opens a block, as in `with {`, even with no indent.
+fn is_field_open(raw: &str) -> bool {
+    let Some(word) = raw.trim_end().strip_suffix(" {") else {
+        return false;
+    };
+    FIELD_NAMES.contains(&word.trim_start().to_ascii_lowercase().as_str())
+}
+
 struct Parser<'source> {
     lines: Vec<&'source str>,
     index: usize,
@@ -295,7 +303,7 @@ impl Parser<'_> {
                 )
                 .help("remove this empty line; an empty line of a value goes in a block"));
             }
-            if is_header(raw)
+            if is_header(raw) && !is_field_open(raw)
                 || verb_entry(&raw.trim().trim_end_matches('{').trim().to_ascii_lowercase())
                     .is_some()
                     && raw.trim_end().ends_with('{')
@@ -309,11 +317,12 @@ impl Parser<'_> {
                     self.verb
                 )));
             }
-            let head = read_head(number, raw)?;
+            let head = read_head(number, raw).map_err(|error| error.deepen(2 * depth))?;
             if matches!(head, Head::Close) {
                 return Ok((fields, number));
             }
-            fields.push(self.field(head, number, depth)?);
+            let field = self.field(head, number, depth);
+            fields.push(field.map_err(|error| error.deepen(2 * depth))?);
         }
     }
 
@@ -345,14 +354,35 @@ impl Parser<'_> {
             (field.inner, field.close) = self.read_fields(depth + 1)?;
             return Ok(field);
         }
-        field.values = match inline {
-            Some(value) => vec![value],
-            None => self.block_values(name, number, indent)?,
+        field.values = if let Some(value) = inline {
+            vec![value]
+        } else {
+            let indent = self.block_indent(indent, 2 * (depth + 1));
+            self.block_values(name, number, indent)?
         };
         // `sub` reads its `with` as one replacement text, not as lines.
         let lines = name == "with" && self.verb != "sub";
         check_form(number, name, field.block, lines, &field.values)?;
         Ok(field)
+    }
+
+    /// The indent of a block whose head has a wrong indent: the one of the
+    /// two whose `}` comes first. A head with the right indent keeps it.
+    fn block_indent(&self, actual: usize, expected: usize) -> usize {
+        if actual == expected {
+            return actual;
+        }
+        let actual_closer = " ".repeat(actual) + "}";
+        let expected_closer = " ".repeat(expected) + "}";
+        for raw in &self.lines[self.index..] {
+            if *raw == expected_closer {
+                return expected;
+            }
+            if *raw == actual_closer {
+                return actual;
+            }
+        }
+        actual
     }
 
     /// The value lines of a block, down to its `}` at the indent of the
@@ -377,7 +407,7 @@ impl Parser<'_> {
                 return Err(unclosed);
             };
             self.index += 1;
-            if raw == closer {
+            if raw.trim_end() == closer {
                 break;
             }
             if only_spaces(raw) && raw.len() <= margin.len() {

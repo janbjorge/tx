@@ -119,6 +119,20 @@ impl Diagnostic {
         self
     }
 
+    /// Indent the lines of the notes and of the help by one margin. A fix
+    /// for a field inside a "to" field needs the indent of that field.
+    #[must_use]
+    pub(crate) fn deepen(mut self, width: usize) -> Self {
+        let margin = " ".repeat(width);
+        let notes = self.notes.iter_mut().chain(self.help.as_mut());
+        for note in notes {
+            for line in &mut note.lines {
+                line.insert_str(0, &margin);
+            }
+        }
+        self
+    }
+
     /// Set the snippet from the program text. A line that the program
     /// does not have leaves no snippet.
     #[must_use]
