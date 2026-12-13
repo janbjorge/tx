@@ -11,6 +11,10 @@ on:
         description: Property test cases per test
         type: string
         default: '100000'
+      time:
+        description: libFuzzer time per coverage target, as in 60s or 10m
+        type: string
+        default: '60s'
 
 permissions:
   contents: read
@@ -46,4 +50,43 @@ jobs:
         with:
           name: proptest-regressions
           path: crates/*/proptest-regressions/
+          if-no-files-found: ignore
+
+  # libFuzzer steers raw bytes by coverage. It needs nightly for the
+  # sanitizer flags. Each target is its own job, so they run side by side.
+  cover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: tx-lang
+            target: fuzz_tests::coverage::parse_bytes
+          - package: tx-app
+            target: fuzz_tests::coverage::exec_bytes
+          - package: tx-app
+            target: fuzz_tests::coverage::exec_program_bytes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: just,cargo-bolero
+      - env:
+          PACKAGE: ${{ matrix.package }}
+          TARGET: ${{ matrix.target }}
+          TIME: ${{ inputs.time || '60s' }}
+        run: just fuzz-cover "$PACKAGE" "$TARGET" "$TIME"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: crashes-${{ strategy.job-index }}
+          path: crates/*/src/fuzz_tests/__fuzz__/*/crashes/
           if-no-files-found: ignore
