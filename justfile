@@ -61,7 +61,7 @@ fuzz-deep cases="1000000":
 
 # Run one coverage-guided fuzz target with libFuzzer (needs nightly and cargo-bolero).
 fuzz-cover package target time="60s":
-    cargo +nightly bolero test -p "$1" "$2" -T "$3"
+    cargo +nightly bolero test -p "$1" "$2" -T "$3" --target "$(rustc +nightly -vV | sed -n 's/^host: //p')"
 
 # Run the A/B token-savings benchmark harness.
 bench *args:
