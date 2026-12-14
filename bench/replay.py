@@ -16,6 +16,7 @@ The summary:
   misread               tx accepts a program but the result is wrong; must be 0
   gain                  a rejected first program is now accepted and right
   as_intended           accepted, and equal to the agent's own fix
+  partial               accepted; each line it adds or removes is in after/
   still rejected        the first errors left, by count: the next thing to fix
 
 Limit: a change to help or error text needs a real run (bench/run.py run --tasks ...).
@@ -28,6 +29,7 @@ import dataclasses
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -57,6 +59,8 @@ class Settings:
     jobs: int
     patterns: run.Patterns = field(default_factory=run.Patterns)
     timeout_s: int = 60
+    # Reads (peek, find, diff, status) change nothing; only these calls are replayed.
+    writes: re.Pattern[str] = re.compile(r"\btx\s+(?:--\S+(?:\s+\S+)?\s+)*(exec|commit|undo|reload)\b")
 
     @property
     def tasks_dir(self) -> Path:
@@ -174,7 +178,7 @@ def shell(s: Settings, ws: Path, command: str) -> tuple[int, str]:
 def replay_calls(s: Settings, ws: Path, t: Transcript, calls: tuple[Call, ...]) -> list[tuple[bool, str]]:
     """Run calls in ws; for each program, whether tx accepted it and what it said."""
     said = []
-    for c in (call for call in calls if call.ran):
+    for c in (call for call in calls if call.ran and s.writes.search(call.command)):
         code, text = shell(s, ws, rewrite(c.command, t.cwd, ws))
         if c.program:
             said.append((not s.patterns.exec_failed(code, text), text))
@@ -189,6 +193,21 @@ def program_alone(s: Settings, task_dir: Path, t: Transcript, call: Call) -> Gen
         [(ok, text)] = replay_calls(s, ws, t, (call,))
         shell(s, ws, "tx commit")
         yield ok, text, ws
+
+
+def lines_of(path: Path) -> Counter[str]:
+    return Counter(path.read_text(errors="replace").splitlines()) if path.is_file() else Counter()
+
+
+def changes_within(before: Path, after: Path, ws: Path) -> bool:
+    """True when every line the program added or removed is added or removed in
+    after/ too: a correct part of the change. Where the lines go is not checked."""
+    names = set(run.files_under(after)) | {k for k in run.files_under(ws) if not k.startswith(".tx/")}
+    for rel in names:
+        b, a, w = lines_of(before / rel), lines_of(after / rel), lines_of(ws / rel)
+        if not (w - b <= a - b and b - w <= b - a):
+            return False
+    return True
 
 
 def tree_problems(ws: Path, want: Path) -> list[str]:
@@ -234,6 +253,8 @@ def replay_task(s: Settings, row: dict[str, Any]) -> Outcome:
             problems = tree_problems(ws, after)
             if not problems:
                 return outcome("first_rejected", "gain")
+            if changes_within(task_dir / "before", after, ws):
+                return outcome("first_rejected", "partial", problems=problems)
             intended = next((c for c in t.programs if c.accepted), None)
             if intended is None:
                 return outcome("first_rejected", "misread", problems=problems)
