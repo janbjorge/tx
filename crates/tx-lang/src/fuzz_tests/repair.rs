@@ -29,10 +29,12 @@ const STRUCTURE: [Role; 3] = [Role::Verb, Role::Field, Role::Close];
 
 /// "Same": the mistake keeps the meaning, so a reading of it is the original
 /// program. "Changed": the mistake alters the program, so tx may only refuse it.
+/// "Read": the mistake is only layout that tx drops, so tx reads the original.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Same,
     Changed,
+    Read,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -376,6 +378,11 @@ fn indentation(doc: &mut Doc, mutation: &Mutation) -> Kind {
                     return Kind::Same;
                 }
                 doc.lines[at] = format!("{}{}", " ".repeat(wanted), &doc.lines[at][indent..]);
+                // finding: a field on one line holds no text, so its indent is only layout.
+                let one_line = doc.roles[at] == Role::Field && !doc.lines[at].ends_with(" {");
+                if one_line {
+                    return Kind::Read;
+                }
                 return kind;
             }
         }
@@ -718,6 +725,7 @@ enum Must {
 
 fn expectation(mutation: &Mutation, kind: Kind) -> Must {
     match mutation {
+        Mutation::Reindent(..) if kind == Kind::Read => Must::Accept,
         Mutation::Bom | Mutation::PadBlankValue(..) | Mutation::IndentAll(_) => Must::Accept,
         Mutation::SpaceBlank(..)
         | Mutation::OneLineAsBlock(_)

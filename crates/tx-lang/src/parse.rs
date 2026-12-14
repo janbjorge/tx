@@ -11,12 +11,12 @@ use crate::refield::refield;
 use crate::statement::Reader;
 
 /// Read a program. The text must equal the canonical print of the result,
-/// except in four forms that ADR-0011 allows: the `with` of replace, insert
+/// except in five forms that ADR-0011 allows: the `with` of replace, insert
 /// and create may hold one line in a block, a block line of no more
 /// spaces than the block indent reads as an empty line, a program
 /// whose every line has the same extra indent reads as one without it,
-/// and a statement whose lines after the header share an extra indent
-/// does too (`reindent`).
+/// a statement whose lines after the header share an extra indent
+/// does too (`reindent`), and a field on one line may have any indent.
 /// The parser reports one error for each bad statement.
 /// One leading byte order mark is dropped, because editors add it and
 /// `trim` keeps it. The canonical print never has one, so a program
@@ -185,7 +185,7 @@ fn reindent(source: &str) -> Option<String> {
             }
             body.push(line[extra.min(line.len())..].to_string());
         }
-        if extra > 0 && !values_keep_their_indent(&body) {
+        if extra > 0 && !values_keep_their_indent(&body, header.starts_with("replace ")) {
             return None;
         }
         changed |= extra > 0;
@@ -197,8 +197,10 @@ fn reindent(source: &str) -> Option<String> {
 }
 
 /// True when each block value of the statement body starts two spaces past
-/// its field, as the canonical layout has it.
-fn values_keep_their_indent(body: &[String]) -> bool {
+/// its field, as the canonical layout has it. The `with` of a replace may
+/// start deeper: exec aligns its first line to the target, so the same
+/// extra spaces before every value line give the same new lines.
+fn values_keep_their_indent(body: &[String], replace: bool) -> bool {
     let lead = |line: &str| line.len() - line.trim_start_matches(' ').len();
     let mut at = 0;
     while at < body.len() {
@@ -216,7 +218,9 @@ fn values_keep_their_indent(body: &[String]) -> bool {
             .filter(|line| !only_spaces(line))
             .map(|line| lead(line))
             .min();
-        if shallowest.is_some_and(|indent| indent != lead(open) + 2) {
+        let aligned = replace && open.trim() == "with {";
+        let margin = lead(open) + 2;
+        if shallowest.is_some_and(|indent| indent != margin && !(aligned && indent > margin)) {
             return false;
         }
         at += end + 1;
@@ -233,6 +237,7 @@ fn check_canonical(source: &str, program: &Program) -> Result<(), Diagnostic> {
     let expected: Vec<&str> = printed.split('\n').collect();
     let actual: Vec<&str> = source.split('\n').collect();
     let (mut at_want, mut index) = (0, 0);
+    let fields = one_line_fields(&expected);
     while at_want < expected.len() || index < actual.len() {
         let (want, found) = (expected.get(at_want).copied(), actual.get(index).copied());
         if want == found || (want == Some("") && found.is_some_and(only_spaces)) {
@@ -241,6 +246,15 @@ fn check_canonical(source: &str, program: &Program) -> Result<(), Diagnostic> {
         }
         if want.is_some_and(|line| one_line_block(line, &actual[index..])) {
             (at_want, index) = (at_want + 1, index + 3);
+            continue;
+        }
+        // A field on one line holds no text before its name: its indent is only layout.
+        if fields.get(at_want) == Some(&true)
+            && want
+                .zip(found)
+                .is_some_and(|(want, found)| found.trim_start_matches(' ') == want.trim_start())
+        {
+            (at_want, index) = (at_want + 1, index + 1);
             continue;
         }
         let number = if want.is_none() {
@@ -279,6 +293,34 @@ fn one_line_block(want: &str, rest: &[&str]) -> bool {
         format!("{indent}}}"),
     ];
     !text.is_empty() && rest.len() >= 3 && rest[..3] == block
+}
+
+/// For each line of a print, true when it is a field on one line, as in
+/// `  where { x }`. The lines of a value block are text, so they are not;
+/// the fields in a `to` block are.
+fn one_line_fields(lines: &[&str]) -> Vec<bool> {
+    let mut rows = vec![false; lines.len()];
+    let mut close: Option<String> = None;
+    for (at, line) in lines.iter().enumerate() {
+        let body = line.trim_start();
+        let indent = &line[..line.len() - body.len()];
+        if let Some(end) = &close {
+            if line == end {
+                close = None;
+            }
+            continue;
+        }
+        if is_field_open(line) && body != "to {" {
+            close = Some(format!("{indent}}}"));
+            continue;
+        }
+        rows[at] = !indent.is_empty()
+            && body.ends_with('}')
+            && body
+                .split_once(" {")
+                .is_some_and(|(name, _)| FIELD_NAMES.contains(&name));
+    }
+    rows
 }
 
 /// The short fix for the first line where the source differs from the print.

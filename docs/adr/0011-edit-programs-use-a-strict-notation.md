@@ -169,11 +169,22 @@ Rejected alternatives:
   pass).
 - The lines of a statement after its header may share an extra indent
   (fields on four spaces, the closer on none or two). `tx` drops it only
-  when each block value starts two spaces past its field, and refuses
-  otherwise: a value two levels deep may mean leading spaces
+  when each block value starts two spaces past its field, or when the
+  value is the `with` of a `replace`, and refuses otherwise: a value two
+  levels deep may mean leading spaces. A `replace` aligns its first new
+  line to the target, so both readings give the same new lines
   (2026-12-14: 115 first programs of the Haiku XL run were refused for
   layout; an offline replay of them accepts 33 more, none misread by this
   rule. The 77 left mostly give block values two levels deep).
+- A field on one line, as in `where { x }`, may have any indent: it holds
+  no text before its name, and the parser reads the same program either
+  way (2026-12-14: with the `replace` reading above, 81 first programs
+  of the Haiku XL run that were still refused for layout give 35 gains
+  and 2 programs equal to the agent's own fix in an offline replay of
+  all 10,097 first programs. First try goes from 9,100 to 9,135. Three
+  become misreads, each in another rule: an insert whose value starts
+  two levels deep, and two `replace` values whose own lines mix
+  indents. The 8,405 first programs that passed before still pass).
 - New lines of an `insert` that sit two or six spaces deeper than the line
   above the place move two spaces left, when the file indents by four
   spaces and every new line has those two spaces. The writer put the

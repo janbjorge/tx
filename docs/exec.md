@@ -481,11 +481,14 @@ TEXT   raw characters: no quotes and no escapes
 The notation has one canonical spelling for each meaning, and `tx` infers
 nothing.
 The parser accepts a program only when its canonical print equals the
-input byte for byte. Two exceptions: spaces on an empty line do not count,
-and `tx` drops an indent that every line of the program shares. It also drops
-an indent that the lines of one statement after its header share, as in
-fields on four spaces. This holds when each block value stays two spaces
-past its field; else the layout error stands, since the spaces may be text.
+input byte for byte, with these exceptions. Spaces on an empty line do not
+count, and `tx` drops an indent that every line of the program shares. It
+also drops an indent that the lines of one statement after its header
+share, as in fields on four spaces. This holds when each block value stays
+two spaces past its field, or when the value is the `with` of a
+`replace`, which `tx` aligns to its target; else the layout error stands,
+since the spaces may be text. A field on one line, as in `where { x }`,
+may have any indent, since it holds no text before its name.
 
 | Of | Rule |
 | --- | --- |
@@ -611,15 +614,16 @@ the line:
   a `create` or a `move` has one file, and a path named twice is an
   error.
 
-If a program has only a layout mistake, such as four spaces before a
-field, the error returns the canonical program ready to resubmit:
+If a program has only a layout mistake, such as a space before the `}`
+that closes the statement, the error returns the canonical program ready
+to resubmit:
 
 ```text
 error: the layout is not canonical
- --> program:2
+ --> program:6
   |
-2 |     file { f.txt }
-  | ^^^^^^^^^^^^^^^^^^ write `  file { f.txt }`
+6 |  }
+  | ^^ write `}`
 help: tx read your program as the program below; send it
 replace {
   file { f.txt }

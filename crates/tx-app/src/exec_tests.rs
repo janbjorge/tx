@@ -3590,6 +3590,21 @@ fn insert_keeps_the_depth_when_two_spaces_may_be_a_nesting_step() {
 }
 
 #[test]
+fn replace_reads_a_body_one_level_deep_and_aligns_its_value() {
+    // Fields on four spaces and the value two levels past `with`: the value
+    // lines keep two extra spaces, and tx aligns them to the target.
+    let (mut workspace, _) = setup(&[("f.rs", "fn f() {\n    a();\n}\n")]);
+    let source = "replace {\n    file { f.rs }\n    target { line }\n    where { a(); }\n    with {\n        b();\n        c();\n    }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "f.rs"),
+        "fn f() {\n    b();\n    c();\n}\n",
+        "{}",
+        response.output
+    );
+}
+
+#[test]
 fn insert_reads_the_indent_unit_of_a_file_with_star_comment_lines() {
     // Lines of a block comment that start with `*` have 1 space; they do not set the unit.
     let (mut workspace, _) = setup(&[("f.php", "/**\n * doc\n */\nfn f() {\n    a();\n}\n")]);

@@ -1185,10 +1185,6 @@ fn reports_layout_mistakes_with_the_canonical_line() {
             1,
         ),
         (
-            "delete {\n    file { a.py }\n  target { line }\n  where { x }\n}\n",
-            2,
-        ),
-        (
             "delete {\n  file { a.py }\n  target { line }\n  WHERE { x }\n}\n",
             4,
         ),
@@ -1244,9 +1240,34 @@ fn a_body_indent_that_would_move_a_value_keeps_the_layout_error() {
     // the text two leading spaces, which the agent likely did not mean.
     let deep = "insert {\n    file { a.py }\n    place { after last line }\n    with {\n        y\n    }\n  }\n";
     assert_eq!(first_message(deep), "the layout is not canonical");
-    // One line of the body less deep than the first keeps it too.
-    let ragged = "delete {\n    file { a.py }\n  target { line }\n  where { x }\n}\n";
-    assert_eq!(first_message(ragged), "the layout is not canonical");
+    let create = "create {\n    file { a.py }\n    with {\n        y\n    }\n}\n";
+    assert_eq!(first_message(create), "the layout is not canonical");
+}
+
+#[test]
+fn a_replace_body_one_level_deep_keeps_its_value_two_past_with() {
+    // Exec aligns the first new line of a replace to its target, so two more
+    // spaces before every value line give the same new lines either way.
+    let deep = "replace {\n    file { a.py }\n    target { line }\n    where { x }\n    with {\n        y\n          z\n    }\n}\n";
+    let plain = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n      y\n        z\n  }\n}\n";
+    assert_eq!(parse(deep).unwrap().to_string(), plain);
+}
+
+#[test]
+fn a_one_line_field_off_its_indent_reads_as_the_canonical_field() {
+    let plain = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n}\n";
+    let ragged = [
+        "delete {\n    file { a.py }\n  target { line }\n  where { x }\n}\n",
+        "delete {\n  file { a.py }\n  target { line }\n      where { x }\n}\n",
+        "delete {\n  file { a.py }\n   target { line }\n  where { x }\n}\n",
+    ];
+    for source in ragged {
+        assert_eq!(parse(source).unwrap().to_string(), plain, "{source}");
+    }
+    // A block field off its indent keeps the error: its value and closer move with it.
+    let block =
+        "replace {\n  file { a.py }\n  target { line }\n  where { x }\n    with {\n    y\n  }\n}\n";
+    assert!(parse(block).is_err());
 }
 
 /// The program that a layout error asks the agent to send.
@@ -1263,13 +1284,13 @@ fn corrected(source: &str) -> String {
 #[test]
 fn layout_error_has_the_exact_text_and_no_closing_note() {
     let source =
-        "replace {\n  file { f.txt }\n    target { line }\n  where { bravo }\n  with { x }\n}\n";
+        "replace {\n  file { f.txt }\n  target { line }  \n  where { bravo }\n  with { x }\n}\n";
     let expected = [
         "error: the layout is not canonical",
         " --> program:3",
         "  |",
-        "3 |     target { line }",
-        "  | ^^^^^^^^^^^^^^^^^^^ write `  target { line }`",
+        "3 |   target { line }",
+        "  | ^^^^^^^^^^^^^^^^^^^ remove the spaces at the end of this line",
         "help: tx read your program as the program below; send it",
         "replace {",
         "  file { f.txt }",
@@ -1322,14 +1343,38 @@ fn rejects_single_mutations_of_canonical_programs() {
     for source in [ALL_VERBS, EXAMPLE_MORE, EXAMPLE_MOVE_AND_FIX] {
         assert!(parse(source).is_ok());
         for mutant in mutate_each_line(source) {
-            let Err(failure) = parse(&mutant) else {
-                panic!("accepted mutant:\n{mutant}");
+            let failure = match parse(&mutant) {
+                // A field on one line holds no text: tx reads it at any indent.
+                Ok(program) if reindented_field(source, &mutant) => {
+                    assert_eq!(program, parse(source).unwrap(), "mutant:\n{mutant}");
+                    continue;
+                }
+                Ok(_) => panic!("accepted mutant:\n{mutant}"),
+                Err(failure) => failure,
             };
             if failure.errors[0].form == Help::None {
                 assert_eq!(corrected(&mutant), source, "mutant:\n{mutant}");
             }
         }
     }
+}
+
+/// True when `mutant` differs from `source` only in the leading spaces of
+/// one line that holds a whole field, as in `  where { x }`.
+fn reindented_field(source: &str, mutant: &str) -> bool {
+    let changed: Vec<(&str, &str)> = source
+        .split('\n')
+        .zip(mutant.split('\n'))
+        .filter(|(line, other)| line != other)
+        .collect();
+    let [(line, other)] = changed.as_slice() else {
+        return false;
+    };
+    let field = line.trim_start();
+    line.starts_with("  ")
+        && field.contains(" { ")
+        && field.ends_with('}')
+        && other.trim_start_matches(' ') == field
 }
 
 #[test]
@@ -2870,7 +2915,7 @@ fn adds_no_layout_note_when_the_indent_is_right() {
 
 #[test]
 fn a_layout_only_failure_has_no_layout_note() {
-    let source = "delete {\n file { a.py }\n target { line }\n where { x }\n}\n";
+    let source = "delete {\n  file { a.py }\n  target { line }\n  where { x }\n }\n";
     let failure = failure_of(source);
     assert!(!failure.layout_note);
     assert!(!failure.to_string().contains("also write"));
@@ -3371,13 +3416,13 @@ fn append_gets_the_exact_reply_with_the_insert_to_send() {
 #[test]
 fn a_layout_failure_gets_the_exact_reply_without_a_closing_note() {
     assert_reply(
-        "delete {\n    file { f.txt }\n  target { line }\n  where { x }\n}\n",
+        "delete {\n  file { f.txt }\n  target { line }\n  where { x }\n }\n",
         &[
             "error: the layout is not canonical",
-            " --> program:2",
+            " --> program:5",
             "  |",
-            "2 |     file { f.txt }",
-            "  | ^^^^^^^^^^^^^^^^^^ write `  file { f.txt }`",
+            "5 |  }",
+            "  | ^^ write `}`",
             "help: tx read your program as the program below; send it",
             "delete {",
             "  file { f.txt }",
@@ -3450,8 +3495,8 @@ fn spaces_on_the_empty_line_between_statements_do_not_count() {
 
 #[test]
 fn another_layout_error_keeps_the_write_label() {
-    let source = "delete {\n    file { a.txt }\n  target { line }\n  where { x }\n}\n";
-    rejects(source, 2, "write `  file { a.txt }`");
+    let source = "delete {\n  file { a.txt }\n  target { line }\n  where { x }\n }\n";
+    rejects(source, 5, "write `}`");
 }
 
 #[test]
