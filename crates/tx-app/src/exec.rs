@@ -383,10 +383,11 @@ impl Site<'_> {
         Err(self.reject(diagnostic))
     }
 
-    /// Give the new lines of an `insert` next to a target the indent of the
-    /// first line of that target, when the writer gave the first new line no indent.
-    /// In a file indented with tabs, first drop the spaces that every new line has
-    /// (see `strip_margin`).
+    /// Normalize the new lines of an `insert` next to a target, in order: drop
+    /// a tab margin (`strip_margin`), drop a two-space slip
+    /// (`drop_margin_slip`), and add the indent of the first target line when
+    /// the writer gave the first new line none (`align`). The fixes are
+    /// independent, so a writer can make more than one mistake at once.
     fn align_insert(
         &self,
         place: &Place,
@@ -408,9 +409,9 @@ impl Site<'_> {
                     .to_string(),
             );
         }
-        if self.drop_margin_slip(edit) {
-            return Ok(());
-        }
+        // A slip and a dropped base indent are two mistakes a writer can make
+        // at once, so the align step below sees the slipped lines too.
+        self.drop_margin_slip(edit);
         let (Place::Before(target) | Place::After(target)) = place else {
             return Ok(());
         };
@@ -446,7 +447,10 @@ impl Site<'_> {
             return false;
         };
         let spaces = |line: &str| line.len() - line.trim_start_matches(' ').len();
-        if first.starts_with('\t') || above.starts_with('\t') || self.tabbed() {
+        // The rule counts spaces. A tab anywhere in the leading white space
+        // makes the indent mixed, which the tab rules own instead.
+        let has_tab = |line: &str| line.trim_start_matches(' ').starts_with('\t');
+        if has_tab(first) || has_tab(above) || self.tabbed() {
             return false;
         }
         let unit = self

@@ -310,6 +310,53 @@ fn margin_slip(file: &File, lines: &[String]) -> bool {
             .is_some_and(|inner| inner.iter().any(|line| line.starts_with('\t')))
 }
 
+/// True when tx would move the new lines of an insert 2 spaces left: the
+/// space-slip rule, which `indent.rs` models. The realistic model leaves those
+/// cases to it, exactly as it leaves the tab-margin case.
+fn space_slip(file: &File, gap: usize, lines: &[String]) -> bool {
+    let spaces = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let has_tab = |line: &str| line.trim_start_matches(' ').starts_with('\t');
+    let blank = |line: &String| line.trim().is_empty();
+    let Some(first) = lines.iter().find(|line| !blank(line)) else {
+        return false;
+    };
+    let Some(above) = file.lines[..gap].iter().rev().find(|line| !blank(line)) else {
+        return false;
+    };
+    if has_tab(first) || has_tab(above) {
+        return false;
+    }
+    let tabs = file
+        .lines
+        .iter()
+        .filter(|line| line.starts_with('\t'))
+        .count();
+    let blanks = file
+        .lines
+        .iter()
+        .filter(|line| line.starts_with(' '))
+        .count();
+    if tabs > blanks {
+        return false;
+    }
+    let unit = file
+        .lines
+        .iter()
+        .filter(|line| !blank(line) && !line.trim_start().starts_with('*'))
+        .map(|line| spaces(line))
+        .filter(|&count| count > 0)
+        .min();
+    let opens = above.trim_end().ends_with(['{', '(', '[', ':']);
+    let Some(deeper) = spaces(first).checked_sub(spaces(above)) else {
+        return false;
+    };
+    let slip = deeper == 6 || (deeper == 2 && !opens);
+    let short = lines
+        .iter()
+        .any(|line| !blank(line) && !line.starts_with("  "));
+    unit == Some(4) && slip && !short
+}
+
 fn cut_splice(files: &[File], spot: &Spot, lines: Vec<String>) -> Result<Splice, Expect> {
     let range = locate(&files[spot.file], &spot.tgt).ok_or(Expect::Rejected)?;
     Ok(Splice {
@@ -342,7 +389,11 @@ fn splices_of(files: &[File], stmt: &Stmt) -> Result<Vec<Splice>, Expect> {
         Stmt::Replace { spot, with } => Ok(vec![cut_splice(files, spot, with.clone())?]),
         Stmt::Delete { spot } => Ok(vec![cut_splice(files, spot, Vec::new())?]),
         Stmt::Insert { place, with } => {
-            if margin_slip(&files[place.file], with) {
+            let file = &files[place.file];
+            if margin_slip(file, with) {
+                return Err(Expect::Unspecified);
+            }
+            if gap_of(file, place).is_some_and(|gap| space_slip(file, gap, with)) {
                 return Err(Expect::Unspecified);
             }
             let splice = insert_splice(files, place, with.clone()).ok_or(Expect::Rejected)?;

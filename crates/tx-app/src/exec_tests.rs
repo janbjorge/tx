@@ -3553,6 +3553,34 @@ fn insert_drops_a_margin_slip_in_a_file_indented_by_four() {
 }
 
 #[test]
+fn insert_slips_then_aligns_to_the_reference_line() {
+    // A slip and a dropped base indent can happen together: the slip leaves the
+    // first line at column 0, then align adds the indent of the target line.
+    let (mut workspace, _) = setup(&[("f.rs", "a\n    b\n")]);
+    let source = "insert {\n  file { f.rs }\n  place { before line }\n  where { b }\n  with {\n      c\n  }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert!(
+        response
+            .output
+            .contains("note: tx aligned 1 new line to the indent of line 2: 4 spaces"),
+        "{}",
+        response.output
+    );
+    assert_eq!(text(&workspace, "f.rs"), "a\n    c\n    b\n");
+}
+
+#[test]
+fn insert_keeps_mixed_white_space_and_does_not_slip() {
+    // A tab in the leading white space is not a space-only indent, so the
+    // space-slip rule leaves the line as written.
+    let (mut workspace, _) = setup(&[("f.rs", "a\n    b\n")]);
+    let source = "insert {\n  file { f.rs }\n  place { before line }\n  where { b }\n  with {\n      \tc\n  }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert!(!response.output.contains("note:"), "{}", response.output);
+    assert_eq!(text(&workspace, "f.rs"), "a\n  \tc\n    b\n");
+}
+
+#[test]
 fn insert_drops_a_margin_slip_after_a_block_opener() {
     // The child of `fn f() {` has 4 spaces; the writer gave it 6.
     let (mut workspace, _) = setup(&[("f.rs", "fn f() {\n    a();\n}\n")]);

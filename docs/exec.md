@@ -78,8 +78,10 @@ deeper than the line above the place is no nesting step. Comment lines
 that start with `*` do not set that indent. `tx` moves
 all new lines two spaces left and says so in a note. It leaves the lines
 alone after a line that ends with `{`, `(`, `[` or `:` when they are
-two deeper, in a file with another indent, and when a line has less than
-two spaces.
+two deeper, in a file with another indent, when a line has less than
+two spaces, and when an indent has a tab. These fixes compose: a slip
+can leave the first line without an indent, and then `tx` adds the
+indent of the target line, as the insert section below describes.
 Inside a multi-line `with` block, every value line starts with the indent
 of `with` plus two spaces: four spaces in a statement.
 `tx` strips those layout spaces and preserves the remaining spaces

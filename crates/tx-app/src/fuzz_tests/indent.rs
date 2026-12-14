@@ -302,7 +302,8 @@ fn drop_slip(file: &File, gap: usize, with: &[String]) -> Option<(Vec<String>, u
         .iter()
         .filter(|line| line.starts_with(' '))
         .count();
-    if tabs > blanks || first.starts_with('\t') || above.starts_with('\t') {
+    let has_tab = |line: &str| line.trim_start_matches(' ').starts_with('\t');
+    if tabs > blanks || has_tab(first) || has_tab(above) {
         return None;
     }
     let unit = file
