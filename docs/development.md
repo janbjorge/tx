@@ -79,6 +79,14 @@ just docs-examples
 The test executes the published tutorial commands in a temporary workspace.
 CI runs this test after the Rust tests.
 
+## Measure agent success
+
+The benchmark runs a coding agent on real commits and scores the files it
+leaves behind.
+Run it after you change the edit notation, the parser, or the help text.
+The [benchmark guide](benchmarks.md) explains the corpus, the runner, and
+the free replay of a saved run.
+
 ## Update and preview the documentation
 
 Update related documentation whenever behavior changes.
