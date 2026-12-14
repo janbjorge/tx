@@ -2,7 +2,7 @@ use crate::ast::{Help, ParseFailure};
 use crate::print::is_inline;
 use crate::{
     BlockKind, Diagnostic, FileRef, Place, Program, Scope, Statement, Target, Verb, parse,
-    reference, render_rejection,
+    parse_noted, reference, render_rejection,
 };
 
 const EXAMPLE_MOVE_AND_FIX: &str = "\
@@ -609,6 +609,60 @@ fn parses_sub_scoped_to_each_target_form() {
 }
 
 #[test]
+fn parses_sub_line_without_where_as_the_line_that_find_matches() {
+    let verb = only_verb(
+        "sub {\n  file { a.py }\n  target { line }\n  find { ^x$ }\n  with { y }\n  expect { 1 }\n}\n",
+    );
+    assert_eq!(
+        verb,
+        Verb::Sub {
+            files: vec![file("a.py", None)],
+            scope: Scope::MatchingLine,
+            find: "^x$".to_string(),
+            with: "y".to_string(),
+            expect: 1,
+        }
+    );
+}
+
+#[test]
+fn rejects_sub_line_without_where_when_find_does_not_follow() {
+    rejects(
+        "sub {\n  file { a.py }\n  target { line }\n  with { y }\n  find { x }\n  expect { 1 }\n}\n",
+        4,
+        "expected `where`",
+    );
+}
+
+#[test]
+fn parses_sub_span_of_one_line_without_first_and_last() {
+    let verb = only_verb(
+        "sub {\n  file { a.py@v2 }\n  target { lines 7..7 }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n",
+    );
+    let Verb::Sub { scope, .. } = verb else {
+        panic!("not a sub");
+    };
+    assert_eq!(
+        scope,
+        Scope::Target(Target::Lines {
+            start: 7,
+            end: 7,
+            first: None,
+            last: None,
+        })
+    );
+}
+
+#[test]
+fn rejects_sub_span_of_two_lines_without_first() {
+    rejects(
+        "sub {\n  file { a.py@v2 }\n  target { lines 7..8 }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n",
+        4,
+        "expected `first`",
+    );
+}
+
+#[test]
 fn keeps_special_characters_in_text_exactly() {
     let text = "  a | b } \"q\" 'r' $1 ${name} $$ \\n \\\\ {  ";
     let source = format!(
@@ -1170,6 +1224,29 @@ fn an_indent_that_every_line_shares_is_dropped() {
     assert_eq!(first_message(&ragged), "the layout is not canonical");
 }
 
+#[test]
+fn a_body_indented_one_level_too_deep_is_dropped() {
+    let plain = "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  with {\n    y\n      z\n  }\n}\n\ndelete {\n  file { a.py }\n  target { line }\n  where { w }\n}\n";
+    // Fields one level deep, the closer flush.
+    let fields = "replace {\n    file { a.py }\n    target { line }\n    where { x }\n    with {\n      y\n        z\n    }\n}\n\ndelete {\n    file { a.py }\n    target { line }\n    where { w }\n}\n";
+    // The closer one level deep too; a block value keeps its relative indent.
+    let closer = fields.replace("\n}\n", "\n  }\n");
+    for source in [fields, closer.as_str()] {
+        assert_eq!(parse(source).unwrap().to_string(), plain, "{source}");
+    }
+}
+
+#[test]
+fn a_body_indent_that_would_move_a_value_keeps_the_layout_error() {
+    // The value starts two levels past `with`: dropping the indent would give
+    // the text two leading spaces, which the agent likely did not mean.
+    let deep = "insert {\n    file { a.py }\n    place { after last line }\n    with {\n        y\n    }\n  }\n";
+    assert_eq!(first_message(deep), "the layout is not canonical");
+    // One line of the body less deep than the first keeps it too.
+    let ragged = "delete {\n    file { a.py }\n  target { line }\n  where { x }\n}\n";
+    assert_eq!(first_message(ragged), "the layout is not canonical");
+}
+
 /// The program that a layout error asks the agent to send.
 fn corrected(source: &str) -> String {
     let failure = parse(source).unwrap_err();
@@ -1643,11 +1720,6 @@ fn keeps_other_field_line_messages() {
     );
     rejects(
         &format!("{head}  where{{ bravo }}\n}}\n"),
-        4,
-        "`where` has a bad value in braces",
-    );
-    rejects(
-        &format!("{head}  where {{ bravo\n}}\n"),
         4,
         "`where` has a bad value in braces",
     );
@@ -3760,7 +3832,6 @@ fn braces_stuck_to_a_one_line_value_are_errors() {
         "  with {x}",
         "  with { x }}",
         "  with{ x }",
-        "  with { x",
     ] {
         let source = replace_with(field);
         rejects(&source, 5, "has a bad value in braces");
@@ -4190,4 +4261,88 @@ fn block_errors_do_not_cascade() {
     let two = "delete {\n  file { a.py }\n  target { line }\n  where {\n  }\n}\n";
     let both = format!("{two}\n{two}");
     assert_eq!(failure_of(&both).errors.len(), 2);
+}
+
+fn with_of(source: &str) -> Vec<String> {
+    let Verb::Replace { with, .. } = only_verb(source) else {
+        panic!("not a replace");
+    };
+    with
+}
+
+#[test]
+fn a_block_line_of_raw_tab_code_keeps_its_tabs() {
+    let source = replace_with("  with {\n\tif x {\n\t\ty\n\t}\n  }");
+    assert_eq!(with_of(&source), ["\tif x {", "\t\ty", "\t}"]);
+    assert_eq!(
+        parse(&source).unwrap().to_string(),
+        source.replace("\n\t", "\n    \t")
+    );
+}
+
+#[test]
+fn a_block_line_at_column_zero_is_text_when_no_line_has_the_margin() {
+    let source = replace_with("  with {\n# title\nbody\n  }");
+    assert_eq!(with_of(&source), ["# title", "body"]);
+    let spaced = replace_with("  with {\na:\n  b: 1\n  }");
+    assert_eq!(with_of(&spaced), ["a:", "  b: 1"]);
+}
+
+#[test]
+fn a_raw_line_beside_lines_with_the_margin_is_refused() {
+    let tab = replace_with("  with {\n    func f() Msg {\n\treturn x\n    }\n  }");
+    rejects(&tab, 7, "has too little indent");
+    let flush = replace_with("  with {\n    a\nb\n  }");
+    rejects(&flush, 7, "has too little indent");
+}
+
+#[test]
+fn a_short_line_that_may_be_a_margin_is_refused() {
+    let mixed = replace_with("  with {\n    a\n  b\n  }");
+    rejects(&mixed, 7, "has too little indent");
+    let only = replace_with("  with {\n  a\n  b\n  }");
+    rejects(&only, 6, "has too little indent");
+    let tabs = replace_with("  with {\n    a\n\t\n  }");
+    rejects(&tabs, 7, "has too little indent");
+    // Spaces before a tab may be a margin with a slip.
+    let spaced = replace_with("  with {\n  \ta\n  }");
+    rejects(&spaced, 6, "has too little indent");
+    // Only new lines come as written, not a text that locates a line.
+    let locate = "delete {\n  file { a.py }\n  target { line }\n  where {\n\tx\n  }\n}\n";
+    rejects(locate, 5, "has too little indent");
+}
+
+#[test]
+fn a_flush_brace_or_header_still_means_an_unclosed_block() {
+    let brace = replace_with("  with {\n    a\n}\n");
+    assert_eq!(first_message(&brace), "`with {` has no closing `}`");
+    let header = replace_with("  with {\nfn f() {\n  }");
+    assert_eq!(first_message(&header), "`with {` has no closing `}`");
+}
+
+#[test]
+fn parse_noted_reports_the_lines_it_read_without_a_margin() {
+    let (_, notes) = parse_noted(&replace_with("  with {\n\ta\n\tb\n  }")).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("2 lines") && notes[0].contains("line 6"),
+        "{notes:?}"
+    );
+    let (_, quiet) = parse_noted(&replace_with("  with {\n    a\n  }")).unwrap();
+    assert_eq!(quiet, Vec::<String>::new());
+}
+
+#[test]
+fn raw_lines_are_read_only_in_replace_and_create() {
+    let create = "create {\n  file { a.py }\n  with {\n\tx\n  }\n}\n";
+    assert!(parse(create).is_ok());
+    let insert =
+        "insert {\n  file { a.py }\n  place { after line }\n  where { x }\n  with {\n\ty\n  }\n}\n";
+    rejects(insert, 6, "has too little indent");
+}
+
+#[test]
+fn a_tab_followed_by_spaces_is_refused() {
+    let mixed = replace_with("  with {\n    a\n\t    b\n  }");
+    rejects(&mixed, 7, "has too little indent");
 }

@@ -1,6 +1,6 @@
 # ADR-0011: Edit programs use a strict notation
 
-Status: Accepted 2026-12-10; revised 2026-12-12
+Status: Accepted 2026-12-10; revised 2026-12-14
 
 ## Context
 
@@ -138,6 +138,43 @@ Rejected alternatives:
   programs of the Haiku XL run were refused for it; an offline replay of
   that run accepts 72 more first programs, with no regression).
   A numbered span never moves to a nearby line.
+- A `where` that several lines contain takes the one line whose whole
+  text it is, apart from spaces at its edges; the reply has a note. The
+  writer copied that line. With two such lines, or none, `tx` refuses
+  (2026-12-14: 144 first programs of the Haiku XL run were refused for
+  a `where` with several lines; an offline replay takes the line the
+  agent meant in 30 of them: 26 gains and 3 equal to the agent's own
+  fix. The 30th result differs only in the indent of the agent's text).
+- A `with` value line of `replace` or `create` that lacks the margin reads
+  as text as written when no value line has the margin and tabs or column
+  0 start it; the reply has a note. It is the same program as one with the
+  margin written out. `insert`, the other fields and a block with some
+  margined lines keep the error: the lines may count from the file or from
+  the block, and an insert would stage them at the depth that the writer
+  guessed (2026-12-14: 141 first programs of the Haiku XL run were refused
+  for a short value line; an offline replay accepts 28: 23 gains and 5
+  equal to the agent's own fix, with no misread and no regression in 720
+  programs that passed before. A first version also took `insert` and
+  lines beside margined ones: it accepted 98 but regressed 3 programs, so
+  it was narrowed twice).
+- The lines of a statement after its header may share an extra indent
+  (fields on four spaces, the closer on none or two). `tx` drops it only
+  when each block value starts two spaces past its field, and refuses
+  otherwise: a value two levels deep may mean leading spaces
+  (2026-12-14: 115 first programs of the Haiku XL run were refused for
+  layout; an offline replay of them accepts 33 more, none misread by this
+  rule. The 77 left mostly give block values two levels deep).
+- A one-line text field with a slip in its braces is read when it has one
+  reading, and the reply has a note: no closing ` }` before a field or a
+  `}`, no space before the closing `}`, or a value that ends with `{` and
+  a space. `tx` refuses every other slip, because a `}` or a trailing
+  space can be text (2026-12-14: 292 first programs of the Haiku XL run
+  were refused for it; an offline replay of them accepts 226 more: 206
+  gains, 14 equal to the agent's own fix, and 6 partial. 12 are misread,
+  each by text or indent that the agent wrote, none by the reading of
+  the braces. The 54 left mostly have a trailing space that is not after a
+  `{`, a value that goes on in the next line, or a `}` that closes the
+  statement).
 - A block does not include the lines above it, such as a decorator.
 
 ## Design rules
@@ -149,7 +186,8 @@ The Zen of Python guided each choice. These rules follow from it.
 3. Fixed order. The fields of a statement have one order.
 4. Required or forbidden. No field is optional.
 5. No hidden state. Each statement names its file.
-6. No guesses. A target with zero or several matches is an error.
+6. No guesses. A target with zero matches is an error. So is a target
+   with several matches, unless one line has exactly the `where` text.
 7. Flat. A statement is one brace group, and statements do not nest.
 8. Words for operations. Symbols only delimit statements and text.
 9. Raw text. Text has no escape sequences. A one-line value may hold
@@ -314,6 +352,19 @@ insert at a place of one line; 35 had neither anchor. The line number and
 the version name the line, and the reply shows the lines around the
 insert. A wider span, a lone anchor and every `target { lines N..N }`
 still need both.
+
+On 2026-12-14, the owner let a `sub` leave out its anchor. A Haiku XL run
+had 240 first programs of this kind: 163 had `target { line }` with no
+`where`, and 77 had `target { lines N..N }` with no `first` and `last`.
+Now `target { line }` with no `where` means the one line that `find`
+matches. `expect` checks the count, and several matching lines are an
+error. A span of one line may leave out `first` and `last`. `tx` refuses
+a sub of the found line when `find` takes the indent and `with` gives
+none back: 4 of the replayed programs did this. An offline replay of the
+240 programs accepts 207 with the right result, 5 as the agent fixed
+them and 1 in part. 4 results are wrong because of the agent's own
+`with` text, not the anchor. 23 are still refused: 10 are spans of
+several lines, which still need `first` and `last`.
 
 [research]: https://github.com/janbjorge/tx/blob/main/research/AGENT_NOTATIONS.md
 [model]: https://github.com/janbjorge/tx/blob/main/research/TURN_MODEL_2026-12-10.md

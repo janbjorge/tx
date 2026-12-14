@@ -75,6 +75,8 @@ struct GapEdit {
 struct Plan {
     ranges: Vec<RangeEdit>,
     gaps: Vec<GapEdit>,
+    /// A note for each line that tx took for an ambiguous `where`, with its statement line.
+    picks: Vec<(usize, String)>,
 }
 
 /// A failed statement. The diagnostic has no span yet when `mark` is set:
@@ -219,6 +221,8 @@ struct Anchor<'a> {
 struct Layout {
     first: usize,
     rows: Vec<String>,
+    /// The notes of the lines that tx took for an ambiguous `where`.
+    picks: std::cell::RefCell<Vec<String>>,
 }
 
 impl Layout {
@@ -229,6 +233,7 @@ impl Layout {
         Self {
             first: statement.line,
             rows: one.to_string().lines().map(str::to_string).collect(),
+            picks: std::cell::RefCell::default(),
         }
     }
 
@@ -242,6 +247,14 @@ impl Layout {
             }
         }
         from
+    }
+
+    /// Keep a note for a line that tx took for an ambiguous `where`.
+    fn pick(&self, note: String) {
+        let mut picks = self.picks.borrow_mut();
+        if !picks.contains(&note) {
+            picks.push(note);
+        }
     }
 
     fn is_block(&self, line: usize) -> bool {
@@ -441,6 +454,12 @@ impl Site<'_> {
             }
         }
         let quoted = self.quote(name, where_text);
+        if let Some(number) = self.whole_line(where_text, &hits) {
+            self.layout.pick(format!(
+                "tx took line {number} for {quoted}: it is the only line with exactly this text"
+            ));
+            return Ok(number);
+        }
         let diagnostic = match hits.as_slice() {
             [only] => return Ok(*only),
             [] => self.no_line(&quoted, where_text, line),
@@ -454,6 +473,26 @@ impl Site<'_> {
             .help("write text that only one of these lines contains"),
         };
         Err(self.reject(diagnostic).marked_field(name, where_text))
+    }
+
+    /// The one of several `hits` that has exactly the `where` text, apart from the
+    /// spaces at its edges: the writer copied that whole line. `None` in doubt.
+    fn whole_line(&self, where_text: &str, hits: &[usize]) -> Option<usize> {
+        let wanted = where_text.trim();
+        if hits.len() < 2 || wanted.is_empty() {
+            return None;
+        }
+        let mut found = None;
+        for &number in hits {
+            if self.buf.lines[number - 1].trim() != wanted {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(number);
+        }
+        found
     }
 
     /// The diagnostic for a `where` that located no line.
@@ -968,6 +1007,9 @@ struct FileCount<'a> {
     matched: Vec<usize>,
     /// Occurrences of the pattern text, read as literal text.
     literal: usize,
+    /// First line of a `target { line }` with no `where`, where the
+    /// replacement drops the indent of the line.
+    dedented: Option<usize>,
 }
 
 impl<S: FileStore> Workspace<S> {
@@ -979,8 +1021,8 @@ impl<S: FileStore> Workspace<S> {
         intent: &str,
         full_diff: bool,
     ) -> (Response, Vec<Event>) {
-        let program = match tx_lang::parse(source) {
-            Ok(program) => program,
+        let (program, notes) = match tx_lang::parse_noted(source) {
+            Ok(parsed) => parsed,
             Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
         };
         match self.plan_program(&program, actor) {
@@ -990,7 +1032,11 @@ impl<S: FileStore> Workspace<S> {
                     Ok(staged) => staged,
                     Err(failure) => return failure,
                 };
-                let report = self.render_report(&program, &plan, &staged, full_diff);
+                let mut report = String::new();
+                for note in &notes {
+                    let _ = writeln!(report, "note: {note}");
+                }
+                report.push_str(&self.render_report(&program, &plan, &staged, full_diff));
                 self.finish_tx(staged, report)
             }
             Err(failures) => self.reject_program(source, actor, failures),
@@ -1116,6 +1162,7 @@ impl<S: FileStore> Workspace<S> {
                 Ok(planned) => {
                     plan.ranges.extend(planned.ranges);
                     plan.gaps.extend(planned.gaps);
+                    plan.picks.extend(planned.picks);
                 }
                 Err(failure) => failures.push(failure),
             }
@@ -1235,6 +1282,9 @@ impl<S: FileStore> Workspace<S> {
                 };
                 plan.ranges = self.plan_sub(&job, actor)?;
             }
+        }
+        for note in layout.picks.take() {
+            plan.picks.push((line, note));
         }
         Ok(plan)
     }
@@ -1373,7 +1423,7 @@ impl<S: FileStore> Workspace<S> {
         let mut counts = Vec::new();
         for site in self.sites(job.layout, job.statement, job.files)? {
             let (from, to) = match job.scope {
-                Scope::AllLines => (1, site.buf.lines.len()),
+                Scope::AllLines | Scope::MatchingLine => (1, site.buf.lines.len()),
                 Scope::Target(target) => site.target(target, job.scope_line())?,
             };
             if !matches!(job.scope, Scope::Target(Target::Lines { .. })) {
@@ -1449,6 +1499,7 @@ fn scan_site<'a>(
         count: 0,
         matched: Vec::new(),
         literal: 0,
+        dedented: None,
     };
     for number in from..=to {
         let text = &site.buf.lines[number - 1];
@@ -1460,6 +1511,10 @@ fn scan_site<'a>(
         found.count += hits;
         found.matched.push(number);
         let replaced = regex.replace_all(text, job.with);
+        let dropped = text.starts_with([' ', '\t']) && !replaced.starts_with([' ', '\t']);
+        if dropped && found.dedented.is_none() && matches!(job.scope, Scope::MatchingLine) {
+            found.dedented = Some(number);
+        }
         if replaced == text.as_str() {
             push_changed_line(&mut claimed, number, text.clone());
         } else {
@@ -1623,6 +1678,41 @@ fn mismatch_failure(
     Failure::new(2, Some(path), diagnostic).marked_field("expect", job.expect.to_string())
 }
 
+/// `target { line }` with no `where`: `find` takes the indent of the line
+/// and `with` gives none back. The writer may have left the indent out of `with`.
+fn dedent_failure(job: &SubJob<'_>, found: &FileCount<'_>, number: usize) -> Failure {
+    let diagnostic = Diagnostic::new(
+        job.with_line(),
+        format!("sub drops the indent of line {number} of {}", found.path),
+    )
+    .label("the new text starts with no indent")
+    .note("the line now")
+    .note_lines([format!("{number}|{}", found.lines[number - 1])])
+    .help("start `with` with the same indent, or start `find` after the indent, or add a `where` if you mean to drop it");
+    Failure::new(2, Some(found.path), diagnostic).marked_field("with", job.with)
+}
+
+/// `target { line }` with no `where`, and `find` matches several lines of a file.
+fn several_lines_failure(
+    job: &SubJob<'_>,
+    counts: &[FileCount<'_>],
+    found: &FileCount<'_>,
+) -> Failure {
+    let diagnostic = Diagnostic::new(
+        job.find_line(),
+        format!(
+            "`target {{ line }}` has no `where`, and `find` matches {} lines of {}",
+            found.matched.len(),
+            found.path
+        ),
+    )
+    .label("must match exactly 1 line")
+    .note("the lines with a match")
+    .note_lines(list_matches(counts))
+    .help("write `where` with text of the one line, or a `find` that matches one line");
+    Failure::new(2, Some(found.path), diagnostic).marked_field("find", job.find)
+}
+
 /// The pattern has no match in one file of several.
 fn absent_failure(counts: &[FileCount<'_>], absent: &FileCount<'_>) -> Failure {
     let mut present = String::new();
@@ -1669,8 +1759,20 @@ fn check_sub_counts(
     if total == 0 {
         return Err(zero_match_failure(job, counts, first_path));
     }
+    if matches!(job.scope, Scope::MatchingLine) {
+        for found in counts {
+            if found.matched.len() > 1 {
+                return Err(several_lines_failure(job, counts, found));
+            }
+        }
+    }
     if total != job.expect {
         return Err(mismatch_failure(job, counts, total, first_path));
+    }
+    for found in counts {
+        if let Some(number) = found.dedented {
+            return Err(dedent_failure(job, found, number));
+        }
     }
     if counts.len() > 1 {
         for found in counts {
@@ -1747,7 +1849,15 @@ impl<S: FileStore> Workspace<S> {
     ) -> String {
         let mut out = String::new();
         for statement in &program.statements {
-            for (header, view) in self.statement_report(statement, plan) {
+            let mut reports = self.statement_report(statement, plan);
+            if let Some((header, _)) = reports.first_mut() {
+                for (at, note) in &plan.picks {
+                    if *at == statement.line {
+                        let _ = write!(header, "\nnote: {note}");
+                    }
+                }
+            }
+            for (header, view) in reports {
                 let tx_id = staged.tx_id;
                 let _ = writeln!(out, "OK tx#{tx_id} line {}: {header}", statement.line);
                 if !full_diff {
@@ -1777,8 +1887,13 @@ impl<S: FileStore> Workspace<S> {
             .iter()
             .filter(|edit| edit.origin.statement == line);
         match &statement.verb {
-            Verb::Sub { files, expect, .. } => {
-                vec![(self.sub_report(files, *expect), String::new())]
+            Verb::Sub {
+                files,
+                scope,
+                expect,
+                ..
+            } => {
+                vec![(self.sub_report(files, scope, *expect), String::new())]
             }
             Verb::Replace { .. } | Verb::Delete { .. } => {
                 ranges.map(|range| self.range_report(plan, range)).collect()
@@ -1839,13 +1954,16 @@ impl<S: FileStore> Workspace<S> {
         )
     }
 
-    fn sub_report(&self, files: &[FileRef], count: usize) -> String {
+    fn sub_report(&self, files: &[FileRef], scope: &Scope, count: usize) -> String {
         let mut report = format!("sub {} in", substitutions_label(count));
         for file in files {
             let Ok(rel) = self.store.resolve_rel_path(&file.path) else {
                 continue;
             };
             let _ = write!(report, " {}@v{}", file.path, self.buffers[&rel].version);
+        }
+        if matches!(scope, Scope::MatchingLine) {
+            report.push_str("\nnote: no `where`: tx took the one line that `find` matches");
         }
         report
     }

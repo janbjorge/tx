@@ -360,7 +360,15 @@ impl Reader {
         }
         let wanted = "`all lines`, `lines N..N`, `line`, `block KIND` or `region`";
         let head = target_head(&field, &names, wanted, (self.pad(), ""))?;
-        Ok(Scope::Target(self.locate(head, false)?))
+        // Without `where`, `line` is the line that `find` matches, and `expect`
+        // checks the count. A span of one line may leave out `first` and `last`
+        // for the same reason: the version names the line, and `find` checks it.
+        if matches!(head, TargetHead::Line)
+            && self.items.front().map(|field| field.name) == Some("find")
+        {
+            return Ok(Scope::MatchingLine);
+        }
+        Ok(Scope::Target(self.locate(head, true)?))
     }
 
     fn place(&mut self) -> Result<Place, Diagnostic> {
@@ -393,8 +401,8 @@ impl Reader {
         }
     }
 
-    /// `point` is true for a place: one of one line may leave out `first`
-    /// and `last`, because the line number and the version name the line.
+    /// `point` is true for a place or a sub scope: one of one line may leave out
+    /// `first` and `last`, because the line number and the version name the line.
     fn locate(&mut self, head: TargetHead, point: bool) -> Result<Target, Diagnostic> {
         Ok(match head {
             TargetHead::Lines(start, end) => {

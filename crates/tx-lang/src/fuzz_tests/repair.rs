@@ -223,6 +223,7 @@ enum Mutation {
     UpperName(Index),
     WideEmpty(Index),
     TightBraces(Index, usize),
+    UnclosedValue(Index),
     OneLineAsBlock(Index),
     BlockAsInline(Index),
     BraceBlock(Index, bool),
@@ -264,6 +265,7 @@ fn shape_mutation() -> BoxedStrategy<Mutation> {
         1 => pick().prop_map(Mutation::UpperName),
         1 => pick().prop_map(Mutation::WideEmpty),
         2 => (pick(), 0usize..3).prop_map(|(at, shape)| Mutation::TightBraces(at, shape)),
+        2 => pick().prop_map(Mutation::UnclosedValue),
         3 => pick().prop_map(Mutation::OneLineAsBlock),
         2 => pick().prop_map(Mutation::BlockAsInline),
         2 => (pick(), any::<bool>()).prop_map(|(at, nested)| Mutation::BraceBlock(at, nested)),
@@ -339,6 +341,19 @@ fn pad_blank_value(doc: &mut Doc, index: Index, count: usize) {
     doc.lines[at] = " ".repeat(count.min(doc.indent(head) + 2));
 }
 
+/// True when the value line is in the `with` of a replace, insert or create.
+fn is_new_lines(doc: &Doc, at: usize) -> bool {
+    let mut head = at;
+    while head > 0 && (doc.roles[head] != Role::Field || !doc.lines[head].ends_with(" {")) {
+        head -= 1;
+    }
+    let mut verb = head;
+    while verb > 0 && doc.roles[verb] != Role::Verb {
+        verb -= 1;
+    }
+    doc.word(head) == "with" && doc.word(verb) != "sub"
+}
+
 fn indentation(doc: &mut Doc, mutation: &Mutation) -> Kind {
     match mutation {
         Mutation::TabIndent(index) => {
@@ -374,6 +389,10 @@ fn indentation(doc: &mut Doc, mutation: &Mutation) -> Kind {
         }
         Mutation::TabValue(index) => {
             if let Some(at) = choose(&doc.rows(&[Role::Value]), *index) {
+                // A tab-led line of new lines is text as written, not a slip.
+                if is_new_lines(doc, at) {
+                    return Kind::Same;
+                }
                 if doc.lines[at].starts_with("    ") {
                     doc.lines[at].replace_range(..4, "\t\t");
                 }
@@ -445,6 +464,15 @@ fn rewrite(doc: &mut Doc, mutation: &Mutation) -> Kind {
                 doc.lines[at] = doc.lines[at].replace("{ }", "{  }");
             }
         }
+        // No closing brace. A value that ends with "}" reads as a tight close, so it stays out.
+        Mutation::UnclosedValue(index) => {
+            let rows = doc.inline_rows(|_, value| plain_value("", value) && !value.ends_with('}'));
+            if let Some(at) = choose(&rows, *index) {
+                let (indent, name, value) = doc.inline(at).unwrap_or_default();
+                doc.lines[at] = format!("{}{name} {{ {value}", " ".repeat(indent));
+                return Kind::Changed;
+            }
+        }
         Mutation::TightBraces(index, shape) => {
             if let Some(at) = choose(&doc.inline_rows(plain_value), *index) {
                 let (indent, name, value) = doc.inline(at).unwrap_or_default();
@@ -500,6 +528,8 @@ fn block_as_inline(doc: &mut Doc, index: Index) -> Kind {
             && doc.roles[at + 1] == Role::Value
             && doc.lines[at + 1].starts_with(&" ".repeat(doc.indent(at) + 2))
             && !doc.lines[at + 1].trim().is_empty()
+            // A value that ends with "{ " is a guess in the one-line form: tx drops the space.
+            && !doc.lines[at + 1].ends_with("{ ")
             && doc.roles[at + 2] == Role::Close;
         if shaped {
             rows.push(at);
@@ -687,6 +717,9 @@ fn expectation(mutation: &Mutation, kind: Kind) -> Must {
         Mutation::SpaceBlank(..)
         | Mutation::OneLineAsBlock(_)
         | Mutation::BlockAsInline(_)
+        // A text field with a slip that has one reading is read; the others are refused.
+        | Mutation::UnclosedValue(_)
+        | Mutation::TightBraces(_, 1)
         | Mutation::BraceBlock(_, true) => Must::Anything,
         Mutation::NoFinalNewline
         | Mutation::BlankStart

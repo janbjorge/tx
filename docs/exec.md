@@ -75,6 +75,17 @@ Inside a multi-line `with` block, every value line starts with the indent
 of `with` plus two spaces: four spaces in a statement.
 `tx` strips those layout spaces and preserves the remaining spaces
 verbatim, so Python or YAML indentation stays exact.
+An agent often pastes the new lines of `replace` or `create` without the
+four spaces, such as Go code with its tabs. When no value line has the
+margin, `tx` reads a line that starts with tabs, or at column 0, as text
+as written, and says so in a note. `replace` then aligns the lines to
+its target. When one value line has the margin, a line without it keeps
+the error, because it may count from the file or from the block. An
+`insert` keeps the error, because tx would stage the lines at the depth
+that the agent guessed. A line of spaces short of the margin is text
+only when some line starts with a tab or at column 0. A line with only a
+tab, a lone `}`, a header-like line and a tab followed by spaces keep
+the error.
 
 You can also replace a single line without reading line numbers first by
 using `target { line }` and `where`.
@@ -241,6 +252,15 @@ sub {
   expect { 1 }
 }
 ```
+
+`target { line }` with no `where` in `sub` means the one line that `find`
+matches. `expect` still counts the substitutions.
+`tx` refuses when `find` matches several lines of a file.
+`tx` also refuses when `find` takes the indent of the line and `with`
+gives none back. Start `with` with the indent, or start `find` after it.
+The reply has a note when `tx` took the line from `find`.
+A scope of one line, as in `target { lines 7..7 }`, may leave out `first`
+and `last`. The version names the line, and `find` and `expect` check it.
 
 `expect` is required and counts substitutions across all files in the
 statement together.
@@ -412,6 +432,8 @@ PLACE is one of:
 
 SCOPE is one of:
   target { all lines }   the file field can then name several paths
+  target { line }        with no where: the one line that find matches
+  target { lines 7..7 }  a span of one line may leave out first and last
   TARGET
 
 KIND   indent, brace, bracket, paren, para
@@ -426,7 +448,10 @@ The notation has one canonical spelling for each meaning, and `tx` infers
 nothing.
 The parser accepts a program only when its canonical print equals the
 input byte for byte. Two exceptions: spaces on an empty line do not count,
-and `tx` drops an indent that every line of the program shares.
+and `tx` drops an indent that every line of the program shares. It also drops
+an indent that the lines of one statement after its header share, as in
+fields on four spaces. This holds when each block value stays two spaces
+past its field; else the layout error stands, since the spaces may be text.
 
 | Of | Rule |
 | --- | --- |
@@ -463,6 +488,24 @@ A value that starts with a field name and `{`, or ends with a space or a
 tab, goes in a block. A slip looks the same as such a value, so `tx`
 refuses the one-line form. The error shows both readings, each with a fix
 that `tx` accepts.
+
+An agent often slips in the braces of a one-line text field: `where`,
+`first`, `last`, `from`, `until`, `find`, or `with`. `tx` reads a slip that
+has one reading, and the reply has a note that names the line:
+
+- The line has no closing ` }`. The next line is a field with the same
+  indent, or a `}` with a smaller indent. `tx` takes the rest of the line
+  as the value. A `}` with the same indent on the next line closes the
+  field, and `tx` drops that line.
+- The closing `}` has no space before it. `tx` adds the space. It refuses
+  when the text ends with `{`, `}`, or `\`, or has more `{` than `}`,
+  because the `}` can be text.
+- The value ends with `{` and one space, as in `where { if ready {  }`.
+  `tx` drops the space.
+
+`tx` refuses every other slip. Examples are a value that ends with
+another space, and a value that goes on in the next line. Text that ends
+with a space goes in a block.
 
 An empty `first` or `last` checks that the line has no text: the line is
 empty, or it holds only white space. Use it for a span that starts or
@@ -510,6 +553,12 @@ note: the lines that contain it
 4|delta
 help: write text that only one of these lines contains
 ```
+
+If several lines contain the `where` text, `tx` takes the line whose whole
+text it is, apart from spaces at its edges, when exactly one line has
+that text. The reply then has a `note:` that names the line. With two
+such lines, or none, `tx` shows the error above. The `from` field of a
+region follows the same rule.
 
 If a program has only a layout mistake, such as four spaces before a
 field, the error returns the canonical program ready to resubmit:

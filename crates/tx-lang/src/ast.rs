@@ -95,6 +95,8 @@ pub enum Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
     AllLines,
+    /// `target { line }` with no `where`: the one line that `find` matches.
+    MatchingLine,
     Target(Target),
 }
 
@@ -155,7 +157,7 @@ impl Scope {
     #[must_use]
     pub fn line_count(&self) -> usize {
         match self {
-            Self::AllLines => 1,
+            Self::AllLines | Self::MatchingLine => 1,
             Self::Target(target) => target.line_count(),
         }
     }

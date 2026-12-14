@@ -466,6 +466,57 @@ fn where_list_is_capped() {
     assert!(!output.contains("11|x"), "{output}");
 }
 
+#[test]
+fn where_takes_the_one_line_with_exactly_the_text() {
+    let (mut workspace, _) = setup(&[("f.txt", "## Debugging\nbody\n### Debugging with Delve\n")]);
+    let response = run_ok(&mut workspace, &delete_line("## Debugging"));
+    assert_eq!(
+        text(&workspace, "f.txt"),
+        "body\n### Debugging with Delve\n"
+    );
+    assert!(
+        response
+            .output
+            .contains("note: tx took line 1 for `where { ## Debugging }`"),
+        "{}",
+        response.output
+    );
+}
+
+#[test]
+fn where_ignores_the_indent_of_the_line_it_takes() {
+    let (mut workspace, _) = setup(&[("f.txt", "    stop()\nstop()  // twice\n")]);
+    run_ok(&mut workspace, &delete_line("stop()"));
+    assert_eq!(text(&workspace, "f.txt"), "stop()  // twice\n");
+}
+
+#[test]
+fn where_refuses_when_two_lines_have_exactly_the_text() {
+    let (mut workspace, _) = setup(&[("f.txt", "a\na b\n  a\n")]);
+    let output = assert_rejected(&mut workspace, &delete_line("a"), 2);
+    assert!(output.starts_with("error: `where { a }` locates 3 lines of f.txt@v1\n"));
+}
+
+#[test]
+fn where_refuses_when_no_line_has_exactly_the_text() {
+    let (mut workspace, _) = setup(&[("f.txt", "a b\nc a\n")]);
+    let output = assert_rejected(&mut workspace, &delete_line("a"), 2);
+    assert!(output.starts_with("error: `where { a }` locates 2 lines of f.txt@v1\n"));
+}
+
+#[test]
+fn sub_where_takes_the_one_line_with_exactly_the_text() {
+    let (mut workspace, _) = setup(&[("f.txt", "x = 1  // old\nx = 1\n")]);
+    let source = "sub {\n  file { f.txt }\n  target { line }\n  where { x = 1 }\n  find { 1 }\n  with { 2 }\n  expect { 1 }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "x = 1  // old\nx = 2\n");
+    assert!(
+        response.output.contains("note: tx took line 2"),
+        "{}",
+        response.output
+    );
+}
+
 const BLOCKS: &str = "def run():\n    a = 1\n\nfn b() {\n    x;\n}\nitems = [\n  1,\n]\ncall(\n  a,\n)\n\npara one\npara two\n\ntail\n";
 
 #[test]
@@ -827,6 +878,97 @@ fn sub_scope_one_line() {
     let source = "sub {\n  file { f.txt }\n  target { line }\n  where { two }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
     run_ok(&mut workspace, source);
     assert_eq!(text(&workspace, "f.txt"), "x\ny two\nx\n");
+}
+
+#[test]
+fn sub_line_without_where_takes_the_one_line_that_find_matches() {
+    let (mut workspace, _) = setup(&[("f.txt", "version: 1\nname: x\n")]);
+    let source = "sub {\n  file { f.txt }\n  target { line }\n  find { ^version: 1$ }\n  with { version: 2 }\n  expect { 1 }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "version: 2\nname: x\n");
+    assert!(
+        response
+            .output
+            .contains("note: no `where`: tx took the one line that `find` matches"),
+        "{}",
+        response.output
+    );
+}
+
+#[test]
+fn sub_line_without_where_rejects_several_matching_lines() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx\ny\n")]);
+    let source = "sub {\n  file { f.txt }\n  target { line }\n  find { x }\n  with { z }\n  expect { 2 }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 2);
+    assert!(output.contains("2 lines"), "{output}");
+    assert!(output.contains("1|x"), "{output}");
+}
+
+#[test]
+fn sub_line_without_where_still_checks_expect() {
+    let (mut workspace, _) = setup(&[("f.txt", "x x\ny\n")]);
+    let source = "sub {\n  file { f.txt }\n  target { line }\n  find { x }\n  with { z }\n  expect { 1 }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 2);
+    assert!(output.contains("has 2 matches, not 1"), "{output}");
+}
+
+#[test]
+fn sub_line_with_where_is_unchanged_by_the_find_rule() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx two\n")]);
+    let source = "sub {\n  file { f.txt }\n  target { line }\n  where { two }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert!(!response.output.contains("note:"), "{}", response.output);
+}
+
+#[test]
+fn sub_span_of_one_line_may_leave_out_first_and_last() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx\nx\n")]);
+    let source = "sub {\n  file { f.txt@v1 }\n  target { lines 2..2 }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "x\ny\nx\n");
+}
+
+#[test]
+fn sub_span_of_two_lines_still_needs_first_and_last() {
+    let (mut workspace, _) = setup(&[("f.txt", "x\nx\nx\n")]);
+    let source = "sub {\n  file { f.txt@v1 }\n  target { lines 2..3 }\n  find { x }\n  with { y }\n  expect { 2 }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 3);
+    assert!(output.contains("expected `first`"), "{output}");
+}
+
+#[test]
+fn sub_line_without_where_refuses_to_drop_the_indent() {
+    let (mut workspace, _) = setup(&[("f.txt", "  version: 1\n")]);
+    let source = "sub {\n  file { f.txt }\n  target { line }\n  find { ^  version: 1$ }\n  with { version: 2 }\n  expect { 1 }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 2);
+    assert!(
+        output.contains("drops the indent of line 1 of f.txt"),
+        "{output}"
+    );
+}
+
+#[test]
+fn sub_line_without_where_accepts_a_with_that_keeps_the_indent() {
+    let (mut workspace, _) = setup(&[("f.txt", "  version: 1\n")]);
+    let source = "sub {\n  file { f.txt }\n  target { line }\n  find { ^  version: 1$ }\n  with {   version: 2 }\n  expect { 1 }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "  version: 2\n");
+}
+
+#[test]
+fn sub_line_without_where_accepts_a_find_that_leaves_the_indent_out() {
+    let (mut workspace, _) = setup(&[("f.txt", "\tversion: 1\n")]);
+    let source = "sub {\n  file { f.txt }\n  target { line }\n  find { version: 1$ }\n  with { version: 2 }\n  expect { 1 }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "\tversion: 2\n");
+}
+
+#[test]
+fn sub_line_with_where_may_still_drop_the_indent() {
+    let (mut workspace, _) = setup(&[("f.txt", "  version: 1\n")]);
+    let source = "sub {\n  file { f.txt }\n  target { line }\n  where { version }\n  find { ^  version: 1$ }\n  with { version: 2 }\n  expect { 1 }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.txt"), "version: 2\n");
 }
 
 #[test]
@@ -3248,4 +3390,79 @@ fn move_keeps_its_lines_next_to_an_indented_line() {
     let response = run_ok(&mut workspace, source);
     assert!(!response.output.contains("note:"), "{}", response.output);
     assert_eq!(text(&workspace, "f.txt"), "f() {\ntop\n    b()\n}\n");
+}
+
+#[test]
+fn a_block_of_raw_tab_lines_is_aligned_by_replace_with_a_note() {
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n\ta()\n}\n")]);
+    let source = "replace {\n  file { f.go }\n  target { line }\n  where { a() }\n  with {\n\t\tb()\n\t\tc()\n  }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert!(
+        response
+            .output
+            .starts_with("note: tx kept 2 lines of `with` as written, from line 6"),
+        "{}",
+        response.output
+    );
+    assert_eq!(text(&workspace, "f.go"), "func f() {\n\tb()\n\tc()\n}\n");
+}
+
+#[test]
+fn an_insert_of_raw_tab_lines_stays_refused() {
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n\ta()\n}\n")]);
+    let source = "insert {\n  file { f.go }\n  place { after line }\n  where { a() }\n  with {\n\tb()\n  }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 3);
+    assert!(output.contains("too little indent"), "{output}");
+}
+
+#[test]
+fn a_block_line_short_of_the_margin_with_no_tab_stays_refused() {
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n\ta()\n}\n")]);
+    let source = "insert {\n  file { f.go }\n  place { after line }\n  where { a() }\n  with {\n    b()\n  c()\n  }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 3);
+    assert!(output.contains("too little indent"), "{output}");
+}
+
+#[test]
+fn a_value_with_no_closing_brace_stages_with_a_note() {
+    let (mut workspace, _) = setup(&[("f.rs", "fn len(&self) -> usize {\n    1\n}\n")]);
+    let source = "replace {\n  file { f.rs }\n  target { line }\n  where { fn len(&self) -> usize {\n  with { fn size(&self) -> usize { }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert!(
+        response.output.starts_with(
+            "note: line 4: the value of `where` had no closing ` }`, so tx took the rest of the line"
+        ),
+        "{}",
+        response.output
+    );
+    assert_eq!(
+        text(&workspace, "f.rs"),
+        "fn size(&self) -> usize {\n    1\n}\n"
+    );
+}
+
+#[test]
+fn a_closing_brace_that_may_end_the_text_stays_refused() {
+    let (mut workspace, _) = setup(&[("f.sh", "echo ${var}\n")]);
+    let source = "replace {\n  file { f.sh }\n  target { line }\n  where { echo ${var}\n  with { echo x }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 3);
+    assert!(output.contains("has a bad value in braces"), "{output}");
+}
+
+#[test]
+fn a_close_below_a_one_line_value_stages_with_a_note() {
+    let (mut workspace, _) = setup(&[("f.gradle", "library(\"A\", \"1\") {\n}\n")]);
+    let source = "replace {\n  file { f.gradle }\n  target { line }\n  where { library(\"A\", \"1\") {\n  }\n  with { library(\"A\", \"2\") {\n  }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert!(
+        response.output.starts_with("note: line 4:"),
+        "{}",
+        response.output
+    );
+    assert!(
+        response.output.contains("note: line 6:"),
+        "{}",
+        response.output
+    );
+    assert_eq!(text(&workspace, "f.gradle"), "library(\"A\", \"2\") {\n}\n");
 }

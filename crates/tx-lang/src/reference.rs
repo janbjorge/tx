@@ -100,6 +100,8 @@ const PLACE_DEFINITION: &str = r"PLACE is one of:
 
 const SCOPE_DEFINITION: &str = r"SCOPE is one of:
   target { all lines }   the file field can then name several paths
+  target { line }        with no where: the one line that find matches
+  target { lines 7..7 }  a span of one line may leave out first and last
   TARGET";
 
 const OUTRO: &str = r"Fields:
@@ -107,7 +109,9 @@ const OUTRO: &str = r"Fields:
            once for each path; each path must match exactly once, or the
            program fails; a move takes one source path; a create takes
            one path, and no file has that path yet
-  where    literal and case-sensitive; it must locate exactly one line
+  where    literal and case-sensitive; it must locate exactly one line;
+           if several lines contain it, tx takes the one line that has
+           exactly this text
   with     the new lines; in replace, tx aligns them to the indent of the
            first target line; in insert before or after a target, tx adds
            that indent when the first new line has none

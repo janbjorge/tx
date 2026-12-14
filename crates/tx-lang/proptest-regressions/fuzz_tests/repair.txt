@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc b00aafd5201c989514ac9834377356d9ea6ee1431b2cb520cc7413f37627e3f2 # shrinks to case = Case { original: Program { statements: [Statement { line: 1, verb: Insert { files: [FileRef { path: "é", version: None }], place: BeforeFirstLine, with: ["", " "] } }] }, text: " insert {\n   file { é }\n   place { before first line }\n   with {\n\n      \n   }\n }\n", kind: Same, must: Accept }
+cc 75c029fc646644c677ca44da2d3577eaf2378fbc4da5bef34a92bba729b8a986 # shrinks to case = Case { original: Program { statements: [Statement { line: 1, verb: Sub { files: [FileRef { path: "é", version: None }], scope: AllLines, find: "a\t", with: "", expect: 1 } }] }, text: "sub {\n  file { é }\n  target { all lines }\n  find {\n\t\ta\t\n  }\n  with { }\n  expect { 1 }\n}\n", kind: Changed, must: Refuse }

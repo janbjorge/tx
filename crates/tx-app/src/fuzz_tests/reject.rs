@@ -474,7 +474,18 @@ proptest! {
         let hits: Vec<usize> = (0..file.lines.len())
             .filter(|index| file.lines[*index].contains(&needle))
             .collect();
-        if let [only] = hits[..] {
+        // Several hits resolve only when exactly one of them is the whole text.
+        let whole: Vec<usize> = hits
+            .iter()
+            .copied()
+            .filter(|index| file.lines[*index].trim() == needle.trim())
+            .collect();
+        let picked = match (&hits[..], &whole[..]) {
+            ([only], _) => Some(*only),
+            (_, [only]) if !needle.trim().is_empty() => Some(*only),
+            _ => None,
+        };
+        if let Some(only) = picked {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
             prop_assert_eq!(text(&workspace, PATH), without(&file, only..only + 1));
         } else {

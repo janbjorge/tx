@@ -145,6 +145,7 @@ fn statement_lines(statement: &Statement) -> Vec<String> {
             let mut body = file_lines(files);
             match scope {
                 Scope::AllLines => body.extend(field_lines("target", &["all lines"])),
+                Scope::MatchingLine => body.extend(field_lines("target", &["line"])),
                 Scope::Target(target) => body.extend(target_lines(target)),
             }
             body.extend(field_lines("find", &[find]));

@@ -1,20 +1,32 @@
+use std::borrow::Cow;
+
 use crate::ast::{Help, ParseFailure, Program, Statement};
 use crate::diagnose::{each_error, top_level};
 use crate::diagnostic::Diagnostic;
-use crate::lines::{FIELD_NAMES, Field, Head, check_form, read_head, to_error};
+use crate::lines::{
+    FIELD_NAMES, Field, Head, Repair, check_form, read_head, repair_head, to_error,
+};
 use crate::reference::verb_entry;
 use crate::statement::Reader;
 
 /// Read a program. The text must equal the canonical print of the result,
-/// except in three forms that ADR-0011 allows: the `with` of replace, insert
+/// except in four forms that ADR-0011 allows: the `with` of replace, insert
 /// and create may hold one line in a block, a block line of no more
-/// spaces than the block indent reads as an empty line, and a program
-/// whose every line has the same extra indent reads as one without it.
+/// spaces than the block indent reads as an empty line, a program
+/// whose every line has the same extra indent reads as one without it,
+/// and a statement whose lines after the header share an extra indent
+/// does too (`reindent`).
 /// The parser reports one error for each bad statement.
 /// One leading byte order mark is dropped, because editors add it and
 /// `trim` keeps it. The canonical print never has one, so a program
 /// that starts with it still round-trips.
 pub fn parse(source: &str) -> Result<Program, ParseFailure> {
+    parse_noted(source).map(|(program, _)| program)
+}
+
+/// `parse`, and a note for each block whose lines tx read as written
+/// because they lack the margin (see `block_values`).
+pub fn parse_noted(source: &str) -> Result<(Program, Vec<String>), ParseFailure> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     if let Err(error) = check_line_ends(source) {
         return Err(failure(source, vec![error], false));
@@ -32,6 +44,9 @@ pub fn parse(source: &str) -> Result<Program, ParseFailure> {
         open_line: 1,
         closed: false,
         bad_indent: false,
+        repaired: Vec::new(),
+        fixes: Vec::new(),
+        notes: Vec::new(),
     };
     let mut statements = Vec::new();
     let mut errors = Vec::new();
@@ -56,10 +71,31 @@ pub fn parse(source: &str) -> Result<Program, ParseFailure> {
         return Err(failure(source, errors, parser.bad_indent));
     }
     let program = Program { statements };
-    if let Err(error) = check_canonical(source, &program) {
+    let margins = parser.restore_margins(source);
+    let actual = apply_fixes(&margins, &parser.fixes);
+    if let Err(error) = check_canonical(&actual, &program) {
+        let fixed = reindent(source).and_then(|text| parse(&text).ok());
+        // The same program, so the indent was only layout.
+        if let Some(fixed) = fixed.filter(|fixed| *fixed == program) {
+            return Ok((fixed, parser.notes));
+        }
         return Err(failure(source, vec![error], false));
     }
-    Ok(program)
+    Ok((program, parser.notes))
+}
+
+/// The text with each repaired line in its canonical spelling. A fix with
+/// no line drops the line.
+fn apply_fixes<'text>(text: &'text str, fixes: &[(usize, Option<String>)]) -> Cow<'text, str> {
+    if fixes.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut lines: Vec<Option<&str>> = text.split('\n').map(Some).collect();
+    for (number, line) in fixes {
+        lines[number - 1] = line.as_deref();
+    }
+    let kept: Vec<&str> = lines.into_iter().flatten().collect();
+    Cow::Owned(kept.join("\n"))
 }
 
 fn failure(source: &str, errors: Vec<Diagnostic>, layout_note: bool) -> ParseFailure {
@@ -107,6 +143,75 @@ fn dedent(source: &str) -> Option<String> {
         lines.push(&line[indent.min(line.len())..]);
     }
     Some(lines.join("\n"))
+}
+
+/// An agent often writes every line of a statement after the header one
+/// level too deep: fields on four spaces, and the closer on none or two.
+/// With the same extra indent on each of those lines, the program means
+/// the same without it, so tx drops it. A block value that would start
+/// past the indent of its field keeps the error: the spaces may be text.
+fn reindent(source: &str) -> Option<String> {
+    let lead = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let lines: Vec<&str> = source.split('\n').collect();
+    let (mut out, mut at, mut changed) = (Vec::new(), 0, false);
+    while at < lines.len() {
+        let header = lines[at];
+        at += 1;
+        out.push(header.to_string());
+        if only_spaces(header) {
+            continue;
+        }
+        if !is_header(header) {
+            return None;
+        }
+        let extra = lines.get(at).map_or(0, |line| lead(line)).saturating_sub(2);
+        let close = lines[at..]
+            .iter()
+            .position(|line| line.trim() == "}" && [0, extra].contains(&lead(line)))?;
+        let mut body = Vec::new();
+        for line in &lines[at..at + close] {
+            if !only_spaces(line) && lead(line) < extra {
+                return None;
+            }
+            body.push(line[extra.min(line.len())..].to_string());
+        }
+        if extra > 0 && !values_keep_their_indent(&body) {
+            return None;
+        }
+        changed |= extra > 0;
+        out.extend(body);
+        out.push("}".to_string());
+        at += close + 1;
+    }
+    changed.then(|| out.join("\n"))
+}
+
+/// True when each block value of the statement body starts two spaces past
+/// its field, as the canonical layout has it.
+fn values_keep_their_indent(body: &[String]) -> bool {
+    let lead = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let mut at = 0;
+    while at < body.len() {
+        let open = &body[at];
+        at += 1;
+        if !is_field_open(open) || open.trim() == "to {" {
+            continue;
+        }
+        let closer = format!("{}}}", " ".repeat(lead(open)));
+        let Some(end) = body[at..].iter().position(|line| *line == closer) else {
+            return false;
+        };
+        let shallowest = body[at..at + end]
+            .iter()
+            .filter(|line| !only_spaces(line))
+            .map(|line| lead(line))
+            .min();
+        if shallowest.is_some_and(|indent| indent != lead(open) + 2) {
+            return false;
+        }
+        at += end + 1;
+    }
+    true
 }
 
 /// The error carries the canonical print, so the agent can send it back.
@@ -207,6 +312,11 @@ struct Parser<'source> {
     /// error after that point leaves the cursor at the next statement.
     closed: bool,
     bad_indent: bool,
+    /// Value lines read as written: their index and the margin they lack.
+    repaired: Vec<(usize, usize)>,
+    notes: Vec<String>,
+    /// The lines that tx read in a slip of their braces, with the program line.
+    fixes: Vec<(usize, Option<String>)>,
 }
 
 impl Parser<'_> {
@@ -317,7 +427,22 @@ impl Parser<'_> {
                     self.verb
                 )));
             }
+            let repair = repair_head(raw, self.lines.get(self.index).copied());
+            let raw = repair.as_ref().map_or(raw, |repair| repair.line.as_str());
             let head = read_head(number, raw).map_err(|error| error.deepen(2 * depth))?;
+            if let Some(Repair {
+                line,
+                note,
+                drop_next,
+            }) = repair
+            {
+                self.fixes.push((number, Some(line)));
+                self.notes.push(format!("line {number}: {note}"));
+                if drop_next {
+                    self.fixes.push((number + 1, None));
+                    self.index += 1;
+                }
+            }
             if matches!(head, Head::Close) {
                 return Ok((fields, number));
             }
@@ -402,32 +527,51 @@ impl Parser<'_> {
                 "write `}}` after the last value line, with the indent of `{name}`"
             ));
         let mut values = Vec::new();
-        loop {
-            let Some(raw) = self.lines.get(self.index).copied() else {
-                return Err(unclosed);
-            };
+        let mut loose = Vec::new();
+        let mut carried = false;
+        let mut found_closer = false;
+        while let Some(raw) = self.lines.get(self.index).copied() {
             self.index += 1;
             if raw.trim_end() == closer {
+                found_closer = true;
                 break;
             }
             if only_spaces(raw) && raw.len() <= margin.len() {
                 values.push(String::new());
             } else if let Some(text) = raw.strip_prefix(margin.as_str()) {
+                carried = true;
                 values.push(text.to_string());
-            } else if raw.trim() == "}" || is_header(raw) {
-                return Err(unclosed);
+            } else if (raw.trim() == "}" && !lead_of(raw).starts_with('\t')) || is_header(raw) {
+                break;
             } else {
-                self.bad_indent = true;
-                return Err(Diagnostic::new(
-                    self.index,
-                    format!("a line of the value of `{name}` has too little indent"),
-                )
-                .help(format!(
-                    "start each value line with {} spaces, two more than `{name}`",
-                    indent + 2
-                )));
+                loose.push(self.index);
+                values.push(raw.to_string());
             }
         }
+        // Only new lines of replace and create may come as written: replace
+        // aligns them to its target, and an insert would stage them at the depth
+        // that the writer guessed.
+        let may_be_loose = name == "with" && matches!(self.verb, "replace" | "create");
+        let refused = if may_be_loose {
+            self.refused_loose(&loose, carried)
+        } else {
+            loose.first().copied()
+        };
+        if let Some(line) = refused {
+            self.bad_indent = true;
+            return Err(Diagnostic::new(
+                line,
+                format!("a line of the value of `{name}` has too little indent"),
+            )
+            .help(format!(
+                "start each value line with {} spaces, two more than `{name}`",
+                indent + 2
+            )));
+        }
+        if !found_closer {
+            return Err(unclosed);
+        }
+        self.keep_loose(name, &loose, margin.len());
         if values.is_empty() {
             return Err(Diagnostic::new(number, format!("`{name} {{` has no value"))
                 .at(format!("{name} {{"))
@@ -437,6 +581,62 @@ impl Parser<'_> {
                 )));
         }
         Ok(values)
+    }
+}
+
+/// The text before the first non-space, non-tab character of a line.
+fn lead_of(raw: &str) -> &str {
+    &raw[..raw.len() - raw.trim_start().len()]
+}
+
+impl Parser<'_> {
+    /// The first value line that must stay refused. A line without the
+    /// margin is text pasted as written only when no value line has the
+    /// margin: next to margined lines it may be absolute to the file or
+    /// relative to the block. A tab starts it, or column 0. A line that
+    /// starts with spaces short of the margin may be a margin with a slip:
+    /// it is text only when some line starts with a tab or at column 0.
+    fn refused_loose(&self, loose: &[usize], margined: bool) -> Option<usize> {
+        if margined {
+            return loose.first().copied();
+        }
+        let lead = |number: &usize| lead_of(self.lines[number - 1]);
+        let tabbed = |number: &usize| {
+            let lead = lead(number);
+            lead.starts_with('\t') && !lead.contains(' ')
+        };
+        let flush = |number: &usize| lead(number).is_empty() || tabbed(number);
+        let flush_somewhere = loose.iter().any(flush);
+        loose.iter().copied().find(|number| {
+            self.lines[number - 1].trim().is_empty() || (!flush(number) && !flush_somewhere)
+        })
+    }
+
+    /// Remember the lines that tx kept as written, and say so in a note.
+    fn keep_loose(&mut self, name: &str, loose: &[usize], width: usize) {
+        let Some(first) = loose.first() else {
+            return;
+        };
+        for number in loose {
+            self.repaired.push((number - 1, width));
+        }
+        let lines = if loose.len() == 1 { "line" } else { "lines" };
+        self.notes.push(format!(
+            "tx kept {} {lines} of `{name}` as written, from line {first}: they lack the margin of {width} spaces",
+            loose.len()
+        ));
+    }
+
+    /// The source with the margin put back before each line kept as written.
+    fn restore_margins<'text>(&self, source: &'text str) -> std::borrow::Cow<'text, str> {
+        if self.repaired.is_empty() {
+            return std::borrow::Cow::Borrowed(source);
+        }
+        let mut lines: Vec<String> = source.split('\n').map(str::to_string).collect();
+        for (at, width) in &self.repaired {
+            lines[*at].insert_str(0, &" ".repeat(*width));
+        }
+        std::borrow::Cow::Owned(lines.join("\n"))
     }
 }
 

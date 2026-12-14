@@ -115,7 +115,18 @@ fn place() -> BoxedStrategy<Place> {
 }
 
 fn scope() -> impl Strategy<Value = Scope> {
-    prop_oneof![Just(Scope::AllLines), target().prop_map(Scope::Target)]
+    prop_oneof![
+        Just(Scope::AllLines),
+        Just(Scope::MatchingLine),
+        target().prop_map(Scope::Target),
+        // A span of one line may leave out `first` and `last`.
+        (1usize..2000).prop_map(|line| Scope::Target(Target::Lines {
+            start: line,
+            end: line,
+            first: None,
+            last: None,
+        })),
+    ]
 }
 
 // A `with` block holds at least one line: `with { }` is one empty line.

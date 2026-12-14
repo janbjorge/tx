@@ -20,11 +20,14 @@ mod statement;
 mod tests;
 
 #[cfg(test)]
+mod brace_tests;
+
+#[cfg(test)]
 mod fuzz_tests;
 
 pub use ast::{BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb};
 pub use diagnostic::{Diagnostic, render_rejection};
-pub use parse::parse;
+pub use parse::{parse, parse_noted};
 pub use reference::reference;
 
 /// The lines of one field of a statement, in the one spelling that the

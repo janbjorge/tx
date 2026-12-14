@@ -195,17 +195,25 @@ enum Stmt {
 
 // ---- the oracle -----------------------------------------------------------------
 
+/// The one line that the anchor locates: the only line that contains it, or else the
+/// only line that has exactly the anchor as its text.
 fn only_line_containing(lines: &[String], anchor: &str) -> Option<usize> {
-    let mut found = None;
+    let mut hits = Vec::new();
+    let mut whole = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        if line.contains(anchor) {
-            if found.is_some() {
-                return None;
-            }
-            found = Some(index);
+        if !line.contains(anchor) {
+            continue;
+        }
+        hits.push(index);
+        if line.trim() == anchor.trim() {
+            whole.push(index);
         }
     }
-    found
+    match (&hits[..], &whole[..]) {
+        ([only], _) => Some(*only),
+        (_, [only]) if !anchor.trim().is_empty() => Some(*only),
+        _ => None,
+    }
 }
 
 /// Span anchors never start or end with white space, so the trimmed line and the
@@ -947,6 +955,14 @@ fn oracle_follows_the_documented_rules() {
         spot: spot(0, Tgt::Line("}".to_string())),
     };
     assert_eq!(expect(&files, &[ambiguous]), Expect::Rejected);
+    let prefixed = [File::from_text("x\nxy\n")];
+    let whole = Stmt::Delete {
+        spot: spot(0, Tgt::Line("x".to_string())),
+    };
+    assert_eq!(
+        expect(&prefixed, &[whole]),
+        Expect::Files(vec!["xy\n".to_string()])
+    );
     let unique = Stmt::Delete {
         spot: spot(0, Tgt::Line(" }".to_string())),
     };

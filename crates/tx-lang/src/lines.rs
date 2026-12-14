@@ -2,6 +2,8 @@
 //! `NAME {` with the value lines below it, closed by `}`. Every other
 //! shape gets a diagnostic that names the exact text to write instead.
 
+use std::cmp::Ordering;
+
 use crate::diagnose::{
     close_comment_error, comment_error, each_error, line_number_error, number_prefix,
     starts_comment,
@@ -111,6 +113,83 @@ pub(crate) fn read_head(number: usize, raw: &str) -> Result<Head, Diagnostic> {
         });
     }
     Err(malformed(number, name, rest, after))
+}
+
+/// A one-line field that a slip in its braces made unreadable, and the
+/// line that tx reads in its place.
+pub(crate) struct Repair {
+    pub line: String,
+    pub note: String,
+    /// True when the next line is the `}` of the field: tx drops that line.
+    pub drop_next: bool,
+}
+
+/// The one reading of a one-line text field with a slip in its braces:
+/// a value that ends with `{ ` before the closing ` }`, a closing `}` with
+/// no space before it, or no closing `}` when the next line is a field,
+/// closes the field, or closes the statement. It returns `None` when the
+/// line has another reading, so the parser refuses it.
+pub(crate) fn repair_head(raw: &str, next: Option<&str>) -> Option<Repair> {
+    let rest = raw.trim_start();
+    let indent = raw.len() - rest.len();
+    let rest = rest.trim_end();
+    let (name, body) = TEXT_NAMES.iter().find_map(|name| {
+        let after = rest.strip_prefix(name)?;
+        Some((*name, after.strip_prefix(" { ")?))
+    })?;
+    let mut drop_next = false;
+    let (value, slip) = if let Some(value) = body.strip_suffix(" }") {
+        let value = value.strip_suffix(' ').filter(|text| text.ends_with('{'))?;
+        (value, "had a space after its last `{`, so tx dropped it")
+    } else if let Some(value) = body.strip_suffix('}') {
+        if !value.ends_with(|ch| !matches!(ch, '{' | '}' | '\\')) || unbalanced(value) {
+            return None;
+        }
+        (
+            value,
+            "had no space before its closing `}`, so tx added one",
+        )
+    } else {
+        let own_line = field_end(indent, next?)?;
+        drop_next = own_line;
+        let slip = if own_line {
+            "had no closing ` }`, so tx took the rest of the line and the `}` below it as the end"
+        } else {
+            "had no closing ` }`, so tx took the rest of the line"
+        };
+        (body, slip)
+    };
+    Some(Repair {
+        line: format!("{}{name} {{ {value} }}", &raw[..indent]),
+        note: format!("the value of `{name}` {slip}"),
+        drop_next,
+    })
+}
+
+/// True when the text has more `{` than `}`: a final `}` may close it.
+fn unbalanced(text: &str) -> bool {
+    text.matches('{').count() > text.matches('}').count()
+}
+
+/// How a field ends, from the line after its head. `Some(true)`: a `}`
+/// with the indent of the field, which closes the field. `Some(false)`: a
+/// field with that indent, or a `}` with a smaller indent, which closes
+/// the statement or a `to` field. `None`: any other line.
+fn field_end(indent: usize, next: &str) -> Option<bool> {
+    let word = next.trim_start();
+    let lead = next.len() - word.len();
+    if word.trim_end() == "}" {
+        return match lead.cmp(&indent) {
+            Ordering::Less => Some(false),
+            Ordering::Equal => Some(true),
+            Ordering::Greater => None,
+        };
+    }
+    let is_field = FIELD_NAMES.iter().any(|name| {
+        word.strip_prefix(name)
+            .is_some_and(|tail| tail.starts_with(" {"))
+    });
+    (is_field && lead == indent).then_some(false)
 }
 
 /// `NAME {  }`, an empty value with two spaces. Its one spelling has one.
