@@ -23,4 +23,4 @@
 - [Edit programs](exec.md)
 - [Command reference](commands.md)
 - [Architecture](architecture.md)
-- [Benchmarks](benchmarks.md)
+- [How we evaluate tx](benchmarks.md)

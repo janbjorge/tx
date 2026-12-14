@@ -1,125 +1,86 @@
-# Benchmarks
+# How we evaluate tx
 
-The edit notation of `tx` only helps if an agent can write it correctly.
-The benchmark in `bench/` measures that: it gives an agent a real change
-and checks whether the agent can make it with `tx` on the first try.
-This page follows one run from the tasks to the result.
+A file editor for agents is only useful if agents can use it.
+So we test `tx` the way an agent meets it: we hand an agent a real code
+change and see whether it can make that change with `tx` alone.
+This page follows one evaluation from the tasks to the result, so you can
+judge the numbers and run the same test yourself.
 
-## Real commits make the tasks
+## The tasks are real commits
 
-A benchmark is only fair when its tasks come from real work.
-`bench/corpus.py` reads the repositories in `bench/corpus/sources.yml`
-and keeps commits that a person wrote and that touch one to three text
+A fair test needs tasks that nobody wrote for `tx`.
+`bench/corpus.py` takes them from the history of open source projects with
+a permissive licence, such as Rails, Ruff, Tokio, and Spring Boot.
+It keeps commits that a person wrote and that touch one to three text
 files.
-It drops bots, AI co-authors, reverts, lockfiles, changes over 60 lines,
-and messages that quote the added code.
-Only repositories with a permissive licence can be a source.
+It drops bots, AI co-authors, reverts, lockfiles, large changes, and
+messages that already quote the added code.
 
-Each kept commit becomes a task folder under
-`bench/corpus/tasks/<slug>/<short-sha>/`.
-The folder holds the commit message, a `meta.yml` file, and the files
+Each kept commit becomes a task with the commit message and the files
 before and after the commit.
-`select` and `extract` build the corpus.
-`check` validates it offline:
-
-```sh
-uv run --script bench/corpus.py check
-```
-
-The data files use a strict YAML subset (`bench/strict_yaml.py`).
-The reader refuses any text that the writer would spell another way, so a
-file has one reading.
-
-## An agent makes each change
-
-`bench/run.py` copies the "before" files into a temporary workspace and
-runs `tx init`.
-It gives the agent the diff of the commit and one rule: use only the `tx`
-CLI, then run `tx commit`.
-The agent learns the notation from `tx --help` and `tx exec --help`.
-The runner denies `cat`, `sed`, `git`, and the other common tools, so
-`tx` is the only way to read or edit a file.
-
-```sh
-uv run --no-project --python 3.14 --script bench/run.py run \
-  --sample 20 --repeat 2 --out /tmp/run
-```
-
-The default agent is `claude` with the `haiku` model.
-Use `--runner`, `--model`, `--tasks`, `--per-repo`, and `--jobs` to
-change the agent, the tasks, and the parallelism.
-Run the same command again to resume, because the runner skips the rows
-that `results.yml` already holds.
+The corpus is in `bench/corpus/tasks/`, and `bench/corpus.py check`
+validates it offline.
 
 ## The files decide the score
 
-The runner never reads what the agent says.
-It compares the workspace with the "after" files, and the task passes when
-every file matches.
+`bench/run.py` copies the "before" files into a fresh workspace and gives
+the agent the diff of the commit.
+The agent learns `tx` from its own help text, and the runner lets it use
+no other tool to read or edit a file.
+The runner then compares the workspace with the "after" files.
+It does not read what the agent says, so a task passes only when every
+file is right.
+
 This gives two numbers.
 The final pass rate counts every task that ends right.
-The first-try rate counts only the tasks where the first `tx exec` call
-was accepted, so it shows how often the notation works without a retry.
+The first-try rate counts the tasks where the first edit program was
+accepted, so it shows how often the notation works without a retry.
+This second number is the one that tells us whether the notation is
+easy to write.
 
-A run writes `results.yml`, one gzip transcript for each task, and
-`summary.md` with the totals, the refusal texts, and the failures.
-A failure has one class, such as `notation` or `wrong_result`.
-Read `wrong_result` first.
-In that case `tx` accepted the program and the files are still wrong.
+## What we measured
 
-## A replay tests a change without an agent
+The largest run used the `haiku` model on 10,097 tasks from 35
+repositories.
+It passed 97% of them, passed 83% on the first try, and cost about USD 58.
+The [run summary][haiku-xl] lists the results by repository and file type,
+and the refusal texts that agents hit most.
+Those refusals tell us which notation rules to change next.
 
-An agent run costs money and takes hours.
-When you change the parser, `bench/replay.py` tests the change on the
-saved transcripts instead:
+We then check each change without paying for a new run.
+`bench/replay.py` replays the saved programs against the current build and
+reports every task that now works, and every task that now breaks.
+A change ships only when the broken count is 0.
+
+## What the numbers do not show
+
+A pass shows that the files match the real commit, so the change can
+still be poor.
+The agent gets the diff, so the test measures the edit language and not
+how well an agent finds the change.
+A model may have seen the commits in training, so newer commits are a
+safer test.
+The large run used one model, so we do not claim that the rates hold for
+another.
+The A/B harness `bench/run_ab.py` compares `tx` with native editing, but
+its mock runner counts bytes divided by four, so its savings are not a
+measure of model cost.
+
+## Run it yourself
+
+You need `uv` and a built `tx`.
+These commands check the corpus, run 20 tasks twice, and replay the run:
 
 ```sh
-uv run --no-project --python 3.14 --script bench/replay.py RUN_DIR \
+uv run --script bench/corpus.py check
+uv run --no-project --python 3.14 --script bench/run.py run \
+  --sample 20 --repeat 2 --out /tmp/run
+uv run --no-project --python 3.14 --script bench/replay.py /tmp/run \
   --out /tmp/replay.yml
 ```
 
-It builds the current `tx` and replays the programs the agent wrote.
-The summary shows the first-try rate in the run and with the new build.
-It also lists the tasks that regressed, the programs that `tx` now
-accepts with a wrong result (misread), and the first errors that remain.
-The first two counts must be 0.
-The last list shows what to fix next.
-
-A replay cannot see a change to help text or error text, because the
-agent never reads them again.
-Test that kind of change with a new run on selected tasks.
-A replay also repeats the agent's later retry, so a program that `tx` now
-accepts can apply an edit twice and show a false `regressed`.
-Replay the write calls one by one before you trust that result.
-
-## Read a result with its limits
-
-The largest run so far used the `haiku` model on 10,097 tasks and cost
-about USD 58 (see the [summary][haiku-xl]).
-It passed 97.3% of the tasks and 83.3% on the first try.
-Keep each run in `research/bench/<date>-<name>/` and compare runs only
-when the task set and the model match.
-
-A pass shows that the files match the real commit.
-The change can still be poor.
-Mode A gives the agent the diff, so it cannot show how well an agent finds
-the change itself.
-A model may have seen the commits in its training data, so prefer tasks
-that are newer than its cutoff.
-A sample of 40 tasks is too small to see a one-point change, so use the
-replay for rules and a large run for a final check.
-
-## Other tools
-
-`bench/run_ab.py` compares `tx` with native file editing, and
-`bench/study_api.py` counts the tokens that the CLI prints on fixed
-tasks.
-The mock runner of `run_ab.py` counts bytes divided by four and uses
-workflows that are not the best ones `tx` allows, so do not quote its
-savings as model cost.
-`bench/shapes.py` counts the edit shapes in the corpus, and
-`bench/latency.py` times the `tx` commands.
-`just bench`, `just bench-api`, and `just bench-test` run these scripts.
-`just check` does not run the benchmark tests.
+The run needs the `claude` CLI, and its cost depends on the model.
+Use `--model` and `--runner` to test another agent.
+Run the same command again to resume an interrupted run.
 
 [haiku-xl]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-13-haiku-xl-350b8d1/summary.md
