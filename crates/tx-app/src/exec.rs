@@ -14,7 +14,7 @@
     reason = "a failure exists only on the error path; boxing it adds noise to every planning step"
 )]
 
-use crate::align::{align, describe_indent, indent_of};
+use crate::align::{align, describe_indent, indent_of, strip_margin};
 use crate::edit::{EditOp, StagedTx, format_conflict};
 use crate::store::{FileStore, state_dir_refusal};
 use crate::sub::{SubRun, push_changed_line, reference_help, undefined_reference};
@@ -323,7 +323,20 @@ impl Site<'_> {
 
     /// Give the new lines of an `insert` next to a target the indent of the
     /// first line of that target, when the writer gave the first new line no indent.
+    /// In a file indented with tabs, first drop the spaces that every new line has
+    /// (see `strip_margin`).
     fn align_insert(&self, place: &Place, head: usize, edit: &mut GapEdit) -> Result<(), Failure> {
+        // Text in a string may start with spaces in a file indented with tabs: an insert
+        // drops shared spaces only when a tab follows them on some line.
+        if let Some(inner) = strip_margin(self.tabbed(), &edit.lines)
+            && inner.iter().any(|line| line.starts_with('\t'))
+        {
+            edit.lines = inner;
+            edit.note = Some(
+                "tx dropped the spaces before every new line: the file indents with tabs"
+                    .to_string(),
+            );
+        }
         let (Place::Before(target) | Place::After(target)) = place else {
             return Ok(());
         };
@@ -338,6 +351,18 @@ impl Site<'_> {
             edit.lines = done.lines;
         }
         Ok(())
+    }
+
+    /// True when more lines of the file start with a tab than with a space.
+    fn tabbed(&self) -> bool {
+        let starts = |letter: char| {
+            self.buf
+                .lines
+                .iter()
+                .filter(|line| line.starts_with(letter))
+                .count()
+        };
+        starts('\t') > starts(' ')
     }
 
     /// Give the new lines of a `replace` the indent of its first target line.

@@ -65,6 +65,12 @@ replace {
 In `replace`, `tx` aligns the new lines to the indent of the first target
 line and adds a note. `insert` follows a narrower rule, given in its
 section. `move` and `sub` add no indentation.
+In a file indented with tabs, an agent often puts the same spaces before
+every new line: a slip into the block margin. `tx` drops those spaces and
+says so in a note. In `insert`, it drops them only when a tab follows them
+on some line, because text in a string can start with spaces. If a line
+still starts with a space after them, that space may stand for a tab, so
+`tx` keeps the rules above.
 Inside a multi-line `with` block, every value line starts with the indent
 of `with` plus two spaces: four spaces in a statement.
 `tx` strips those layout spaces and preserves the remaining spaces

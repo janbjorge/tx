@@ -3024,9 +3024,27 @@ fn replace_with_the_right_indent_has_no_note() {
 }
 
 #[test]
-fn replace_refuses_tabs_against_spaces() {
+fn replace_drops_shared_spaces_against_tabs() {
     let (mut workspace, _) = setup(&[("f.rs", "fn main() {\n\tlet x = 1;\n}\n")]);
     let source = replace_block("f.rs", "        let y = 2;\n        let z = 3;\n");
+    let response = run_ok(&mut workspace, &source);
+    assert!(
+        response
+            .output
+            .contains("tx aligned 2 new lines to the indent of line 2: 1 tab"),
+        "{}",
+        response.output
+    );
+    assert_eq!(
+        text(&workspace, "f.rs"),
+        "fn main() {\n\tlet y = 2;\n\tlet z = 3;\n}\n"
+    );
+}
+
+#[test]
+fn replace_refuses_tabs_against_spaces() {
+    let (mut workspace, _) = setup(&[("f.rs", "fn main() {\n\tlet x = 1;\n}\n")]);
+    let source = replace_block("f.rs", "        let y = 2;\n    let z = 3;\n");
     let output = assert_rejected(&mut workspace, &source, 2);
     assert!(
         output.contains("does not fit the indent of line 2"),
@@ -3080,6 +3098,46 @@ fn insert_before_aligns_a_dropped_indent_and_keeps_the_shape() {
     assert_eq!(
         text(&workspace, "f.kt"),
         "class T {\n  @Test fun b() {\n      check()\n\n  }\n\n  @Test fun a() {\n  }\n}\n"
+    );
+}
+
+#[test]
+fn insert_drops_shared_spaces_against_tabs() {
+    let (mut workspace, _) = setup(&[("f.c", "void f(void)\n{\n\tint a;\n}\n")]);
+    let after_a = "  place { after line }\n  where { int a; }\n";
+    let source = insert_with("f.c", after_a, &["  int b;", "  if (b)", "  \tb++;"]);
+    run_ok(&mut workspace, &source);
+    assert_eq!(
+        text(&workspace, "f.c"),
+        "void f(void)\n{\n\tint a;\n\tint b;\n\tif (b)\n\t\tb++;\n}\n"
+    );
+}
+
+#[test]
+fn insert_drops_the_margin_and_trusts_the_tabs_left() {
+    // The anchor is `}` at column 0; the file still indents with tabs.
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n\ta()\n}\n")]);
+    let before_close = "  place { before line }\n  where { } }\n";
+    let source = insert_with("f.go", before_close, &["  \tb()"]);
+    let response = run_ok(&mut workspace, &source);
+    assert!(
+        response.output.contains("tx dropped the spaces"),
+        "{}",
+        response.output
+    );
+    assert_eq!(text(&workspace, "f.go"), "func f() {\n\ta()\n\tb()\n}\n");
+}
+
+#[test]
+fn insert_keeps_spaces_with_no_tab_after_them() {
+    // Usage text inside a Go raw string, in a file indented with tabs.
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n\tv := 1\n\tu := `\n  -a\n`\n}\n")]);
+    let after_a = "  place { after line }\n  where { -a }\n";
+    let source = insert_with("f.go", after_a, &["    -b"]);
+    run_ok(&mut workspace, &source);
+    assert_eq!(
+        text(&workspace, "f.go"),
+        "func f() {\n\tv := 1\n\tu := `\n  -a\n    -b\n`\n}\n"
     );
 }
 

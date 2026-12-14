@@ -133,7 +133,10 @@ Rejected alternatives:
   refuses. An `insert` next to a target adds the indent of the first target
   line when the first new line has none; else it adds text as written. A
   writer who gives an indent is trusted, because an insert often sits after
-  an opener.
+  an opener. In a file indented with tabs, both drop spaces that every new
+  line starts with, a slip into the block margin (2026-12-14: 112 first
+  programs of the Haiku XL run were refused for it; an offline replay of
+  that run accepts 72 more first programs, with no regression).
   A numbered span never moves to a nearby line.
 - A block does not include the lines above it, such as a decorator.
 

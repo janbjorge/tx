@@ -75,34 +75,77 @@ pub(crate) fn align(target_line: &str, lines: &[String]) -> Result<Option<Aligne
     };
     let add = target.strip_prefix(first);
     let remove = first.strip_prefix(target);
+    if add.is_none() && remove.is_none() {
+        let refused = format!(
+            "the first new line has {} and the target line has {}",
+            describe_indent(first),
+            describe_indent(target)
+        );
+        let Some(inner) = strip_margin(target.contains('\t'), lines) else {
+            return Err(refused);
+        };
+        return match align(target_line, &inner) {
+            Ok(Some(done)) => Ok(Some(done)),
+            Ok(None) => Ok(Some(Aligned {
+                shifted: inner.iter().filter(|line| !is_empty(line)).count(),
+                lines: inner,
+                indent: describe_indent(target),
+            })),
+            Err(_) => Err(refused),
+        };
+    }
     for (index, line) in lines.iter().enumerate() {
         if is_empty(line) {
             aligned.lines.push(line.clone());
             continue;
         }
         aligned.shifted += 1;
-        match (add, remove) {
-            (Some(missing), _) => aligned.lines.push(format!("{missing}{line}")),
-            (None, Some(extra)) => {
-                let Some(rest) = line.strip_prefix(extra) else {
-                    return Err(format!(
-                        "new line {} does not start with {}, which tx would remove",
-                        index + 1,
-                        describe_indent(extra)
-                    ));
-                };
-                aligned.lines.push(rest.to_string());
-            }
-            (None, None) => {
-                return Err(format!(
-                    "the first new line has {} and the target line has {}",
-                    describe_indent(first),
-                    describe_indent(target)
-                ));
-            }
+        if let Some(missing) = add {
+            aligned.lines.push(format!("{missing}{line}"));
+            continue;
         }
+        let extra = remove.unwrap_or_default();
+        let Some(rest) = line.strip_prefix(extra) else {
+            return Err(format!(
+                "new line {} does not start with {}, which tx would remove",
+                index + 1,
+                describe_indent(extra)
+            ));
+        };
+        aligned.lines.push(rest.to_string());
     }
     Ok(Some(aligned))
+}
+
+/// The new lines without the spaces that a writer put before every one of
+/// them in a file indented with tabs: a slip into the block margin. `None`
+/// when the lines share no spaces, or when a line still starts with a space
+/// after them, since that space may stand for a tab or not.
+pub(crate) fn strip_margin(tabbed: bool, lines: &[String]) -> Option<Vec<String>> {
+    let spaces = lines
+        .iter()
+        .filter(|line| !is_empty(line))
+        .map(|line| line.len() - line.trim_start_matches(' ').len())
+        .min()?;
+    if spaces == 0 || !tabbed {
+        return None;
+    }
+    let margin = " ".repeat(spaces);
+    let inner: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            line.strip_prefix(margin.as_str())
+                .unwrap_or(line)
+                .to_string()
+        })
+        .collect();
+    if inner
+        .iter()
+        .any(|line| !is_empty(line) && line.starts_with(' '))
+    {
+        return None;
+    }
+    Some(inner)
 }
 
 #[cfg(test)]

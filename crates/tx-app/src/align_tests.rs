@@ -64,12 +64,34 @@ fn shift_left_impossible() {
 
 #[test]
 fn tabs_against_spaces_is_refused() {
-    let reason = align("\tfoo", &lines(&["  bar"])).unwrap_err();
+    let reason = align("\tfoo", &lines(&["  bar", "baz"])).unwrap_err();
     assert_eq!(
         reason,
         "the first new line has 2 spaces and the target line has 1 tab"
     );
     assert!(align("    foo", &lines(&["\tbar"])).is_err());
+}
+
+#[test]
+fn shared_spaces_before_tabbed_lines_are_margin() {
+    // Haiku wrote each value line two spaces deep and kept the file's tabs after them.
+    assert_eq!(
+        aligned("\tfoo", &["  a {", "  \tb", "", "  }"]),
+        Some(lines(&["\ta {", "\t\tb", "", "\t}"]))
+    );
+    // Spaces left after the margin may stand for a tab, or not: tx refuses.
+    assert!(align("\t\tf(x,", &lines(&["  g(x,", "      y);"])).is_err());
+    // A line of only spaces loses the margin too.
+    assert_eq!(
+        aligned("\tfoo", &["  a", "  ", "  b"]),
+        Some(lines(&["\ta", "", "\tb"]))
+    );
+    let done = align("\tfoo", &lines(&["  \tbar"])).unwrap().unwrap();
+    assert_eq!(done.lines, lines(&["\tbar"]));
+    assert_eq!(
+        done.note(3),
+        "tx aligned 1 new line to the indent of line 3: 1 tab"
+    );
 }
 
 #[test]

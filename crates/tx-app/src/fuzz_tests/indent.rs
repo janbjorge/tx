@@ -230,6 +230,20 @@ fn align_replace(target_line: &str, with: &[String]) -> Option<Aligned> {
     if want == have {
         return Some(unchanged);
     }
+    // A margin slip: spaces before every new line, against a target with a tab.
+    if have.strip_prefix(want).is_none() && want.strip_prefix(have).is_none() {
+        let inner = strip_margin(want.contains('\t'), with)?;
+        let done = align_replace(target_line, &inner)?;
+        let shifted = if done.shifted == 0 {
+            inner.iter().filter(|line| !line.is_empty()).count()
+        } else {
+            done.shifted
+        };
+        return Some(Aligned {
+            lines: done.lines,
+            shifted,
+        });
+    }
     let mut lines = Vec::new();
     let mut shifted = 0;
     for line in with {
@@ -246,6 +260,24 @@ fn align_replace(target_line: &str, with: &[String]) -> Option<Aligned> {
         }
     }
     Some(Aligned { lines, shifted })
+}
+
+/// The lines without the spaces that every one of them starts with, when the
+/// file indents with tabs and no line starts with a space after them.
+fn strip_margin(tabbed: bool, with: &[String]) -> Option<Vec<String>> {
+    let spaces = with
+        .iter()
+        .filter(|line| !line.is_empty())
+        .map(|line| line.len() - line.trim_start_matches(' ').len())
+        .min()?;
+    if spaces == 0 || !tabbed {
+        return None;
+    }
+    let inner: Vec<String> = with
+        .iter()
+        .map(|line| line.get(spaces..).unwrap_or_default().to_string())
+        .collect();
+    (!inner.iter().any(|line| line.starts_with(' '))).then_some(inner)
 }
 
 /// Insert: only a first line with no indent next to a reference with an indent
@@ -274,6 +306,8 @@ struct Note {
     count: usize,
     line: usize,
     indent: String,
+    /// The insert dropped a margin slip and aligned nothing.
+    margin: bool,
 }
 
 enum Expected {
@@ -293,6 +327,7 @@ fn note_for(aligned: &Aligned, reference: &str, line: usize) -> Option<Note> {
         count: aligned.shifted,
         line,
         indent: describe_indent(indent_of(reference)),
+        margin: false,
     })
 }
 
@@ -314,9 +349,27 @@ fn expect_insert(file: &File, place: Place, with: &[String]) -> Expected {
     let Some((gap, reference)) = place_gap(&file.lines, place) else {
         return Expected::Refused;
     };
+    let starts = |letter: char| {
+        file.lines
+            .iter()
+            .filter(|line| line.starts_with(letter))
+            .count()
+    };
+    let margin = strip_margin(starts('\t') > starts(' '), with)
+        .filter(|inner| inner.iter().any(|line| line.starts_with('\t')));
+    let with = margin.as_deref().unwrap_or(with);
     let reference_line = reference.map(|line| file.lines[line - 1].as_str());
     let aligned = align_insert(reference_line, with);
-    let note = reference.and_then(|line| note_for(&aligned, &file.lines[line - 1], line));
+    let note = reference
+        .and_then(|line| note_for(&aligned, &file.lines[line - 1], line))
+        .or_else(|| {
+            margin.is_some().then(|| Note {
+                count: 0,
+                line: 0,
+                indent: String::new(),
+                margin: true,
+            })
+        });
     let mut lines = file.lines.clone();
     lines.splice(gap..gap, aligned.lines);
     done(file, &lines, note)
@@ -760,6 +813,10 @@ fn case_strategy() -> impl Strategy<Value = Case> {
 // ---- properties -----------------------------------------------------------------
 
 fn note_text(note: &Note) -> String {
+    if note.margin {
+        return "note: tx dropped the spaces before every new line: the file indents with tabs"
+            .to_string();
+    }
     let plural = if note.count == 1 { "" } else { "s" };
     format!(
         "note: tx aligned {} new line{plural} to the indent of line {}: {}",
@@ -834,7 +891,9 @@ fn model_agrees_with_the_hand_written_alignment_tests() {
     let right = align_replace("    foo", &lines(&["  a", "b"])).map(|done| done.lines);
     assert_eq!(right, Some(lines(&["    a", "  b"])));
     assert!(align_replace("  foo", &lines(&["      a", "  b"])).is_none());
-    assert!(align_replace("\tfoo", &lines(&["  bar"])).is_none());
+    assert!(align_replace("\tfoo", &lines(&["  bar", "baz"])).is_none());
+    let margin = align_replace("\tfoo", &lines(&["  bar", "  \tbaz"])).map(|done| done.lines);
+    assert_eq!(margin, Some(lines(&["\tbar", "\t\tbaz"])));
     assert_eq!(
         align_replace("", &lines(&["  bar"])).map(|done| done.shifted),
         Some(0)

@@ -17,7 +17,8 @@
 //! New lines carry an indent that makes the alignment of replace and insert the
 //! identity: replace gets the exact indent of its first target line; an insert
 //! before or after a target never gives an unindented first line below an
-//! indented reference line.
+//! indented reference line. An insert that tx strips of a margin in a file
+//! indented with tabs is left to `indent.rs`, which models it.
 
 use super::{File, join_lines};
 use crate::test_support::{MemStore, assert_nothing_staged, run, setup, text};
@@ -287,6 +288,20 @@ fn insert_splice(files: &[File], place: &Place, lines: Vec<String>) -> Option<Sp
     })
 }
 
+/// True when tx drops the spaces before every new line of an insert into a file
+/// indented with tabs, and then aligns what is left: not the identity.
+fn margin_slip(file: &File, lines: &[String]) -> bool {
+    let starts = |letter: char| {
+        file.lines
+            .iter()
+            .filter(|line| line.starts_with(letter))
+            .count()
+    };
+    starts('\t') > starts(' ')
+        && crate::align::strip_margin(true, lines)
+            .is_some_and(|inner| inner.iter().any(|line| line.starts_with('\t')))
+}
+
 fn cut_splice(files: &[File], spot: &Spot, lines: Vec<String>) -> Result<Splice, Expect> {
     let range = locate(&files[spot.file], &spot.tgt).ok_or(Expect::Rejected)?;
     Ok(Splice {
@@ -319,6 +334,9 @@ fn splices_of(files: &[File], stmt: &Stmt) -> Result<Vec<Splice>, Expect> {
         Stmt::Replace { spot, with } => Ok(vec![cut_splice(files, spot, with.clone())?]),
         Stmt::Delete { spot } => Ok(vec![cut_splice(files, spot, Vec::new())?]),
         Stmt::Insert { place, with } => {
+            if margin_slip(&files[place.file], with) {
+                return Err(Expect::Unspecified);
+            }
             let splice = insert_splice(files, place, with.clone()).ok_or(Expect::Rejected)?;
             Ok(vec![splice])
         }
