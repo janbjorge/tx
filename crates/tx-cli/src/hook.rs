@@ -297,6 +297,18 @@ fn parse_stop_snapshot(log_data: Option<&Value>, mark: Option<u64>) -> StopSnaps
     snapshot
 }
 
+/// Quotes a path for a POSIX shell. A path of only safe characters stays as it is.
+fn shell_quote(path: &str) -> String {
+    let is_safe = !path.is_empty()
+        && path
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "_./@%+=:,-".contains(character));
+    if is_safe {
+        return path.to_owned();
+    }
+    format!("'{}'", path.replace('\'', r"'\''"))
+}
+
 fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision {
     // A repeat stop after a block would loop forever when the commit keeps failing.
     if payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true) {
@@ -305,7 +317,11 @@ fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision
     let is_cursor = payload.get("hook_event_name").and_then(Value::as_str) == Some("stop");
     if !snapshot.dirty_files.is_empty() {
         // A bare commit would also write the staged edits of other actors.
-        let commit = format!("tx commit {}", snapshot.dirty_files.join(" "));
+        let mut commit = String::from("tx commit");
+        for path in &snapshot.dirty_files {
+            commit.push(' ');
+            commit.push_str(&shell_quote(path));
+        }
         let message = format!(
             "Uncommitted tx edits remain in RAM ({}). Run `{commit}` before finishing. \
              If the commit fails as stale, run `tx reload` first. \
@@ -589,6 +605,44 @@ mod tests {
             panic!("expected block");
         };
         assert!(body.contains("tx commit --all <path>"), "{body}");
+    }
+
+    fn stop_reason_for(dirty_files: &[&str]) -> String {
+        let payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
+        let snapshot = StopSnapshot {
+            dirty_files: dirty_files.iter().map(|path| (*path).to_owned()).collect(),
+            ..Default::default()
+        };
+        let HookDecision::BlockJson(body) = evaluate_stop_event(&payload, &snapshot) else {
+            panic!("expected block");
+        };
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        parsed["reason"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn stop_block_reason_quotes_a_path_with_a_space() {
+        let reason = stop_reason_for(&["src/lib.rs", "my file.txt"]);
+        assert!(
+            reason.contains("`tx commit src/lib.rs 'my file.txt'`"),
+            "{reason}"
+        );
+        assert!(reason.contains("(src/lib.rs, my file.txt)"), "{reason}");
+    }
+
+    #[test]
+    fn stop_block_reason_escapes_a_single_quote_in_a_path() {
+        let reason = stop_reason_for(&["it's.rs"]);
+        assert!(reason.contains(r"`tx commit 'it'\''s.rs'`"), "{reason}");
+    }
+
+    #[test]
+    fn stop_block_reason_keeps_a_plain_path_unquoted() {
+        let reason = stop_reason_for(&["src/a-b_c.d/@x%y+z=w:v,u.rs"]);
+        assert!(
+            reason.contains("`tx commit src/a-b_c.d/@x%y+z=w:v,u.rs`"),
+            "{reason}"
+        );
     }
 
     #[test]
