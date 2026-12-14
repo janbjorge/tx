@@ -97,6 +97,10 @@ Dirty staged buffers supply search content directly, without those
 disk-read limits.
 A missing search result therefore does not prove that the text is absent.
 
+`tx peek`, `tx exec`, and `tx reload` load files up to 32 MiB.
+They refuse a larger file with exit code 3, and they stage nothing.
+Each loaded line becomes one string in memory and in the state database.
+
 ## New files need an initial disk entry
 
 The current editing workflow loads existing files.

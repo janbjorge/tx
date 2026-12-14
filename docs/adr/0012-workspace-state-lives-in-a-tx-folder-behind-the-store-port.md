@@ -1,6 +1,6 @@
 # ADR-0012: Workspace state lives in .tx/ behind the Store port
 
-Status: Accepted 2026-12-11; revised 2026-12-11
+Status: Accepted 2026-12-11; revised 2026-12-14
 
 ## Context
 
@@ -31,7 +31,7 @@ the same root. Outside a workspace, a command fails with exit code 2.
 database and its WAL file. `tx` never creates `.tx/` by itself.
 
 The state stays in one SQLite file in WAL mode. A request that can write
-starts with `BEGIN IMMEDIATE` and waits up to 5 s for the lock. A
+starts with `BEGIN IMMEDIATE` and waits up to 30 s for the lock. A
 request that never writes starts with a deferred `BEGIN`. It reads one
 consistent state and does not wait for a writer. `handle` picks the
 kind from the request type. A read-only request that tries to write

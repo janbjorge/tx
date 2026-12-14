@@ -367,6 +367,35 @@ fn open_waits_for_busy_timeout_when_another_connection_holds_lock() {
 }
 
 #[test]
+fn begin_waits_past_five_seconds_for_another_writer() {
+    use std::sync::mpsc;
+
+    let path = temp_db_path("begin_long_lock");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let holder_path = path.clone();
+
+    // The holder keeps the write lock longer than the old 5 s busy timeout.
+    let holder = thread::spawn(move || {
+        let conn = Connection::open(&holder_path).expect("holder open");
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .expect("holder begin immediate");
+        locked_tx.send(()).expect("signal lock acquired");
+        thread::sleep(Duration::from_millis(6000));
+        conn.execute_batch("COMMIT;").expect("holder commit");
+    });
+
+    locked_rx.recv().expect("wait for lock");
+    let begin = store.begin();
+    holder.join().expect("holder thread");
+
+    assert_eq!(begin, Ok(()));
+    store.commit().expect("commit");
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn migration_v1_to_v2_to_v3_to_v4_preserves_sessions_and_defaults_base_version() {
     let path = temp_db_path("migrate_v1_v2_v3_v4");
     {

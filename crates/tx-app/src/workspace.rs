@@ -202,7 +202,7 @@ impl<S: FileStore> Workspace<S> {
                 .expect("checked unchanged_on_disk"));
         }
         if self.buffers.contains_key(rel) {
-            match self.store.read_bytes(rel) {
+            match read_loadable(&self.store, rel) {
                 Ok(bytes) => {
                     let current_hash = sha256_hex(&bytes);
                     let buf = self.buffers.get_mut(rel).expect("checked contains_key");
@@ -245,10 +245,7 @@ impl<S: FileStore> Workspace<S> {
             return Ok(self.buffers.get_mut(rel).expect("checked contains_key"));
         }
 
-        let bytes = self
-            .store
-            .read_bytes(rel)
-            .map_err(|err| (3, format!("{err}\n")))?;
+        let bytes = read_loadable(&self.store, rel).map_err(|err| (3, format!("{err}\n")))?;
         let mut buf = Buffer::from_bytes(rel.to_path_buf(), &bytes).map_err(|err| (3, err))?;
         buf.disk_fingerprint = fingerprint;
         self.buffers.insert(rel.to_path_buf(), buf);
@@ -1333,7 +1330,7 @@ impl<S: FileStore> Workspace<S> {
                     vec![],
                 );
             }
-            let bytes = match self.store.read_bytes(&rel) {
+            let bytes = match read_loadable(&self.store, &rel) {
                 Ok(bytes) => bytes,
                 Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
             };
@@ -1496,6 +1493,23 @@ fn write_failure_message(err: &WriteAllError) -> String {
     format!("{}; already written: {names}\n", err.message)
 }
 
+/// The largest file that `peek`, `exec`, and `reload` load into a buffer.
+/// A buffer holds one string for each line, and the state database stores it.
+pub(crate) const MAX_LOAD_BYTES: usize = 32 * 1024 * 1024;
+
+/// Read the bytes of `rel` for a buffer. Refuse a file over `MAX_LOAD_BYTES`.
+fn read_loadable(store: &impl FileStore, rel: &Path) -> Result<Vec<u8>, String> {
+    // A NUL check length of 0 turns the check off, so `None` means too large.
+    let Some(bytes) = store.read_bytes_capped(rel, MAX_LOAD_BYTES, 0)? else {
+        return Err(format!(
+            "cannot load {}: the file is larger than the {} MiB limit",
+            rel.display(),
+            MAX_LOAD_BYTES / (1024 * 1024)
+        ));
+    };
+    Ok(bytes)
+}
+
 /// Build a buffer from fresh disk bytes. It jumps two versions past the old
 /// buffer, so `check_history_reaches` rejects every version a client holds.
 pub(crate) fn reloaded_buffer(
@@ -1610,3 +1624,7 @@ fn validate_peek_range(
 #[cfg(test)]
 #[path = "workspace_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "load_limit_tests.rs"]
+mod load_limit_tests;

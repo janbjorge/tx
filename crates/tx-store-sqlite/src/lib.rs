@@ -17,6 +17,9 @@ use tx_domain::protocol::{ConflictInfo, Event, FocusInfo};
 /// Newest events that the store keeps for readers that poll.
 pub const EVENT_LIMIT: u64 = 1000;
 
+// `tx find` keeps the write lock while it walks the tree, so wait long for it.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+
 const MIGRATIONS: &[(u32, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_sessions.sql")),
@@ -308,7 +311,7 @@ fn write_delta(conn: &Connection, delta: &PersistDelta) -> Result<()> {
 }
 
 fn configure_connection(conn: &Connection) -> Result<()> {
-    conn.busy_timeout(Duration::from_millis(5000))
+    conn.busy_timeout(BUSY_TIMEOUT)
         .context("failed to set sqlite busy_timeout")?;
     enable_wal_mode(conn)?;
     conn.execute_batch(
@@ -328,7 +331,7 @@ fn enable_wal_mode(conn: &Connection) -> Result<()> {
     if mode.eq_ignore_ascii_case("wal") {
         return Ok(());
     }
-    let deadline = Instant::now() + Duration::from_millis(5000);
+    let deadline = Instant::now() + BUSY_TIMEOUT;
     loop {
         match conn.execute_batch("PRAGMA journal_mode = WAL;") {
             Ok(()) => return Ok(()),
