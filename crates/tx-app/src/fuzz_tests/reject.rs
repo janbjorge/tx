@@ -861,7 +861,7 @@ proptest! {
     }
 
     /// A group the pattern lacks is a bad program. ${k} and $k name group k;
-    /// $1_x names the group "1_x", which no pattern here defines.
+    /// $1_x reads as group 1 and the text "_x", so it needs group 1.
     #[test]
     fn sub_groups_must_exist_in_the_pattern(
         file in sub_file(),
@@ -870,11 +870,11 @@ proptest! {
         group in 0usize..4,
     ) {
         let (pattern, groups) = [("ab", 0), ("(a)b", 1), ("(a)(b)", 2)][shape];
-        let known = (group <= groups).then(|| group_text(group));
+        let known = (group <= groups).then(|| group_text(group).to_string());
         let (template, produced) = match form {
             0 => (format!("<${{{group}}}>"), known),
-            1 => ("<$1_x>".to_string(), None),
-            2 => ("<$$>".to_string(), Some("$")),
+            1 => ("<$1_x>".to_string(), (groups >= 1).then(|| format!("{}_x", group_text(1)))),
+            2 => ("<$$>".to_string(), Some("$".to_string())),
             _ => (format!("<${group}>"), known),
         };
         let wrapped = produced.map(|inner| format!("<{inner}>"));

@@ -2463,7 +2463,7 @@ fn a_rejected_program_stages_nothing_and_changes_no_version() {
 #[test]
 fn sub_rejects_a_replacement_that_names_a_missing_group() {
     let (mut workspace, _) = setup(&[("f.txt", "foo\n")]);
-    let source = sub_all("f.txt", "(foo)", "$1_bar", 1);
+    let source = sub_all("f.txt", "(foo)", "$2_bar", 1);
     let output = assert_rejected(&mut workspace, &source, 3);
     assert_eq!(
         output,
@@ -2471,9 +2471,9 @@ fn sub_rejects_a_replacement_that_names_a_missing_group() {
             "error: the replacement uses a group that the pattern does not define",
             " --> program:5",
             "  |",
-            "5 |   with { $1_bar }",
-            "  |          ^^^^^^ no group `$1_bar`",
-            "help: write `${1}_bar` to end the group number, or `$$` for a literal dollar sign",
+            "5 |   with { $2_bar }",
+            "  |          ^^^^^^ no group `$2_bar`",
+            "help: define the group in the pattern, or write `$$` for a literal dollar sign",
             "",
             SUMMARY_ONE,
         ])
@@ -2484,7 +2484,7 @@ fn sub_rejects_a_replacement_that_names_a_missing_group() {
 
 #[test]
 fn sub_rejects_references_that_the_pattern_does_not_define() {
-    for with in ["cost $5", "$name", "${}", "${1}_$2"] {
+    for with in ["cost $5", "$name", "${1}_$2"] {
         let (mut workspace, _) = setup(&[("f.txt", "foo\n")]);
         let output = assert_rejected(&mut workspace, &sub_all("f.txt", "(foo)", with, 1), 3);
         assert!(
@@ -3408,9 +3408,73 @@ fn a_block_of_raw_tab_lines_is_aligned_by_replace_with_a_note() {
 }
 
 #[test]
-fn an_insert_of_raw_tab_lines_stays_refused() {
+fn an_insert_of_raw_tab_lines_is_staged_when_its_depth_fits_the_place() {
     let (mut workspace, _) = setup(&[("f.go", "func f() {\n\ta()\n}\n")]);
     let source = "insert {\n  file { f.go }\n  place { after line }\n  where { a() }\n  with {\n\tb()\n  }\n}\n";
+    let response = run_ok(&mut workspace, source);
+    assert!(
+        response
+            .output
+            .starts_with("note: tx kept 1 line of `with` as written, from line 6"),
+        "{}",
+        response.output
+    );
+    assert_eq!(text(&workspace, "f.go"), "func f() {\n\ta()\n\tb()\n}\n");
+}
+
+#[test]
+fn an_insert_of_raw_tab_lines_before_a_line_keeps_the_depth_of_that_line() {
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n\ta()\n}\n")]);
+    let source = "insert {\n  file { f.go }\n  place { before line }\n  where { a() }\n  with {\n\tif x {\n\t\tb()\n\t}\n  }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(
+        text(&workspace, "f.go"),
+        "func f() {\n\tif x {\n\t\tb()\n\t}\n\ta()\n}\n"
+    );
+}
+
+#[test]
+fn an_insert_of_raw_tab_lines_after_an_opener_may_go_one_tab_deeper() {
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n}\n")]);
+    let source = "insert {\n  file { f.go }\n  place { after line }\n  where { func f() { }\n  with {\n\tb()\n  }\n}\n";
+    run_ok(&mut workspace, source);
+    assert_eq!(text(&workspace, "f.go"), "func f() {\n\tb()\n}\n");
+}
+
+#[test]
+fn an_insert_of_raw_lines_at_column_0_stays_refused() {
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n\ta()\n}\n")]);
+    let source = "insert {\n  file { f.go }\n  place { after line }\n  where { a() }\n  with {\nb()\nc()\n  }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 3);
+    assert!(output.contains("too little indent"), "{output}");
+}
+
+#[test]
+fn an_insert_of_raw_tab_lines_at_the_wrong_depth_stays_refused() {
+    let one = "func f() {\n\ta()\n}\n";
+    let two = "func f() {\n\tif x {\n\t\ta()\n\t}\n}\n";
+    let deeper = "insert {\n  file { f.go }\n  place { after line }\n  where { a() }\n  with {\n\t\tb()\n  }\n}\n";
+    let shallower = "insert {\n  file { f.go }\n  place { before line }\n  where { a() }\n  with {\n\tb()\n  }\n}\n";
+    for (content, source) in [(one, deeper), (two, shallower)] {
+        let (mut workspace, _) = setup(&[("f.go", content)]);
+        let output = assert_rejected(&mut workspace, source, 2);
+        assert!(output.contains("too little indent"), "{output}");
+        assert_eq!(text(&workspace, "f.go"), content);
+    }
+}
+
+#[test]
+fn an_insert_of_raw_tab_lines_in_a_file_with_space_indent_stays_refused() {
+    let (mut workspace, _) = setup(&[("f.py", "def f():\n    a()\n")]);
+    let source = "insert {\n  file { f.py }\n  place { after line }\n  where { a() }\n  with {\n\tb()\n  }\n}\n";
+    let output = assert_rejected(&mut workspace, source, 2);
+    assert!(output.contains("too little indent"), "{output}");
+}
+
+#[test]
+fn an_insert_whose_first_raw_line_starts_with_spaces_stays_refused() {
+    let (mut workspace, _) = setup(&[("f.go", "func f() {\n\ta()\n}\n")]);
+    let source = "insert {\n  file { f.go }\n  place { after line }\n  where { a() }\n  with {\n  b()\n\tc()\n  }\n}\n";
     let output = assert_rejected(&mut workspace, source, 3);
     assert!(output.contains("too little indent"), "{output}");
 }
@@ -3465,4 +3529,76 @@ fn a_close_below_a_one_line_value_stages_with_a_note() {
         response.output
     );
     assert_eq!(text(&workspace, "f.gradle"), "library(\"A\", \"2\") {\n}\n");
+}
+
+const SLIP_PLACE: &str = "  place { after line }\n  where { a(); }\n";
+
+#[test]
+fn insert_drops_a_margin_slip_in_a_file_indented_by_four() {
+    // The writer put the value 4 spaces past `with`, so every line has 2 extra.
+    let (mut workspace, _) = setup(&[("f.rs", "fn f() {\n    a();\n}\n")]);
+    let source = insert_with("f.rs", SLIP_PLACE, &["      b();", "        c();"]);
+    let response = run_ok(&mut workspace, &source);
+    assert!(
+        response
+            .output
+            .contains("note: tx moved 2 new lines 2 spaces left"),
+        "{}",
+        response.output
+    );
+    assert_eq!(
+        text(&workspace, "f.rs"),
+        "fn f() {\n    a();\n    b();\n      c();\n}\n"
+    );
+}
+
+#[test]
+fn insert_drops_a_margin_slip_after_a_block_opener() {
+    // The child of `fn f() {` has 4 spaces; the writer gave it 6.
+    let (mut workspace, _) = setup(&[("f.rs", "fn f() {\n    a();\n}\n")]);
+    let place = "  place { after line }\n  where { fn f() { }\n";
+    run_ok(&mut workspace, &insert_with("f.rs", place, &["      b();"]));
+    assert_eq!(
+        text(&workspace, "f.rs"),
+        "fn f() {\n    b();\n    a();\n}\n"
+    );
+}
+
+#[test]
+fn insert_keeps_the_depth_when_two_spaces_may_be_a_nesting_step() {
+    // Two spaces past a line that opens a block, in a file indented by four.
+    assert_insert_unchanged(
+        "fn f() {\n    a();\n}\n",
+        "  place { after line }\n  where { fn f() { }\n",
+        &["  b();"],
+        "fn f() {\n  b();\n    a();\n}\n",
+    );
+    // A file indented by two: two spaces are a normal step.
+    assert_insert_unchanged(
+        "a:\n  b: 1\n  c: 2\n",
+        "  place { after line }\n  where { b: 1 }\n",
+        &["    d: 3"],
+        "a:\n  b: 1\n    d: 3\n  c: 2\n",
+    );
+    // One new line has less indent than the shift would remove.
+    assert_insert_unchanged(
+        "fn f() {\n    a();\n}\n",
+        SLIP_PLACE,
+        &["      b();", "c();"],
+        "fn f() {\n    a();\n      b();\nc();\n}\n",
+    );
+}
+
+#[test]
+fn insert_reads_the_indent_unit_of_a_file_with_star_comment_lines() {
+    // Lines of a block comment that start with `*` have 1 space; they do not set the unit.
+    let (mut workspace, _) = setup(&[("f.php", "/**\n * doc\n */\nfn f() {\n    a();\n}\n")]);
+    run_ok(
+        &mut workspace,
+        &insert_with("f.php", SLIP_PLACE, &["      b();"]),
+    );
+    assert_eq!(
+        text(&workspace, "f.php"),
+        "/**\n * doc\n */\nfn f() {\n    a();\n    b();\n}\n"
+    );
 }

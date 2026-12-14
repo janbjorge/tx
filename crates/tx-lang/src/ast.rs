@@ -30,6 +30,9 @@ pub enum Verb {
         files: Vec<FileRef>,
         place: Place,
         with: Vec<String>,
+        /// True when `with` has lines that came as written, with no margin.
+        /// Only then does the executor check their depth against the place.
+        as_written: bool,
     },
     /// `files` holds exactly one path: the parser rejects several.
     Move {

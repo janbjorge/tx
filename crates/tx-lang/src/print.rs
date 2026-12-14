@@ -114,7 +114,9 @@ fn statement_lines(statement: &Statement) -> Vec<String> {
             body.extend(target_lines(target));
             ("delete", body)
         }
-        Verb::Insert { files, place, with } => {
+        Verb::Insert {
+            files, place, with, ..
+        } => {
             let mut body = file_lines(files);
             body.extend(place_lines(place));
             body.extend(field_lines("with", with));

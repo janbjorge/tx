@@ -14,6 +14,7 @@ mod lines;
 mod parse;
 mod print;
 mod reference;
+mod refield;
 mod statement;
 
 #[cfg(test)]
@@ -21,6 +22,11 @@ mod tests;
 
 #[cfg(test)]
 mod brace_tests;
+
+#[cfg(test)]
+mod closer_tests;
+#[cfg(test)]
+mod field_tests;
 
 #[cfg(test)]
 mod fuzz_tests;

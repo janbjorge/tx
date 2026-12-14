@@ -209,6 +209,7 @@ impl Reader {
             files: refs(files),
             place,
             with,
+            as_written: false,
         })
     }
 

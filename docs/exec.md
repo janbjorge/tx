@@ -71,21 +71,46 @@ says so in a note. In `insert`, it drops them only when a tab follows them
 on some line, because text in a string can start with spaces. If a line
 still starts with a space after them, that space may stand for a tab, so
 `tx` keeps the rules above.
+An agent also puts a block value four spaces past `with` instead of two,
+so every new line of an `insert` has two spaces too many. In a file
+indented with four spaces, a first line that is two or six spaces
+deeper than the line above the place is no nesting step. Comment lines
+that start with `*` do not set that indent. `tx` moves
+all new lines two spaces left and says so in a note. It leaves the lines
+alone after a line that ends with `{`, `(`, `[` or `:` when they are
+two deeper, in a file with another indent, and when a line has less than
+two spaces.
 Inside a multi-line `with` block, every value line starts with the indent
 of `with` plus two spaces: four spaces in a statement.
 `tx` strips those layout spaces and preserves the remaining spaces
 verbatim, so Python or YAML indentation stays exact.
-An agent often pastes the new lines of `replace` or `create` without the
-four spaces, such as Go code with its tabs. When no value line has the
-margin, `tx` reads a line that starts with tabs, or at column 0, as text
-as written, and says so in a note. `replace` then aligns the lines to
-its target. When one value line has the margin, a line without it keeps
-the error, because it may count from the file or from the block. An
-`insert` keeps the error, because tx would stage the lines at the depth
-that the agent guessed. A line of spaces short of the margin is text
-only when some line starts with a tab or at column 0. A line with only a
-tab, a lone `}`, a header-like line and a tab followed by spaces keep
-the error.
+An agent often pastes the new lines of `replace`, `create` or `insert`
+without the four spaces, such as Go code with its tabs. When no value
+line has the margin, `tx` reads a line that starts with tabs, or at
+column 0, as text as written, and says so in a note. `replace` then
+aligns the lines to its target. When one value line has the margin, a
+line without it keeps the error, because it may count from the file or
+from the block. A line of spaces short of the margin is text only when
+some line starts with a tab or at column 0. A line with only a tab, a
+lone `}`, a header-like line and a tab followed by spaces keep the
+error.
+In `insert` and `create`, an agent also writes the `}` of a block at the
+margin of the value lines, four spaces in a statement, right before the `}` of
+the statement. Its value lines then have two spaces too many. `tx` reads
+that line as the end of the block when the other value lines have as
+many `{` as `}`, no `}` comes first, and each starts with six spaces. It
+removes two spaces from each value line and says so in a note. `tx`
+refuses a closer at any other indent, and a value that needs the line
+to close its braces. A `replace` keeps the error, because a `}` at the
+end of its text can close a block of the file.
+An `insert` keeps the depth that the writer gave, so `tx` checks it
+against the place. The first new line must start with as many tabs as
+the line next to the place: the line before the place for `after`,
+the line after it for `before`. After a line that ends with `{`, `(`,
+`[` or `:`, one more tab is also right. A line next to the place with
+spaces in its indent has no tab depth. A first line at column 0 may
+mean column 0, as in Markdown or a template string. In every other
+case `tx` keeps the error, and the reply names the tab counts.
 
 You can also replace a single line without reading line numbers first by
 using `target { line }` and `where`.
@@ -236,8 +261,17 @@ the error prints the escaped pattern for you.
 `with` in `sub` is always one line.
 Use `$1` or `${name}` for capture groups and `$$` for a literal dollar
 sign.
-Write `${1}_x` instead of `$1_x` so the group name stays unambiguous.
-A group that the pattern does not define is an error.
+Write `${1}_x` to end a group number before text. A name takes all the
+letters, digits, and underscores after the `$`.
+A group that the pattern does not define is an error, with these
+exceptions. Each one has a note in the reply:
+- `$1text`, with group 1 in the pattern, means `${1}text`.
+- `$name` or `${name}`, with no group at all in the pattern, is text.
+  It is a shell or PHP variable, not a group.
+- `${...}` with a name that has other characters, such as `${(k)map}`,
+  is text.
+A pattern with groups and a `$name` that it lacks is still an error:
+the name can be a typo.
 
 `SCOPE` can be `target { all lines }` or any single-file `TARGET`.
 Restricting `sub` to a block changes matches only inside that block:
@@ -559,6 +593,23 @@ text it is, apart from spaces at its edges, when exactly one line has
 that text. The reply then has a `note:` that names the line. With two
 such lines, or none, `tx` shows the error above. The `from` field of a
 region follows the same rule.
+
+An agent often gives a field the wrong shape. `tx` reads four of these
+shapes when each has one reading, and the reply has a note that names
+the line:
+
+- An `insert` with a `target` and a `place` for the same position, as
+  in `target { line }` and `place { after line }`. `tx` drops the
+  `target` and keeps the locators below the `place`. It refuses a
+  `target` that differs from the `place`, as in `place { after last line }`.
+- A `target` that holds a `where`, as in `target { where { TEXT } }`.
+  `tx` reads `target { line }` and `where { TEXT }`.
+- A `where` with no `target` in `replace`, `delete`, `move` or `sub`.
+  `tx` reads `target { line }`.
+- Several `file` fields at the start of a statement. `tx` reads them
+  as one `file` field with all the paths. That field must be valid:
+  a `create` or a `move` has one file, and a path named twice is an
+  error.
 
 If a program has only a layout mistake, such as four spaces before a
 field, the error returns the canonical program ready to resubmit:

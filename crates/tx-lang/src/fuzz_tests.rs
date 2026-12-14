@@ -156,7 +156,8 @@ fn verb() -> BoxedStrategy<Verb> {
         (files(3), place(), with_lines()).prop_map(|(files, place, with)| Verb::Insert {
             files,
             place,
-            with
+            with,
+            as_written: false,
         }),
         // A move takes one source path and one destination path.
         (files(1), target(), files(1), place()).prop_map(

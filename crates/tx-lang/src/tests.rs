@@ -231,6 +231,7 @@ fn generated_verbs() -> Vec<Verb> {
             files: vec![versioned("a.py", place_needs_version(&place))],
             place,
             with: with.clone(),
+            as_written: false,
         });
     }
     verbs.push(sub_verb(vec![file("a.py", None)], Scope::AllLines));
@@ -371,6 +372,7 @@ fn parses_every_insert_place() {
                 files: vec![file("a.py", version)],
                 place,
                 with: vec!["x".to_string()],
+                as_written: false,
             }
         );
     }
@@ -2954,19 +2956,11 @@ fn rejects_a_second_file_line_in_any_position() {
     let sub = one;
     let cases = [
         (
-            "delete {\n  file { a.py }\n  file { b.py }\n  target { line }\n  where { x }\n}\n",
-            one,
-        ),
-        (
             "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  file { b.py }\n}\n",
             one,
         ),
         (
             "replace {\n  file { a.py }\n  target { line }\n  where { x }\n  file { b.py }\n  with { y }\n}\n",
-            one,
-        ),
-        (
-            "insert {\n  file { a.py }\n  file { b.py }\n  place { after last line }\n  with { y }\n}\n",
             one,
         ),
         (
@@ -2976,10 +2970,6 @@ fn rejects_a_second_file_line_in_any_position() {
         (
             "move {\n  file { a.py }\n  file { b.py }\n  target { line }\n  where { x }\n}\n",
             moved,
-        ),
-        (
-            "sub {\n  file { a.py }\n  file { b.py }\n  target { all lines }\n  find { x }\n  with { y }\n  expect { 1 }\n}\n",
-            sub,
         ),
         (
             "sub {\n  file { a.py }\n  target { all lines }\n  find { x }\n  with { y }\n  file { b.py }\n  expect { 1 }\n}\n",
@@ -3949,9 +3939,9 @@ fn a_field_given_twice_is_an_error() {
             6,
         ),
         (
-            "delete {\n  file { a.py }\n  file { b.py }\n  target { line }\n  where { x }\n}\n",
+            "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  file { b.py }\n}\n",
             "`file` is given twice",
-            3,
+            5,
         ),
         (
             "delete {\n  file { a.py }\n  target { line }\n  where { x }\n  where { y }\n}\n",
@@ -4333,16 +4323,53 @@ fn parse_noted_reports_the_lines_it_read_without_a_margin() {
 }
 
 #[test]
-fn raw_lines_are_read_only_in_replace_and_create() {
+fn raw_lines_are_read_in_replace_create_and_insert() {
     let create = "create {\n  file { a.py }\n  with {\n\tx\n  }\n}\n";
     assert!(parse(create).is_ok());
     let insert =
         "insert {\n  file { a.py }\n  place { after line }\n  where { x }\n  with {\n\ty\n  }\n}\n";
-    rejects(insert, 6, "has too little indent");
+    let (program, notes) = parse_noted(insert).unwrap();
+    let Verb::Insert {
+        with, as_written, ..
+    } = &program.statements[0].verb
+    else {
+        panic!("not an insert");
+    };
+    assert_eq!(with, &["\ty"]);
+    assert!(as_written);
+    assert!(
+        notes[0].contains("1 line") && notes[0].contains("line 6"),
+        "{notes:?}"
+    );
+    let margined = "insert {\n  file { a.py }\n  place { after line }\n  where { x }\n  with {\n    \ty\n  }\n}\n";
+    let (program, notes) = parse_noted(margined).unwrap();
+    let Verb::Insert { as_written, .. } = &program.statements[0].verb else {
+        panic!("not an insert");
+    };
+    assert!(!as_written);
+    assert_eq!(notes, Vec::<String>::new());
+}
+
+#[test]
+fn an_insert_whose_first_raw_line_has_spaces_or_is_empty_of_text_is_refused() {
+    let spaced = "insert {\n  file { a.py }\n  place { after line }\n  where { x }\n  with {\n  y\n\tz\n  }\n}\n";
+    rejects(spaced, 6, "has too little indent");
+    let flush = "insert {\n  file { a.py }\n  place { after line }\n  where { x }\n  with {\ny\n\tz\n  }\n}\n";
+    rejects(flush, 6, "has too little indent");
+    let tab_only = "insert {\n  file { a.py }\n  place { after line }\n  where { x }\n  with {\n\t\n\ty\n  }\n}\n";
+    rejects(tab_only, 6, "has too little indent");
 }
 
 #[test]
 fn a_tab_followed_by_spaces_is_refused() {
     let mixed = replace_with("  with {\n    a\n\t    b\n  }");
     rejects(&mixed, 7, "has too little indent");
+}
+
+#[test]
+fn a_block_of_one_raw_lone_brace_is_refused() {
+    let lone = replace_with("  with {\n\t}\n  }");
+    rejects(&lone, 6, "has too little indent");
+    let closing = replace_with("  with {\n\tif x {\n\t}\n  }");
+    assert_eq!(with_of(&closing), ["\tif x {", "\t}"]);
 }

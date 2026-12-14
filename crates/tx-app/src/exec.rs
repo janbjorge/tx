@@ -17,7 +17,7 @@
 use crate::align::{align, describe_indent, indent_of, strip_margin};
 use crate::edit::{EditOp, StagedTx, format_conflict};
 use crate::store::{FileStore, state_dir_refusal};
-use crate::sub::{SubRun, push_changed_line, reference_help, undefined_reference};
+use crate::sub::{SubRun, push_changed_line, read_replacement};
 use crate::workspace::Workspace;
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -334,11 +334,69 @@ impl Site<'_> {
         }
     }
 
+    /// Check the depth of new lines that `insert` kept as written. They keep
+    /// their depth, so the first one needs the tabs of the line next to the
+    /// place, or one more after a line that opens a block. The parser passes
+    /// only a first line that starts with a tab.
+    fn check_written_depth(
+        &self,
+        place: &Place,
+        head: usize,
+        edit: &GapEdit,
+    ) -> Result<(), Failure> {
+        let Some(skipped) = edit.lines.iter().position(|line| !line.trim().is_empty()) else {
+            return Ok(());
+        };
+        let lead = indent_of(&edit.lines[skipped]);
+        let after = matches!(place, Place::After(_) | Place::AfterLastLine);
+        let number = if after { edit.at - 1 } else { edit.at };
+        let anchor = number
+            .checked_sub(1)
+            .and_then(|index| self.buf.lines.get(index))
+            .filter(|line| !line.trim().is_empty());
+        let depth = anchor
+            .map(|line| indent_of(line))
+            .filter(|lead| lead.bytes().all(|byte| byte == b'\t'))
+            .map(str::len);
+        let opens = anchor.is_some_and(|line| line.trim_end().ends_with(['{', '(', '[', ':']));
+        let tabbed = lead.bytes().all(|byte| byte == b'\t');
+        if tabbed
+            && depth.is_some_and(|wanted| {
+                lead.len() == wanted || (after && opens && lead.len() == wanted + 1)
+            })
+        {
+            return Ok(());
+        }
+        let label = match depth {
+            Some(wanted) => format!(
+                "this line has {} tabs: line {number}, next to the place, has {wanted}",
+                lead.len()
+            ),
+            None => format!("tx cannot compare this line with line {number}, next to the place"),
+        };
+        let diagnostic = Diagnostic::new(
+            self.field_line("with", head) + skipped,
+            "a line of the value of `with` has too little indent",
+        )
+        .label(label)
+        .help("start each value line with 4 spaces, two more than `with`");
+        Err(self.reject(diagnostic))
+    }
+
     /// Give the new lines of an `insert` next to a target the indent of the
     /// first line of that target, when the writer gave the first new line no indent.
     /// In a file indented with tabs, first drop the spaces that every new line has
     /// (see `strip_margin`).
-    fn align_insert(&self, place: &Place, head: usize, edit: &mut GapEdit) -> Result<(), Failure> {
+    fn align_insert(
+        &self,
+        place: &Place,
+        head: usize,
+        as_written: bool,
+        edit: &mut GapEdit,
+    ) -> Result<(), Failure> {
+        if as_written {
+            self.check_written_depth(place, head, edit)?;
+        }
         // Text in a string may start with spaces in a file indented with tabs: an insert
         // drops shared spaces only when a tab follows them on some line.
         if let Some(inner) = strip_margin(self.tabbed(), &edit.lines)
@@ -349,6 +407,9 @@ impl Site<'_> {
                 "tx dropped the spaces before every new line: the file indents with tabs"
                     .to_string(),
             );
+        }
+        if self.drop_margin_slip(edit) {
+            return Ok(());
         }
         let (Place::Before(target) | Place::After(target)) = place else {
             return Ok(());
@@ -364,6 +425,64 @@ impl Site<'_> {
             edit.lines = done.lines;
         }
         Ok(())
+    }
+
+    /// A writer who puts a block value 4 spaces past its field, not 2, gives
+    /// every new line 2 spaces too many. In a file indented by 4 spaces, a first
+    /// line 2 or 6 spaces deeper than the line above the place is no nesting
+    /// step, so tx moves all new lines 2 spaces left. Left alone: 2 deeper after
+    /// a line that opens a block (the writer may mean a step of 2), and lines
+    /// with less than 2 spaces. Returns true when it moved the lines.
+    fn drop_margin_slip(&self, edit: &mut GapEdit) -> bool {
+        let blank = |line: &String| line.trim().is_empty();
+        let Some(first) = edit.lines.iter().find(|line| !blank(line)) else {
+            return false;
+        };
+        let Some(above) = self.buf.lines[..edit.at - 1]
+            .iter()
+            .rev()
+            .find(|line| !blank(line))
+        else {
+            return false;
+        };
+        let spaces = |line: &str| line.len() - line.trim_start_matches(' ').len();
+        if first.starts_with('\t') || above.starts_with('\t') || self.tabbed() {
+            return false;
+        }
+        let unit = self
+            .buf
+            .lines
+            .iter()
+            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('*'))
+            .map(|line| spaces(line))
+            .filter(|&count| count > 0)
+            .min();
+        let opens = above.trim_end().ends_with(['{', '(', '[', ':']);
+        let deeper = spaces(first).checked_sub(spaces(above));
+        let slip = matches!(deeper, Some(6)) || (matches!(deeper, Some(2)) && !opens);
+        if unit != Some(4) || !slip {
+            return false;
+        }
+        if edit
+            .lines
+            .iter()
+            .any(|line| !blank(line) && !line.starts_with("  "))
+        {
+            return false;
+        }
+        let mut moved = 0;
+        for line in &mut edit.lines {
+            if !blank(line) {
+                line.drain(..2);
+                moved += 1;
+            }
+        }
+        let plural = if moved == 1 { "" } else { "s" };
+        edit.note = Some(format!(
+            "tx moved {moved} new line{plural} 2 spaces left: the file indents by 4 spaces, and the first new line was {} deeper than the line above",
+            deeper.unwrap_or_default()
+        ));
+        true
     }
 
     /// True when more lines of the file start with a tab than with a space.
@@ -1247,16 +1366,7 @@ impl<S: FileStore> Workspace<S> {
                         .push(site.range_edit("delete", span, Vec::new()));
                 }
             }
-            Verb::Insert { files, place, with } => {
-                let head = layout.field("place", 2, line);
-                for site in self.sites(&layout, line, files)? {
-                    let at = site.place(place, head)?;
-                    self.check_place(&site, place, head, actor)?;
-                    let mut edit = site.gap_edit("insert", (place, at), with.clone());
-                    site.align_insert(place, head, &mut edit)?;
-                    plan.gaps.push(edit);
-                }
-            }
+            Verb::Insert { .. } => self.plan_insert(statement, &layout, actor, &mut plan)?,
             Verb::Create { files, with } => {
                 for site in self.sites(&layout, line, files)? {
                     let at = (&Place::BeforeFirstLine, 1);
@@ -1287,6 +1397,33 @@ impl<S: FileStore> Workspace<S> {
             plan.picks.push((line, note));
         }
         Ok(plan)
+    }
+
+    fn plan_insert(
+        &self,
+        statement: &Statement,
+        layout: &Layout,
+        actor: &str,
+        plan: &mut Plan,
+    ) -> Result<(), Failure> {
+        let Verb::Insert {
+            files,
+            place,
+            with,
+            as_written,
+        } = &statement.verb
+        else {
+            unreachable!("plan_statement passes only an insert");
+        };
+        let head = layout.field("place", 2, statement.line);
+        for site in self.sites(layout, statement.line, files)? {
+            let at = site.place(place, head)?;
+            self.check_place(&site, place, head, actor)?;
+            let mut edit = site.gap_edit("insert", (place, at), with.clone());
+            site.align_insert(place, head, *as_written, &mut edit)?;
+            plan.gaps.push(edit);
+        }
+        Ok(())
     }
 
     /// A `move` has exactly one source file: the parser rejects several.
@@ -1416,8 +1553,10 @@ impl<S: FileStore> Workspace<S> {
 
     fn plan_sub(&self, job: &SubJob<'_>, actor: &str) -> Result<Vec<RangeEdit>, Failure> {
         let regex = Regex::new(job.find).map_err(|err| invalid_pattern(job, &err))?;
-        if let Some(reference) = undefined_reference(&regex, job.with) {
-            return Err(undefined_group(job, &reference));
+        let template = read_replacement(&regex, job.with)
+            .map_err(|reference| undefined_group(job, &reference))?;
+        for note in template.notes {
+            job.layout.pick(note);
         }
         let mut edits = Vec::new();
         let mut counts = Vec::new();
@@ -1429,7 +1568,13 @@ impl<S: FileStore> Workspace<S> {
             if !matches!(job.scope, Scope::Target(Target::Lines { .. })) {
                 self.check_version(&site, (from <= to).then_some((from, to)), actor)?;
             }
-            counts.push(scan_site(&site, &regex, job, (from, to), &mut edits));
+            counts.push(scan_site(
+                &site,
+                &regex,
+                (job, &template.text),
+                (from, to),
+                &mut edits,
+            ));
         }
         check_sub_counts(job, &counts, &edits)?;
         Ok(edits)
@@ -1485,7 +1630,7 @@ impl<S: FileStore> Workspace<S> {
 fn scan_site<'a>(
     site: &Site<'a>,
     regex: &Regex,
-    job: &SubJob<'_>,
+    (job, template): (&SubJob<'_>, &str),
     (from, to): (usize, usize),
     edits: &mut Vec<RangeEdit>,
 ) -> FileCount<'a> {
@@ -1510,7 +1655,7 @@ fn scan_site<'a>(
         }
         found.count += hits;
         found.matched.push(number);
-        let replaced = regex.replace_all(text, job.with);
+        let replaced = regex.replace_all(text, template);
         let dropped = text.starts_with([' ', '\t']) && !replaced.starts_with([' ', '\t']);
         if dropped && found.dedented.is_none() && matches!(job.scope, Scope::MatchingLine) {
             found.dedented = Some(number);
@@ -1592,7 +1737,7 @@ fn undefined_group(job: &SubJob<'_>, reference: &str) -> Failure {
         "the replacement uses a group that the pattern does not define",
     )
     .label(format!("no group `{reference}`"))
-    .help(reference_help(reference));
+    .help("define the group in the pattern, or write `$$` for a literal dollar sign");
     Failure::new(3, None, diagnostic).marked_field("with", job.with)
 }
 

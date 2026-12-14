@@ -145,18 +145,28 @@ Rejected alternatives:
   a `where` with several lines; an offline replay takes the line the
   agent meant in 30 of them: 26 gains and 3 equal to the agent's own
   fix. The 30th result differs only in the indent of the agent's text).
-- A `with` value line of `replace` or `create` that lacks the margin reads
-  as text as written when no value line has the margin and tabs or column
-  0 start it; the reply has a note. It is the same program as one with the
-  margin written out. `insert`, the other fields and a block with some
-  margined lines keep the error: the lines may count from the file or from
-  the block, and an insert would stage them at the depth that the writer
-  guessed (2026-12-14: 141 first programs of the Haiku XL run were refused
-  for a short value line; an offline replay accepts 28: 23 gains and 5
-  equal to the agent's own fix, with no misread and no regression in 720
-  programs that passed before. A first version also took `insert` and
-  lines beside margined ones: it accepted 98 but regressed 3 programs, so
-  it was narrowed twice).
+- A `with` value line of `replace`, `create` or `insert` that lacks the
+  margin reads as text as written when no value line has the margin and
+  tabs or column 0 start it; the reply has a note. It is the same
+  program as one with the margin written out. The other fields and a
+  block with some margined lines keep the error: the lines may count
+  from the file or from the block. An `insert` keeps the depth that the
+  writer gave, so `tx` stages raw tab lines only when the first one has
+  the tabs of the line next to the place, or one more after a line that
+  opens a block. A first line at column 0 or with spaces keeps the error:
+  column 0 may be what the writer meant (2026-12-14: 141
+  first programs of the Haiku XL run were refused for a short value
+  line; an offline replay accepts 28: 23 gains and 5 equal to the
+  agent's own fix, with no misread and no regression in 720 programs
+  that passed before. A first version also took `insert` and lines
+  beside margined ones: it accepted 98 but regressed 3 programs, so it
+  was narrowed twice. The depth check then opened 114 refused first
+  programs to this rule: 23 accepted, 19 gains, 2 partial, 1 equal to
+  the agent's own fix and 1 that copies the agent's own wrong text.
+  A version that also aligned column-0 lines regressed 2 programs that
+  wrote column 0 on purpose, so it was dropped. 7 of 8 blocks that were
+  one tab off stay refused. 800 first programs that passed before still
+  pass).
 - The lines of a statement after its header may share an extra indent
   (fields on four spaces, the closer on none or two). `tx` drops it only
   when each block value starts two spaces past its field, and refuses
@@ -164,6 +174,25 @@ Rejected alternatives:
   (2026-12-14: 115 first programs of the Haiku XL run were refused for
   layout; an offline replay of them accepts 33 more, none misread by this
   rule. The 77 left mostly give block values two levels deep).
+- New lines of an `insert` that sit two or six spaces deeper than the line
+  above the place move two spaces left, when the file indents by four
+  spaces and every new line has those two spaces. The writer put the
+  block value four spaces past `with`, not two, so each line kept two
+  spaces too many. `replace` already aligns to its target, so only
+  `insert` needs the rule. The rule leaves a line that is two deeper
+  after a line that ends with `{`, `(`, `[` or `:`, because a step of two
+  may be meant. It leaves a file with another indent, where two spaces
+  are a normal step, and a block with a line that has less than two
+  spaces. Lines of a block comment that start with `*` do not set the
+  indent. The reply has a note (2026-12-14: 242 tasks of the Haiku XL run
+  were accepted with a wrong result; 66 had the right text at the wrong
+  indent. In the 3,788 first programs replayed, the rule touches 101:
+  100 end nearer to the intended file than before and 75 equal it. One
+  ends further off, because the agent mixed steps of 2 and 4 in its own
+  text. Three misread tasks become gains and one becomes partial. 800
+  first programs that passed before still pass. The rule does not reach
+  a file indented by two. There, 293 of 350 inserts with this shape had
+  the slip and 57 did not, so the rule cannot tell them apart).
 - A one-line text field with a slip in its braces is read when it has one
   reading, and the reply has a note: no closing ` }` before a field or a
   `}`, no space before the closing `}`, or a value that ends with `{` and
@@ -175,6 +204,51 @@ Rejected alternatives:
   the braces. The 54 left mostly have a trailing space that is not after a
   `{`, a value that goes on in the next line, or a `}` that closes the
   statement).
+- In `insert` and `create`, a block whose closing `}` has the margin of its
+  value lines, right before the `}` of the statement, ends there. The
+  writer who slips so also indents the value lines two spaces too far,
+  so `tx` takes two spaces from each. It does this only when the other
+  value lines have balanced braces, so that the line cannot be text,
+  and each starts with the deeper margin; else the error stays. A
+  `replace` keeps the error: a `}` at the end of its text can close a
+  block of the file, and a first version that took it too misread
+  nushell-fcd415d4ea. The reply has a note (2026-12-14: 59 first
+  programs of the Haiku XL run were refused for a block with no
+  closing `}`; an offline replay accepts 23 of them: 21 gains and 2
+  misread by the indent of the agent's text. A first version that only
+  moved the `}` left 19 misread, because the value lines are two spaces
+  too deep; the deeper margin matched the agent's meaning in 12 of 12
+  programs where the two readings differed. The 36 left give no
+  closer, a `}` that the value needs, or a `}` at another indent. No
+  regression in 800 programs that passed before).
+- A `sub` `with` is a regex template, but agents write it as plain text.
+  `tx` reads a reference that names no group in three cases, and the reply
+  has a note: `$name` or `${name}` when the pattern has no group at all
+  (a shell or PHP variable); `${...}` with a text that is no name, such as
+  `${(k)map}`, which the regex crate also keeps as text; and `$1text` when
+  the pattern has group 1, as `${1}text`. `tx` refuses all other names: a
+  pattern with groups can have a typo, and `$5` or `$10` can be a group
+  number (2026-12-14: 29 first programs of the Haiku XL run were refused
+  for an undefined group; an offline replay accepts 27 of them: 24 gains,
+  1 equal to the agent's own fix, and 2 misread by the indent of an
+  `insert`, not by this rule. The 2 left write a `with` that drops
+  an indent. No regression in 800 programs that passed before).
+- Fields of the wrong shape are read when they have one reading, and the
+  reply has a note. An `insert` that has a `target` and a `place` for
+  the same position keeps the `place`. A `target` that holds a
+  `where` is `target { line }` and that `where`. A `where` with no
+  `target` in `replace`, `delete`, `move` or `sub` means
+  `target { line }`. Several `file` fields at the start are one
+  `file` field. `tx` refuses an `insert` whose `target` differs from
+  its `place`, such as `after last line`
+  (2026-12-14: 84 first programs of the Haiku XL run had fields of the
+  wrong shape; an offline replay accepts 69: 59 gains, 4 equal to the
+  agent's own fix, 1 partial and 5 misread, each by text or indent
+  that the agent wrote or by another rule, none by this one. By kind:
+  22 of 31 inserts, 17 of 20 targets that hold a `where`, 15 of 18
+  where-only statements and 15 of 15 repeated `file` fields. The 9
+  inserts left name a `target` that differs from the `place`. No
+  regression in 800 programs that passed before).
 - A block does not include the lines above it, such as a decorator.
 
 ## Design rules

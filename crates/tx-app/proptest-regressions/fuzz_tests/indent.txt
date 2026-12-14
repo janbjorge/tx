@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 7ec7c97028dc00908c4b9c573b6523e0e9280d6945f4b635e0ccb2609c6dc74e # shrinks to case = Case { file: File { lines: ["k01 a", ""], eol: "\n", final_eol: false }, edit: Replace { target: Lines(2, 2), with: [""] } }
 cc 1baa388c3ab51ef639182c3d36856791209767bdb10e32dcb9d2e60932c40046 # shrinks to case = Case { file: File { lines: ["k01 é {", "\tk02 ß {", "\t\tk03 é {", "\t\tk04 },", "\t\tk05 a {", "\t\tk06 }", "\tk07 }", "k08 }"], eol: "\n", final_eol: false }, edit: Replace { target: Line(2), with: ["  a"] } }
+cc 174b3c5e3060f30b1093cf542a370d538577aeae0910ad556ad29d4d121d1db2 # shrinks to case = Case { file: File { lines: ["k01 a {", "    k02 é {", "    k03 }", "k04 }"], eol: "\n", final_eol: false }, edit: Insert { place: Bottom, with: ["  日"] } }

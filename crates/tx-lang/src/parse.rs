@@ -1,12 +1,13 @@
 use std::borrow::Cow;
 
-use crate::ast::{Help, ParseFailure, Program, Statement};
+use crate::ast::{Help, ParseFailure, Program, Statement, Verb};
 use crate::diagnose::{each_error, top_level};
 use crate::diagnostic::Diagnostic;
 use crate::lines::{
     FIELD_NAMES, Field, Head, Repair, check_form, read_head, repair_head, to_error,
 };
 use crate::reference::verb_entry;
+use crate::refield::refield;
 use crate::statement::Reader;
 
 /// Read a program. The text must equal the canonical print of the result,
@@ -45,6 +46,7 @@ pub fn parse_noted(source: &str) -> Result<(Program, Vec<String>), ParseFailure>
         closed: false,
         bad_indent: false,
         repaired: Vec::new(),
+        as_written: false,
         fixes: Vec::new(),
         notes: Vec::new(),
     };
@@ -68,6 +70,14 @@ pub fn parse_noted(source: &str) -> Result<(Program, Vec<String>), ParseFailure>
         );
     }
     if !errors.is_empty() {
+        // Fields of the wrong shape that have one reading: read the
+        // rewritten text, and keep the first error when it fails.
+        if let Some((text, mut notes)) = refield(source)
+            && let Ok((program, more)) = parse_noted(&text)
+        {
+            notes.extend(more);
+            return Ok((program, notes));
+        }
         return Err(failure(source, errors, parser.bad_indent));
     }
     let program = Program { statements };
@@ -314,6 +324,8 @@ struct Parser<'source> {
     bad_indent: bool,
     /// Value lines read as written: their index and the margin they lack.
     repaired: Vec<(usize, usize)>,
+    /// True when an insert read a `with` line as written.
+    as_written: bool,
     notes: Vec<String>,
     /// The lines that tx read in a slip of their braces, with the program line.
     fixes: Vec<(usize, Option<String>)>,
@@ -367,6 +379,7 @@ impl Parser<'_> {
         let raw = self.lines[self.index];
         self.index += 1;
         self.closed = false;
+        self.as_written = false;
         self.verb = header_verb(number, raw)?;
         self.open_line = number;
         match self.body(number) {
@@ -379,7 +392,7 @@ impl Parser<'_> {
         let (fields, close) = self.read_fields(0)?;
         self.closed = true;
         let mut reader = Reader::new(fields, self.verb, false, close);
-        let verb = match self.verb {
+        let mut verb = match self.verb {
             "replace" => reader.replace()?,
             "delete" => reader.delete()?,
             "insert" => reader.insert()?,
@@ -388,6 +401,9 @@ impl Parser<'_> {
             _ => reader.sub()?,
         };
         reader.finish()?;
+        if let Verb::Insert { as_written, .. } = &mut verb {
+            *as_written = self.as_written;
+        }
         Ok(Statement { line: number, verb })
     }
 
@@ -548,10 +564,10 @@ impl Parser<'_> {
                 values.push(raw.to_string());
             }
         }
-        // Only new lines of replace and create may come as written: replace
-        // aligns them to its target, and an insert would stage them at the depth
-        // that the writer guessed.
-        let may_be_loose = name == "with" && matches!(self.verb, "replace" | "create");
+        // Raw lines may come as written in replace, create and insert. Replace
+        // aligns them to its target. An insert keeps their depth, so the
+        // executor checks it against the place (see `Verb::Insert`).
+        let may_be_loose = name == "with" && matches!(self.verb, "replace" | "create" | "insert");
         let refused = if may_be_loose {
             self.refused_loose(&loose, carried)
         } else {
@@ -568,7 +584,7 @@ impl Parser<'_> {
                 indent + 2
             )));
         }
-        if !found_closer {
+        if !found_closer && !self.margin_closer(name, number, indent, &mut values) {
             return Err(unclosed);
         }
         self.keep_loose(name, &loose, margin.len());
@@ -584,6 +600,26 @@ impl Parser<'_> {
     }
 }
 
+/// True when no line closes a brace that the lines before it did not open.
+fn braces_balance(values: &[String]) -> bool {
+    let mut depth = 0_usize;
+    for value in values {
+        for letter in value.chars() {
+            match letter {
+                '{' => depth += 1,
+                '}' => {
+                    let Some(rest) = depth.checked_sub(1) else {
+                        return false;
+                    };
+                    depth = rest;
+                }
+                _ => {}
+            }
+        }
+    }
+    depth == 0
+}
+
 /// The text before the first non-space, non-tab character of a line.
 fn lead_of(raw: &str) -> &str {
     &raw[..raw.len() - raw.trim_start().len()]
@@ -596,6 +632,8 @@ impl Parser<'_> {
     /// relative to the block. A tab starts it, or column 0. A line that
     /// starts with spaces short of the margin may be a margin with a slip:
     /// it is text only when some line starts with a tab or at column 0.
+    /// The first line of an insert must start with a tab: its depth is the
+    /// only guide to the place, and a line at column 0 may mean column 0.
     fn refused_loose(&self, loose: &[usize], margined: bool) -> Option<usize> {
         if margined {
             return loose.first().copied();
@@ -606,10 +644,71 @@ impl Parser<'_> {
             lead.starts_with('\t') && !lead.contains(' ')
         };
         let flush = |number: &usize| lead(number).is_empty() || tabbed(number);
+        // A block of one lone `}` may be a closer with a slip, not a value.
+        if let [only] = loose
+            && self.lines[only - 1].trim() == "}"
+        {
+            return Some(*only);
+        }
+        if self.verb == "insert" {
+            let first = loose.first().copied();
+            if first.is_some_and(|number| !tabbed(&number)) {
+                return first;
+            }
+        }
         let flush_somewhere = loose.iter().any(flush);
         loose.iter().copied().find(|number| {
             self.lines[number - 1].trim().is_empty() || (!flush(number) && !flush_somewhere)
         })
+    }
+
+    /// A block whose `}` has the margin of the value, right before the `}`
+    /// of the statement, as in `with {`, a value, `    }`, `}`. A writer who
+    /// does this also indents the value lines two spaces too far. The line is
+    /// the closer when the other value lines have balanced braces (with it
+    /// they would have one `}` too many) and each one has the deeper margin.
+    /// Then the statement's `}` is left for the caller. Any other reading
+    /// stays an error.
+    fn margin_closer(
+        &mut self,
+        name: &str,
+        number: usize,
+        indent: usize,
+        values: &mut Vec<String>,
+    ) -> bool {
+        let Some(last) = self.index.checked_sub(2) else {
+            return false;
+        };
+        let margin_closer = format!("{}}}", " ".repeat(indent + 2));
+        let statement_close = self.lines.get(self.index - 1).copied() == Some("}");
+        let adds = matches!(self.verb, "insert" | "create");
+        if !adds || indent != 2 || !statement_close || self.lines[last] != margin_closer {
+            return false;
+        }
+        let rest = &values[..values.len() - 1];
+        let deeper = |value: &String| value.is_empty() || value.starts_with("  ");
+        if rest.is_empty() || !braces_balance(rest) || !rest.iter().all(deeper) {
+            return false;
+        }
+        values.pop();
+        for (at, value) in values.iter_mut().enumerate() {
+            if !value.is_empty() {
+                value.drain(..2);
+                self.fixes.push((
+                    number + 1 + at,
+                    Some(self.lines[number + at][2..].to_string()),
+                ));
+            }
+        }
+        self.index -= 1;
+        self.fixes
+            .push((last + 1, Some(format!("{}}}", " ".repeat(indent)))));
+        self.notes.push(format!(
+            "line {}: tx took this `}}` as the end of `{name}`, and read the value lines with a margin of {} spaces, two more than the `}}`",
+            last + 1,
+            indent + 4
+        ));
+        true
     }
 
     /// Remember the lines that tx kept as written, and say so in a note.
@@ -617,6 +716,7 @@ impl Parser<'_> {
         let Some(first) = loose.first() else {
             return;
         };
+        self.as_written |= self.verb == "insert" && name == "with";
         for number in loose {
             self.repaired.push((number - 1, width));
         }

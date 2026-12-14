@@ -119,7 +119,9 @@ const OUTRO: &str = r"Fields:
            in create: the lines of the new file, with a line end after the last
            in sub: exactly one line; $1 and ${name} are groups, $$ is
            one dollar sign
-           a group that the pattern lacks is an error: write ${1}_x, not $1_x
+           a group that the pattern lacks is an error: write ${1}_x for a group
+           then text. tx reads $1x as ${1}x, and $name as text when the
+           pattern has no group; the reply has a note
   find     a regular expression; put a backslash before . ( ) [ ] { } * +
            ? ^ $ | \ for literal text
   expect   exact total substitutions across all files in the statement;

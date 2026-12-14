@@ -280,6 +280,60 @@ fn strip_margin(tabbed: bool, with: &[String]) -> Option<Vec<String>> {
     (!inner.iter().any(|line| line.starts_with(' '))).then_some(inner)
 }
 
+/// A block value written 4 spaces past its field leaves 2 spaces too many on
+/// every new line. In a file whose smallest space indent is 4, a first line
+/// 2 or 6 spaces deeper than the line above the gap moves 2 spaces left; 2
+/// deeper after a line that ends with an opener does not. Gives the moved
+/// lines and how much deeper the first line was.
+fn drop_slip(file: &File, gap: usize, with: &[String]) -> Option<(Vec<String>, usize)> {
+    let spaces = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let first = with.iter().find(|line| !is_blank(line))?;
+    let above = file.lines[..gap]
+        .iter()
+        .rev()
+        .find(|line| !is_blank(line))?;
+    let tabs = file
+        .lines
+        .iter()
+        .filter(|line| line.starts_with('\t'))
+        .count();
+    let blanks = file
+        .lines
+        .iter()
+        .filter(|line| line.starts_with(' '))
+        .count();
+    if tabs > blanks || first.starts_with('\t') || above.starts_with('\t') {
+        return None;
+    }
+    let unit = file
+        .lines
+        .iter()
+        .filter(|line| !is_blank(line) && !line.trim_start().starts_with('*'))
+        .map(|line| spaces(line))
+        .filter(|&count| count > 0)
+        .min();
+    let opens = above.trim_end().ends_with(['{', '(', '[', ':']);
+    let deeper = spaces(first).checked_sub(spaces(above))?;
+    let slip = deeper == 6 || (deeper == 2 && !opens);
+    let short = with
+        .iter()
+        .any(|line| !is_blank(line) && !line.starts_with("  "));
+    if unit != Some(4) || !slip || short {
+        return None;
+    }
+    let moved = with
+        .iter()
+        .map(|line| {
+            if is_blank(line) {
+                line.clone()
+            } else {
+                line[2..].to_string()
+            }
+        })
+        .collect();
+    Some((moved, deeper))
+}
+
 /// Insert: only a first line with no indent next to a reference with an indent
 /// triggers it, and then every non-empty line gets the whole indent.
 fn align_insert(reference: Option<&str>, with: &[String]) -> Aligned {
@@ -308,6 +362,8 @@ struct Note {
     indent: String,
     /// The insert dropped a margin slip and aligned nothing.
     margin: bool,
+    /// The insert moved its lines 2 spaces left: how much deeper the first was.
+    deeper: usize,
 }
 
 enum Expected {
@@ -327,6 +383,7 @@ fn note_for(aligned: &Aligned, reference: &str, line: usize) -> Option<Note> {
         count: aligned.shifted,
         line,
         indent: describe_indent(indent_of(reference)),
+        deeper: 0,
         margin: false,
     })
 }
@@ -358,16 +415,28 @@ fn expect_insert(file: &File, place: Place, with: &[String]) -> Expected {
     let margin = strip_margin(starts('\t') > starts(' '), with)
         .filter(|inner| inner.iter().any(|line| line.starts_with('\t')));
     let with = margin.as_deref().unwrap_or(with);
+    let slip = drop_slip(file, gap, with);
+    let with = slip.as_ref().map_or(with, |(moved, _)| moved.as_slice());
     let reference_line = reference.map(|line| file.lines[line - 1].as_str());
     let aligned = align_insert(reference_line, with);
     let note = reference
         .and_then(|line| note_for(&aligned, &file.lines[line - 1], line))
+        .or_else(|| {
+            slip.as_ref().map(|(moved, deeper)| Note {
+                count: moved.iter().filter(|line| !is_blank(line)).count(),
+                line: 0,
+                indent: String::new(),
+                margin: false,
+                deeper: *deeper,
+            })
+        })
         .or_else(|| {
             margin.is_some().then(|| Note {
                 count: 0,
                 line: 0,
                 indent: String::new(),
                 margin: true,
+                deeper: 0,
             })
         });
     let mut lines = file.lines.clone();
@@ -816,6 +885,13 @@ fn note_text(note: &Note) -> String {
     if note.margin {
         return "note: tx dropped the spaces before every new line: the file indents with tabs"
             .to_string();
+    }
+    if note.deeper > 0 {
+        let plural = if note.count == 1 { "" } else { "s" };
+        return format!(
+            "note: tx moved {} new line{plural} 2 spaces left: the file indents by 4 spaces, and the first new line was {} deeper than the line above",
+            note.count, note.deeper
+        );
     }
     let plural = if note.count == 1 { "" } else { "s" };
     format!(

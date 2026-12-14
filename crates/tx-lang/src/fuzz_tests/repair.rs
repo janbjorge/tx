@@ -370,6 +370,11 @@ fn indentation(doc: &mut Doc, mutation: &Mutation) -> Kind {
                 let indent = doc.indent(at);
                 let kind = indent_kind(doc, at);
                 let wanted = indent.saturating_add_signed(isize::from(*by));
+                // finding: a "}" of a value block at the margin of its value is read as the
+                // end of the block, with value lines two deeper (see "margin_closer").
+                if wanted == 4 && indent == 2 && doc.closes_value_block(at) {
+                    return Kind::Same;
+                }
                 doc.lines[at] = format!("{}{}", " ".repeat(wanted), &doc.lines[at][indent..]);
                 return kind;
             }
@@ -790,6 +795,7 @@ fn anchor_program() -> impl Strategy<Value = Program> {
                     where_text: anchor.to_string(),
                 }),
                 with: vec!["x".to_string(), "}".to_string()],
+                as_written: false,
             },
         };
         Program {
