@@ -42,12 +42,12 @@ easy to write.
 
 The largest run used the `haiku` model on 10,097 tasks from 35
 repositories.
-It passed 97% of them, passed 83% on the first try, and cost about USD 58.
+It passed 97% of them and passed 83% on the first try.
 The [run summary][haiku-xl] lists the results by repository and file type,
 and the refusal texts that agents hit most.
 Those refusals tell us which notation rules to change next.
 
-We then check each change without paying for a new run.
+We then check each change against the saved run.
 `bench/replay.py` replays the saved programs against the current build and
 reports every task that now works, and every task that now breaks.
 A change ships only when the broken count is 0.
@@ -64,7 +64,7 @@ The large run used one model, so we do not claim that the rates hold for
 another.
 The A/B harness `bench/run_ab.py` compares `tx` with native editing, but
 its mock runner counts bytes divided by four, so its savings are not a
-measure of model cost.
+guide to real agent runs.
 
 ## Run it yourself
 
@@ -79,7 +79,7 @@ uv run --no-project --python 3.14 --script bench/replay.py /tmp/run \
   --out /tmp/replay.yml
 ```
 
-The run needs the `claude` CLI, and its cost depends on the model.
+The run needs the `claude` CLI.
 Use `--model` and `--runner` to test another agent.
 Run the same command again to resume an interrupted run.
 
