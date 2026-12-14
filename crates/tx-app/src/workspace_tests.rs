@@ -870,6 +870,32 @@ fn find_reports_zero_matches() {
     assert_eq!(out, "0 matches\n");
 }
 
+#[test]
+fn find_strips_bom_from_line_one_of_unstaged_file() {
+    let out = find_output(&[("a.txt", "\u{FEFF}foo=1\nbar\n")], "^foo", 20);
+    assert_eq!(out, "a.txt@v1\n1:foo=1\n");
+    let bom = find_output(&[("a.txt", "\u{FEFF}foo=1\nbar\n")], "\u{FEFF}", 20);
+    assert_eq!(bom, "0 matches\n");
+}
+
+#[test]
+fn find_strips_bom_from_line_one_of_staged_file() {
+    let (store, _) = MemFileStore::with_files(&[("a.txt", "\u{FEFF}foo=1\nbar\n")]);
+    let mut ws = Workspace::new(store);
+    let op = replace_where("a.txt", "bar", "baz");
+    let (edit, _) = ws.exec(&op, "agent-a", "stage", false);
+    assert_eq!(edit.exit_code, 0, "{}", edit.output);
+
+    let (resp, _) = ws.find("^foo|\u{FEFF}", &[], 20, "agent-a");
+    assert_eq!(resp.output, "a.txt@v2\n1:foo=1\n");
+}
+
+#[test]
+fn find_keeps_line_one_of_file_without_bom() {
+    let out = find_output(&[("a.txt", "foo=1\nbar\n")], "^foo", 20);
+    assert_eq!(out, "a.txt@v1\n1:foo=1\n");
+}
+
 fn checked_replace(version: u64, line: usize, anchor: &str, text: &str) -> String {
     replace_line("big.py", version, line, anchor, text)
 }

@@ -102,6 +102,8 @@ impl<S: FileStore> Workspace<S> {
             let Ok(text) = std::str::from_utf8(&bytes) else {
                 continue;
             };
+            // Buffer::from_bytes drops a leading BOM, so line 1 must match without it.
+            let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
             let header = format!("{}@v1", rel.display());
             let (cut, hits) = scan_lines(&header, text.lines(), &re, &mut remaining, &mut out);
             // A file that is not loaded yet loads as version 1.
