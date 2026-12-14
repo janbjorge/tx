@@ -4,7 +4,6 @@ The edit notation of `tx` only helps if an agent can write it correctly.
 The benchmark in `bench/` measures that: it gives an agent a real change
 and checks whether the agent can make it with `tx` on the first try.
 This page follows one run from the tasks to the result.
-It stays in the repository, outside the public book.
 
 ## Real commits make the tasks
 

@@ -121,7 +121,8 @@ redirect supported edit tools to `tx`.
 ## Documentation and development
 
 The [documentation site][site] covers live watch, editor previews,
-conflict recovery, and the full command reference.
+conflict recovery, the full command reference, and the
+[agent benchmark](docs/benchmarks.md).
 Decision records live in [docs/adr/](docs/adr/README.md).
 
 To build and test locally, read
