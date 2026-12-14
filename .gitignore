@@ -34,6 +34,9 @@ rustc-ice-*.txt
 # Generated documentation site
 /book/
 
+# bench/corpus.py extract writes the task corpus (about 1 GB). Keep it local.
+bench/corpus/tasks/
+
 # libFuzzer grows the corpus with files named by their SHA-1. Keep them
 # local; commit only the named seed files.
 crates/*/src/fuzz_tests/__fuzz__/*/corpus/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]
