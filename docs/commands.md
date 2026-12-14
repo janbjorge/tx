@@ -33,8 +33,8 @@ Create `.tx/` in the current directory (or `--root`) before staging edits:
 tx init
 ```
 
-`tx init` creates `.tx/state.db` and adds `.tx/` to `.git/info/exclude`
-when the folder is inside a Git repository.
+`tx init` creates `.tx/state.db` and a `.tx/.gitignore` file that ignores
+the whole folder.
 If an older `tx` left state for that root in `~/.cache/tx`, `tx init`
 migrates it into `.tx/state.db`.
 

@@ -97,9 +97,6 @@ Replay the write calls one by one before you trust that result.
 The largest run so far used the `haiku` model on 10,097 tasks and cost
 about USD 58 (see the [summary][haiku-xl]).
 It passed 97.3% of the tasks and 83.3% on the first try.
-A replay of the same run against a later build raised the first-try rate
-to 90.5%.
-That figure comes from a replay, not from a new agent run.
 Keep each run in `research/bench/<date>-<name>/` and compare runs only
 when the task set and the model match.
 
