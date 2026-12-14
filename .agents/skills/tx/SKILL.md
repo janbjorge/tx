@@ -1,9 +1,10 @@
 ---
 name: tx
 description: >-
-  Read, search, and batch-edit existing files through the tx transactional
-  CLI in a .tx/ workspace, with parallel agents, or under tx watch.
-  Do not use for creating brand-new files from scratch or for Git commits.
+  Read, search, and edit existing files in a .tx/ workspace through the tx
+  CLI. Use for any change to existing files, including single-line edits,
+  version bumps, and documentation updates. Do not use for brand-new files
+  or for Git commits.
 ---
 
 # Edit files transactionally with tx
@@ -12,7 +13,33 @@ description: >-
 stay unchanged until `tx commit` writes them. One `tx exec` program stages
 edits atomically across files, and one `tx undo` reverts the whole program.
 
-## Batch workflow
+## Quick start
+
+Two common edits:
+
+```sh
+tx exec --intent 'rename timeout' <<'TX'
+replace {
+  file { config.py }
+  target { line }
+  where { timeout = 30 }
+  with { timeout = 60 }
+}
+TX
+
+tx exec --intent 'add import' <<'TX'
+insert {
+  file { app.py }
+  place { after line }
+  where { import os }
+  with { import sys }
+}
+TX
+```
+
+Run `tx commit` when the edits stage.
+
+## Workflow
 
 1. **Read once.** Run `tx find '<regex>' [path...]` and
    `tx peek <path> <start..end>` in one shell call. Keep `path@vN` and
@@ -37,8 +64,8 @@ edits atomically across files, and one `tx undo` reverts the whole program.
 ## Learning the CLI
 
 - `tx --help`: commands and workflow overview.
-- `tx exec --help`: full edit notation, verbs, targets, layout rules, and
-  examples.
+- `tx exec --help`: full notation. Read it for a verb or target not shown
+  above, or when `tx exec` rejects a program.
 - `tx <command> --help`: flags for any command.
 
 ## References
