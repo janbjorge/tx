@@ -2,7 +2,7 @@ use crate::store::{FileStore, state_dir_refusal};
 use crate::workspace::{Workspace, reloaded_buffer};
 use regex::Regex;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tx_domain::buffer::{Buffer, sha256_hex};
 use tx_domain::protocol::{Event, Response};
 
@@ -33,6 +33,37 @@ impl<S: FileStore> Workspace<S> {
         };
         self.buffers.insert(rel.to_path_buf(), reloaded);
         true
+    }
+
+    /// Scan the staged new files under `roots`: the disk walk cannot see
+    /// them before their commit. Return `true` when the hit limit cut the scan.
+    fn find_in_staged_new_files(
+        &mut self,
+        re: &Regex,
+        roots: &[PathBuf],
+        remaining: &mut usize,
+        out: &mut String,
+        actor: &str,
+    ) -> bool {
+        let mut staged = Vec::new();
+        for (rel, buf) in &self.buffers {
+            let wanted = roots.is_empty() || roots.iter().any(|root| rel.starts_with(root));
+            if buf.is_new() && buf.is_dirty() && wanted {
+                staged.push(rel.clone());
+            }
+        }
+        staged.sort();
+        for rel in staged {
+            let buf = &self.buffers[&rel];
+            let header = format!("{}@v{}", rel.display(), buf.version);
+            let version = buf.version;
+            let (cut, hits) = scan_lines(&header, &buf.lines, re, remaining, out);
+            self.note_hit(actor, &rel, version, &hits);
+            if cut {
+                return true;
+            }
+        }
+        false
     }
 
     /// A file with a hit counts as read: its header gave the version.
@@ -114,6 +145,9 @@ impl<S: FileStore> Workspace<S> {
             }
         }
 
+        if !truncated {
+            truncated = self.find_in_staged_new_files(&re, &roots, &mut remaining, &mut out, actor);
+        }
         if truncated && max > 0 {
             out.push_str("... (more matches truncated; pass --max to see more)\n");
         } else if out.is_empty() {

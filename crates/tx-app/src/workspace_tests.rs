@@ -781,6 +781,29 @@ fn find_header_shows_staged_buffer_version() {
 }
 
 #[test]
+fn find_lists_a_staged_new_file_under_the_requested_path() {
+    let (store, _) = MemFileStore::with_files(&[("a.txt", "one\n")]);
+    let mut ws = Workspace::new(store);
+    let program = "create {\n  file { sub/new.txt }\n  with { hello_staged_text }\n}\n\ncreate {\n  file { other/new.txt }\n  with { hello_staged_text }\n}\n";
+    let (staged, _) = ws.exec(program, "agent-a", "stage", false);
+    assert_eq!(staged.exit_code, 0, "create failed: {}", staged.output);
+
+    let (all, _) = ws.find("hello_staged_text", &[], 20, "agent-a");
+    assert_eq!(
+        all.output,
+        "other/new.txt@v2\n1:hello_staged_text\nsub/new.txt@v2\n1:hello_staged_text\n"
+    );
+    let (under, _) = ws.find("hello_staged_text", &["sub".into()], 20, "agent-a");
+    assert_eq!(under.output, "sub/new.txt@v2\n1:hello_staged_text\n");
+    let (capped, _) = ws.find("hello_staged_text", &[], 1, "agent-a");
+    assert!(
+        capped.output.contains("more matches truncated"),
+        "{}",
+        capped.output
+    );
+}
+
+#[test]
 fn find_trims_indentation_and_trailing_whitespace() {
     let out = find_output(
         &[("a.py", "def f():\n\t    return needle  \n")],
