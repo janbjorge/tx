@@ -173,7 +173,7 @@ pub fn render_rejection(diagnostics: &[Diagnostic]) -> String {
 
 /// Like `render_rejection`, with closing notes before the summary. Each
 /// closing note is a complete `note:` block.
-pub(crate) fn render_with_notes(diagnostics: &[Diagnostic], closing: &[String]) -> String {
+pub fn render_with_notes(diagnostics: &[Diagnostic], closing: &[String]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for diagnostic in diagnostics {
         parts.push(render_diagnostic(diagnostic));

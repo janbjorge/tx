@@ -28,7 +28,7 @@ use tx_domain::buffer::{Buffer, ConflictError};
 use tx_domain::protocol::{Event, Response};
 use tx_lang::{
     BlockKind, Diagnostic, FileRef, Place, Program, Scope, Statement, Target, Verb,
-    render_rejection,
+    render_with_notes,
 };
 
 /// Longest list of line numbers that an error prints.
@@ -1148,11 +1148,11 @@ impl<S: FileStore> Workspace<S> {
         intent: &str,
         full_diff: bool,
     ) -> (Response, Vec<Event>) {
-        let (program, notes) = match tx_lang::parse_noted(source) {
+        let parsed = match tx_lang::parse_mapped(source) {
             Ok(parsed) => parsed,
             Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
         };
-        match self.plan_program(&program, actor) {
+        match self.plan_program(&parsed.program, actor) {
             Ok(plan) => {
                 let ops = self.build_ops(&plan);
                 let staged = match self.stage_tx(&ops, actor, intent, source) {
@@ -1160,32 +1160,40 @@ impl<S: FileStore> Workspace<S> {
                     Err(failure) => return failure,
                 };
                 let mut report = String::new();
-                for note in &notes {
+                for note in &parsed.notes {
                     let _ = writeln!(report, "note: {note}");
                 }
-                report.push_str(&self.render_report(&program, &plan, &staged, full_diff));
+                report.push_str(&self.render_report(&parsed.program, &plan, &staged, full_diff));
                 self.finish_tx(staged, report)
             }
-            Err(failures) => self.reject_program(source, actor, failures),
+            Err(failures) => self.reject_program(source, actor, failures, &parsed),
         }
     }
 
     /// The reply for the failed statements. The code and the path come
     /// from the first failure. The event log keeps the first line of the
-    /// reply.
+    /// reply. A repair can change the line count, so each line goes
+    /// through the map to the program as sent, and the notes of the
+    /// repairs show what tx changed.
     fn reject_program(
         &mut self,
         source: &str,
         actor: &str,
         failures: Vec<Failure>,
+        parsed: &tx_lang::Parsed,
     ) -> (Response, Vec<Event>) {
         let code = failures.first().map_or(2, |failure| failure.code);
         let path = failures.first().and_then(|failure| failure.path.clone());
         let mut diagnostics = Vec::new();
-        for failure in failures {
+        for mut failure in failures {
+            failure.diagnostic.line = parsed.sent_line(failure.diagnostic.line);
             diagnostics.push(failure.resolve(source));
         }
-        let text = format!("{}\n", render_rejection(&diagnostics));
+        let mut closing = Vec::new();
+        for note in &parsed.notes {
+            closing.push(format!("note: {note}"));
+        }
+        let text = format!("{}\n", render_with_notes(&diagnostics, &closing));
         let events = if code == 2 {
             self.record_rejected_edit(actor, &text, path)
         } else {

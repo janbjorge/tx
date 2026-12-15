@@ -3700,3 +3700,29 @@ fn insert_reads_the_indent_unit_of_a_file_with_star_comment_lines() {
         "/**\n * doc\n */\nfn f() {\n    a();\n    b();\n}\n"
     );
 }
+
+#[test]
+fn rejection_names_the_line_of_the_text_after_files_were_joined() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS), ("g.txt", WORDS)]);
+    let program = "replace {\n  file { f.txt }\n  file { g.txt }\n  target { line }\n  where { nomatch }\n  with { x }\n}\n";
+    let output = assert_rejected(&mut workspace, program, 2);
+    assert!(output.contains(" --> program:5\n"), "{output}");
+    assert!(output.contains("5 |   where { nomatch }"), "{output}");
+    assert!(
+        output.contains("note: line 3: tx read the `file` fields"),
+        "{output}"
+    );
+}
+
+#[test]
+fn rejection_names_the_line_of_the_text_after_a_line_was_dropped() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let program = "sub {\n  file { f.txt }\n  target { all lines }\n  find { alpha\n  }\n  with { z }\n  expect { 5 }\n}\n";
+    let output = assert_rejected(&mut workspace, program, 2);
+    assert!(output.contains(" --> program:7\n"), "{output}");
+    assert!(output.contains("7 |   expect { 5 }"), "{output}");
+    assert!(
+        output.contains("note: line 4: the value of `find`"),
+        "{output}"
+    );
+}

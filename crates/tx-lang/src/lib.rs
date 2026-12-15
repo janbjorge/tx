@@ -32,8 +32,8 @@ mod field_tests;
 mod fuzz_tests;
 
 pub use ast::{BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb};
-pub use diagnostic::{Diagnostic, render_rejection};
-pub use parse::{parse, parse_noted};
+pub use diagnostic::{Diagnostic, render_rejection, render_with_notes};
+pub use parse::{Parsed, parse, parse_mapped, parse_noted};
 pub use reference::reference;
 
 /// The lines of one field of a statement, in the one spelling that the

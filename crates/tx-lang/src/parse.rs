@@ -25,9 +25,34 @@ pub fn parse(source: &str) -> Result<Program, ParseFailure> {
     parse_noted(source).map(|(program, _)| program)
 }
 
+/// A program, the notes of its repairs, and where its lines came from.
+pub struct Parsed {
+    pub program: Program,
+    pub notes: Vec<String>,
+    /// For each line of the text that the tree describes, the line of the
+    /// text that was sent. A repair can add or drop lines, so the two differ.
+    lines: Vec<usize>,
+}
+
+impl Parsed {
+    /// The line of the sent text for a line of the tree. A line that the
+    /// map does not hold is its own line.
+    #[must_use]
+    pub fn sent_line(&self, line: usize) -> usize {
+        let found = line.checked_sub(1).and_then(|index| self.lines.get(index));
+        found.copied().unwrap_or(line)
+    }
+}
+
 /// `parse`, and a note for each block whose lines tx read as written
 /// because they lack the margin (see `block_values`).
 pub fn parse_noted(source: &str) -> Result<(Program, Vec<String>), ParseFailure> {
+    parse_mapped(source).map(|parsed| (parsed.program, parsed.notes))
+}
+
+/// `parse_noted`, and the map from the lines of the tree to the lines of
+/// `source`.
+pub fn parse_mapped(source: &str) -> Result<Parsed, ParseFailure> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     if let Err(error) = check_line_ends(source) {
         return Err(failure(source, vec![error], false));
@@ -72,11 +97,8 @@ pub fn parse_noted(source: &str) -> Result<(Program, Vec<String>), ParseFailure>
     if !errors.is_empty() {
         // Fields of the wrong shape that have one reading: read the
         // rewritten text, and keep the first error when it fails.
-        if let Some((text, mut notes)) = refield(source)
-            && let Ok((program, more)) = parse_noted(&text)
-        {
-            notes.extend(more);
-            return Ok((program, notes));
+        if let Some(parsed) = read_refielded(source) {
+            return Ok(parsed);
         }
         return Err(failure(source, errors, parser.bad_indent));
     }
@@ -84,14 +106,23 @@ pub fn parse_noted(source: &str) -> Result<(Program, Vec<String>), ParseFailure>
     let margins = parser.restore_margins(source);
     let actual = apply_fixes(&margins, &parser.fixes);
     if let Err(error) = check_canonical(&actual, &program) {
-        let fixed = reindent(source).and_then(|text| parse(&text).ok());
+        let fixed = reindent(source).and_then(|text| parse_mapped(&text).ok());
         // The same program, so the indent was only layout.
-        if let Some(fixed) = fixed.filter(|fixed| *fixed == program) {
-            return Ok((fixed, parser.notes));
+        if let Some(fixed) = fixed.filter(|fixed| fixed.program == program) {
+            return Ok(Parsed {
+                program: fixed.program,
+                notes: parser.notes,
+                lines: fixed.lines,
+            });
         }
         return Err(failure(source, vec![error], false));
     }
-    Ok((program, parser.notes))
+    let lines = dropped_lines(&program, &parser.fixes);
+    Ok(Parsed {
+        program,
+        notes: parser.notes,
+        lines,
+    })
 }
 
 /// The text with each repaired line in its canonical spelling. A fix with
@@ -106,6 +137,60 @@ fn apply_fixes<'text>(text: &'text str, fixes: &[(usize, Option<String>)]) -> Co
     }
     let kept: Vec<&str> = lines.into_iter().flatten().collect();
     Cow::Owned(kept.join("\n"))
+}
+
+/// Read the text that `refield` rewrites, with the lines of the tree
+/// mapped to the lines of `source`.
+fn read_refielded(source: &str) -> Option<Parsed> {
+    let (text, mut notes, origin) = refield(source)?;
+    let inner = parse_mapped(&text).ok()?;
+    let mut lines = Vec::new();
+    for number in 1..=origin.len() {
+        let rewritten = inner.sent_line(number);
+        lines.push(origin.get(rewritten - 1).copied().unwrap_or(rewritten));
+    }
+    notes.extend(inner.notes);
+    Some(Parsed {
+        program: inner.program,
+        notes,
+        lines,
+    })
+}
+
+/// For each printed line of each statement, the line of the text. A fix
+/// that drops a line makes the printed form shorter than the text, and the
+/// diagnostics count the printed lines. Empty when no fix drops a line.
+fn dropped_lines(program: &Program, fixes: &[(usize, Option<String>)]) -> Vec<usize> {
+    let mut dropped: Vec<usize> = Vec::new();
+    for (number, line) in fixes {
+        if line.is_none() {
+            dropped.push(*number);
+        }
+    }
+    dropped.sort_unstable();
+    let mut lines: Vec<usize> = Vec::new();
+    if dropped.is_empty() {
+        return lines;
+    }
+    for statement in &program.statements {
+        let printed = Program {
+            statements: vec![statement.clone()],
+        };
+        for row in 0..printed.to_string().lines().count() {
+            let mut number = statement.line + row;
+            for number_dropped in &dropped {
+                if *number_dropped >= statement.line && *number_dropped <= number {
+                    number += 1;
+                }
+            }
+            for filler in lines.len()..statement.line - 1 {
+                lines.push(filler + 1);
+            }
+            lines.resize(lines.len().max(statement.line + row), 0);
+            lines[statement.line + row - 1] = number;
+        }
+    }
+    lines
 }
 
 fn failure(source: &str, errors: Vec<Diagnostic>, layout_note: bool) -> ParseFailure {

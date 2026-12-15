@@ -19,6 +19,8 @@ struct Raw {
     lines: Vec<String>,
     /// The program line of the head of the field.
     number: usize,
+    /// The program line of each line of the field.
+    origin: Vec<usize>,
 }
 
 impl Raw {
@@ -28,6 +30,7 @@ impl Raw {
             one: Some(value.to_string()),
             lines: vec![format!("  {name} {{ {value} }}")],
             number,
+            origin: vec![number],
         }
     }
 
@@ -36,11 +39,13 @@ impl Raw {
     }
 }
 
-/// The program with the fields of each statement in their one reading, and
-/// a note for each rewrite. `None` when no statement needs a rewrite.
-pub(crate) fn refield(source: &str) -> Option<(String, Vec<String>)> {
+/// The program with the fields of each statement in their one reading, a
+/// note for each rewrite, and for each line of the new text the line of
+/// the old text it came from. `None` when no statement needs a rewrite.
+pub(crate) fn refield(source: &str) -> Option<(String, Vec<String>, Vec<usize>)> {
     let lines: Vec<&str> = source.split('\n').collect();
     let mut out: Vec<String> = Vec::new();
+    let mut origin = Vec::new();
     let mut notes = Vec::new();
     let mut at = 0;
     while at < lines.len() {
@@ -52,6 +57,7 @@ pub(crate) fn refield(source: &str) -> Option<(String, Vec<String>)> {
         let close = lines[at + 1..].iter().position(|line| *line == "}");
         let (Some(verb), Some(close)) = (verb, close) else {
             out.push(header.to_string());
+            origin.push(at + 1);
             at += 1;
             continue;
         };
@@ -59,18 +65,24 @@ pub(crate) fn refield(source: &str) -> Option<(String, Vec<String>)> {
         let mut found = Vec::new();
         let fields = read_fields(body, at + 2).and_then(|fields| fix(verb, fields, &mut found));
         out.push(header.to_string());
+        origin.push(at + 1);
         if let Some(fields) = fields {
             notes.append(&mut found);
             for field in fields {
                 out.extend(field.lines);
+                origin.extend(field.origin);
             }
         } else {
-            out.extend(body.iter().map(|line| (*line).to_string()));
+            for (offset, line) in body.iter().enumerate() {
+                out.push((*line).to_string());
+                origin.push(at + 2 + offset);
+            }
         }
         out.push("}".to_string());
+        origin.push(at + close + 2);
         at += close + 2;
     }
-    (!notes.is_empty()).then(|| (out.join("\n"), notes))
+    (!notes.is_empty()).then(|| (out.join("\n"), notes, origin))
 }
 
 /// The fields of a statement body, when each one starts with two spaces
@@ -95,6 +107,7 @@ fn read_fields(body: &[&str], first_number: usize) -> Option<Vec<Raw>> {
                 one: None,
                 lines,
                 number,
+                origin: (number..=number + end - at).collect(),
             });
             at = end + 1;
         } else {
@@ -132,15 +145,19 @@ fn join_files(fields: &mut Vec<Raw>, notes: &mut Vec<String>) {
     }
     let number = fields[1].number;
     let mut lines = vec!["  file {".to_string()];
+    let mut origin = vec![fields[0].number];
     for field in &fields[..count] {
         lines.push(format!("    {}", field.one.as_deref().unwrap_or_default()));
+        origin.push(field.number);
     }
     lines.push("  }".to_string());
+    origin.push(fields[count - 1].number);
     let joined = Raw {
         name: "file".to_string(),
         one: None,
         lines,
         number: fields[0].number,
+        origin,
     };
     fields.splice(..count, [joined]);
     notes.push(format!(
