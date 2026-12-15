@@ -19,24 +19,35 @@ Two common edits:
 
 ```sh
 tx exec --intent 'rename timeout' <<'TX'
-replace {
-  file { config.py }
-  target { line }
-  where { timeout = 30 }
-  with { timeout = 60 }
-}
+replace
+  file
+    | config.py
+  target
+    | line
+  where
+    | timeout = 30
+  with
+    | timeout = 60
+end
 TX
 
 tx exec --intent 'add import' <<'TX'
-insert {
-  file { app.py }
-  place { after line }
-  where { import os }
-  with { import sys }
-}
+insert
+  file
+    | app.py
+  place
+    | after line
+  where
+    | import os
+  with
+    | import sys
+end
 TX
 ```
 
+Layout: a verb line, then each field name alone on a line, then its text
+on lines that start with `| `. A lone `|` is an empty line. Text is exact.
+`end` closes the program. A `move` is file, TARGET, `to`, PLACE.
 Run `tx commit` when the edits stage.
 
 ## Workflow
