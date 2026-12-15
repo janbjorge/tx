@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import signal
 import sys
 import tempfile
@@ -233,6 +234,20 @@ class RunAllTest(unittest.TestCase):
             self.run_all(self.s)
         self.assertLess(time.monotonic() - t0, 10)
         self.assertFalse((self.s.out / "results.yml").exists())
+
+    def test_sigterm_and_sighup_kill_the_agents_like_ctrl_c(self):
+        claude = self.root / "target" / "release" / "claude"
+        claude.write_bytes(b"#!/bin/sh\necho $$ >> " + str(self.root / "pids").encode() + b"\nsleep 30\n")
+        main = threading.main_thread().ident
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig.name):
+                (self.root / "pids").unlink(missing_ok=True)
+                threading.Timer(1, signal.pthread_kill, (main, sig)).start()
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_all(self.s)
+                for pid in (self.root / "pids").read_text().split():
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(pid), 0)
 
     def test_resume_reruns_harness_rows_but_not_real_failures(self):
         task = self.root / "bench" / "corpus" / "tasks" / "demo" / "t2"

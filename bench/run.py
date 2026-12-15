@@ -504,9 +504,15 @@ def summarize(rows: list[dict]) -> str:
 # Commands
 
 
+def stop_like_ctrl_c(signum: int, frame: Any) -> None:
+    raise KeyboardInterrupt
+
+
 def run_all(s: Settings, dirs: list[Path]) -> None:
     """Run each task s.repeat times; rows already in results.yml are kept and not run again."""
     STOP.clear()
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # a kill or a closed terminal must not leave agents running
+        signal.signal(sig, stop_like_ctrl_c)
     s.out.mkdir(parents=True, exist_ok=True)
     results = s.out / "results.yml"
     rows = strict_yaml.read(results) if results.exists() and results.stat().st_size else []
