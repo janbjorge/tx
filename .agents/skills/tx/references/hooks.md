@@ -154,3 +154,37 @@ export const EnforceTx = async () => ({
   },
 });
 ```
+
+## Pi (`.pi/extensions/enforce-tx.ts`)
+
+Pi auto-discovers project extensions from `.pi/extensions/`. The extension
+delegates to `tx hook --enforce` so its edit guard stays in step with the
+Rust hook: it blocks native `edit` and `write` calls on existing,
+tx-loadable files inside the workspace root. New files and files outside the
+workspace stay allowed.
+
+```ts
+import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { spawnSync } from "node:child_process";
+
+export default function (pi: ExtensionAPI) {
+  pi.on("tool_call", (event, ctx) => {
+    if (event.toolName !== "edit" && event.toolName !== "write") return;
+    const path = (event.input as { path?: string }).path;
+    if (!path) return;
+
+    const result = spawnSync("tx", ["hook", "--enforce"], {
+      input: JSON.stringify({
+        tool_name: event.toolName,
+        tool_input: { file_path: path },
+        cwd: ctx.cwd,
+      }),
+      encoding: "utf8",
+    });
+
+    if (result.status === 2) {
+      return { block: true, reason: result.stderr.trim() };
+    }
+  });
+}
+```

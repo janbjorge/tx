@@ -43,6 +43,8 @@ topic per sentence, active voice, simple tenses, max 20 words for
 instructions and 25 for descriptions. Wrap markdown at 78 columns. Do
 not use em dashes.
 
+- Edit existing files with `tx` (`tx peek`, `tx exec`, `tx commit`).
+  Create new files directly or with a `tx exec` `create` statement.
 - Read affected code and tests first. Reuse existing patterns and keep
   changes within scope. Avoid speculative abstractions and unrelated
   cleanup.
