@@ -14,7 +14,6 @@
     reason = "a failure exists only on the error path; boxing it adds noise to every planning step"
 )]
 
-use crate::align::{align, describe_indent, indent_of, strip_margin};
 use crate::edit::{EditOp, StagedTx, format_conflict};
 use crate::store::{FileStore, state_dir_refusal};
 use crate::sub::{SubRun, push_changed_line, read_replacement};
@@ -28,7 +27,7 @@ use tx_domain::buffer::{Buffer, ConflictError};
 use tx_domain::protocol::{Event, Response};
 use tx_lang::{
     BlockKind, Diagnostic, FileRef, Place, Program, Scope, Statement, Target, Verb,
-    render_with_notes,
+    render_rejection,
 };
 
 /// Longest list of line numbers that an error prints.
@@ -54,8 +53,6 @@ struct RangeEdit {
     /// A `sub` line that has a match but no change. It claims the line for
     /// the overlap check and is never staged.
     claim_only: bool,
-    /// The note that the reply shows below the report line of the edit.
-    note: Option<String>,
 }
 
 /// The gap before line `at` that an edit fills. `at` is one past the
@@ -66,8 +63,6 @@ struct GapEdit {
     /// The gap is `after last line` of an empty file. It follows a
     /// `before first line` gap at the same `at`.
     empty_tail: bool,
-    /// The note that the reply shows below the report line of an insert.
-    note: Option<String>,
     lines: Vec<String>,
 }
 
@@ -132,8 +127,8 @@ impl Failure {
     }
 
     /// Mark the value of a field, in its one-line form or its block form.
-    fn marked_field(self, name: &str, text: impl Into<String>) -> Self {
-        self.marked(format!("{name} {{ "), text)
+    fn marked_field(self, _name: &str, text: impl Into<String>) -> Self {
+        self.marked("| ", text)
     }
 
     /// Mark the version of a file, or its path when it has no version.
@@ -215,9 +210,9 @@ struct Anchor<'a> {
     line: usize,
 }
 
-/// The program lines of the fields of one statement. The printed form of
-/// a statement is its source, so its rows give the program line of each
-/// field, for the one-line form and for the block form.
+/// The lines of one statement as the user sent them, to give the program
+/// line of each field. A field line stands alone, so its trimmed text is
+/// its name. A text line starts with a pipe, so it never has that text.
 struct Layout {
     first: usize,
     rows: Vec<String>,
@@ -226,27 +221,38 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(statement: &Statement) -> Self {
-        let one = Program {
-            statements: vec![statement.clone()],
-        };
+    fn new(statement: &Statement, source: &str) -> Self {
+        let mut rows: Vec<String> = Vec::new();
+        for row in source.lines().skip(statement.line - 1) {
+            let row = row.trim();
+            let verb = ["replace", "delete", "insert", "move", "sub", "create"].contains(&row);
+            if !rows.is_empty() && (row == "end" || verb) {
+                break;
+            }
+            rows.push(row.to_string());
+        }
         Self {
             first: statement.line,
-            rows: one.to_string().lines().map(str::to_string).collect(),
+            rows,
             picks: std::cell::RefCell::default(),
         }
     }
 
-    /// The program line of the field `name` that has `indent` spaces, from
-    /// the program line `from` on.
-    fn field(&self, name: &str, indent: usize, from: usize) -> usize {
-        let head = format!("{:indent$}{name} {{", "");
-        for (offset, row) in self.rows.iter().enumerate() {
-            if self.first + offset >= from && row.starts_with(&head) {
-                return self.first + offset;
-            }
-        }
-        from
+    /// The program line of the first field line named `name`, from the
+    /// program line `from` on. A `where` after `to` in a `move` belongs to
+    /// the destination, so a caller scans on from the head of its field.
+    fn find(&self, name: &str, from: usize) -> Option<usize> {
+        let offset = self
+            .rows
+            .iter()
+            .enumerate()
+            .position(|(offset, row)| self.first + offset >= from && row == name)?;
+        Some(self.first + offset)
+    }
+
+    /// The program line of the field `name`, or `from` when it has none.
+    fn field(&self, name: &str, from: usize) -> usize {
+        self.find(name, from).unwrap_or(from)
     }
 
     /// Keep a note for a line that tx took for an ambiguous `where`.
@@ -257,26 +263,14 @@ impl Layout {
         }
     }
 
-    fn is_block(&self, line: usize) -> bool {
-        let row = self.rows.get(line - self.first);
-        row.is_some_and(|row| row.ends_with('{'))
+    /// The program line of the first text line of a field.
+    fn value(&self, name: &str, from: usize) -> usize {
+        self.find(name, from).map_or(from, |line| line + 1)
     }
 
-    /// The program line of the one value of a field: the field line in the
-    /// one-line form, the line below it in the block form.
-    fn value(&self, name: &str, indent: usize, from: usize) -> usize {
-        let line = self.field(name, indent, from);
-        if self.is_block(line) { line + 1 } else { line }
-    }
-
-    /// The program line of path `index` of the `file` field.
-    fn path(&self, indent: usize, from: usize, index: usize) -> usize {
-        let line = self.field("file", indent, from);
-        if self.is_block(line) {
-            line + 1 + index
-        } else {
-            line
-        }
+    /// The program line of path `index` of the `file` or `to` field.
+    fn path(&self, name: &str, from: usize, index: usize) -> usize {
+        self.find(name, from).map_or(from, |line| line + 1 + index)
     }
 }
 
@@ -315,7 +309,6 @@ impl Site<'_> {
             end,
             lines,
             claim_only: false,
-            note: None,
         }
     }
 
@@ -329,208 +322,7 @@ impl Site<'_> {
             origin: self.origin(verb),
             at,
             empty_tail: matches!(place, Place::AfterLastLine) && self.buf.lines.is_empty(),
-            note: None,
             lines,
-        }
-    }
-
-    /// Check the depth of new lines that `insert` kept as written. They keep
-    /// their depth, so the first one needs the tabs of the line next to the
-    /// place, or one more after a line that opens a block. The parser passes
-    /// only a first line that starts with a tab.
-    fn check_written_depth(
-        &self,
-        place: &Place,
-        head: usize,
-        edit: &GapEdit,
-    ) -> Result<(), Failure> {
-        let Some(skipped) = edit.lines.iter().position(|line| !line.trim().is_empty()) else {
-            return Ok(());
-        };
-        let lead = indent_of(&edit.lines[skipped]);
-        let after = matches!(place, Place::After(_) | Place::AfterLastLine);
-        let number = if after { edit.at - 1 } else { edit.at };
-        let anchor = number
-            .checked_sub(1)
-            .and_then(|index| self.buf.lines.get(index))
-            .filter(|line| !line.trim().is_empty());
-        let depth = anchor
-            .map(|line| indent_of(line))
-            .filter(|lead| lead.bytes().all(|byte| byte == b'\t'))
-            .map(str::len);
-        let opens = anchor.is_some_and(|line| line.trim_end().ends_with(['{', '(', '[', ':']));
-        let tabbed = lead.bytes().all(|byte| byte == b'\t');
-        if tabbed
-            && depth.is_some_and(|wanted| {
-                lead.len() == wanted || (after && opens && lead.len() == wanted + 1)
-            })
-        {
-            return Ok(());
-        }
-        let label = match depth {
-            Some(wanted) => format!(
-                "this line has {} tabs: line {number}, next to the place, has {wanted}",
-                lead.len()
-            ),
-            None => format!("tx cannot compare this line with line {number}, next to the place"),
-        };
-        let diagnostic = Diagnostic::new(
-            self.field_line("with", head) + skipped,
-            "a line of the value of `with` has too little indent",
-        )
-        .label(label)
-        .help("start each value line with 4 spaces, two more than `with`");
-        Err(self.reject(diagnostic))
-    }
-
-    /// Normalize the new lines of an `insert` next to a target, in order: drop
-    /// a tab margin (`strip_margin`), drop a two-space slip
-    /// (`drop_margin_slip`), and add the indent of the first target line when
-    /// the writer gave the first new line none (`align`). The fixes are
-    /// independent, so a writer can make more than one mistake at once.
-    fn align_insert(
-        &self,
-        place: &Place,
-        head: usize,
-        as_written: bool,
-        edit: &mut GapEdit,
-    ) -> Result<(), Failure> {
-        if as_written {
-            self.check_written_depth(place, head, edit)?;
-        }
-        // Text in a string may start with spaces in a file indented with tabs: an insert
-        // drops shared spaces only when a tab follows them on some line.
-        if let Some(inner) = strip_margin(self.tabbed(), &edit.lines)
-            && inner.iter().any(|line| line.starts_with('\t'))
-        {
-            edit.lines = inner;
-            edit.note = Some(
-                "tx dropped the spaces before every new line: the file indents with tabs"
-                    .to_string(),
-            );
-        }
-        // A slip and a dropped base indent are two mistakes a writer can make
-        // at once, so the align step below sees the slipped lines too.
-        self.drop_margin_slip(edit);
-        let (Place::Before(target) | Place::After(target)) = place else {
-            return Ok(());
-        };
-        let first = edit.lines.iter().find(|line| !line.trim().is_empty());
-        if first.is_some_and(|line| !indent_of(line).is_empty()) {
-            return Ok(());
-        }
-        let number = self.target(target, head)?.0;
-        // The shift only adds an indent, so `align` cannot fail here.
-        if let Ok(Some(done)) = align(&self.buf.lines[number - 1], &edit.lines) {
-            edit.note = Some(done.note(number));
-            edit.lines = done.lines;
-        }
-        Ok(())
-    }
-
-    /// A writer who puts a block value 4 spaces past its field, not 2, gives
-    /// every new line 2 spaces too many. In a file indented by 4 spaces (every
-    /// indent a multiple of 4), a first line 2 or 6 spaces deeper than the line
-    /// above the place is no nesting step, so tx moves all new lines 2 spaces
-    /// left. Left alone: 2 deeper after a line that opens a block (the writer
-    /// may mean a step of 2) or after a list item (2 deeper lines up with its
-    /// text), and lines with less than 2 spaces. Returns true when it moved
-    /// the lines.
-    fn drop_margin_slip(&self, edit: &mut GapEdit) -> bool {
-        let blank = |line: &String| line.trim().is_empty();
-        let Some(first) = edit.lines.iter().find(|line| !blank(line)) else {
-            return false;
-        };
-        let Some(above) = self.buf.lines[..edit.at - 1]
-            .iter()
-            .rev()
-            .find(|line| !blank(line))
-        else {
-            return false;
-        };
-        let spaces = |line: &str| line.len() - line.trim_start_matches(' ').len();
-        // The rule counts spaces. A tab anywhere in the leading white space
-        // makes the indent mixed, which the tab rules own instead.
-        let has_tab = |line: &str| line.trim_start_matches(' ').starts_with('\t');
-        if has_tab(first) || has_tab(above) || self.tabbed() {
-            return false;
-        }
-        let indents: Vec<usize> = self
-            .buf
-            .lines
-            .iter()
-            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('*'))
-            .map(|line| spaces(line))
-            .filter(|&count| count > 0)
-            .collect();
-        let unit = indents.iter().min().copied();
-        let opens = above.trim_end().ends_with(['{', '(', '[', ':'])
-            || above.trim_start().starts_with("- ");
-        let deeper = spaces(first).checked_sub(spaces(above));
-        let slip = matches!(deeper, Some(6)) || (matches!(deeper, Some(2)) && !opens);
-        if unit != Some(4) || indents.iter().any(|count| count % 4 != 0) || !slip {
-            return false;
-        }
-        if edit
-            .lines
-            .iter()
-            .any(|line| !blank(line) && !line.starts_with("  "))
-        {
-            return false;
-        }
-        let mut moved = 0;
-        for line in &mut edit.lines {
-            if !blank(line) {
-                line.drain(..2);
-                moved += 1;
-            }
-        }
-        let plural = if moved == 1 { "" } else { "s" };
-        edit.note = Some(format!(
-            "tx moved {moved} new line{plural} 2 spaces left: the file indents by 4 spaces, and the first new line was {} deeper than the line above",
-            deeper.unwrap_or_default()
-        ));
-        true
-    }
-
-    /// True when more lines of the file start with a tab than with a space.
-    fn tabbed(&self) -> bool {
-        let starts = |letter: char| {
-            self.buf
-                .lines
-                .iter()
-                .filter(|line| line.starts_with(letter))
-                .count()
-        };
-        starts('\t') > starts(' ')
-    }
-
-    /// Give the new lines of a `replace` the indent of its first target line.
-    fn align_edit(&self, edit: &mut RangeEdit) -> Result<(), Failure> {
-        let number = edit.start;
-        let target_line = &self.buf.lines[number - 1];
-        match align(target_line, &edit.lines) {
-            Ok(None) => Ok(()),
-            Ok(Some(done)) => {
-                edit.note = Some(done.note(number));
-                edit.lines = done.lines;
-                Ok(())
-            }
-            Err(reason) => {
-                let indent = describe_indent(indent_of(target_line));
-                let diagnostic = Diagnostic::new(
-                    self.layout.value("with", 2, self.statement),
-                    format!(
-                        "`with` does not fit the indent of line {number} in {}",
-                        self.tag()
-                    ),
-                )
-                .label(reason)
-                .help(format!(
-                    "write the new lines with the indent of line {number}: {indent}"
-                ));
-                Err(self.reject(diagnostic))
-            }
         }
     }
 
@@ -550,14 +342,9 @@ impl Site<'_> {
         format!("{}@v{}", self.file.path, self.buf.version)
     }
 
-    /// The spaces before the fields of the statement: a `to` block is deeper.
-    fn indent(&self) -> usize {
-        if self.prefix.is_empty() { 2 } else { 4 }
-    }
-
     /// The program line of the value of a field below the head `head`.
     fn field_line(&self, name: &str, head: usize) -> usize {
-        self.layout.value(name, self.indent(), head)
+        self.layout.value(name, head)
     }
 
     /// A field as an error shows it, with its block when it is in `to`.
@@ -568,9 +355,9 @@ impl Site<'_> {
             " of `to`"
         };
         if text.is_empty() {
-            return format!("`{name} {{ }}`{to}");
+            return format!("`{name}` with no text{to}");
         }
-        format!("`{name} {{ {text} }}`{to}")
+        format!("`{name}` text `{text}`{to}")
     }
 
     fn locate(&self, name: &'static str, where_text: &str, line: usize) -> Result<usize, Failure> {
@@ -749,7 +536,7 @@ impl Site<'_> {
     }
 
     fn needs_version(&self) -> Failure {
-        let pad = if self.prefix.is_empty() { "  " } else { "    " };
+        let field = if self.prefix.is_empty() { "file" } else { "to" };
         let diagnostic = Diagnostic::new(self.file_line, "`lines N..N` needs a version")
             .label("no version")
             .note(
@@ -757,7 +544,7 @@ impl Site<'_> {
                  so tx cannot tell which version they come from",
             )
             .help("write the version from your read of the file in place of N")
-            .help_lines([format!("{pad}file {{ {}@vN }}", self.file.path)]);
+            .help_lines(field_example(field, &format!("{}@vN", self.file.path)));
         self.reject(diagnostic).marked_file(self.file)
     }
 
@@ -819,8 +606,9 @@ impl Site<'_> {
             }
             Target::Block { kind, where_text } => {
                 let found = self.locate("where", where_text, self.field_line("where", head))?;
-                select_block(&self.buf.lines, found, domain_kind(*kind))
-                    .map_err(|reason| self.block_failure(*kind, (where_text, found), &reason, head))
+                select_block(&self.buf.lines, found, domain_kind(*kind)).map_err(|reason| {
+                    self.block_failure(*kind, (where_text, found), &reason, head + 1)
+                })
             }
             Target::Region { from, until } => self.region((from, until), head),
         }
@@ -933,10 +721,10 @@ fn files_of<'a>(statement: &'a Statement, layout: &Layout) -> Vec<(&'a FileRef, 
     };
     let mut named = Vec::new();
     for (index, file) in files.iter().enumerate() {
-        named.push((file, layout.path(2, line, index)));
+        named.push((file, layout.path("file", line, index)));
     }
     if let Some(to_file) = to_file {
-        named.push((to_file, layout.path(4, line, 0)));
+        named.push((to_file, layout.path("to", line, 0)));
     }
     named
 }
@@ -1108,19 +896,19 @@ struct SubJob<'a> {
 
 impl SubJob<'_> {
     fn scope_line(&self) -> usize {
-        self.layout.field("target", 2, self.statement)
+        self.layout.field("target", self.statement)
     }
 
     fn find_line(&self) -> usize {
-        self.layout.value("find", 2, self.statement)
+        self.layout.value("find", self.statement)
     }
 
     fn with_line(&self) -> usize {
-        self.layout.value("with", 2, self.statement)
+        self.layout.value("with", self.statement)
     }
 
     fn expect_line(&self) -> usize {
-        self.layout.value("expect", 2, self.statement)
+        self.layout.value("expect", self.statement)
     }
 }
 
@@ -1136,7 +924,7 @@ struct FileCount<'a> {
     matched: Vec<usize>,
     /// Occurrences of the pattern text, read as literal text.
     literal: usize,
-    /// First line of a `target { line }` with no `where`, where the
+    /// First line of a `target | line` with no `where`, where the
     /// replacement drops the indent of the line.
     dedented: Option<usize>,
 }
@@ -1150,52 +938,40 @@ impl<S: FileStore> Workspace<S> {
         intent: &str,
         full_diff: bool,
     ) -> (Response, Vec<Event>) {
-        let parsed = match tx_lang::parse_mapped(source) {
-            Ok(parsed) => parsed,
+        let program = match tx_lang::parse(source) {
+            Ok(program) => program,
             Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
         };
-        match self.plan_program(&parsed.program, actor) {
+        match self.plan_program(&program, source, actor) {
             Ok(plan) => {
                 let ops = self.build_ops(&plan);
                 let staged = match self.stage_tx(&ops, actor, intent, source) {
                     Ok(staged) => staged,
                     Err(failure) => return failure,
                 };
-                let mut report = String::new();
-                for note in &parsed.notes {
-                    let _ = writeln!(report, "note: {note}");
-                }
-                report.push_str(&self.render_report(&parsed.program, &plan, &staged, full_diff));
+                let report = self.render_report(&program, &plan, &staged, full_diff);
                 self.finish_tx(staged, report)
             }
-            Err(failures) => self.reject_program(source, actor, failures, &parsed),
+            Err(failures) => self.reject_program(source, actor, failures),
         }
     }
 
     /// The reply for the failed statements. The code and the path come
     /// from the first failure. The event log keeps the first line of the
-    /// reply. A repair can change the line count, so each line goes
-    /// through the map to the program as sent, and the notes of the
-    /// repairs show what tx changed.
+    /// reply.
     fn reject_program(
         &mut self,
         source: &str,
         actor: &str,
         failures: Vec<Failure>,
-        parsed: &tx_lang::Parsed,
     ) -> (Response, Vec<Event>) {
         let code = failures.first().map_or(2, |failure| failure.code);
         let path = failures.first().and_then(|failure| failure.path.clone());
-        let mut diagnostics = Vec::new();
-        for mut failure in failures {
-            failure.diagnostic.line = parsed.sent_line(failure.diagnostic.line);
-            diagnostics.push(failure.resolve(source));
-        }
-        let mut closing = Vec::new();
-        for note in &parsed.notes {
-            closing.push(format!("note: {note}"));
-        }
-        let text = format!("{}\n", render_with_notes(&diagnostics, &closing));
+        let diagnostics: Vec<Diagnostic> = failures
+            .into_iter()
+            .map(|failure| failure.resolve(source))
+            .collect();
+        let text = format!("{}\n", render_rejection(&diagnostics));
         let events = if code == 2 {
             self.record_rejected_edit(actor, &text, path)
         } else {
@@ -1206,11 +982,11 @@ impl<S: FileStore> Workspace<S> {
 
     /// Load the files of each statement. A statement with a file that
     /// does not load has its failure here, and `tx` resolves it no further.
-    fn load_program_files(&mut self, program: &Program) -> Vec<Option<Failure>> {
+    fn load_program_files(&mut self, program: &Program, source: &str) -> Vec<Option<Failure>> {
         let mut loaded = BTreeSet::new();
         let mut failures = Vec::new();
         for statement in &program.statements {
-            failures.push(self.load_statement_files(statement, &mut loaded));
+            failures.push(self.load_statement_files(statement, source, &mut loaded));
         }
         failures
     }
@@ -1218,9 +994,10 @@ impl<S: FileStore> Workspace<S> {
     fn load_statement_files(
         &mut self,
         statement: &Statement,
+        source: &str,
         loaded: &mut BTreeSet<PathBuf>,
     ) -> Option<Failure> {
-        let layout = Layout::new(statement);
+        let layout = Layout::new(statement, source);
         let creates = matches!(statement.verb, Verb::Create { .. });
         for (file, line) in files_of(statement, &layout) {
             let rel = match self.store.resolve_rel_path(&file.path) {
@@ -1286,8 +1063,13 @@ impl<S: FileStore> Workspace<S> {
 
     /// Resolve every statement. Each failed statement gives one failure,
     /// and the overlap check runs only when none failed.
-    fn plan_program(&mut self, program: &Program, actor: &str) -> Result<Plan, Vec<Failure>> {
-        let load_failures = self.load_program_files(program);
+    fn plan_program(
+        &mut self,
+        program: &Program,
+        source: &str,
+        actor: &str,
+    ) -> Result<Plan, Vec<Failure>> {
+        let load_failures = self.load_program_files(program, source);
         let mut plan = Plan::default();
         let mut failures = Vec::new();
         for (statement, load_failure) in program.statements.iter().zip(load_failures) {
@@ -1295,7 +1077,7 @@ impl<S: FileStore> Workspace<S> {
                 failures.push(failure);
                 continue;
             }
-            match self.plan_statement(statement, actor) {
+            match self.plan_statement(statement, source, actor) {
                 Ok(planned) => {
                     plan.ranges.extend(planned.ranges);
                     plan.gaps.extend(planned.gaps);
@@ -1346,7 +1128,7 @@ impl<S: FileStore> Workspace<S> {
         let mut seen = BTreeSet::new();
         let mut sites = Vec::new();
         for (index, file) in files.iter().enumerate() {
-            let at = layout.path(2, statement, index);
+            let at = layout.path("file", statement, index);
             let site = self.site(layout, statement, (file, at), "")?;
             if !seen.insert(site.rel.clone()) {
                 return Err(path_twice(at, file));
@@ -1356,9 +1138,14 @@ impl<S: FileStore> Workspace<S> {
         Ok(sites)
     }
 
-    fn plan_statement(&self, statement: &Statement, actor: &str) -> Result<Plan, Failure> {
+    fn plan_statement(
+        &self,
+        statement: &Statement,
+        source: &str,
+        actor: &str,
+    ) -> Result<Plan, Failure> {
         let line = statement.line;
-        let layout = Layout::new(statement);
+        let layout = Layout::new(statement, source);
         let mut plan = Plan::default();
         match &statement.verb {
             Verb::Replace {
@@ -1366,17 +1153,16 @@ impl<S: FileStore> Workspace<S> {
                 target,
                 with,
             } => {
-                let head = layout.field("target", 2, line);
+                let head = layout.field("target", line);
                 for site in self.sites(&layout, line, files)? {
                     let span = site.target(target, head)?;
                     self.check_read(&site, target, span, actor)?;
-                    let mut edit = site.range_edit("replace", span, with.clone());
-                    site.align_edit(&mut edit)?;
+                    let edit = site.range_edit("replace", span, with.clone());
                     plan.ranges.push(edit);
                 }
             }
             Verb::Delete { files, target } => {
-                let head = layout.field("target", 2, line);
+                let head = layout.field("target", line);
                 for site in self.sites(&layout, line, files)? {
                     let span = site.target(target, head)?;
                     self.check_read(&site, target, span, actor)?;
@@ -1425,20 +1211,16 @@ impl<S: FileStore> Workspace<S> {
         plan: &mut Plan,
     ) -> Result<(), Failure> {
         let Verb::Insert {
-            files,
-            place,
-            with,
-            as_written,
+            files, place, with, ..
         } = &statement.verb
         else {
             unreachable!("plan_statement passes only an insert");
         };
-        let head = layout.field("place", 2, statement.line);
+        let head = layout.field("place", statement.line);
         for site in self.sites(layout, statement.line, files)? {
             let at = site.place(place, head)?;
             self.check_place(&site, place, head, actor)?;
-            let mut edit = site.gap_edit("insert", (place, at), with.clone());
-            site.align_insert(place, head, *as_written, &mut edit)?;
+            let edit = site.gap_edit("insert", (place, at), with.clone());
             plan.gaps.push(edit);
         }
         Ok(())
@@ -1462,12 +1244,12 @@ impl<S: FileStore> Workspace<S> {
             return Ok(());
         };
         let line = statement.line;
-        let from = self.site(layout, line, (&files[0], layout.path(2, line, 0)), "")?;
-        let to_at = layout.path(4, line, 0);
+        let from = self.site(layout, line, (&files[0], layout.path("file", line, 0)), "")?;
+        let to_at = layout.path("to", line, 0);
         let to = self.site(layout, line, (to_file, to_at), "to ")?;
-        let (start, end) = from.target(target, layout.field("target", 2, line))?;
+        let (start, end) = from.target(target, layout.field("target", line))?;
         self.check_read(&from, target, (start, end), actor)?;
-        let place_head = layout.field("place", 4, line);
+        let place_head = layout.field("place", line);
         let at = to.place(to_place, place_head)?;
         self.check_place(&to, to_place, place_head, actor)?;
         let moved = from.buf.lines[start - 1..end].to_vec();
@@ -1811,7 +1593,7 @@ fn zero_match_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) ->
             .help_lines(
                 field_example("find", &escaped)
                     .into_iter()
-                    .chain([format!("  expect {{ {literal} }}")]),
+                    .chain(field_example("expect", &literal.to_string())),
             )
     };
     Failure::new(2, Some(path), diagnostic).marked_field("find", job.find)
@@ -1845,11 +1627,11 @@ fn mismatch_failure(
     .help(format!(
         "write this if {wanted} intended, or narrow the scope or the pattern"
     ))
-    .help_lines([format!("  expect {{ {total} }}")]);
+    .help_lines(field_example("expect", &total.to_string()));
     Failure::new(2, Some(path), diagnostic).marked_field("expect", job.expect.to_string())
 }
 
-/// `target { line }` with no `where`: `find` takes the indent of the line
+/// `target | line` with no `where`: `find` takes the indent of the line
 /// and `with` gives none back. The writer may have left the indent out of `with`.
 fn dedent_failure(job: &SubJob<'_>, found: &FileCount<'_>, number: usize) -> Failure {
     let diagnostic = Diagnostic::new(
@@ -1863,7 +1645,7 @@ fn dedent_failure(job: &SubJob<'_>, found: &FileCount<'_>, number: usize) -> Fai
     Failure::new(2, Some(found.path), diagnostic).marked_field("with", job.with)
 }
 
-/// `target { line }` with no `where`, and `find` matches several lines of a file.
+/// `target | line` with no `where`, and `find` matches several lines of a file.
 fn several_lines_failure(
     job: &SubJob<'_>,
     counts: &[FileCount<'_>],
@@ -1872,7 +1654,7 @@ fn several_lines_failure(
     let diagnostic = Diagnostic::new(
         job.find_line(),
         format!(
-            "`target {{ line }}` has no `where`, and `find` matches {} lines of {}",
+            "the `line` target has no `where`, and `find` matches {} lines of {}",
             found.matched.len(),
             found.path
         ),
@@ -2091,11 +1873,10 @@ impl<S: FileStore> Workspace<S> {
             return (format!("delete {tag} at {start} (-{old_len})"), view);
         }
         let label = span_label(start, new_len);
-        let mut header = format!("replace {tag} {label} (+{new_len} -{old_len})");
-        if let Some(note) = &range.note {
-            let _ = write!(header, "\nnote: {note}");
-        }
-        (header, view)
+        (
+            format!("replace {tag} {label} (+{new_len} -{old_len})"),
+            view,
+        )
     }
 
     /// Report an insert, or a move when `source` holds its source range.
@@ -2112,11 +1893,10 @@ impl<S: FileStore> Workspace<S> {
         let label = span_label(start, length);
         let view = self.buffers[&gap.origin.rel].boundary_view(start, length);
         let Some(from) = source else {
-            let mut header = format!("{} {tag} {label} (+{length})", gap.origin.verb);
-            if let Some(note) = &gap.note {
-                let _ = write!(header, "\nnote: {note}");
-            }
-            return (header, view);
+            return (
+                format!("{} {tag} {label} (+{length})", gap.origin.verb),
+                view,
+            );
         };
         let from_tag = self.tag(&from.origin);
         (
