@@ -34,37 +34,41 @@ pre-alpha, and breaking changes are accepted. `exec` is the edit command
 for agents and people. The owner then removed `tx batch` and its JSON
 ops on 2026-12-10. `exec` is the only edit interface, also for scripts.
 
-The notation has one spelling for each meaning. `parse` accepts a program
-only if the canonical print of the result equals the input byte for byte.
-Three exceptions: spaces on an empty line do not count, the `with` of
-`replace`, `insert`, and `create` may hold one line in a block, and an
-indent that every line of the program shares is dropped (2026-12-13: 9 of
-159 refusals in a Haiku run were a heredoc indented as a whole).
+The notation has one spelling for each meaning. It has no braces. `parse`
+reads a program line by line and does not repair it: a program in a wrong
+form is an error. Layout carries no meaning. Leading spaces, and empty
+lines between statements and between fields, do not count, so a heredoc
+that is indented as a whole reads the same. A program ends with the line
+`end`. A program that is cut off has no `end` and fails. Verbs, field
+names, the words of a target or a place, and `@v` are lowercase only. Any
+other case is an error.
 
 An error is written for the repair. It has the shape of a Rust compiler
 diagnostic, because agents know that shape: a headline, the program line
 with a caret, notes, and help. The help holds the text to write, as raw
 program lines. One reply lists an error for each statement that fails. A
-selection error shows the file lines that the repair needs. A layout
-mistake returns the canonical print of the program. Colour and error
-codes are not used (ADR-0004).
+selection error shows the file lines that the repair needs. A program in
+the old brace form gets the same statement in the pipe notation. Colour
+and error codes are not used (ADR-0004).
 
-A statement is a verb and a brace group. Each line inside it is one
-field, and each field is `NAME { value }`. A value of one line uses the
-one-line form, braces included. `tx` finds the text by position: it is the
-text between `NAME { ` and the last ` }` of the line. `tx` does not count
-the braces in the text. An empty value is `NAME { }`, with one space. A
-value of one line needs a block when it starts with a field name and
-` {`, or ends with a space or a tab.
-A block that holds a value that the one-line form can take is an error,
-except in the `with` of `replace`, `insert`, and `create`.
-A value of several lines uses a block: `NAME {`, the value lines with the
-indent of `NAME` plus two spaces, and `}`. In a block, `tx` removes that
-indent and keeps the rest as raw text, so a brace in the text is an
-ordinary character. A value has no quotes and
-no escapes. Each field appears at most one time, in a fixed order. A
-statement cannot contain a statement. The `to` field of `move` is a block
-that holds fields.
+A statement is a verb line and its fields. A field is a field name alone on
+its line, and then one or more text lines. A text line starts with `| `, a
+pipe and one space. The text of the line is everything after that leader,
+exact: leading and trailing spaces, tabs, braces, quotes, `$`,
+backslashes, and `|` are all text. An empty line of text is `|` or `| `.
+A `|` followed by any other character is an error. A value has no quotes,
+no escapes, and no custom delimiters. A blank line between two text lines
+of one field is an error. Text after a verb or a field name is an error. A
+statement ends at the next verb line or at `end`. `tx` writes text as
+written, for every verb: it does not align, dedent, or reindent it. Each
+field appears at most one time, in a fixed order. A statement cannot
+contain a statement. A field takes one line, except `file` (one or more
+paths) and `with` (one or more lines in `replace`, `insert`, and
+`create`; one line in `sub`). An empty `where`, `from`, `until`, or
+`find` is an error. The `to` field of `move` is the destination file,
+also for a move inside one file. The `place` after it is the destination
+place. A field before `to` describes the source, and a field after it
+describes the destination, so a `move` can hold two `where` fields.
 
 A `file` field takes one or more paths, one on each line. The statement
 runs once for each file. Each file must match as a single file does, and
@@ -120,24 +124,18 @@ Rejected alternatives:
 ## Consequences
 
 - An agent can move code and fix an import in one request with no read.
-- An agent that writes a wrong layout gets an error with the repair.
+- An agent that writes a wrong form gets an error with the text to write.
+  `tx` does not repair the program.
 - Teaching cost is real today. The notation is longer than a flag where no
   read turn goes away, and the evidence does not yet show a net gain.
 - The bet can fail. No agent trial measured the notation before adoption.
   A later measurement can show no gain. A later decision then settles the
   future of the notation.
 - `exec` is the only edit interface, for agents, people, and scripts.
-- Three conveniences left the CLI with the removed commands and
-  `tx batch`. A `sub` statement always needs `expect { N }`. A `replace`
-  statement aligns its text to the indent of the first target line, or
-  refuses. An `insert` next to a target adds the indent of the first target
-  line when the first new line has none; else it adds text as written. A
-  writer who gives an indent is trusted, because an insert often sits after
-  an opener. In a file indented with tabs, both drop spaces that every new
-  line starts with, a slip into the block margin (2026-12-14: 112 first
-  programs of the Haiku XL run were refused for it; an offline replay of
-  that run accepts 72 more first programs, with no regression).
-  A numbered span never moves to a nearby line.
+- Conveniences left the CLI with the removed commands and `tx batch`. A
+  `sub` statement always needs `expect`. `replace` and `insert` write
+  their text as written: `tx` does not align it to the indent of the target
+  (2026-12-15, see History). A numbered span never moves to a nearby line.
 - A `where` that several lines contain takes the one line whose whole
   text it is, apart from spaces at its edges; the reply has a note. The
   writer copied that line. With two such lines, or none, `tx` refuses
@@ -145,97 +143,6 @@ Rejected alternatives:
   a `where` with several lines; an offline replay takes the line the
   agent meant in 30 of them: 26 gains and 3 equal to the agent's own
   fix. The 30th result differs only in the indent of the agent's text).
-- A `with` value line of `replace`, `create` or `insert` that lacks the
-  margin reads as text as written when no value line has the margin and
-  tabs or column 0 start it; the reply has a note. It is the same
-  program as one with the margin written out. The other fields and a
-  block with some margined lines keep the error: the lines may count
-  from the file or from the block. An `insert` keeps the depth that the
-  writer gave, so `tx` stages raw tab lines only when the first one has
-  the tabs of the line next to the place, or one more after a line that
-  opens a block. A first line at column 0 or with spaces keeps the error:
-  column 0 may be what the writer meant (2026-12-14: 141
-  first programs of the Haiku XL run were refused for a short value
-  line; an offline replay accepts 28: 23 gains and 5 equal to the
-  agent's own fix, with no misread and no regression in 720 programs
-  that passed before. A first version also took `insert` and lines
-  beside margined ones: it accepted 98 but regressed 3 programs, so it
-  was narrowed twice. The depth check then opened 114 refused first
-  programs to this rule: 23 accepted, 19 gains, 2 partial, 1 equal to
-  the agent's own fix and 1 that copies the agent's own wrong text.
-  A version that also aligned column-0 lines regressed 2 programs that
-  wrote column 0 on purpose, so it was dropped. 7 of 8 blocks that were
-  one tab off stay refused. 800 first programs that passed before still
-  pass).
-- The lines of a statement after its header may share an extra indent
-  (fields on four spaces, the closer on none or two). `tx` drops it only
-  when each block value starts two spaces past its field, or when the
-  value is the `with` of a `replace`, and refuses otherwise: a value two
-  levels deep may mean leading spaces. A `replace` aligns its first new
-  line to the target, so both readings give the same new lines
-  (2026-12-14: 115 first programs of the Haiku XL run were refused for
-  layout; an offline replay of them accepts 33 more, none misread by this
-  rule. The 77 left mostly give block values two levels deep).
-- A field on one line, as in `where { x }`, may have any indent: it holds
-  no text before its name, and the parser reads the same program either
-  way (2026-12-14: with the `replace` reading above, 81 first programs
-  of the Haiku XL run that were still refused for layout give 35 gains
-  and 2 programs equal to the agent's own fix in an offline replay of
-  all 10,097 first programs. First try goes from 9,100 to 9,135. Three
-  become misreads, each in another rule: an insert whose value starts
-  two levels deep, and two `replace` values whose own lines mix
-  indents. The 8,405 first programs that passed before still pass).
-- New lines of an `insert` that sit two or six spaces deeper than the line
-  above the place move two spaces left, when the file indents by four
-  spaces, every indent is a multiple of four, and every new line has
-  those two spaces. The writer put the
-  block value four spaces past `with`, not two, so each line kept two
-  spaces too many. `replace` already aligns to its target, so only
-  `insert` needs the rule. The rule leaves a line that is two deeper
-  after a line that ends with `{`, `(`, `[` or `:`, because a step of two
-  may be meant. It leaves a line that is two deeper after a list item
-  that starts with `- `, because two spaces line up with the item text.
-  It leaves a file with another indent, such as 6 or 10 spaces, where
-  two spaces
-  are a normal step, and a block with a line that has less than two
-  spaces. Lines of a block comment that start with `*` do not set the
-  indent. The reply has a note (2026-12-14: 242 tasks of the Haiku XL run
-  were accepted with a wrong result; 66 had the right text at the wrong
-  indent. In the 3,788 first programs replayed, the rule touches 101:
-  100 end nearer to the intended file than before and 75 equal it. One
-  ends further off, because the agent mixed steps of 2 and 4 in its own
-  text. Three misread tasks become gains and one becomes partial. 800
-  first programs that passed before still pass. The rule does not reach
-  a file indented by two. There, 293 of 350 inserts with this shape had
-  the slip and 57 did not, so the rule cannot tell them apart).
-- A one-line text field with a slip in its braces is read when it has one
-  reading, and the reply has a note: no closing ` }` before a field or a
-  `}`, no space before the closing `}`, or a value that ends with `{` and
-  a space. `tx` refuses every other slip, because a `}` or a trailing
-  space can be text (2026-12-14: 292 first programs of the Haiku XL run
-  were refused for it; an offline replay of them accepts 226 more: 206
-  gains, 14 equal to the agent's own fix, and 6 partial. 12 are misread,
-  each by text or indent that the agent wrote, none by the reading of
-  the braces. The 54 left mostly have a trailing space that is not after a
-  `{`, a value that goes on in the next line, or a `}` that closes the
-  statement).
-- In `insert` and `create`, a block whose closing `}` has the margin of its
-  value lines, right before the `}` of the statement, ends there. The
-  writer who slips so also indents the value lines two spaces too far,
-  so `tx` takes two spaces from each. It does this only when the other
-  value lines have balanced braces, so that the line cannot be text,
-  and each starts with the deeper margin; else the error stays. A
-  `replace` keeps the error: a `}` at the end of its text can close a
-  block of the file, and a first version that took it too misread
-  nushell-fcd415d4ea. The reply has a note (2026-12-14: 59 first
-  programs of the Haiku XL run were refused for a block with no
-  closing `}`; an offline replay accepts 23 of them: 21 gains and 2
-  misread by the indent of the agent's text. A first version that only
-  moved the `}` left 19 misread, because the value lines are two spaces
-  too deep; the deeper margin matched the agent's meaning in 12 of 12
-  programs where the two readings differed. The 36 left give no
-  closer, a `}` that the value needs, or a `}` at another indent. No
-  regression in 800 programs that passed before).
 - A `sub` `with` is a regex template, but agents write it as plain text.
   `tx` reads a reference that names no group in three cases, and the reply
   has a note: `$name` or `${name}` when the pattern has no group at all
@@ -248,22 +155,6 @@ Rejected alternatives:
   1 equal to the agent's own fix, and 2 misread by the indent of an
   `insert`, not by this rule. The 2 left write a `with` that drops
   an indent. No regression in 800 programs that passed before).
-- Fields of the wrong shape are read when they have one reading, and the
-  reply has a note. An `insert` that has a `target` and a `place` for
-  the same position keeps the `place`. A `target` that holds a
-  `where` is `target { line }` and that `where`. A `where` with no
-  `target` in `replace`, `delete`, `move` or `sub` means
-  `target { line }`. Several `file` fields at the start are one
-  `file` field. `tx` refuses an `insert` whose `target` differs from
-  its `place`, such as `after last line`
-  (2026-12-14: 84 first programs of the Haiku XL run had fields of the
-  wrong shape; an offline replay accepts 69: 59 gains, 4 equal to the
-  agent's own fix, 1 partial and 5 misread, each by text or indent
-  that the agent wrote or by another rule, none by this one. By kind:
-  22 of 31 inserts, 17 of 20 targets that hold a `where`, 15 of 18
-  where-only statements and 15 of 15 repeated `file` fields. The 9
-  inserts left name a `target` that differs from the `place`. No
-  regression in 800 programs that passed before).
 - A block does not include the lines above it, such as a decorator.
 
 ## Design rules
@@ -277,15 +168,18 @@ The Zen of Python guided each choice. These rules follow from it.
 5. No hidden state. Each statement names its file.
 6. No guesses. A target with zero matches is an error. So is a target
    with several matches, unless one line has exactly the `where` text.
-7. Flat. A statement is one brace group, and statements do not nest.
-8. Words for operations. Symbols only delimit statements and text.
-9. Raw text. Text has no escape sequences. A one-line value may hold
-   braces, paired or not. An empty value is `NAME { }`. A value that
-   starts with a field name, or ends with white space, goes in a block.
+7. Flat. A statement is a verb line and its fields, and statements do not
+   nest.
+8. Words for operations. A symbol only marks a line of text.
+9. Raw text. Text has no escape sequences. Every line of text has one raw
+   form after the leader `| `, and a brace is an ordinary character.
 10. Useful rejection. An error gives the line, the problem, and the text
     to write.
+11. Fail loud. `tx` does not repair a program. A program with no `end`
+    line fails.
 
-The round-trip check enforces rules 2, 3, 4, and 7.
+The parser enforces rules 2, 3, 4, and 7. It does not need the input to
+equal the canonical print.
 
 ## Choices and their alternatives
 
@@ -294,14 +188,16 @@ No agent trial compared them. Change a row only with new evidence.
 
 | Choice | Alternative |
 | --- | --- |
-| A brace group with one field on each line | One statement line with text lines below it |
-| A value in braces, one line or a block | Text that runs raw to the line end |
-| A one-line value with any braces, and `NAME { }` for an empty value, and a block only for a leading field name or white space at the end | Escapes for a brace in a one-line value, a ban on every brace in a one-line value, and a block for braces that do not pair |
+| Field lines and text lines, with no braces | A brace group with one field on each line, and one statement line with text lines below it |
+| Every text line starts with a pipe and a space and runs raw to the line end | A value in braces, one line or a block, and the inline form `NAME \| value` |
+| Raw text on every line: a brace is text, and a pipe alone is an empty line | Escapes for a brace, a ban on braces in a one-line value, and a block for braces that do not pair |
+| A program ends with the line `end` | A program that ends with its input, so a cut-off program can stage |
+| A wrong form is an error | A repair that reads a slip as the likely meaning |
 | One name for a field with many lines | A name on each text line |
 | Several paths in one `file` field | A separate statement for each file |
 | `all lines` as a necessary scope line | No scope line for a full file |
-| One empty line between statements | No empty lines |
-| Exactly two spaces before each line | Free indentation |
+| Blank lines between statements and between fields do not count | One empty line between statements, or no empty lines |
+| Leading spaces on a structure line do not count, and text is exact | Exactly two spaces before each line, and text aligned to the target |
 | No anchor snapping | A snap to a unique match within two lines |
 | Statements see the content before the program | Statements see earlier results |
 | `PATH@vN` as `tx` prints it | A `version N` line |
@@ -454,6 +350,46 @@ none back: 4 of the replayed programs did this. An offline replay of the
 them and 1 in part. 4 results are wrong because of the agent's own
 `with` text, not the anchor. 23 are still refused: 10 are spans of
 several lines, which still need `first` and `last`.
+
+On 2026-12-15, the owner replaced the brace notation with the pipe notation
+and removed the repairs. In the Haiku XL run (10,097 tasks), 83.3% of first
+programs passed. Of 1,878 refusals, about 45% were form errors in `{ ... }`
+fields: 240 for a `with` value with too little indent, 284 for a bad
+one-line value in braces, 126 for a layout that was not canonical, 71 for an
+unclosed `with {` block, 55 for a space before `}`, 24 for a value that
+starts with a field name and `{`, 23 for a one-line value written as a
+block, and 15 for an empty line inside a statement. The cause is that a
+brace is both `tx` punctuation and text of the target language. Without an
+AST parser (ADR-0002), the parser needed exact column indent and a
+byte-exact round-trip check, and each slip either rejected a right program
+or needed a repair rule. An inline form, `NAME | value`, only moves the
+collision: `with | with | x` and a `}` that closes a statement read as
+valid programs with another meaning. The new notation has no braces and no
+inline form. Each line is a verb line, a field line, a text line, or
+`end`. Text is exact for every verb. A program ends with `end`, so a
+cut-off program fails. Case is strict.
+
+The change removed every repair that earlier rows of this record added.
+Each read a slip as the likely meaning. Each came from an offline replay of
+a Haiku XL run, with the counts of that replay (2026-12-13 and 2026-12-14):
+
+- the drop of an indent that every line of the program shares (9 of 159
+  refusals);
+- the drop of a block margin, and the read of a short `with` line as
+  written (112 refused, 72 more accepted; 141 refused, 28 accepted);
+- the drop of an extra indent in the lines of a statement, and any indent
+  for a one-line field (115 refused, 33 accepted; 81 refused, 35 gains);
+- the shift of `insert` lines that sat two spaces too deep (242 tasks
+  accepted with a wrong result, 66 of them at the wrong indent);
+- the read of a slip in the braces of a one-line field (292 refused, 226
+  accepted), and the end of an `insert` or `create` block at a `}` with
+  the margin (59 refused, 23 accepted);
+- the alignment of `replace` text to the indent of the first target line,
+  and of `insert` text to the indent of its target;
+- the read of fields of the wrong shape (84 refused, 69 accepted).
+
+A program in the old brace form now gets an error that shows the same
+statement in the pipe notation.
 
 [research]: https://github.com/janbjorge/tx/blob/main/research/AGENT_NOTATIONS.md
 [model]: https://github.com/janbjorge/tx/blob/main/research/TURN_MODEL_2026-12-10.md

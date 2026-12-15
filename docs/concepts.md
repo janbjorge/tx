@@ -61,8 +61,8 @@ Those records let `tx` follow the target through later changes.
 
 A version tells `tx` how to interpret coordinates.
 An anchor adds a text check at the target.
-For example, `first { timeout }` checks that the first line of a span contains
-`timeout`.
+For example, a `first` field with the text `timeout` checks that the first
+line of a span contains `timeout`.
 It does not require the entire line to equal that word.
 
 In a program, `first` and `last` check the boundary lines of a span.

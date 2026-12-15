@@ -27,23 +27,30 @@ request, without repeating the function body:
 
 ```sh
 tx exec --intent "move parse_kv_pairs to parsers.py" <<'TX'
-move {
-  file { pipeline.py }
-  target { block indent }
-  where { def parse_kv_pairs( }
-  to {
-    file { parsers.py }
-    place { after last line }
-  }
-}
+move
+  file
+    | pipeline.py
+  target
+    | block indent
+  where
+    | def parse_kv_pairs(
+  to
+    | parsers.py
+  place
+    | after last line
 
-sub {
-  file { pipeline.py }
-  target { all lines }
-  find { ^(from parsers import .*)$ }
-  with { $1, parse_kv_pairs }
-  expect { 1 }
-}
+sub
+  file
+    | pipeline.py
+  target
+    | all lines
+  find
+    | ^(from parsers import .*)$
+  with
+    | $1, parse_kv_pairs
+  expect
+    | 1
+end
 TX
 ```
 

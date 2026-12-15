@@ -59,7 +59,7 @@
   <path class="a-acc" d="M332 178 L386 178" marker-end="url(#m-acc)"/>
   <text x="359" y="168" class="mono acc" text-anchor="middle">sub</text>
 
-  <text x="394" y="88" class="lbl acc">AFTER: expect { 3 } matched</text>
+  <text x="394" y="88" class="lbl acc">AFTER: expect | 3 matched</text>
   <rect class="box" x="394" y="96" width="302" height="86" rx="8"/>
   <text x="406" y="118" class="s b">normalize.py</text>
   <rect class="accbox" x="402" y="126" width="286" height="22" rx="4"/>
@@ -73,5 +73,5 @@
   <text x="408" y="239" class="mono acc">4  slug = canonicalize_slug(id)</text>
 
   <rect class="accbox" x="24" y="270" width="672" height="30" rx="6"/>
-  <text x="360" y="290" class="mono acc" text-anchor="middle">find { \bnormalize_slug\b } -&gt; with { canonicalize_slug }  |  3 of 3 -&gt; OK</text>
+  <text x="360" y="290" class="mono acc" text-anchor="middle">find | \bnormalize_slug\b -&gt; with | canonicalize_slug  |  3 of 3 -&gt; OK</text>
 </svg>

@@ -59,7 +59,7 @@
   <text x="54" y="226" class="mono ink2">def parse(text):</text>
   <text x="36" y="247" class="mono muted num">6</text>
   <text x="54" y="247" class="mono ink2">  return text.split(",")</text>
-  <text x="36" y="270" class="s err">target { block indent } at line 2</text>
+  <text x="36" y="270" class="s err">target | block indent at line 2</text>
 
   <path class="a-acc" d="M332 188 L386 188" marker-end="url(#m-acc)"/>
   <text x="359" y="178" class="mono acc" text-anchor="middle">delete</text>

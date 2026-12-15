@@ -51,7 +51,7 @@
   <text x="206" y="151" class="s muted">anchor line</text>
 
   <path class="a-acc" d="M36 168 L314 168" stroke-dasharray="4 3"/>
-  <text x="54" y="185" class="s acc">place { after line }</text>
+  <text x="54" y="185" class="s acc">place | after line</text>
 
   <text x="36" y="210" class="mono muted num">3</text>
   <text x="54" y="210" class="mono ink2">def load(path):</text>

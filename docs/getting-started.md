@@ -103,13 +103,18 @@ Write the change as a short program.
 
 ```sh
 tx exec --intent "change the greeting" <<'TX'
-replace {
-  file { greeting.txt@v1 }
-  target { lines 1..1 }
-  first { Hello, world. }
-  last { Hello, world. }
-  with { Hello from tx. }
-}
+replace
+  file
+    | greeting.txt@v1
+  target
+    | lines 1..1
+  first
+    | Hello, world.
+  last
+    | Hello, world.
+  with
+    | Hello from tx.
+end
 TX
 ```
 
