@@ -39,16 +39,17 @@ CLOSER = re.compile(r"^\s*(?:[\]\)\}]+[,;)\]]*|end\b.*|fi|done|esac)\s*$")
 STR = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\x60[^\x60]*\x60")
 NUM = re.compile(r"\b\d+(?:\.\d+)?\b")
 DENIED = re.compile(r"has been denied|was denied")
+# Old brace programs and the pipe notation: a field name alone on its line, then a "| " line.
 FORMS = {
-    "target lines": r"target \{ lines ",
-    "target line": r"target \{ line \}",
-    "target block": r"target \{ block ",
-    "target region": r"target \{ region \}",
-    "target all lines": r"target \{ all lines \}",
-    "place line": r"place \{ (?:before|after) line \}",
-    "place lines": r"place \{ (?:before|after) lines ",
-    "place block": r"place \{ (?:before|after) block ",
-    "place file edge": r"place \{ (?:before first|after last) line \}",
+    "target lines": r"target \{ lines |(?m:^ *target\n *\| lines )",
+    "target line": r"target \{ line \}|(?m:^ *target\n *\| line *$)",
+    "target block": r"target \{ block |(?m:^ *target\n *\| block )",
+    "target region": r"target \{ region \}|(?m:^ *target\n *\| region *$)",
+    "target all lines": r"target \{ all lines \}|(?m:^ *target\n *\| all lines *$)",
+    "place line": r"place \{ (?:before|after) line \}|(?m:^ *place\n *\| (?:before|after) line *$)",
+    "place lines": r"place \{ (?:before|after) lines |(?m:^ *place\n *\| (?:before|after) lines )",
+    "place block": r"place \{ (?:before|after) block |(?m:^ *place\n *\| (?:before|after) block )",
+    "place file edge": r"place \{ (?:before first|after last) line \}|(?m:^ *place\n *\| (?:before first|after last) line *$)",
 }
 
 

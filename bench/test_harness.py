@@ -620,11 +620,11 @@ class MockTxWorkflowTests(unittest.TestCase):
     def test_exec_programs_have_the_planned_shape(self) -> None:
         calls, stdins, _ = self._run("single_fn_edit")
         program = stdins[calls.index(["exec"])] or ""
-        self.assertTrue(program.startswith("replace {\n  file { pricing.py@v"))
+        self.assertTrue(program.startswith("replace\n  file\n    | pricing.py@v"))
         self.assertIn(
-            "\n  first { taxed = }\n  last { return discounted }\n", program
+            "\n  first\n    | taxed =\n  last\n    | return discounted\n", program
         )
-        self.assertEqual(program.count("replace {"), 1)
+        self.assertEqual(program.count("replace\n"), 1)
 
         calls, stdins, _ = self._run("multi_file_rename")
         self.assertEqual(
@@ -633,23 +633,23 @@ class MockTxWorkflowTests(unittest.TestCase):
         )
         program = stdins[calls.index(["exec"])] or ""
         self.assertIn(
-            "  file {\n    normalize.py\n    catalog.py\n    routes.py\n  }\n"
-            "  target { all lines }\n",
+            "  file\n    | normalize.py\n    | catalog.py\n    | routes.py\n"
+            "  target\n    | all lines\n",
             program,
         )
-        self.assertIn("  expect { 7 }\n}\n", program)
+        self.assertIn("  expect\n    | 7\nend\n", program)
 
         calls, stdins, _ = self._run("block_move")
         program = stdins[calls.index(["exec"])] or ""
         self.assertIn(
-            "move {\n  file { pipeline.py }\n  target { block indent }\n", program
+            "move\n  file\n    | pipeline.py\n  target\n    | block indent\n", program
         )
-        self.assertIn("  where { def parse_kv_pairs( }\n", program)
+        self.assertIn("  where\n    | def parse_kv_pairs(\n", program)
         self.assertIn(
-            "  to {\n    file { parsers.py }\n    place { after last line }\n  }\n}\n\nsub {",
+            "  to\n    | parsers.py\n  place\n    | after last line\n\nsub\n",
             program,
         )
-        self.assertTrue(program.endswith("  expect { 1 }\n}\n"))
+        self.assertTrue(program.endswith("  expect\n    | 1\nend\n"))
 
     def test_bad_program_is_rejected_and_nothing_stages(self) -> None:
         tx_bin = run_ab.resolve_tx_bin(TX_BIN)
@@ -659,10 +659,10 @@ class MockTxWorkflowTests(unittest.TestCase):
             env = run_ab._build_arm_env("tx", workdir, tx_bin)
             before = (workdir / "pipeline.py").read_bytes()
             program = (
-                "move {\n  file { pipeline.py }\n  target { block indent }\n"
-                "  where { def nope( }\n"
-                "  to {\n    file { parsers.py }\n    place { after last line }\n  }\n"
-                "}\n"
+                "move\n  file\n    | pipeline.py\n  target\n    | block indent\n"
+                "  where\n    | def nope(\n"
+                "  to\n    | parsers.py\n  place\n    | after last line\n"
+                "end\n"
             )
             proc, _, _ = run_ab._run_tx_cli(tx_bin, ["exec"], workdir, env, stdin_text=program)
             self.assertNotEqual(proc.returncode, 0)

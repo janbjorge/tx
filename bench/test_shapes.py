@@ -152,6 +152,14 @@ class RefusalTest(unittest.TestCase):
         self.assertEqual(rep["forms"]["target line"], 3)
         self.assertEqual(rep["forms"]["place line"], 3)
 
+    def test_pipe_forms_are_counted(self):
+        cmd = "tx exec <<'EOF'\nreplace\n  file\n    | f\n  target\n    | line\n  where\n    | x\n  with\n    | y\nend\nEOF"
+        with tempfile.TemporaryDirectory() as t:
+            write_run(Path(t), "x-r1", [use("0", cmd), res("0", "OK tx#1", False)])
+            rep = shapes.transcripts_report(Path(t))
+        self.assertEqual(rep["execs_sent"], 1)
+        self.assertEqual(rep["forms"]["target line"], 1)
+
 
 class ChainTest(unittest.TestCase):
     def test_chained_command_and_safety_denial(self):

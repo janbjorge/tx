@@ -608,18 +608,21 @@ def _mock_tx_single_fn_edit(
 
     # Replace only the changed statements; the two anchors check the span.
     program = (
-        "replace {\n"
-        f"  file {{ {path}@v{version} }}\n"
-        f"  target {{ lines {first}..{last} }}\n"
-        "  first { taxed = }\n"
-        "  last { return discounted }\n"
-        "  with {\n"
-        "        clamped_discount = min(max(discount_pct, 0.0), 100.0)\n"
-        "        discounted = subtotal * (1.0 - clamped_discount / 100.0)\n"
-        "        total = discounted * (1.0 + tax_rate)\n"
-        "        return round(total, 2)\n"
-        "  }\n"
-        "}\n"
+        "replace\n"
+        "  file\n"
+        f"    | {path}@v{version}\n"
+        "  target\n"
+        f"    | lines {first}..{last}\n"
+        "  first\n"
+        "    | taxed =\n"
+        "  last\n"
+        "    | return discounted\n"
+        "  with\n"
+        "    |     clamped_discount = min(max(discount_pct, 0.0), 100.0)\n"
+        "    |     discounted = subtotal * (1.0 - clamped_discount / 100.0)\n"
+        "    |     total = discounted * (1.0 + tax_rate)\n"
+        "    |     return round(total, 2)\n"
+        "end\n"
     )
     _must_tx(tx_bin, ["exec"], workdir, env, counters, stdin_text=program)
     _must_tx(tx_bin, ["commit"], workdir, env, counters)
@@ -645,15 +648,18 @@ def _mock_tx_multi_file_rename(
         raise RuntimeError(f"could not locate normalize_slug in: {find_out}")
 
     program = (
-        "sub {\n"
-        "  file {\n"
-        f"{''.join(f'    {name}' + chr(10) for name in files)}"
-        "  }\n"
-        "  target { all lines }\n"
-        f"  find {{ {pattern} }}\n"
-        "  with { canonicalize_slug }\n"
-        f"  expect {{ {count} }}\n"
-        "}\n"
+        "sub\n"
+        "  file\n"
+        f"{''.join(f'    | {name}' + chr(10) for name in files)}"
+        "  target\n"
+        "    | all lines\n"
+        "  find\n"
+        f"    | {pattern}\n"
+        "  with\n"
+        "    | canonicalize_slug\n"
+        "  expect\n"
+        f"    | {count}\n"
+        "end\n"
     )
     _must_tx(tx_bin, ["exec"], workdir, env, counters, stdin_text=program)
     _must_tx(tx_bin, ["commit"], workdir, env, counters)
@@ -670,23 +676,30 @@ def _mock_tx_block_move(
     counters = [0, 0, 0]
     # Text locates the function and the import line, so no read comes first.
     program = (
-        "move {\n"
-        "  file { pipeline.py }\n"
-        "  target { block indent }\n"
-        "  where { def parse_kv_pairs( }\n"
-        "  to {\n"
-        "    file { parsers.py }\n"
-        "    place { after last line }\n"
-        "  }\n"
-        "}\n"
+        "move\n"
+        "  file\n"
+        "    | pipeline.py\n"
+        "  target\n"
+        "    | block indent\n"
+        "  where\n"
+        "    | def parse_kv_pairs(\n"
+        "  to\n"
+        "    | parsers.py\n"
+        "  place\n"
+        "    | after last line\n"
         "\n"
-        "sub {\n"
-        "  file { pipeline.py }\n"
-        "  target { all lines }\n"
-        "  find { ^(from parsers import .*)$ }\n"
-        "  with { $1, parse_kv_pairs }\n"
-        "  expect { 1 }\n"
-        "}\n"
+        "sub\n"
+        "  file\n"
+        "    | pipeline.py\n"
+        "  target\n"
+        "    | all lines\n"
+        "  find\n"
+        "    | ^(from parsers import .*)$\n"
+        "  with\n"
+        "    | $1, parse_kv_pairs\n"
+        "  expect\n"
+        "    | 1\n"
+        "end\n"
     )
     _must_tx(tx_bin, ["exec"], workdir, env, counters, stdin_text=program)
     _must_tx(tx_bin, ["commit"], workdir, env, counters)

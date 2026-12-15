@@ -70,7 +70,7 @@ class Tx:
 
 
 def append_program(path: str, mark: str) -> str:
-    return f"insert {{\n  file {{ {path} }}\n  place {{ after last line }}\n  with {{ // {mark} }}\n}}\n"
+    return f"insert\n  file\n    | {path}\n  place\n    | after last line\n  with\n    | // {mark}\nend\n"
 
 
 def pct(samples: list[float], q: float) -> float:
