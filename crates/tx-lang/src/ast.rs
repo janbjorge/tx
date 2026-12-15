@@ -1,7 +1,6 @@
 use std::fmt;
 
 use crate::diagnostic::{Diagnostic, render_with_notes};
-use crate::print::is_inline;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -103,40 +102,6 @@ pub enum Scope {
     Target(Target),
 }
 
-// The canonical layout fixes the program line of each field. These
-// helpers give the offsets, so no reader of the tree needs the printer.
-
-/// Program lines of a field with a value of one line: one for the
-/// one-line form, three for the block form.
-fn field_height(text: &str) -> usize {
-    if is_inline(text) { 1 } else { 3 }
-}
-
-impl Target {
-    /// Program lines that the target takes: its `target` field and the
-    /// fields of its locators.
-    #[must_use]
-    pub fn line_count(&self) -> usize {
-        1 + match self {
-            Self::Lines { first, last, .. } => {
-                first.as_deref().map_or(0, field_height) + last.as_deref().map_or(0, field_height)
-            }
-            Self::Line { where_text } | Self::Block { where_text, .. } => field_height(where_text),
-            Self::Region { from, until } => field_height(from) + field_height(until),
-        }
-    }
-
-    /// Lines from the head of the target to its `where` field, or `None`
-    /// for `lines N..N` and `region`, which have no `where` field.
-    #[must_use]
-    pub fn where_offset(&self) -> Option<usize> {
-        match self {
-            Self::Lines { .. } | Self::Region { .. } => None,
-            Self::Line { .. } | Self::Block { .. } => Some(1),
-        }
-    }
-}
-
 impl Place {
     /// The target of a place, or `None` for an edge of the file.
     #[must_use]
@@ -144,24 +109,6 @@ impl Place {
         match self {
             Self::Before(target) | Self::After(target) => Some(target),
             Self::BeforeFirstLine | Self::AfterLastLine => None,
-        }
-    }
-
-    /// Program lines that the place takes. The `place` field takes the
-    /// position of the `target` field.
-    #[must_use]
-    pub fn line_count(&self) -> usize {
-        self.target().map_or(1, Target::line_count)
-    }
-}
-
-impl Scope {
-    /// Program lines that the scope takes.
-    #[must_use]
-    pub fn line_count(&self) -> usize {
-        match self {
-            Self::AllLines | Self::MatchingLine => 1,
-            Self::Target(target) => target.line_count(),
         }
     }
 }

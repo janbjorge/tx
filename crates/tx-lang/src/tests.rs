@@ -2186,128 +2186,12 @@ fn the_reference_shows_each_form_of_the_table() {
 }
 
 #[test]
-fn target_line_counts_follow_the_form() {
-    assert_eq!(lines_target().line_count(), 5);
-    assert_eq!(lines_target().where_offset(), None);
-    for target in all_targets().into_iter().skip(1) {
-        let (count, offset) = match &target {
-            Target::Region { .. } => (5, None),
-            Target::Line { .. } => (2, Some(1)),
-            _ => (4, Some(1)),
-        };
-        assert_eq!(target.line_count(), count, "{target:?}");
-        assert_eq!(target.where_offset(), offset, "{target:?}");
-    }
-}
-#[test]
-fn place_and_scope_line_counts_follow_the_form() {
-    assert_eq!(Place::BeforeFirstLine.line_count(), 1);
-    assert_eq!(Place::AfterLastLine.line_count(), 1);
+fn a_place_gives_its_target() {
     assert_eq!(Place::BeforeFirstLine.target(), None);
-    assert_eq!(Place::After(lines_target()).line_count(), 5);
     assert_eq!(
         Place::Before(lines_target()).target(),
         Some(&lines_target())
     );
-    let located = Target::Line {
-        where_text: "x".to_string(),
-    };
-    assert_eq!(Place::Before(located.clone()).line_count(), 2);
-    assert_eq!(Scope::AllLines.line_count(), 1);
-    assert_eq!(Scope::Target(located).line_count(), 2);
-    assert_eq!(Scope::Target(lines_target()).line_count(), 5);
-}
-
-/// Check the lines of a target that starts at index `head` of the print.
-fn assert_target_layout(printed: &[&str], head: usize, target: &Target) {
-    let indent = |index: usize| printed[index].len() - printed[index].trim_start().len();
-    let name = |index: usize| printed[index].trim_start().split(' ').next().unwrap_or("");
-    let wanted: &[&str] = match target {
-        Target::Lines { .. } => &["first", "last"],
-        Target::Region { .. } => &["from", "until"],
-        Target::Line { .. } | Target::Block { .. } => &["where"],
-    };
-    let mut found = Vec::new();
-    for index in head + 1..head + target.line_count() {
-        if indent(index) == indent(head) && printed[index].trim() != "}" {
-            found.push(name(index));
-        }
-    }
-    assert_eq!(found, wanted, "{target:?}");
-    let next = head + target.line_count();
-    for locator in ["where", "first", "last", "from", "until"] {
-        assert_ne!(name(next), locator, "{target:?}");
-    }
-}
-fn assert_place_layout(printed: &[&str], head: usize, place: &Place) {
-    if let Some(target) = place.target() {
-        assert_target_layout(printed, head, target);
-    } else {
-        let edge = printed[head];
-        assert!(edge.contains(" first line") || edge.contains(" last line"));
-    }
-}
-#[test]
-fn line_counts_match_the_printed_layout_of_every_verb() {
-    let program = program_of(generated_verbs());
-    let text = program.to_string();
-    let printed: Vec<&str> = text.lines().collect();
-    let name = |index: usize| printed[index].trim_start().split(' ').next().unwrap_or("");
-    // The index after the field that starts at `start`.
-    let field_end = |start: usize| {
-        if !printed[start].ends_with(" {") {
-            return start + 1;
-        }
-        let indent = printed[start].len() - printed[start].trim_start().len();
-        let closer = format!("{}}}", " ".repeat(indent));
-        let mut at = start + 1;
-        while printed[at] != closer {
-            at += 1;
-        }
-        at + 1
-    };
-    for statement in &program.statements {
-        let top = statement.line - 1;
-        assert_eq!(name(top + 1), "file");
-        let at = field_end(top + 1);
-        match &statement.verb {
-            Verb::Replace { target, .. } | Verb::Delete { target, .. } => {
-                assert_eq!(name(at), "target");
-                assert_target_layout(&printed, at, target);
-                if matches!(statement.verb, Verb::Replace { .. }) {
-                    assert_eq!(name(at + target.line_count()), "with");
-                }
-            }
-            Verb::Insert { place, .. } => {
-                assert_eq!(name(at), "place");
-                assert_place_layout(&printed, at, place);
-                assert_eq!(name(at + place.line_count()), "with");
-            }
-            Verb::Move {
-                target, to_place, ..
-            } => {
-                assert_target_layout(&printed, at, target);
-                let to_at = at + target.line_count();
-                assert_eq!(printed[to_at], "  to {");
-                assert_eq!(name(to_at + 1), "file");
-                let place_at = field_end(to_at + 1);
-                assert_eq!(name(place_at), "place");
-                assert_place_layout(&printed, place_at, to_place);
-                assert_eq!(printed[place_at + to_place.line_count()], "  }");
-            }
-            Verb::Create { .. } => assert_eq!(name(at), "with"),
-            Verb::Sub { scope, .. } => {
-                assert_eq!(name(at), "target");
-                if let Scope::Target(target) = scope {
-                    assert_target_layout(&printed, at, target);
-                }
-                let find = at + scope.line_count();
-                assert_eq!(name(find), "find");
-                assert_eq!(name(find + 1), "with");
-                assert_eq!(name(find + 2), "expect");
-            }
-        }
-    }
 }
 /// The headline of the first error.
 fn first_message(source: &str) -> String {
