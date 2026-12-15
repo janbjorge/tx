@@ -84,6 +84,9 @@ enum Mode {
 /// The end of one run: the reply, or the file store back for a rerun.
 enum Ran<F> {
     Done(Handled),
+    /// The reply of a probe whose only change is new reads. A read row
+    /// stays true whatever happens after it, so no rerun is needed.
+    SaveReads(Handled, Box<PersistDelta>),
     NeedsWrite(F),
 }
 
@@ -115,6 +118,12 @@ pub fn handle<F: FileStore, S: Store>(
         store.begin_read()?;
         match run(files, store, req.clone(), Mode::Probe) {
             Ok(Ran::Done(handled)) => return finish(store, Ok(handled)),
+            Ok(Ran::SaveReads(handled, delta)) => {
+                store.rollback()?;
+                store.begin()?;
+                let saved = store.apply(&delta).map(|()| handled);
+                return finish(store, saved);
+            }
             Ok(Ran::NeedsWrite(returned)) => {
                 files = returned;
                 store.rollback()?;
@@ -131,7 +140,7 @@ pub fn handle<F: FileStore, S: Store>(
     };
     let result = run(files, store, req, mode).map(|ran| match ran {
         Ran::Done(handled) => handled,
-        Ran::NeedsWrite(_) => unreachable!("only a probe asks for a rerun"),
+        Ran::SaveReads(..) | Ran::NeedsWrite(_) => unreachable!("only a probe asks for more"),
     });
     finish(store, result)
 }
@@ -164,6 +173,13 @@ fn run<F: FileStore, S: Store>(
     };
     populate_observation_delta(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
+    if mode == Mode::Probe && events.is_empty() && !delta.is_empty() && delta.is_empty_but_reads() {
+        let handled = Handled {
+            response,
+            events: Vec::new(),
+        };
+        return Ok(Ran::SaveReads(handled, Box::new(delta)));
+    }
     if mode == Mode::Probe && !(delta.is_empty() && events.is_empty()) {
         return Ok(Ran::NeedsWrite(ws.into_store()));
     }
@@ -525,16 +541,17 @@ fn put_client_state(
     (Response::ok("client state saved\n"), delta)
 }
 
-/// Save each changed read of a file whose buffer the store keeps. A file
-/// without a stored buffer has no history, so its reads check nothing.
+/// Save each changed read. A file without a stored buffer needs it too:
+/// another actor may change and commit that file before the next edit.
+// shortcut: one reads row per actor and file ever read, no pruning until
+// the file's buffer row is deleted; prune by age if the table grows large.
 fn record_new_reads<F: FileStore>(
     ws: &Workspace<F>,
     before: &[(String, PathBuf, u64)],
     delta: &mut PersistDelta,
 ) {
-    let kept: BTreeSet<PathBuf> = persisted_buffer_paths(ws).into_iter().collect();
     for entry in ws.read_entries() {
-        if before.binary_search(&entry).is_ok() || !kept.contains(&entry.1) {
+        if before.binary_search(&entry).is_ok() {
             continue;
         }
         let (actor, rel, version) = entry;

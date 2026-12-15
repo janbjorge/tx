@@ -575,7 +575,8 @@ fn upsert_client_sessions(conn: &Connection, sessions: &OrderedSessions) -> Resu
     Ok(())
 }
 
-// A read of a file without a stored buffer checks nothing, so it goes too.
+// The read versions name the history of one buffer row. A new row for the
+// path starts again at v1, so the reads of the old row must go with it.
 fn delete_buffers(conn: &Connection, paths: &BTreeSet<PathBuf>) -> Result<()> {
     let mut stmt = conn.prepare_cached("DELETE FROM buffers WHERE rel_path = ?1")?;
     let mut reads = conn.prepare_cached("DELETE FROM reads WHERE rel_path = ?1")?;

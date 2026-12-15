@@ -77,6 +77,11 @@ pub struct PersistDelta {
 
 impl PersistDelta {
     pub fn is_empty(&self) -> bool {
+        self.upsert_reads.is_empty() && self.is_empty_but_reads()
+    }
+
+    /// True when nothing is set except, possibly, new reads.
+    pub fn is_empty_but_reads(&self) -> bool {
         self.next_tx_id.is_none()
             && self.state_seq.is_none()
             && self.last_focus.is_none()
@@ -88,7 +93,6 @@ impl PersistDelta {
             && self.delete_tx_ids.is_empty()
             && self.upsert_client_sessions.is_empty()
             && self.delete_client_sessions.is_empty()
-            && self.upsert_reads.is_empty()
     }
 
     pub fn merge(&mut self, other: Self) {

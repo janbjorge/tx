@@ -416,6 +416,54 @@ fn a_text_edit_without_a_new_read_still_conflicts() {
     assert_eq!(resp.exit_code, 2, "{}", resp.output);
 }
 
+fn commit_by(actor: &str) -> Request {
+    Request::Commit {
+        paths: Vec::new(),
+        actor: actor.into(),
+        json: false,
+        all: true,
+    }
+}
+
+#[test]
+fn a_first_read_of_a_clean_file_still_guards_a_text_edit() {
+    let root = TempRoot::new("reads-first");
+    assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
+    let other = root.run(replace_line("bot-b", "beta", "BETA"));
+    assert_eq!(other.exit_code, 0, "{}", other.output);
+    assert_eq!(root.run(commit_by("bot-b")).exit_code, 0);
+
+    let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    assert_eq!(resp.exit_code, 2, "{}", resp.output);
+    assert_eq!(root.disk(), EDITED);
+}
+
+#[test]
+fn a_first_read_of_an_unchanged_file_lets_a_text_edit_through() {
+    let root = TempRoot::new("reads-first-same");
+    assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
+    let resp = root.run(replace_line(ACTOR, "beta", "Beta"));
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+}
+
+#[test]
+fn a_find_saves_its_read_without_a_rerun() {
+    let root = TempRoot::new("find-saves");
+    let mut store = Recording::new(root.store());
+    let found = root
+        .run_on(&mut store, find_for(ACTOR, "beta"))
+        .expect("find")
+        .response;
+    assert_eq!(found.exit_code, 0, "{}", found.output);
+    let other = root.run(replace_line("bot-b", "beta", "BETA"));
+    assert_eq!(other.exit_code, 0, "{}", other.output);
+    assert_eq!(root.run(commit_by("bot-b")).exit_code, 0);
+
+    let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    assert_eq!(resp.exit_code, 2, "{}", resp.output);
+    assert_eq!(store.begins, ["begin_read", "begin"]);
+}
+
 /// Records the transaction kind that each request opens, the snapshot
 /// loads, and whether the request saved anything.
 struct Recording {
@@ -656,6 +704,8 @@ fn find_for(actor: &str, pattern: &str) -> Request {
 #[test]
 fn a_find_with_nothing_to_save_takes_no_write_lock() {
     let root = TempRoot::new("find-read");
+    // A first find saves the read, so the second has nothing new to save.
+    root.run(find_for(ACTOR, "beta"));
     let mut store = Recording::new(root.store());
     let resp = root
         .run_on(&mut store, find_for(ACTOR, "beta"))
