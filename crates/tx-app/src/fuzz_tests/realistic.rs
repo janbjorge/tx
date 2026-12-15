@@ -14,11 +14,7 @@
 //! Cases that the docs leave open (an insert inside a replaced span, a move into
 //! itself) are run for panics but not compared.
 //!
-//! New lines carry an indent that makes the alignment of replace and insert the
-//! identity: replace gets the exact indent of its first target line; an insert
-//! before or after a target never gives an unindented first line below an
-//! indented reference line. An insert that tx strips of a margin in a file
-//! indented with tabs is left to `indent.rs`, which models it.
+//! New lines are written exactly, with any indent: tx does not align them.
 
 use super::{File, join_lines};
 use crate::test_support::{MemStore, assert_nothing_staged, run, setup, text};
@@ -32,11 +28,6 @@ use std::path::{Path, PathBuf};
 
 const PATHS: [&str; 2] = ["a.txt", "b c.txt"];
 const ABSENT: &str = "~absent~";
-/// A one-line value that starts with one of these and " {" needs the block form.
-const FIELD_NAMES: [&str; 12] = [
-    "file", "where", "with", "first", "last", "from", "until", "find", "expect", "target", "place",
-    "to",
-];
 const INDENTS: [&str; 10] = [
     "", "", "  ", "    ", "        ", "\t", "\t\t", "\t  ", "  \t", " ",
 ];
@@ -154,7 +145,7 @@ fn canonical(lines: Vec<String>, crlf: bool, final_eol: bool) -> File {
 /// A line span of the file, spelled in one of three ways.
 #[derive(Clone, Debug)]
 enum Tgt {
-    /// Spelled `target { line }` and `where`.
+    /// Spelled `target | line` and `where`.
     Line(String),
     /// 1-based inclusive; the anchors are in the first and last line.
     Lines {
@@ -296,69 +287,6 @@ fn insert_splice(files: &[File], place: &Place, lines: Vec<String>) -> Option<Sp
     })
 }
 
-/// True when tx drops the spaces before every new line of an insert into a file
-/// indented with tabs, and then aligns what is left: not the identity.
-fn margin_slip(file: &File, lines: &[String]) -> bool {
-    let starts = |letter: char| {
-        file.lines
-            .iter()
-            .filter(|line| line.starts_with(letter))
-            .count()
-    };
-    starts('\t') > starts(' ')
-        && crate::align::strip_margin(true, lines)
-            .is_some_and(|inner| inner.iter().any(|line| line.starts_with('\t')))
-}
-
-/// True when tx would move the new lines of an insert 2 spaces left: the
-/// space-slip rule, which `indent.rs` models. The realistic model leaves those
-/// cases to it, exactly as it leaves the tab-margin case.
-fn space_slip(file: &File, gap: usize, lines: &[String]) -> bool {
-    let spaces = |line: &str| line.len() - line.trim_start_matches(' ').len();
-    let has_tab = |line: &str| line.trim_start_matches(' ').starts_with('\t');
-    let blank = |line: &String| line.trim().is_empty();
-    let Some(first) = lines.iter().find(|line| !blank(line)) else {
-        return false;
-    };
-    let Some(above) = file.lines[..gap].iter().rev().find(|line| !blank(line)) else {
-        return false;
-    };
-    if has_tab(first) || has_tab(above) {
-        return false;
-    }
-    let tabs = file
-        .lines
-        .iter()
-        .filter(|line| line.starts_with('\t'))
-        .count();
-    let blanks = file
-        .lines
-        .iter()
-        .filter(|line| line.starts_with(' '))
-        .count();
-    if tabs > blanks {
-        return false;
-    }
-    let indents: Vec<usize> = file
-        .lines
-        .iter()
-        .filter(|line| !blank(line) && !line.trim_start().starts_with('*'))
-        .map(|line| spaces(line))
-        .filter(|&count| count > 0)
-        .collect();
-    let unit = indents.iter().min().copied();
-    let opens =
-        above.trim_end().ends_with(['{', '(', '[', ':']) || above.trim_start().starts_with("- ");
-    let Some(deeper) = spaces(first).checked_sub(spaces(above)) else {
-        return false;
-    };
-    let slip = deeper == 6 || (deeper == 2 && !opens);
-    let short = lines
-        .iter()
-        .any(|line| !blank(line) && !line.starts_with("  "));
-    unit == Some(4) && indents.iter().all(|count| count % 4 == 0) && slip && !short
-}
-
 fn cut_splice(files: &[File], spot: &Spot, lines: Vec<String>) -> Result<Splice, Expect> {
     let range = locate(&files[spot.file], &spot.tgt).ok_or(Expect::Rejected)?;
     Ok(Splice {
@@ -391,13 +319,6 @@ fn splices_of(files: &[File], stmt: &Stmt) -> Result<Vec<Splice>, Expect> {
         Stmt::Replace { spot, with } => Ok(vec![cut_splice(files, spot, with.clone())?]),
         Stmt::Delete { spot } => Ok(vec![cut_splice(files, spot, Vec::new())?]),
         Stmt::Insert { place, with } => {
-            let file = &files[place.file];
-            if margin_slip(file, with) {
-                return Err(Expect::Unspecified);
-            }
-            if gap_of(file, place).is_some_and(|gap| space_slip(file, gap, with)) {
-                return Err(Expect::Unspecified);
-            }
             let splice = insert_splice(files, place, with.clone()).ok_or(Expect::Rejected)?;
             Ok(vec![splice])
         }
@@ -477,35 +398,28 @@ fn apply(files: &[File], mut splices: Vec<Splice>) -> Vec<String> {
 
 // ---- the notation ---------------------------------------------------------------
 
-fn needs_block(value: &str) -> bool {
-    if value.ends_with([' ', '\t']) {
-        return true;
+/// One field of raw text lines, each behind the "| " leader.
+fn field(name: &str, lines: &[String]) -> String {
+    let mut out = format!("  {name}\n");
+    for line in lines {
+        out.push_str("    | ");
+        out.push_str(line);
+        out.push('\n');
     }
-    // tx also reads a value with white space before the field name as a second field.
-    let start = value.trim_start();
-    for name in FIELD_NAMES {
-        if start.starts_with(&format!("{name} {{")) {
-            return true;
-        }
-    }
-    false
+    out
 }
 
-/// One line of raw text: the one-line form, or the block form when it needs one.
-fn field(pad: usize, name: &str, value: &str) -> String {
-    let pad = " ".repeat(pad);
-    if value.is_empty() {
-        format!("{pad}{name} {{ }}\n")
-    } else if needs_block(value) {
-        format!("{pad}{name} {{\n{pad}  {value}\n{pad}}}\n")
-    } else {
-        format!("{pad}{name} {{ {value} }}\n")
-    }
+fn one(name: &str, value: &str) -> String {
+    field(name, &[value.to_string()])
 }
 
-fn file_field(pad: usize, file: usize, versioned: bool) -> String {
+fn file_text(file: usize, versioned: bool) -> String {
     let version = if versioned { "@v1" } else { "" };
-    field(pad, "file", &format!("{}{version}", PATHS[file]))
+    format!("{}{version}", PATHS[file])
+}
+
+fn file_field(file: usize, versioned: bool) -> String {
+    one("file", &file_text(file, versioned))
 }
 
 fn tgt_words(tgt: &Tgt) -> String {
@@ -516,90 +430,63 @@ fn tgt_words(tgt: &Tgt) -> String {
     }
 }
 
-fn tgt_fields(tgt: &Tgt, pad: usize) -> String {
+fn tgt_fields(tgt: &Tgt) -> String {
     match tgt {
-        Tgt::Line(anchor) => field(pad, "where", anchor),
-        Tgt::Lines { first, last, .. } => field(pad, "first", first) + &field(pad, "last", last),
-        Tgt::Region { from, until } => field(pad, "from", from) + &field(pad, "until", until),
+        Tgt::Line(anchor) => one("where", anchor),
+        Tgt::Lines { first, last, .. } => one("first", first) + &one("last", last),
+        Tgt::Region { from, until } => one("from", from) + &one("until", until),
     }
 }
 
-fn target_fields(tgt: &Tgt, pad: usize) -> String {
-    let margin = " ".repeat(pad);
-    format!(
-        "{margin}target {{ {} }}\n{}",
-        tgt_words(tgt),
-        tgt_fields(tgt, pad)
-    )
+fn target_fields(tgt: &Tgt) -> String {
+    one("target", &tgt_words(tgt)) + &tgt_fields(tgt)
 }
 
-fn place_fields(place: &Place, pad: usize) -> String {
-    let margin = " ".repeat(pad);
+fn place_fields(place: &Place) -> String {
     let side = if place.after { "after" } else { "before" };
     match &place.tgt {
-        None if place.after => format!("{margin}place {{ after last line }}\n"),
-        None => format!("{margin}place {{ before first line }}\n"),
-        Some(tgt) => format!(
-            "{margin}place {{ {side} {} }}\n{}",
-            tgt_words(tgt),
-            tgt_fields(tgt, pad)
-        ),
+        None if place.after => one("place", "after last line"),
+        None => one("place", "before first line"),
+        Some(tgt) => one("place", &format!("{side} {}", tgt_words(tgt))) + &tgt_fields(tgt),
     }
 }
 
 fn with_field(lines: &[String]) -> String {
-    if let [only] = lines {
-        if only.is_empty() {
-            return "  with { }\n".to_string();
-        }
-        if !needs_block(only) {
-            return format!("  with {{ {only} }}\n");
-        }
-    }
-    let mut block = "  with {\n".to_string();
-    for line in lines {
-        if !line.is_empty() {
-            block.push_str("    ");
-            block.push_str(line);
-        }
-        block.push('\n');
-    }
-    block.push_str("  }\n");
-    block
+    field("with", lines)
 }
 
 fn render_stmt(stmt: &Stmt) -> String {
     match stmt {
         Stmt::Replace { spot, with } => format!(
-            "replace {{\n{}{}{}}}\n",
-            file_field(2, spot.file, spot.versioned),
-            target_fields(&spot.tgt, 2),
+            "replace\n{}{}{}",
+            file_field(spot.file, spot.versioned),
+            target_fields(&spot.tgt),
             with_field(with)
         ),
         Stmt::Delete { spot } => format!(
-            "delete {{\n{}{}}}\n",
-            file_field(2, spot.file, spot.versioned),
-            target_fields(&spot.tgt, 2)
+            "delete\n{}{}",
+            file_field(spot.file, spot.versioned),
+            target_fields(&spot.tgt)
         ),
         Stmt::Insert { place, with } => format!(
-            "insert {{\n{}{}{}}}\n",
-            file_field(2, place.file, place.versioned),
-            place_fields(place, 2),
+            "insert\n{}{}{}",
+            file_field(place.file, place.versioned),
+            place_fields(place),
             with_field(with)
         ),
         Stmt::Move { spot, place } => format!(
-            "move {{\n{}{}  to {{\n{}{}  }}\n}}\n",
-            file_field(2, spot.file, spot.versioned),
-            target_fields(&spot.tgt, 2),
-            file_field(4, place.file, place.versioned),
-            place_fields(place, 4)
+            "move\n{}{}{}{}",
+            file_field(spot.file, spot.versioned),
+            target_fields(&spot.tgt),
+            one("to", &file_text(place.file, place.versioned)),
+            place_fields(place)
         ),
     }
 }
 
 fn render_program(stmts: &[Stmt]) -> String {
     let rendered: Vec<String> = stmts.iter().map(render_stmt).collect();
-    rendered.join("\n")
+    format!("{}end\n", rendered.join("\n"))
 }
 
 // ---- the generator --------------------------------------------------------------
@@ -796,42 +683,13 @@ fn make_place(seed: &SpotSeed, after: bool, index: usize, file: &File) -> Place 
     }
 }
 
-/// The text of the first line of the target, which sets the indent of new lines.
-/// An anchor that fails rejects the program, so the text does not matter then.
-fn reference_line(file: &File, tgt: Option<&Tgt>) -> String {
-    let start = tgt
-        .and_then(|tgt| locate(file, tgt))
-        .map_or(0, |range| range.start);
-    file.lines.get(start).cloned().unwrap_or_default()
-}
-
-#[derive(Clone, Copy)]
-enum Align {
-    /// Replace: the first line takes exactly the indent of the target line.
-    Exact,
-    /// Insert before or after a target.
-    Beside,
-    /// Insert at a file boundary: lines go in as written.
-    Boundary,
-}
-
-fn leading_white(line: &str) -> &str {
-    &line[..line.len() - line.trim_start().len()]
-}
-
-fn build_with(seeds: &[WithSeed], reference: &str, align: Align) -> Vec<String> {
-    let reference = leading_white(reference);
+fn build_with(seeds: &[WithSeed]) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut base = String::new();
+    let mut base = "";
     for (index, seed) in seeds.iter().enumerate() {
         let picked = INDENTS[seed.indent];
         if index == 0 {
-            base = match align {
-                Align::Exact => reference.to_string(),
-                // An unindented first line under an indented reference gets the indent.
-                Align::Beside if picked.is_empty() => reference.to_string(),
-                Align::Beside | Align::Boundary => picked.to_string(),
-            };
+            base = picked;
         } else if seed.blank {
             lines.push(String::new());
             continue;
@@ -857,22 +715,15 @@ fn build_stmt(seed: &Seed, files: &[File]) -> Stmt {
     };
     let place = make_place(&seed.place, seed.after, dest_index, &files[dest_index]);
     match seed.kind % 4 {
-        0 => {
-            let reference = reference_line(&files[index], Some(&spot.tgt));
-            let with = build_with(&seed.with, &reference, Align::Exact);
-            Stmt::Replace { spot, with }
-        }
+        0 => Stmt::Replace {
+            spot,
+            with: build_with(&seed.with),
+        },
         1 => Stmt::Delete { spot },
-        2 => {
-            let align = if place.tgt.is_some() {
-                Align::Beside
-            } else {
-                Align::Boundary
-            };
-            let reference = reference_line(&files[dest_index], place.tgt.as_ref());
-            let with = build_with(&seed.with, &reference, align);
-            Stmt::Insert { place, with }
-        }
+        2 => Stmt::Insert {
+            place,
+            with: build_with(&seed.with),
+        },
         _ => Stmt::Move { spot, place },
     }
 }

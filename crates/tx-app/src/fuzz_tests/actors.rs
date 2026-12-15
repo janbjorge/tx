@@ -18,7 +18,7 @@
 //!   edits in it, unless `--all`;
 //! - reload discards the staged edits.
 
-use super::{PATH, join_lines, with_field};
+use super::{PATH, field, join_lines, with_field};
 use crate::test_support::{Disk, MemStore, setup, text};
 use crate::workspace::{TxStatus, Workspace, WorkspaceSnapshot};
 use proptest::prelude::*;
@@ -155,21 +155,21 @@ impl Action {
 
 fn target_fields(target: &Target) -> String {
     match target {
-        Target::Id(id) => format!("  target {{ line }}\n  where {{ {} }}\n", token(*id)),
-        Target::Span { ids, start, end } => format!(
-            "  target {{ lines {start}..{end} }}\n  first {{ {} }}\n  last {{ {} }}\n",
-            token(ids[0]),
-            token(ids[ids.len() - 1])
-        ),
+        Target::Id(id) => field("target", &["line"]) + &field("where", &[token(*id)]),
+        Target::Span { ids, start, end } => {
+            field("target", &[format!("lines {start}..{end}")])
+                + &field("first", &[token(ids[0])])
+                + &field("last", &[token(ids[ids.len() - 1])])
+        }
     }
 }
 
 fn place_fields(place: &Place) -> String {
     match place {
-        Place::Before(id) => format!("  place {{ before line }}\n  where {{ {} }}\n", token(*id)),
-        Place::After(id) => format!("  place {{ after line }}\n  where {{ {} }}\n", token(*id)),
-        Place::Top => "  place { before first line }\n".to_string(),
-        Place::Bottom => "  place { after last line }\n".to_string(),
+        Place::Before(id) => field("place", &["before line"]) + &field("where", &[token(*id)]),
+        Place::After(id) => field("place", &["after line"]) + &field("where", &[token(*id)]),
+        Place::Top => field("place", &["before first line"]),
+        Place::Bottom => field("place", &["after last line"]),
     }
 }
 
@@ -178,20 +178,16 @@ fn render(action: &Action, version: Option<u64>) -> String {
         Some(number) => format!("{PATH}@v{number}"),
         None => PATH.to_string(),
     };
+    let file = field("file", &[file]);
     match action {
         Action::Replace { target, with } => format!(
-            "replace {{\n  file {{ {file} }}\n{}{}}}\n",
+            "replace\n{file}{}{}end\n",
             target_fields(target),
             with_field(with)
         ),
-        Action::Delete { target } => {
-            format!(
-                "delete {{\n  file {{ {file} }}\n{}}}\n",
-                target_fields(target)
-            )
-        }
+        Action::Delete { target } => format!("delete\n{file}{}end\n", target_fields(target)),
         Action::Insert { place, with } => format!(
-            "insert {{\n  file {{ {file} }}\n{}{}}}\n",
+            "insert\n{file}{}{}end\n",
             place_fields(place),
             with_field(with)
         ),

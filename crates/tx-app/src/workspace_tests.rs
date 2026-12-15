@@ -117,7 +117,7 @@ fn atomic_program_rolls_back_on_second_statement_conflict() {
 fn undo_and_commit_preserve_disk_boundary() {
     let (store, disk) = MemFileStore::with_files(&[("app.py", "def f():\n    return 1\n")]);
     let mut ws = Workspace::new(store);
-    let op = "replace {\n  file { app.py }\n  target { block indent }\n  where { def f(): }\n  with {\n    def f():\n        return 2\n  }\n}\n";
+    let op = "replace\n  file\n    | app.py\n  target\n    | block indent\n  where\n    | def f():\n  with\n    | def f():\n    |     return 2\nend\n";
     let (resp, _) = ws.exec(op, "agent-1", "return 2", false);
     assert_eq!(resp.exit_code, 0);
 
@@ -237,24 +237,13 @@ fn reload_invalidates_staged_txs_for_reloaded_file() {
     assert_eq!(ws.buffers[Path::new("notes.txt")].lines, vec!["fresh"]);
 }
 
-/// The `with` field of a statement, with one value line for each line of `text`.
+/// The pipe-notation with field of a statement, one text line for each line of text.
 fn with_lines(text: &str) -> String {
     let text = text.strip_suffix('\n').unwrap_or(text);
-    let lines: Vec<&str> = text.split('\n').collect();
-    if let [only] = lines[..]
-        && !only.is_empty()
-    {
-        return format!("  with {{ {only} }}\n");
+    let mut out = String::from("  with\n");
+    for line in text.split('\n') {
+        let _ = writeln!(out, "    | {line}");
     }
-    let mut out = String::from("  with {\n");
-    for line in lines {
-        if line.is_empty() {
-            out.push('\n');
-        } else {
-            let _ = writeln!(out, "    {line}");
-        }
-    }
-    out.push_str("  }\n");
     out
 }
 
@@ -269,7 +258,7 @@ fn replace_lines(
     text: &str,
 ) -> String {
     format!(
-        "replace {{\n  file {{ {path}@v{version} }}\n  target {{ lines {start}..{end} }}\n  first {{ {first} }}\n  last {{ {last} }}\n{}}}\n",
+        "replace\n  file\n    | {path}@v{version}\n  target\n    | lines {start}..{end}\n  first\n    | {first}\n  last\n    | {last}\n{}end\n",
         with_lines(text)
     )
 }
@@ -289,22 +278,26 @@ fn delete_lines(
     last: &str,
 ) -> String {
     format!(
-        "delete {{\n  file {{ {path}@v{version} }}\n  target {{ lines {start}..{end} }}\n  first {{ {first} }}\n  last {{ {last} }}\n}}\n"
+        "delete\n  file\n    | {path}@v{version}\n  target\n    | lines {start}..{end}\n  first\n    | {first}\n  last\n    | {last}\nend\n"
     )
 }
 
-/// A statement that inserts `text` at `place` in `path`. A `place` with a
-/// locator closes its own field: `after line }\n  where { x`.
+/// A statement that inserts text at place in path. A place with a locator
+/// carries its where field: "after line\n  where\n    | x".
 fn insert_at(path: &str, place: &str, text: &str) -> String {
     format!(
-        "insert {{\n  file {{ {path} }}\n  place {{ {place} }}\n{}}}\n",
+        "insert\n  file\n    | {path}\n  place\n    | {place}\n{}end\n",
         with_lines(text)
     )
 }
 
-/// One program from `statements`, with one empty line between them.
+/// One program from statements, each ending in "end": only the last end stays.
 fn program(statements: &[String]) -> String {
-    statements.join("\n")
+    let bodies: Vec<&str> = statements
+        .iter()
+        .map(|statement| statement.strip_suffix("end\n").unwrap_or(statement))
+        .collect();
+    format!("{}end\n", bodies.join("\n"))
 }
 
 #[test]
@@ -796,7 +789,7 @@ fn find_header_shows_staged_buffer_version() {
 fn find_lists_a_staged_new_file_under_the_requested_path() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "one\n")]);
     let mut ws = Workspace::new(store);
-    let program = "create {\n  file { sub/new.txt }\n  with { hello_staged_text }\n}\n\ncreate {\n  file { other/new.txt }\n  with { hello_staged_text }\n}\n";
+    let program = "create\n  file\n    | sub/new.txt\n  with\n    | hello_staged_text\n\ncreate\n  file\n    | other/new.txt\n  with\n    | hello_staged_text\nend\n";
     let (staged, _) = ws.exec(program, "agent-a", "stage", false);
     assert_eq!(staged.exit_code, 0, "create failed: {}", staged.output);
 
@@ -986,7 +979,7 @@ fn block_replace_conflicts_when_interior_line_changed() {
         0
     );
 
-    let block_replace_op = "replace {\n  file { lib.rs }\n  target { block brace }\n  where { fn compute() }\n  with {\n    fn compute() {\n        let replaced = 0;\n    }\n  }\n}\n";
+    let block_replace_op = "replace\n  file\n    | lib.rs\n  target\n    | block brace\n  where\n    | fn compute()\n  with\n    | fn compute() {\n    |     let replaced = 0;\n    | }\nend\n";
     let (resp, _) = ws.exec(block_replace_op, "agent-a", "replace block", false);
     assert_eq!(resp.exit_code, 2);
     assert!(resp.output.contains("CONFLICT"));
@@ -1035,7 +1028,7 @@ fn diff_by_actor_filters_to_requested_path_and_rejects_invalid_path() {
 fn same_file_move_and_undo_restores_original_buffer() {
     let (store, _) = MemFileStore::with_files(&[("list.txt", "one\ntwo\nthree\nfour\n")]);
     let mut ws = Workspace::new(store);
-    let move_op = "move {\n  file { list.txt@v1 }\n  target { lines 1..1 }\n  first { one }\n  last { one }\n  to {\n    file { list.txt }\n    place { after line }\n    where { three }\n  }\n}\n";
+    let move_op = "move\n  file\n    | list.txt@v1\n  target\n    | lines 1..1\n  first\n    | one\n  last\n    | one\n  to\n    | list.txt\n  place\n    | after line\n  where\n    | three\nend\n";
     assert_eq!(ws.exec(move_op, "agent-a", "reorder", false).0.exit_code, 0);
     assert_eq!(
         ws.buffers[Path::new("list.txt")].lines,
@@ -1578,7 +1571,7 @@ fn get_tx_file_diff_reconstructs_earlier_tx_across_later_edits() {
     let mut ws = workspace_with_files(&[("notes.txt", "alpha\nbeta\ngamma\ndelta\n")]);
     let tx1_op = insert_at(
         "notes.txt",
-        "after line }\n  where { alpha",
+        "after line\n  where\n    | alpha",
         "inserted_1\ninserted_2",
     );
     let tx2_op = replace_lines("notes.txt", 2, 5, 6, "gamma", "delta", "GAMMA_DELTA");
@@ -2403,7 +2396,7 @@ fn bare_commit_takes_only_the_files_the_actor_staged() {
 /// A text-anchored `replace` of the one line that contains `anchor`.
 fn replace_where(path: &str, anchor: &str, text: &str) -> String {
     format!(
-        "replace {{\n  file {{ {path} }}\n  target {{ line }}\n  where {{ {anchor} }}\n{}}}\n",
+        "replace\n  file\n    | {path}\n  target\n    | line\n  where\n    | {anchor}\n{}end\n",
         with_lines(text)
     )
 }

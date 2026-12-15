@@ -2,7 +2,7 @@ use crate::test_support::{assert_nothing_staged, run, setup, text};
 
 fn sub_all(find: &str, with: &str) -> String {
     format!(
-        "sub {{\n  file {{ f.txt }}\n  target {{ all lines }}\n  find {{ {find} }}\n  with {{ {with} }}\n  expect {{ 1 }}\n}}\n"
+        "sub\n  file\n    | f.txt\n  target\n    | all lines\n  find\n    | {find}\n  with\n    | {with}\n  expect\n    | 1\nend\n"
     )
 }
 

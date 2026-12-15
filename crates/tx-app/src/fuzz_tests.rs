@@ -7,13 +7,9 @@
 //!
 //! To cover a new verb or target, add one arm to each of: `Kind` and `edit_from`
 //! (generator), `Edit::range` and `Edit::new_lines` (model), `render_edit` (notation).
-//!
-//! New lines carry no leading white space, so the alignment that `replace` and
-//! `insert` apply to the indent of the target is the identity.
 
 mod actors;
 mod coverage;
-mod indent;
 mod realistic;
 mod reject;
 
@@ -42,7 +38,7 @@ struct File {
 
 impl File {
     /// Every generated line starts with its own token; the two digits make no
-    /// token a substring of another, so `where { token }` finds exactly one line.
+    /// token a substring of another, so `where | token` finds exactly one line.
     fn token(line_number: usize) -> String {
         format!("k{line_number:02}")
     }
@@ -74,9 +70,9 @@ fn join_lines(lines: &[String], eol: &str, final_eol: bool) -> String {
 /// Lines are 1-based and inclusive, as in the notation.
 #[derive(Clone, Copy, Debug)]
 enum Target {
-    /// Spelled `target { line }` and `where { token }`.
+    /// Spelled `target { line }` and `where | token`.
     Line(usize),
-    /// Spelled `target { lines N..M }` with the tokens of both ends.
+    /// Spelled `target | lines N..M` with the tokens of both ends.
     Lines(usize, usize),
 }
 
@@ -162,45 +158,65 @@ fn apply_model(file: &File, edits: &[Edit]) -> String {
 // ---- the notation ---------------------------------------------------------------
 
 fn render_program(edits: &[Edit]) -> String {
+    format!("{}end\n", render_statements(edits))
+}
+
+fn render_statements(edits: &[Edit]) -> String {
     let statements: Vec<String> = edits.iter().map(render_edit).collect();
     statements.join("\n")
+}
+
+/// One field of a program: its name, then each text line behind the "| " leader.
+fn field<S: AsRef<str>>(name: &str, lines: &[S]) -> String {
+    let mut out = format!("  {name}\n");
+    for line in lines {
+        out.push_str("    | ");
+        out.push_str(line.as_ref());
+        out.push('\n');
+    }
+    out
+}
+
+fn with_field(lines: &[String]) -> String {
+    field("with", lines)
 }
 
 fn render_edit(edit: &Edit) -> String {
     match edit {
         Edit::Replace { target, with } => format!(
-            "replace {{\n  file {{ {PATH} }}\n{}{}}}\n",
+            "replace\n{}{}{}",
+            field("file", &[PATH]),
             target_fields(*target),
-            with_field(with)
+            field("with", with)
         ),
         Edit::Delete { target } => {
             format!(
-                "delete {{\n  file {{ {PATH} }}\n{}}}\n",
+                "delete\n{}{}",
+                field("file", &[PATH]),
                 target_fields(*target)
             )
         }
         Edit::Insert { place, with } => format!(
-            "insert {{\n  file {{ {PATH} }}\n{}{}}}\n",
+            "insert\n{}{}{}",
+            field("file", &[PATH]),
             place_fields(*place),
-            with_field(with)
+            field("with", with)
         ),
     }
 }
 
 fn target_fields(target: Target) -> String {
     match target {
-        Target::Line(line) => {
-            format!("  target {{ line }}\n  where {{ {} }}\n", File::token(line))
+        Target::Line(line) => field("target", &["line"]) + &field("where", &[File::token(line)]),
+        Target::Lines(start, end) => {
+            field("target", &[format!("lines {start}..{end}")])
+                + &field("first", &[File::token(start)])
+                + &field("last", &[File::token(end)])
         }
-        Target::Lines(start, end) => format!(
-            "  target {{ lines {start}..{end} }}\n  first {{ {} }}\n  last {{ {} }}\n",
-            File::token(start),
-            File::token(end)
-        ),
     }
 }
 
-/// An even line takes the form with no anchors, `place { after lines N..N }`,
+/// An even line takes the form with no anchors, "after lines N..N",
 /// so both forms of a place of one line run.
 fn place_fields(place: Place) -> String {
     match place {
@@ -210,42 +226,17 @@ fn place_fields(place: Place) -> String {
             } else {
                 "after"
             };
-            format!("  place {{ {word} lines {line}..{line} }}\n")
+            field("place", &[format!("{word} lines {line}..{line}")])
         }
         Place::Before(line) => {
-            format!(
-                "  place {{ before line }}\n  where {{ {} }}\n",
-                File::token(line)
-            )
+            field("place", &["before line"]) + &field("where", &[File::token(line)])
         }
         Place::After(line) => {
-            format!(
-                "  place {{ after line }}\n  where {{ {} }}\n",
-                File::token(line)
-            )
+            field("place", &["after line"]) + &field("where", &[File::token(line)])
         }
-        Place::Top => "  place { before first line }\n".to_string(),
-        Place::Bottom => "  place { after last line }\n".to_string(),
+        Place::Top => field("place", &["before first line"]),
+        Place::Bottom => field("place", &["after last line"]),
     }
-}
-
-/// One line takes the one-line form, which `with {  }` spells as the empty line.
-fn with_field(lines: &[String]) -> String {
-    if let [only] = lines {
-        return if only.is_empty() {
-            "  with { }\n".to_string()
-        } else {
-            format!("  with {{ {only} }}\n")
-        };
-    }
-    let mut field = "  with {\n".to_string();
-    for line in lines {
-        field.push_str("    ");
-        field.push_str(line);
-        field.push('\n');
-    }
-    field.push_str("  }\n");
-    field
 }
 
 // ---- the generator --------------------------------------------------------------
@@ -452,9 +443,12 @@ proptest! {
     #[test]
     fn bad_statement_stages_nothing(case in case_strategy()) {
         let bad = format!(
-            "delete {{\n  file {{ {PATH} }}\n  target {{ line }}\n  where {{ {ABSENT} }}\n}}\n"
+            "delete\n{}{}{}end\n",
+            field("file", &[PATH]),
+            field("target", &["line"]),
+            field("where", &[ABSENT])
         );
-        let program = format!("{}\n{bad}", render_program(&case.edits));
+        let program = format!("{}\n{bad}", render_statements(&case.edits));
         let (workspace, response) = exec_on(&case.file, &program);
         prop_assert_ne!(response.exit_code, 0, "{}", program);
         assert_nothing_staged(&workspace);

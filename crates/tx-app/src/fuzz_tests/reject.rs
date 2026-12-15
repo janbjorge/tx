@@ -153,66 +153,67 @@ fn span_target(span: (usize, usize), spell: usize) -> Target {
 }
 
 /// A place at a gap, spelled in one of the ways the notation has for it.
-fn place_text(gap: usize, count: usize, spell: usize, indent: &str) -> String {
+fn place_text(gap: usize, count: usize, spell: usize) -> String {
     let mut spellings: Vec<String> = Vec::new();
     if gap == 0 {
-        spellings.push("place { before first line }\n".to_string());
+        spellings.push(field("place", "before first line"));
     }
     if gap == count {
-        spellings.push("place { after last line }\n".to_string());
+        spellings.push(field("place", "after last line"));
     }
     if gap < count {
         let token = File::token(gap + 1);
-        spellings.push(format!("place {{ before line }}\nwhere {{ {token} }}\n"));
-        spellings.push(format!(
-            "place {{ before lines {0}..{0} }}\nfirst {{ {token} }}\nlast {{ {token} }}\n",
-            gap + 1
-        ));
+        spellings.push(field("place", "before line") + &field("where", &token));
+        spellings.push(
+            field("place", &format!("before lines {0}..{0}", gap + 1))
+                + &field("first", &token)
+                + &field("last", &token),
+        );
     }
     if gap > 0 {
         let token = File::token(gap);
-        spellings.push(format!("place {{ after line }}\nwhere {{ {token} }}\n"));
-        spellings.push(format!(
-            "place {{ after lines {gap}..{gap} }}\nfirst {{ {token} }}\nlast {{ {token} }}\n"
-        ));
+        spellings.push(field("place", "after line") + &field("where", &token));
+        spellings.push(
+            field("place", &format!("after lines {gap}..{gap}"))
+                + &field("first", &token)
+                + &field("last", &token),
+        );
     }
-    let mut placed = String::new();
-    for line in spellings[spell % spellings.len()].lines() {
-        placed.push_str(indent);
-        placed.push_str(line);
-        placed.push('\n');
-    }
-    placed
+    let pick = spell % spellings.len();
+    spellings.swap_remove(pick)
 }
 
 fn render_op(op: &Op, count: usize) -> String {
-    let head = format!("  file {{ {PATH} }}\n");
+    let head = field("file", PATH);
     match op {
         Op::Replace { span, with, spell } => format!(
-            "replace {{\n{head}{}{}}}\n",
+            "replace\n{head}{}{}",
             target_fields(span_target(*span, *spell)),
             with_field(with)
         ),
-        Op::Delete { span, spell } => format!(
-            "delete {{\n{head}{}}}\n",
-            target_fields(span_target(*span, *spell))
-        ),
+        Op::Delete { span, spell } => {
+            format!(
+                "delete\n{head}{}",
+                target_fields(span_target(*span, *spell))
+            )
+        }
         Op::Insert { gap, with, spell } => format!(
-            "insert {{\n{head}{}{}}}\n",
-            place_text(*gap, count, *spell, "  "),
+            "insert\n{head}{}{}",
+            place_text(*gap, count, *spell),
             with_field(with)
         ),
         Op::Move { span, gap, spell } => format!(
-            "move {{\n{head}{}  to {{\n    file {{ {PATH} }}\n{}  }}\n}}\n",
+            "move\n{head}{}{}{}",
             target_fields(span_target(*span, *spell)),
-            place_text(*gap, count, *spell / 2, "    ")
+            field("to", PATH),
+            place_text(*gap, count, *spell / 2)
         ),
     }
 }
 
 fn render_ops(ops: &[Op], count: usize) -> String {
     let statements: Vec<String> = ops.iter().map(|op| render_op(op, count)).collect();
-    statements.join("\n")
+    format!("{}end\n", statements.join("\n"))
 }
 
 /// Raw choices; positions are reduced to the file later, so shrinking stays valid.
@@ -380,11 +381,7 @@ fn a_move_into_its_own_source_is_refused_and_to_its_edge_is_accepted() {
 // ---- selectors: where, first, last, line numbers -----------------------------------
 
 fn field(name: &str, value: &str) -> String {
-    if value.is_empty() {
-        format!("  {name} {{ }}\n")
-    } else {
-        format!("  {name} {{ {value} }}\n")
-    }
+    format!("  {name}\n    | {value}\n")
 }
 
 /// Texts that hit one line, many lines, or none, depending on the file.
@@ -467,7 +464,9 @@ proptest! {
     fn where_must_locate_exactly_one_line(file in file_strategy(), choice in 0usize..18) {
         let needle = where_text(choice);
         let program = format!(
-            "delete {{\n  file {{ {PATH} }}\n  target {{ line }}\n{}}}\n",
+            "delete\n{}{}{}end\n",
+            field("file", PATH),
+            field("target", "line"),
             field("where", &needle)
         );
         let (workspace, response) = exec_on(&file, &program);
@@ -506,7 +505,9 @@ proptest! {
         let end = (start + reach).saturating_sub(1);
         let (first_text, last_text) = (anchor_text(first, start), anchor_text(last, end));
         let program = format!(
-            "delete {{\n  file {{ {PATH} }}\n  target {{ lines {start}..{end} }}\n{}{}}}\n",
+            "delete\n{}{}{}{}end\n",
+            field("file", PATH),
+            field("target", &format!("lines {start}..{end}")),
             field("first", &first_text),
             field("last", &last_text)
         );
@@ -594,7 +595,8 @@ proptest! {
         let after_first = text(&workspace, PATH);
         let version = if versioned { "@v1" } else { "" };
         let program = format!(
-            "delete {{\n  file {{ {PATH}{version} }}\n{}}}\n",
+            "delete\n{}{}end\n",
+            field("file", &format!("{PATH}{version}")),
             target_fields(Target::Lines(span.0, span.1))
         );
         let response = run(&mut workspace, &program);
@@ -630,7 +632,7 @@ proptest! {
 #[test]
 fn a_version_from_the_future_is_refused() {
     let file = File::from_text("k01 a\nk02 b\n");
-    let program = "delete {\n  file { f.txt@v9 }\n  target { lines 1..1 }\n  first { k01 }\n  last { k01 }\n}\n";
+    let program = "delete\n  file\n    | f.txt@v9\n  target\n    | lines 1..1\n  first\n    | k01\n  last\n    | k01\nend\n";
     let (workspace, response) = exec_on(&file, program);
     assert_eq!(response.exit_code, 2, "{}", response.output);
     assert_nothing_staged(&workspace);
@@ -640,12 +642,12 @@ fn a_version_from_the_future_is_refused() {
 fn a_file_changed_on_disk_after_staging_is_refused_with_4() {
     let file = File::from_text("k01 a\nk02 b\nk03 c\n");
     let (mut workspace, disk) = setup(&[(PATH, &file.bytes())]);
-    let delete = "delete {\n  file { f.txt }\n  target { line }\n  where { k01 }\n}\n";
+    let delete = "delete\n  file\n    | f.txt\n  target\n    | line\n  where\n    | k01\nend\n";
     assert_eq!(run(&mut workspace, delete).exit_code, 0);
     disk.lock()
         .unwrap()
         .insert(PATH.into(), b"k01 a\nk02 b\nk03 c\nk04 d\n".to_vec());
-    let again = "delete {\n  file { f.txt }\n  target { line }\n  where { k03 }\n}\n";
+    let again = "delete\n  file\n    | f.txt\n  target\n    | line\n  where\n    | k03\nend\n";
     let response = run(&mut workspace, again);
     assert_eq!(response.exit_code, 4, "{}", response.output);
     assert_eq!(workspace.tx_log.len(), 1);
@@ -655,11 +657,16 @@ fn a_file_changed_on_disk_after_staging_is_refused_with_4() {
 // ---- create ------------------------------------------------------------------------
 
 fn create_statement(path: &str, lines: &[String]) -> String {
-    format!("create {{\n  file {{ {path} }}\n{}}}\n", with_field(lines))
+    format!("create\n{}{}", field("file", path), with_field(lines))
 }
 
 fn delete_first(path: &str) -> String {
-    format!("delete {{\n  file {{ {path} }}\n  target {{ line }}\n  where {{ k01 }}\n}}\n")
+    format!(
+        "delete\n{}{}{}",
+        field("file", path),
+        field("target", "line"),
+        field("where", "k01")
+    )
 }
 
 proptest! {
@@ -673,7 +680,7 @@ proptest! {
         let (mut workspace, _disk) = setup(&[(PATH, &file.bytes()), (OTHER, &other.bytes())]);
         let made = format!("{}\n", content.join("\n"));
         let new = create_statement("new.txt", &content);
-        let new_again = new.clone();
+        let new_again = format!("{new}end\n");
         let program = match scenario {
             0 => create_statement(PATH, &content),
             1 | 3 => new,
@@ -681,6 +688,7 @@ proptest! {
             4 => format!("{new}\n{}", delete_first("new.txt")),
             _ => format!("{}\n{}", delete_first(PATH), create_statement(OTHER, &content)),
         };
+        let program = format!("{program}end\n");
         let response = run(&mut workspace, &program);
         if scenario == 1 || scenario == 3 {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
@@ -728,7 +736,8 @@ proptest! {
         let needle = if missing { File::token(1) } else { where_text(choice) };
         let second_path = if missing { "zz.txt" } else { OTHER };
         let program = format!(
-            "delete {{\n  file {{\n    {PATH}\n    {second_path}\n  }}\n  target {{ line }}\n{}}}\n",
+            "delete\n  file\n    | {PATH}\n    | {second_path}\n{}{}end\n",
+            field("target", "line"),
             field("where", &needle)
         );
         let response = run(&mut workspace, &program);
@@ -754,7 +763,7 @@ fn a_file_named_twice_in_one_statement_is_a_bad_program() {
     let file = File::from_text("k01 a\nk02 b\n");
     for second in ["f.txt", "f.txt@v1"] {
         let program = format!(
-            "delete {{\n  file {{\n    f.txt\n    {second}\n  }}\n  target {{ line }}\n  where {{ k02 }}\n}}\n"
+            "delete\n  file\n    | f.txt\n    | {second}\n  target\n    | line\n  where\n    | k02\nend\n"
         );
         let (workspace, response) = exec_on(&file, &program);
         assert_eq!(response.exit_code, 3, "{second}\n{}", response.output);
@@ -788,13 +797,15 @@ fn sub_file() -> impl Strategy<Value = File> {
 const LITERALS: [&str; 6] = ["a", "b", "ab", "k0", "k", "é"];
 
 fn sub_statement(paths: &[&str], scope: &str, find: &str, with: &str, count: usize) -> String {
-    let files = if let [only] = paths {
-        format!("  file {{ {only} }}\n")
-    } else {
-        format!("  file {{\n    {}\n  }}\n", paths.join("\n    "))
-    };
+    let files: String = paths
+        .iter()
+        .map(|path| ["    | ", *path, "\n"].concat())
+        .collect();
     format!(
-        "sub {{\n{files}{scope}  find {{ {find} }}\n  with {{ {with} }}\n  expect {{ {count} }}\n}}\n"
+        "sub\n  file\n{files}{scope}{}{}{}end\n",
+        field("find", find),
+        field("with", with),
+        field("expect", &count.to_string())
     )
 }
 
@@ -840,11 +851,11 @@ proptest! {
         let total = first_count + if both { second_count } else { 0 };
         let expect = usize::try_from((i64::try_from(total).unwrap() + slack).max(1)).unwrap();
         let scope = if scoped {
-            "  target { line }\n  where { k01 }\n"
+            field("target", "line") + &field("where", "k01")
         } else {
-            "  target { all lines }\n"
+            field("target", "all lines")
         };
-        let program = sub_statement(&paths, scope, pattern, "X", expect);
+        let program = sub_statement(&paths, &scope, pattern, "X", expect);
         let response = run(&mut workspace, &program);
         // Each listed path must hold a match, or the statement names that path and fails.
         let every_path_matches = first_count > 0 && (!both || second_count > 0);
@@ -879,7 +890,7 @@ proptest! {
         };
         let wrapped = produced.map(|inner| format!("<{inner}>"));
         let (want, total) = replaced(&file, "ab", wrapped.as_deref().unwrap_or(""), false);
-        let program = sub_statement(&[PATH], "  target { all lines }\n", pattern, &template, total);
+        let program = sub_statement(&[PATH], &field("target", "all lines"), pattern, &template, total);
         let (workspace, response) = exec_on(&file, &program);
         if wrapped.is_some() {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
@@ -927,7 +938,9 @@ fn generator_health_of_the_refusal_cases() {
         let (file, start, reach, first, last) = spans.new_tree(&mut runner).unwrap().current();
         let end = (start + reach).saturating_sub(1);
         let program = format!(
-            "delete {{\n  file {{ {PATH} }}\n  target {{ lines {start}..{end} }}\n{}{}}}\n",
+            "delete\n{}{}{}{}end\n",
+            field("file", PATH),
+            field("target", &format!("lines {start}..{end}")),
             field("first", &anchor_text(first, start)),
             field("last", &anchor_text(last, end))
         );

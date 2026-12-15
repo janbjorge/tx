@@ -9,7 +9,7 @@ use crate::workspace::Workspace;
 use std::path::Path;
 
 const PATH: &str = "f.txt";
-const PREFIX: &str = "replace {\n  file { f.txt }\n";
+const PREFIX: &str = "replace\n  file\n    | f.txt\n";
 
 fn file_bytes(workspace: &Workspace<MemStore>) -> Option<Vec<u8>> {
     let buffer = workspace.buffers.get(Path::new(PATH))?;
