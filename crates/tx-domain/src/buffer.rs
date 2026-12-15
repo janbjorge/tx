@@ -244,6 +244,34 @@ impl Buffer {
         start: usize,
         end: usize,
     ) -> Result<(usize, usize, isize), ConflictError> {
+        self.rebase_span_over(&self.history, base_version, start, end)
+    }
+
+    /// `rebase_span` for an op of a transaction that stages its ops from the
+    /// bottom of the file up. `own_from` is the history length before the
+    /// transaction and `floor` the first line that its deltas touched. A delta
+    /// that starts below the rebased span cannot move or hit it, so when the span
+    /// ends above `floor`, the deltas of the transaction need no walk.
+    pub fn rebase_span_in_tx(
+        &self,
+        base_version: u64,
+        (start, end): (usize, usize),
+        (own_from, floor): (usize, usize),
+    ) -> Result<(usize, usize, isize), ConflictError> {
+        let older = &self.history[..own_from.min(self.history.len())];
+        match self.rebase_span_over(older, base_version, start, end) {
+            Ok(span) if span.1 < floor => Ok(span),
+            _ => self.rebase_span(base_version, start, end),
+        }
+    }
+
+    fn rebase_span_over(
+        &self,
+        history: &[LineDelta],
+        base_version: u64,
+        start: usize,
+        end: usize,
+    ) -> Result<(usize, usize, isize), ConflictError> {
         self.check_reached(base_version, start, end)?;
         if start == 0 || end < start {
             return Err(self.conflict(
@@ -255,7 +283,8 @@ impl Buffer {
         }
 
         self.check_history_reaches(base_version, start, end)?;
-        let (cur_start, cur_end, total_shift) = self.walk_deltas(base_version, start, end)?;
+        let (cur_start, cur_end, total_shift) =
+            self.walk_deltas(history, base_version, start, end)?;
 
         if cur_start == 0 || cur_end > self.lines.len() {
             return Err(self.conflict(
@@ -279,14 +308,25 @@ impl Buffer {
     /// load version (a prune or a reload).
     #[must_use]
     pub fn version_free_span(&self, start: usize, end: usize) -> Option<(usize, usize)> {
-        let mut agreed = None;
-        for version in 1..=self.version {
-            let (cur_start, cur_end, _) = self.rebase_span(version, start, end).ok()?;
-            if *agreed.get_or_insert((cur_start, cur_end)) != (cur_start, cur_end) {
+        let (cur_start, cur_end, _) = self.rebase_span(self.version, start, end).ok()?;
+        let span = (cur_start, cur_end);
+        // A rebase from a version at or above `settled` meets only deltas that
+        // leave the span alone, so it gives the span itself.
+        let mut settled = self.version;
+        for delta in self.history.iter().rev() {
+            let walked = self.walk_deltas(std::slice::from_ref(delta), 0, cur_start, cur_end);
+            if walked.ok().map(|(first, last, _)| (first, last)) != Some(span) {
+                break;
+            }
+            settled = delta.version.saturating_sub(1);
+        }
+        for version in (1..settled).rev() {
+            let (first, last, _) = self.rebase_span(version, start, end).ok()?;
+            if (first, last) != span {
                 return None;
             }
         }
-        agreed
+        Some(span)
     }
 
     /// Committed deltas that history keeps after a prune.
@@ -350,9 +390,8 @@ impl Buffer {
     /// change nothing, so a rebase from that version skips their deltas. Undo
     /// takes the newest staged tx first, so such pairs nest and never wrap a
     /// delta that counts. A tx with no edit delta left (pruned) is not skipped.
-    fn undone_since(&self, base_version: u64) -> HashSet<u64> {
-        let undone: HashSet<u64> = self
-            .history
+    fn undone_since(history: &[LineDelta], base_version: u64) -> HashSet<u64> {
+        let undone: HashSet<u64> = history
             .iter()
             .filter(|delta| delta.undo && delta.version > base_version)
             .map(|delta| delta.tx_id)
@@ -360,7 +399,7 @@ impl Buffer {
         undone
             .into_iter()
             .filter(|tx_id| {
-                let mut deltas = self.history.iter().filter(|delta| delta.tx_id == *tx_id);
+                let mut deltas = history.iter().filter(|delta| delta.tx_id == *tx_id);
                 deltas.clone().any(|delta| !delta.undo)
                     && deltas.all(|delta| delta.version > base_version)
             })
@@ -369,6 +408,7 @@ impl Buffer {
 
     fn walk_deltas(
         &self,
+        history: &[LineDelta],
         base_version: u64,
         start: usize,
         end: usize,
@@ -376,8 +416,8 @@ impl Buffer {
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
         let mut total_shift: isize = 0;
 
-        let undone = self.undone_since(base_version);
-        for delta in &self.history {
+        let undone = Self::undone_since(history, base_version);
+        for delta in history {
             if delta.version <= base_version || undone.contains(&delta.tx_id) {
                 continue;
             }
@@ -469,7 +509,7 @@ impl Buffer {
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
         self.check_history_reaches(base_version, start, end)?;
-        let undone = self.undone_since(base_version);
+        let undone = Self::undone_since(&self.history, base_version);
         for delta in self.history.iter().rev() {
             if delta.version <= base_version || undone.contains(&delta.tx_id) {
                 continue;
@@ -1027,6 +1067,79 @@ mod tests {
         pruned.base_version = pruned.version;
         pruned.prune_history();
         assert_eq!(pruned.version_free_span(3, 3), None);
+    }
+
+    /// The body that `version_free_span` had before it took one pass.
+    fn version_free_span_each_version(
+        buf: &Buffer,
+        start: usize,
+        end: usize,
+    ) -> Option<(usize, usize)> {
+        let mut agreed = None;
+        for version in 1..=buf.version {
+            let (cur_start, cur_end, _) = buf.rebase_span(version, start, end).ok()?;
+            if *agreed.get_or_insert((cur_start, cur_end)) != (cur_start, cur_end) {
+                return None;
+            }
+        }
+        agreed
+    }
+
+    fn random_below(seed: &mut u64, bound: usize) -> usize {
+        *seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(*seed >> 33).unwrap() % bound
+    }
+
+    #[test]
+    fn version_free_span_matches_a_rebase_from_each_version() {
+        let mut seed = 7;
+        let (mut accepted, mut refused) = (0, 0);
+        for round in 0..400 {
+            let mut buf = distinct_buffer(12);
+            let mut undoable = Vec::new();
+            for tx_id in 1..=u64::try_from(random_below(&mut seed, 7) + 1).unwrap() {
+                let start = random_below(&mut seed, buf.lines.len() + 1) + 1;
+                let old_len = random_below(&mut seed, 3);
+                let new_lines = vec!["new".to_string(); random_below(&mut seed, 3)];
+                let actor = if random_below(&mut seed, 2) == 0 {
+                    "agent-a"
+                } else {
+                    "agent-b"
+                };
+                let new_len = new_lines.len();
+                let removed = buf.apply_splice(start, old_len, new_lines, actor, tx_id);
+                undoable.push((tx_id, start, new_len, removed, actor));
+                if random_below(&mut seed, 3) == 0 {
+                    let (tx_id, start, new_len, removed, actor) = undoable.pop().unwrap();
+                    buf.undo_splice(start, new_len, removed, actor, tx_id);
+                }
+            }
+            if round % 5 == 0 {
+                let dropped = random_below(&mut seed, buf.history.len() + 1);
+                buf.history.drain(..dropped);
+            }
+            for start in 1..=buf.lines.len() {
+                for end in start..=buf.lines.len().min(start + 3) {
+                    let expected = version_free_span_each_version(&buf, start, end);
+                    assert_eq!(
+                        buf.version_free_span(start, end),
+                        expected,
+                        "round {round} span {start}..{end}"
+                    );
+                    if expected.is_some() {
+                        accepted += 1;
+                    } else {
+                        refused += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            accepted > 0 && refused > 0,
+            "{accepted} accepted, {refused} refused"
+        );
     }
 
     #[test]

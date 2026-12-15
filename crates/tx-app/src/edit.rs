@@ -166,11 +166,17 @@ impl<S: FileStore> Workspace<S> {
         tx_id: u64,
     ) -> Result<TxAccumulator, OpErr> {
         let mut acc = TxAccumulator::default();
+        // For each file: the history length before the transaction, and the first
+        // line that the deltas of the transaction touched.
+        let mut marks: HashMap<PathBuf, (usize, usize)> = HashMap::new();
         for op in ops {
             let rel = op.rel();
             let buf = staged
                 .get_mut(rel)
                 .expect("stage_tx copies the buffer of every op");
+            let mark = marks
+                .entry(rel.to_path_buf())
+                .or_insert((buf.history.len(), usize::MAX));
             let inverse = match op {
                 EditOp::Splice {
                     version,
@@ -178,15 +184,24 @@ impl<S: FileStore> Workspace<S> {
                     end,
                     lines,
                     ..
-                } => stage_splice(rel, buf, *version, (*start, *end), lines, actor, tx_id)?,
+                } => {
+                    let base = (*version, *mark);
+                    stage_splice(rel, buf, base, (*start, *end), lines, actor, tx_id)?
+                }
                 EditOp::Insert {
                     version,
                     anchor,
                     after,
                     text,
                     ..
-                } => stage_insert(rel, buf, *version, (*anchor, *after), text, actor, tx_id)?,
+                } => {
+                    let base = (*version, *mark);
+                    stage_insert(rel, buf, base, (*anchor, *after), text, actor, tx_id)?
+                }
             };
+            mark.1 = mark
+                .1
+                .min(buf.history.last().map_or(0, |delta| delta.start));
             acc.added += inverse.inserted_len;
             acc.removed += inverse.removed_lines.len();
             acc.touched_files.insert(rel.to_path_buf());
@@ -199,14 +214,14 @@ impl<S: FileStore> Workspace<S> {
 fn stage_splice(
     rel: &Path,
     buf: &mut Buffer,
-    version: u64,
+    (version, mark): (u64, (usize, usize)),
     (start, end): (usize, usize),
     lines: &[String],
     actor: &str,
     tx_id: u64,
 ) -> Result<InverseSplice, OpErr> {
     let (start, end, _) = buf
-        .rebase_span(version, start, end)
+        .rebase_span_in_tx(version, (start, end), mark)
         .map_err(|conflict| format_conflict(rel, conflict))?;
     let inserted_len = lines.len();
     let removed_lines = buf.apply_splice(start, end - start + 1, lines.to_vec(), actor, tx_id);
@@ -221,7 +236,7 @@ fn stage_splice(
 fn stage_insert(
     rel: &Path,
     buf: &mut Buffer,
-    version: u64,
+    (version, mark): (u64, (usize, usize)),
     (anchor, after): (usize, bool),
     text: &str,
     actor: &str,
@@ -231,7 +246,7 @@ fn stage_insert(
         1
     } else {
         let (line, _, _) = buf
-            .rebase_span(version, anchor, anchor)
+            .rebase_span_in_tx(version, (anchor, anchor), mark)
             .map_err(|conflict| format_conflict(rel, conflict))?;
         line + usize::from(after)
     };
@@ -274,4 +289,50 @@ fn split_input_text(text: &str) -> Vec<String> {
         .split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::MemStore;
+    use std::time::{Duration, Instant};
+
+    /// Best of three runs that stage one change in each odd line of a file
+    /// of `2 * pairs` lines, as a `sub` that changes separate lines does.
+    fn stage_separate_lines(pairs: usize) -> Duration {
+        let text = "word\nother\n".repeat(pairs);
+        let rel = PathBuf::from("big.txt");
+        let mut ops = Vec::new();
+        for pair in (0..pairs).rev() {
+            let line = 2 * pair + 1;
+            ops.push(EditOp::Splice {
+                rel: rel.clone(),
+                version: 1,
+                start: line,
+                end: line,
+                lines: vec!["changed".to_string()],
+            });
+        }
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let buf = Buffer::from_bytes(rel.clone(), text.as_bytes()).unwrap();
+            let mut staged = HashMap::from([(rel.clone(), buf)]);
+            let started = Instant::now();
+            let result = Workspace::<MemStore>::stage_ops(&mut staged, &ops, "agent", 1);
+            best = best.min(started.elapsed());
+            assert!(result.is_ok());
+            let buf = &staged[&rel];
+            assert_eq!(buf.version, 1 + u64::try_from(pairs).unwrap());
+            assert_eq!(buf.lines[..3], ["changed", "other", "changed"]);
+        }
+        best
+    }
+
+    #[test]
+    fn staging_separate_lines_takes_linear_time() {
+        let small = stage_separate_lines(1000);
+        let large = stage_separate_lines(4000);
+        let ratio = large.as_secs_f64() / small.as_secs_f64();
+        assert!(ratio < 8.0, "4x the ops took {ratio:.1}x the time");
+    }
 }
