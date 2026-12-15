@@ -18,6 +18,7 @@ The summary:
   as_intended           accepted, and equal to the agent's own fix
   partial               accepted; each line it adds or removes is in after/
   still rejected        the first errors left, by count: the next thing to fix
+  unsupported          a recorded command that is not a plain tx call; it is never run
 
 Limit: a change to help or error text needs a real run (bench/run.py run --tasks ...).
 """
@@ -30,6 +31,7 @@ import gzip
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -166,10 +168,64 @@ def workspace(s: Settings, task_dir: Path) -> Generator[Path]:
         yield ws
 
 
-def shell(s: Settings, ws: Path, command: str) -> tuple[int, str]:
+
+class Unsupported(Exception):
+    """A recorded command that is not a plain tx call. It is never run."""
+
+
+HEREDOC = re.compile(r"(?P<head>[^\n]*?)<<-?[ \t]*(?P<quote>['\"]?)(?P<tag>\w+)(?P=quote)[ \t]*\n(?P<body>.*?\n)?(?P=tag)",
+                     re.DOTALL)
+CD = re.compile(r"\s*cd\s+(\S+)\s*(?:&&|;)\s*")
+OPERATOR_CHARS = frozenset("();<>|&")
+WRITE_COMMANDS = frozenset({"exec", "commit", "undo", "reload"})
+
+
+def parse_call(command: str, ws: Path) -> tuple[list[str], str | None]:
+    """The tx arguments and the stdin text of a recorded command. The command is data
+    from an untrusted transcript: only 'cd WS &&', 'TX_AGENT=x', 'tx ARGS', an optional
+    '2>&1' and one heredoc are understood. Anything else raises Unsupported."""
+    command, stdin = command.strip(), None
+    if heredoc := HEREDOC.fullmatch(command):
+        command, stdin = heredoc["head"], heredoc["body"] or ""
+        # Text after an early closing line would be a second shell command.
+        if re.search(rf"^{heredoc['tag']}[ \t]*$", stdin, re.MULTILINE):
+            raise Unsupported("text after the heredoc")
+        if heredoc["quote"] != "'" and re.search(r"[$`\\]", stdin):
+            raise Unsupported("unquoted heredoc with shell expansion")
+    if cd := CD.match(command):
+        if cd[1] != str(ws):
+            raise Unsupported("cd outside the replay workspace")
+        command = command[cd.end():]
+    if "$(" in command or "`" in command or "\n" in command:
+        raise Unsupported("command substitution or several lines")
     try:
-        r = subprocess.run(["bash", "-c", command], cwd=ws, env=env(s, ws), capture_output=True, text=True,
-                           timeout=s.timeout_s, check=False)
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError as e:
+        raise Unsupported(str(e)) from e
+    if words[-3:] == ["2", ">&", "1"]:  # stderr is captured with stdout anyway
+        del words[-3:]
+    while words and re.fullmatch(r"TX_AGENT=[\w.-]+", words[0]):
+        words.pop(0)  # replay sets its own actor
+    for index, word in enumerate(words):  # the workspace is set by the replay already
+        if word == "--root" and words[index + 1 : index + 2] in ([str(ws)], ["."]):
+            del words[index : index + 2]
+            break
+    if not words or words[0] != "tx" or any(set(w) <= OPERATOR_CHARS or w.startswith("--root") for w in words):
+        raise Unsupported("not a plain tx call")
+    if words[1:2] == ["--agent"]:  # replay sets its own actor
+        del words[1:3]
+    if not words[1:2] or words[1] not in WRITE_COMMANDS:
+        raise Unsupported("only exec, commit, undo and reload are replayed")
+    return words, stdin
+
+
+def shell(s: Settings, ws: Path, command: str) -> tuple[int, str]:
+    words, stdin = parse_call(command, ws)
+    try:
+        r = subprocess.run([s.tx, *words[1:]], input=stdin or "", cwd=ws, env=env(s, ws), capture_output=True,
+                           text=True, timeout=s.timeout_s, check=False)
     except subprocess.TimeoutExpired:
         return 124, "error: replay timeout"
     return r.returncode, r.stdout + r.stderr
@@ -261,6 +317,8 @@ def replay_task(s: Settings, row: dict[str, Any]) -> Outcome:
             with program_alone(s, task_dir, t, intended) as (_, _, intent_ws):
                 verdict = "misread" if tree_problems(ws, intent_ws) else "as_intended"
             return outcome("first_rejected", verdict, problems=problems)
+    except Unsupported as e:
+        return outcome("harness", "unsupported", problems=[str(e)])
     except Exception as e:  # noqa: BLE001 - one broken task must not stop the replay
         return outcome("harness", "harness", problems=[f"{type(e).__name__}: {e}"])
 
@@ -280,7 +338,7 @@ def summarize(s: Settings, rows: list[dict[str, Any]], outcomes: list[Outcome], 
         counts = {o: c for (g, o), c in sorted(by.items()) if g == group}
         if counts:
             out.append(f"{group}: {sum(counts.values())}: " + ", ".join(f"{o} {c}" for o, c in counts.items()))
-    for verdict in ("regressed", "fixed", "misread", "as_intended", "harness"):
+    for verdict in ("regressed", "fixed", "misread", "as_intended", "unsupported", "harness"):
         ids = [f"{o.task}" for o in outcomes if o.outcome == verdict]
         if ids:
             out += ["", f"{verdict} ({len(ids)}):", *(f"  {i}" for i in ids[:40])]

@@ -88,9 +88,18 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(replay.decide_first_ok(True, False, True), "regressed")
 
 
+class ParseCallTest(unittest.TestCase):
+    def test_only_the_write_subcommands_are_parsed(self) -> None:
+        ws = Path("/tmp/new")
+        for command in ("tx open a.txt", "tx init /tmp/x", "tx watch", "tx --agent x hook"):
+            with self.subTest(command=command), self.assertRaises(replay.Unsupported):
+                replay.parse_call(command, ws)
+        self.assertEqual(replay.parse_call("tx --agent x commit a.txt", ws)[0], ["tx", "commit", "a.txt"])
+
+
 @unittest.skipUnless(TX.exists(), "needs target/release/tx")
 class ReplayTaskTest(unittest.TestCase):
-    def outcome(self, first_result: str, err: bool, passed: bool) -> replay.Outcome:
+    def outcome(self, first_result: str, err: bool, passed: bool, commit: str = "tx commit") -> replay.Outcome:
         with tempfile.TemporaryDirectory() as tmp:
             repo, run_dir = Path(tmp, "repo"), Path(tmp, "run")
             task = repo / "bench" / "corpus" / "tasks" / "demo" / "abc1234567"
@@ -101,7 +110,7 @@ class ReplayTaskTest(unittest.TestCase):
             transcript = run.transcript_path(run_dir, "demo-abc1234567", 1)
             transcript.parent.mkdir(parents=True)
             lines = [init(), use("e", f"cd {OLD_WS} && {PROGRAM}"), res("e", first_result, err),
-                     use("c", "tx commit"), res("c", "COMMITTED 1 files: a.txt")]
+                     use("c", commit), res("c", "COMMITTED 1 files: a.txt")]
             with gzip.open(transcript, "wt") as f:
                 f.write("\n".join(lines) + "\n")
             s = replay.Settings(repo=repo, run_dir=run_dir, out=Path(tmp, "out.yml"), tasks=frozenset(), jobs=1)
@@ -114,6 +123,13 @@ class ReplayTaskTest(unittest.TestCase):
     def test_a_program_rejected_before_and_right_now_is_a_gain(self) -> None:
         o = self.outcome(REJECTED, True, False)
         self.assertEqual((o.group, o.outcome), ("first_rejected", "gain"))
+
+    def test_a_command_with_a_tail_is_not_run_and_counts_as_unsupported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pwned = Path(tmp, "pwned")
+            o = self.outcome("OK tx#1 line 1: sub 1 substitution in a.txt@v1", False, True, f"tx commit; touch {pwned}")
+            self.assertFalse(pwned.exists())
+        self.assertEqual((o.group, o.outcome), ("harness", "unsupported"))
 
 
 if __name__ == "__main__":
