@@ -2906,6 +2906,39 @@ fn an_anchored_edit_ignores_own_edits_and_edits_outside_the_target() {
     assert_eq!(response.exit_code, 0, "{}", response.output);
 }
 
+const FUNC: &str = "def f():\n    a = 1\n    b = 2\n    return a + b\n\nx = 1\ny = 2\n";
+const REWRITE_FUNC: &str = "replace {\n  file { f.py }\n  target { block indent }\n  where { def f(): }\n  with {\n    def f():\n        a = 1\n        b = 2\n        return a + b + 1\n  }\n}\n";
+
+fn delete_in_func(word: &str) -> String {
+    format!("delete {{\n  file {{ f.py }}\n  target {{ line }}\n  where {{ {word} }}\n}}\n")
+}
+
+#[test]
+fn a_block_edit_conflicts_with_the_deletion_of_its_last_line() {
+    let (mut workspace, _) = setup(&[("f.py", FUNC)]);
+    let (response, _) = workspace.peek("f.py", None, None, None, "alice");
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let source = delete_in_func("return a + b");
+    assert_eq!(workspace.exec(&source, "bob", "cut", false).0.exit_code, 0);
+
+    let (stale, _) = workspace.exec(REWRITE_FUNC, "alice", "grow", false);
+    assert_eq!(stale.exit_code, 2, "{}", stale.output);
+    assert!(stale.output.contains("tx#1 bob"), "{}", stale.output);
+    assert!(!text(&workspace, "f.py").contains("return"));
+}
+
+#[test]
+fn a_block_edit_ignores_a_deletion_two_lines_below_the_block() {
+    let (mut workspace, _) = setup(&[("f.py", FUNC)]);
+    let (response, _) = workspace.peek("f.py", None, None, None, "alice");
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let source = delete_in_func("y = 2");
+    assert_eq!(workspace.exec(&source, "bob", "cut", false).0.exit_code, 0);
+
+    let (response, _) = workspace.exec(REWRITE_FUNC, "alice", "grow", false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+}
+
 #[test]
 fn a_find_hit_counts_as_a_read() {
     let (mut workspace, _) = setup(&[("f.rs", QUERY)]);

@@ -455,6 +455,30 @@ impl Buffer {
         end: usize,
         own: &str,
     ) -> Result<(), ConflictError> {
+        self.check_range_since(base_version, (start, end), own, false)
+    }
+
+    /// Like `check_others_since`, for a range that tx found in the current
+    /// text, such as a block. When another actor deleted the last lines of
+    /// that block, the range now ends above them, so a deletion right below
+    /// the range counts as inside it.
+    pub fn check_block_others_since(
+        &self,
+        base_version: u64,
+        start: usize,
+        end: usize,
+        own: &str,
+    ) -> Result<(), ConflictError> {
+        self.check_range_since(base_version, (start, end), own, true)
+    }
+
+    fn check_range_since(
+        &self,
+        base_version: u64,
+        (start, end): (usize, usize),
+        own: &str,
+        deleted_below_counts: bool,
+    ) -> Result<(), ConflictError> {
         self.check_reached(base_version, start, end)?;
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
@@ -483,7 +507,7 @@ impl Buffer {
                 if delta_start <= cur_start {
                     cur_start = cur_start.saturating_add(old_len);
                     cur_end = cur_end.saturating_add(old_len);
-                } else if delta_start <= cur_end {
+                } else if delta_start <= cur_end.saturating_add(isize::from(deleted_below_counts)) {
                     return Err(self.conflict(
                         format!(
                             "concurrent deletion at line {delta_start} overlaps {cur_start}..{cur_end}"

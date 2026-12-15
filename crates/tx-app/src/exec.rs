@@ -1478,14 +1478,22 @@ impl<S: FileStore> Workspace<S> {
         if matches!(target, Target::Lines { .. }) {
             return Ok(());
         }
-        self.check_since(site, span, actor)
+        self.check_since(
+            site,
+            span,
+            actor,
+            matches!(target, Target::Block { .. } | Target::Region { .. }),
+        )
     }
 
+    /// `from_text` is true for a block or region: tx found its range in the
+    /// current text, so a deletion right below it may have cut its last lines.
     fn check_since(
         &self,
         site: &Site<'_>,
         (start, end): (usize, usize),
         actor: &str,
+        from_text: bool,
     ) -> Result<(), Failure> {
         let read = self.last_read(actor, &site.rel);
         let (seen, since) = match (site.file.version, read) {
@@ -1499,15 +1507,18 @@ impl<S: FileStore> Workspace<S> {
         site.buf
             .check_reached(seen, start, end)
             .map_err(|conflict| site.conflict(conflict))?;
-        site.buf
-            .check_others_since(seen, start, end, actor)
-            .map_err(|mut conflict| {
-                conflict.reason = format!(
-                    "{} since {since}; read the lines again before you write them",
-                    conflict.reason
-                );
-                site.conflict(conflict)
-            })
+        let checked = if from_text {
+            site.buf.check_block_others_since(seen, start, end, actor)
+        } else {
+            site.buf.check_others_since(seen, start, end, actor)
+        };
+        checked.map_err(|mut conflict| {
+            conflict.reason = format!(
+                "{} since {since}; read the lines again before you write them",
+                conflict.reason
+            );
+            site.conflict(conflict)
+        })
     }
 
     /// `insert`, `sub`, and the destination of `move` have no read check
@@ -1525,7 +1536,7 @@ impl<S: FileStore> Workspace<S> {
             return Ok(());
         };
         match span {
-            Some(span) => self.check_since(site, span, actor),
+            Some(span) => self.check_since(site, span, actor, false),
             None => site
                 .buf
                 .check_reached(version, 1, 1)

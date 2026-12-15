@@ -350,6 +350,9 @@ your read.
 Text-anchored targets (`line`, `block`, `region`) evaluate against the
 current buffer and check for edits by other actors since the version in
 `file`, or else since your last read.
+For a `block` or `region` of `replace`, `delete` or `move`, a deletion
+by another actor right below the lines also conflicts: it may have cut
+the last lines of the block.
 A version on `insert`, `sub`, or the destination of a `move` asks for the
 same check on the lines that the statement locates.
 
