@@ -868,6 +868,8 @@ fn find_max_truncates_and_reports() {
 fn find_reports_zero_matches() {
     let out = find_output(&[("a.txt", "one\ntwo\n")], "absent", 20);
     assert_eq!(out, "0 matches\n");
+    let capped = find_output(&[("a.txt", "hit\n")], "hit", 0);
+    assert_eq!(capped, "0 matches\n");
 }
 
 #[test]

@@ -114,7 +114,7 @@ impl<S: FileStore> Workspace<S> {
             }
         }
 
-        if truncated {
+        if truncated && max > 0 {
             out.push_str("... (more matches truncated; pass --max to see more)\n");
         } else if out.is_empty() {
             out.push_str("0 matches\n");
