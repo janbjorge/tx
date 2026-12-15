@@ -8,7 +8,7 @@ use crate::diagnose::{
     close_comment_error, comment_error, each_error, line_number_error, number_prefix,
     starts_comment,
 };
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, clip_line};
 use crate::print::{Reason, block_reason, field_lines, leading_field, pad_lines};
 
 pub(crate) const FIELD_NAMES: [&str; 12] = [
@@ -223,7 +223,7 @@ pub(crate) fn check_form(
         return Err(Diagnostic::new(number, "a value of one line has no block")
             .at(format!("{name} {{"))
             .help("write")
-            .help_lines(pad_lines(field_lines(name, values))));
+            .help_lines(pad_lines(field_lines(name, &[clip_line(only)]))));
     };
     if block {
         return Ok(());
@@ -243,7 +243,9 @@ fn readings(mut error: Diagnostic, name: &str, list: &[(String, Option<&str>)]) 
         } else {
             format!("reading {}: {claim}{tail}", index + 1)
         };
-        let lines = value.map_or_else(Vec::new, |text| pad_lines(field_lines(name, &[text])));
+        let lines = value.map_or_else(Vec::new, |text| {
+            pad_lines(field_lines(name, &[clip_line(text)]))
+        });
         error = if index + 1 == list.len() {
             error.help(text).help_lines(lines)
         } else {
@@ -258,7 +260,7 @@ fn readings(mut error: Diagnostic, name: &str, list: &[(String, Option<&str>)]) 
 fn field_name_error(number: usize, name: &str, text: &str) -> Diagnostic {
     let headline = format!("the value of `{name}` starts with a field name and a brace");
     let error = Diagnostic::new(number, headline);
-    let mut list = vec![(format!("the value is \"{text}\""), Some(text))];
+    let mut list = vec![(format!("the value is \"{}\"", clip_line(text)), Some(text))];
     if let Some(field) = leading_field(text) {
         let rest = text.trim_start().strip_prefix(field).unwrap_or_default();
         let inner = rest
@@ -270,7 +272,10 @@ fn field_name_error(number: usize, name: &str, text: &str) -> Diagnostic {
                 None,
             ));
         } else if let Some(inner) = inner {
-            let claim = format!("the field name is written twice and the value is \"{inner}\"");
+            let claim = format!(
+                "the field name is written twice and the value is \"{}\"",
+                clip_line(inner)
+            );
             list.push((claim, Some(inner)));
         }
     }
@@ -280,14 +285,20 @@ fn field_name_error(number: usize, name: &str, text: &str) -> Diagnostic {
 /// The refusal of a one-line value that needs a block. A text with two
 /// readings shows both, each with a fix that tx accepts.
 fn inline_error(number: usize, name: &str, text: &str, reason: Reason) -> Diagnostic {
-    let read = format!("tx read \"{text}\" as the text between \" {{ \" and the last \" }}\"");
-    let value = (format!("the value is \"{text}\""), Some(text));
+    let read = format!(
+        "tx read \"{}\" as the text between \" {{ \" and the last \" }}\"",
+        clip_line(text)
+    );
+    let value = (format!("the value is \"{}\"", clip_line(text)), Some(text));
     let head = |what: &str| Diagnostic::new(number, format!("the value of `{name}` {what}"));
     match reason {
         Reason::FieldName => field_name_error(number, name, text),
         Reason::Space => {
             let fixed = text.trim_end_matches([' ', '\t']);
-            let claim = format!("the white space is a typo and the value is \"{fixed}\"");
+            let claim = format!(
+                "the white space is a typo and the value is \"{}\"",
+                clip_line(fixed)
+            );
             let error = head("ends with a space or a tab").note(read).note(
                 "a one-line value cannot end with white space, because a typo looks the same",
             );
@@ -301,7 +312,7 @@ fn bar_error(number: usize, name: &str, text: &str) -> Diagnostic {
         .at(format!("{name}|"))
         .note("a field has its value in braces")
         .help("write")
-        .help_lines(pad_lines(field_lines(name, &[text])))
+        .help_lines(pad_lines(field_lines(name, &[clip_line(text)])))
 }
 
 fn not_a_field(number: usize, rest: &str, lower: &str, after: &str) -> Diagnostic {

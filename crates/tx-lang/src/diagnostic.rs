@@ -187,6 +187,18 @@ pub(crate) fn render_with_notes(diagnostics: &[Diagnostic], closing: &[String]) 
     parts.join("\n\n")
 }
 
+/// Longest program line that a reply echoes, in characters.
+const LINE_CAP: usize = 200;
+
+/// Cut a long line at `LINE_CAP` characters and mark the cut. The cut
+/// falls on a character boundary, so no character splits.
+pub(crate) fn clip_line(text: &str) -> String {
+    let Some((cut, _)) = text.char_indices().nth(LINE_CAP) else {
+        return text.to_string();
+    };
+    format!("{}...", &text[..cut])
+}
+
 fn render_diagnostic(diagnostic: &Diagnostic) -> String {
     let number = diagnostic.line.to_string();
     let pad = " ".repeat(number.len());
@@ -198,7 +210,7 @@ fn render_diagnostic(diagnostic: &Diagnostic) -> String {
         rows.push(format!("{pad} |"));
         let shown = source.replace('\r', "\u{240d}");
         rows.push(
-            format!("{number} | {}", shown.trim_end())
+            format!("{number} | {}", clip_line(shown.trim_end()))
                 .trim_end()
                 .to_string(),
         );
@@ -234,14 +246,14 @@ fn carets(diagnostic: &Diagnostic, source: &str) -> String {
     };
     let mut text = String::new();
     let mut chars = source.chars();
-    for _ in 0..start {
+    for _ in 0..start.min(LINE_CAP) {
         text.push(if chars.next() == Some('\t') {
             '\t'
         } else {
             ' '
         });
     }
-    for _ in 0..len.max(1) {
+    for _ in 0..len.min(LINE_CAP.saturating_sub(start)).max(1) {
         text.push('^');
     }
     text

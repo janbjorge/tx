@@ -3243,6 +3243,25 @@ fn the_summary_is_singular_for_one_error_and_plural_otherwise() {
 }
 
 #[test]
+fn a_long_program_line_is_clipped_in_the_reply() {
+    let wrap = |value: &str| {
+        format!(
+            "replace {{\n  file {{ a.txt }}\n  target {{ line }}\n  where {{ x }}\n  with {{ {value}  }}\n}}\n"
+        )
+    };
+    for filler in ["x", "\u{65e5}"] {
+        let text = render_rejection(&failure_of(&wrap(&filler.repeat(5000))).errors);
+        for row in text.lines() {
+            assert!(row.chars().count() <= 300, "{} chars", row.chars().count());
+        }
+        assert!(text.contains("..."), "{text}");
+    }
+    let short = render_rejection(&failure_of(&wrap("short")).errors);
+    assert!(short.contains("5 |   with { short  }"), "{short}");
+    assert!(!short.contains("..."), "{short}");
+}
+
+#[test]
 fn a_diagnostic_prints_all_its_notes_before_the_help() {
     let diagnostic = Diagnostic::new(1, "bad")
         .help("fix it")
