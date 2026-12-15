@@ -72,7 +72,7 @@ impl Drop for TempRoot {
 
 fn exec_upper_beta() -> Request {
     Request::Exec {
-        program: "sub {\n  file { src/a.txt }\n  target { all lines }\n  find { beta }\n  with { BETA }\n  expect { 1 }\n}\n"
+        program: "sub\n  file\n    | src/a.txt\n  target\n    | all lines\n  find\n    | beta\n  with\n    | BETA\n  expect\n    | 1\nend\n"
             .into(),
         actor: ACTOR.into(),
         intent: "upper beta".into(),
@@ -131,7 +131,7 @@ fn diff_of_one_transaction_returns_its_diff() {
 fn net_diff_by_actor_counts_the_lines_of_that_actor() {
     let root = staged_root("full-net-diff");
     let other = Request::Exec {
-        program: "sub {\n  file { src/a.txt }\n  target { all lines }\n  find { gamma }\n  with { GAMMA }\n  expect { 1 }\n}\n"
+        program: "sub\n  file\n    | src/a.txt\n  target\n    | all lines\n  find\n    | gamma\n  with\n    | GAMMA\n  expect\n    | 1\nend\n"
             .into(),
         actor: "bot-b".into(),
         intent: "upper gamma".into(),
@@ -386,7 +386,7 @@ fn peek_all(actor: &str) -> Request {
 fn replace_line(actor: &str, find: &str, with: &str) -> Request {
     Request::Exec {
         program: format!(
-            "replace {{\n  file {{ src/a.txt }}\n  target {{ line }}\n  where {{ {find} }}\n  with {{ {with} }}\n}}\n"
+            "replace\n  file\n    | src/a.txt\n  target\n    | line\n  where\n    | {find}\n  with\n    | {with}\nend\n"
         ),
         actor: actor.into(),
         intent: format!("{find} to {with}"),
@@ -460,7 +460,7 @@ fn version_of(output: &str) -> u64 {
 fn replace_span_at(version: u64) -> Request {
     Request::Exec {
         program: format!(
-            "replace {{\n  file {{ src/a.txt@v{version} }}\n  target {{ lines 2..2 }}\n  first {{ BETA }}\n  last {{ BETA }}\n  with {{ Beta }}\n}}\n"
+            "replace\n  file\n    | src/a.txt@v{version}\n  target\n    | lines 2..2\n  first\n    | BETA\n  last\n    | BETA\n  with\n    | Beta\nend\n"
         ),
         actor: ACTOR.into(),
         intent: "span at a version".into(),
@@ -698,7 +698,7 @@ fn status_commit_and_diff_load_only_the_staged_buffers() {
         fs::write(root.dir.join(format!("src/{name}.txt")), ORIGINAL).expect("write fixture");
     }
     let all_three = Request::Exec {
-        program: "sub {\n  file {\n    src/a.txt\n    src/b.txt\n    src/c.txt\n  }\n  target { all lines }\n  find { beta }\n  with { BETA }\n  expect { 3 }\n}\n".into(),
+        program: "sub\n  file\n    | src/a.txt\n    | src/b.txt\n    | src/c.txt\n  target\n    | all lines\n  find\n    | beta\n  with\n    | BETA\n  expect\n    | 3\nend\n".into(),
         actor: ACTOR.into(),
         intent: "upper beta".into(),
         diff: false,

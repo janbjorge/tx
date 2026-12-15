@@ -119,7 +119,7 @@ fn text(path: &Path) -> String {
 
 fn replace_two(file: &str) -> String {
     format!(
-        "replace {{\n  file {{ {file} }}\n  target {{ lines 2..2 }}\n  first {{ two }}\n  last {{ two }}\n  with {{ TWO }}\n}}\n"
+        "replace\n  file\n    | {file}\n  target\n    | lines 2..2\n  first\n    | two\n  last\n    | two\n  with\n    | TWO\nend\n"
     )
 }
 

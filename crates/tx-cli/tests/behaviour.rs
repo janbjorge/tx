@@ -105,23 +105,17 @@ fn text(out: &Output) -> String {
 /// A `replace` of one line read at a version, with one or more new lines.
 fn replace_line(file: &str, line: usize, anchor: &str, new_lines: &[&str]) -> String {
     let mut program = format!(
-        "replace {{\n  file {{ {file} }}\n  target {{ lines {line}..{line} }}\n  first {{ {anchor} }}\n  last {{ {anchor} }}\n"
+        "replace\n  file\n    | {file}\n  target\n    | lines {line}..{line}\n  first\n    | {anchor}\n  last\n    | {anchor}\n  with\n"
     );
-    if let [only] = new_lines {
-        let _ = writeln!(program, "  with {{ {only} }}");
-    } else {
-        program.push_str("  with {\n");
-        for new_line in new_lines {
-            let _ = writeln!(program, "    {new_line}");
-        }
-        program.push_str("  }\n");
+    for text in new_lines {
+        let _ = writeln!(program, "    | {text}");
     }
-    program.push_str("}\n");
+    program.push_str("end\n");
     program
 }
 
 fn append_x(file: &str) -> String {
-    format!("insert {{\n  file {{ {file} }}\n  place {{ after last line }}\n  with {{ x }}\n}}\n")
+    format!("insert\n  file\n    | {file}\n  place\n    | after last line\n  with\n    | x\nend\n")
 }
 
 const NOTHING_STAGED_TAIL: &str = "error: program rejected with 1 error; nothing staged\n";
@@ -274,7 +268,7 @@ fn failing_check_exits_2_and_changes_no_buffer() {
     let repo = Repo::new("check-fails");
     repo.write("a.txt", "alpha\nbeta\n");
     repo.write("b.txt", "gamma\n");
-    let program = "replace {\n  file { a.txt }\n  target { line }\n  where { alpha }\n  with { ALPHA }\n}\n\nsub {\n  file { b.txt }\n  target { all lines }\n  find { gamma }\n  with { GAMMA }\n  expect { 2 }\n}\n";
+    let program = "replace\n  file\n    | a.txt\n  target\n    | line\n  where\n    | alpha\n  with\n    | ALPHA\n\nsub\n  file\n    | b.txt\n  target\n    | all lines\n  find\n    | gamma\n  with\n    | GAMMA\n  expect\n    | 2\nend\n";
 
     let out = repo.exec("alice", program);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
@@ -293,12 +287,12 @@ fn bad_notation_exits_3_and_stages_nothing() {
     let repo = Repo::new("bad-notation");
     repo.write("a.txt", "alpha\n");
 
-    let out = repo.exec("alice", "replace {\n  file { a.txt }\n}\n");
+    let out = repo.exec("alice", "replace\n  file\n    | a.txt\nend\n");
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     let out_text = text(&out);
     assert!(
         out_text.starts_with(
-            "error: replace statement has no \u{60}target\u{60} field\n --> program:3\n"
+            "error: replace statement has no \u{60}target\u{60} field\n --> program:4\n"
         ),
         "{out_text}"
     );
@@ -498,7 +492,7 @@ fn fixture_repo() -> Repo {
     let bump = repo.run(
         "bob",
         &["exec", "--intent", "bump"],
-        Some("sub {\n  file { src/a.rs }\n  target { all lines }\n  find { 1 }\n  with { 2 }\n  expect { 1 }\n}\n"),
+        Some("sub\n  file\n    | src/a.rs\n  target\n    | all lines\n  find\n    | 1\n  with\n    | 2\n  expect\n    | 1\nend\n"),
     );
     assert_eq!(bump.status.code(), Some(0), "{}", text(&bump));
     repo
