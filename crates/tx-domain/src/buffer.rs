@@ -59,6 +59,9 @@ const fn default_base_version() -> u64 {
 
 /// A conflict span longer than this prints only its head and tail.
 const CONFLICT_SPAN_CAP: usize = 12;
+/// Longest echoed line of a conflict reply, in characters. A minified
+/// file can hold one line of 100000 characters.
+const CONFLICT_LINE_CAP: usize = 200;
 const CONFLICT_CONTEXT: usize = 4;
 const CONFLICT_INNER_CONTEXT: usize = 2;
 
@@ -550,7 +553,7 @@ impl Buffer {
             reason,
             touched_by,
             current_version: self.version,
-            viewport: self.conflict_viewport(start, end),
+            viewport: clip_long_lines(&self.conflict_viewport(start, end)),
         }
     }
 
@@ -703,33 +706,8 @@ impl Buffer {
         new_lines: Vec<String>,
         actor: &str,
         tx_id: u64,
-    ) -> (Vec<String>, String) {
-        let idx = start_1based.saturating_sub(1).min(self.lines.len());
-        let end_idx = idx.saturating_add(old_len).min(self.lines.len());
-        let new_len = new_lines.len();
-
-        let ctx_start = idx.saturating_sub(2);
-        let ctx_end_old = end_idx.saturating_add(2).min(self.lines.len());
-        let before_ctx = if self.lines.is_empty() {
-            String::new()
-        } else {
-            self.lines[ctx_start..ctx_end_old].join("\n") + "\n"
-        };
-
-        let old_slice = self.splice_lines(start_1based, old_len, new_lines, actor, tx_id);
-
-        let ctx_end_new = idx
-            .saturating_add(new_len)
-            .saturating_add(2)
-            .min(self.lines.len());
-        let after_ctx = if self.lines.is_empty() {
-            String::new()
-        } else {
-            self.lines[ctx_start..ctx_end_new].join("\n") + "\n"
-        };
-
-        let diff = render_compact_diff(&before_ctx, &after_ctx, ctx_start + 1);
-        (old_slice, diff)
+    ) -> Vec<String> {
+        self.splice_lines(start_1based, old_len, new_lines, actor, tx_id)
     }
 
     pub fn diff_line_counts(&self, deadline: Option<Instant>) -> (u64, u64) {
@@ -884,33 +862,19 @@ fn lines_with_endings(lines: &[String], trailing_newline: bool, crlf: bool) -> V
     out
 }
 
-fn render_compact_diff(before: &str, after: &str, base_line_1based: usize) -> String {
-    let old_lines: Vec<&str> = before.split_inclusive('\n').collect();
-    let new_lines: Vec<&str> = after.split_inclusive('\n').collect();
-    let ops = line_diff_ops(&old_lines, &new_lines, diff_deadline());
+/// Cut each line longer than `CONFLICT_LINE_CAP` characters and mark the
+/// cut with "...". The cut falls on a character boundary.
+fn clip_long_lines(text: &str) -> String {
     let mut out = String::new();
-    for group in similar::group_diff_ops(ops, 2) {
-        if let (Some(first), Some(last)) = (group.first(), group.last()) {
-            let old_s = first.old_range().start + base_line_1based;
-            let old_l = last.old_range().end - first.old_range().start;
-            let new_s = first.new_range().start + base_line_1based;
-            let new_l = last.new_range().end - first.new_range().start;
-            let _ = writeln!(out, "@@ -{old_s},{old_l} +{new_s},{new_l} @@");
-        }
-        for op in group {
-            for change in op.iter_changes(&old_lines, &new_lines) {
-                let sign = match change.tag() {
-                    similar::ChangeTag::Delete => '-',
-                    similar::ChangeTag::Insert => '+',
-                    similar::ChangeTag::Equal => ' ',
-                };
-                out.push(sign);
-                out.push_str(change.value());
-                if !change.value().ends_with('\n') {
-                    out.push('\n');
-                }
-            }
-        }
+    for line in text.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let Some((cut, _)) = body.char_indices().nth(CONFLICT_LINE_CAP) else {
+            out.push_str(line);
+            continue;
+        };
+        out.push_str(&body[..cut]);
+        out.push_str("...");
+        out.push_str(&line[body.len()..]);
     }
     out
 }
@@ -1003,6 +967,21 @@ mod tests {
     }
 
     #[test]
+    fn conflict_viewport_clips_very_long_lines() {
+        for unit in ["x", "日"] {
+            let long_line = unit.repeat(5000);
+            let content = format!("short\n{long_line}\nend\n");
+            let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
+            buf.apply_splice(3, 1, vec!["new".into()], "agent-a", 1);
+            let err = buf.rebase_span(1, 2, 3).unwrap_err();
+            for line in err.viewport.lines() {
+                assert!(line.chars().count() <= 250, "line too long: {}", line.len());
+            }
+            assert!(err.viewport.contains("1|short\n"));
+        }
+    }
+
+    #[test]
     fn prune_history_keeps_newest_committed_deltas_and_rejects_stale_versions() {
         let mut buf = distinct_buffer(10);
         for round in 0..300 {
@@ -1090,14 +1069,14 @@ mod tests {
     #[test]
     fn apply_splice_clamps_out_of_bounds() {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"one\ntwo\n").unwrap();
-        let (old_zero, _) = buf.apply_splice(0, 1, vec!["zero".into()], "agent", 1);
+        let old_zero = buf.apply_splice(0, 1, vec!["zero".into()], "agent", 1);
         assert_eq!(old_zero, vec!["one".to_string()]);
 
-        let (old_past, _) = buf.apply_splice(99, 50, vec!["tail".into()], "agent", 2);
+        let old_past = buf.apply_splice(99, 50, vec!["tail".into()], "agent", 2);
         assert_eq!(old_past, Vec::<String>::new());
         assert_eq!(buf.lines, vec!["zero", "two", "tail"]);
 
-        let (old_over, _) = buf.apply_splice(2, 100, vec!["end".into()], "agent", 3);
+        let old_over = buf.apply_splice(2, 100, vec!["end".into()], "agent", 3);
         assert_eq!(old_over, vec!["two", "tail"]);
         assert_eq!(buf.lines, vec!["zero", "end"]);
     }
@@ -1123,8 +1102,7 @@ mod tests {
 
             let removed_spliced =
                 spliced.splice_lines(*start, *old_len, new_lines.clone(), "agent", tx_id);
-            let (removed_applied, _) =
-                applied.apply_splice(*start, *old_len, new_lines, "agent", tx_id);
+            let removed_applied = applied.apply_splice(*start, *old_len, new_lines, "agent", tx_id);
 
             assert_eq!(removed_spliced, removed_applied);
             assert_eq!(spliced.lines, applied.lines);

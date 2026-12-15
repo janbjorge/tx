@@ -209,7 +209,7 @@ fn stage_splice(
         .rebase_span(version, start, end)
         .map_err(|conflict| format_conflict(rel, conflict))?;
     let inserted_len = lines.len();
-    let (removed_lines, _) = buf.apply_splice(start, end - start + 1, lines.to_vec(), actor, tx_id);
+    let removed_lines = buf.apply_splice(start, end - start + 1, lines.to_vec(), actor, tx_id);
     Ok(InverseSplice {
         path: rel.to_path_buf(),
         start,
