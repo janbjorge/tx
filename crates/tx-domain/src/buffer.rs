@@ -47,10 +47,6 @@ pub struct Buffer {
     pub base_version: u64,
     pub version: u64,
     pub history: Vec<LineDelta>,
-    /// File store marker of the disk file at the last full check. A
-    /// matching marker lets a later check skip the read and the hash.
-    #[serde(skip)]
-    pub disk_fingerprint: Option<String>,
 }
 
 const fn default_base_version() -> u64 {
@@ -181,7 +177,6 @@ impl Buffer {
             base_version: 1,
             version: 1,
             history: Vec::new(),
-            disk_fingerprint: None,
         })
     }
 
@@ -199,7 +194,6 @@ impl Buffer {
             base_version: 1,
             version: 1,
             history: Vec::new(),
-            disk_fingerprint: None,
         }
     }
 

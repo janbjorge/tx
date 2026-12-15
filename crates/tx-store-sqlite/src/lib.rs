@@ -473,7 +473,6 @@ fn buffer_from_row(row: &rusqlite::Row<'_>) -> Result<Buffer> {
         base_version: u64::try_from(base_version_raw).unwrap_or(1),
         version: u64::try_from(version_raw).unwrap_or(1),
         history,
-        disk_fingerprint: None,
     })
 }
 

@@ -7,7 +7,6 @@ type MemDisk = Arc<Mutex<BTreeMap<PathBuf, Vec<u8>>>>;
 /// Pure in-memory `FileStore` for fast, zero-disk tests.
 struct MemFileStore {
     files: MemDisk,
-    fingerprint: Option<&'static str>,
 }
 
 impl MemFileStore {
@@ -20,7 +19,6 @@ impl MemFileStore {
         (
             Self {
                 files: Arc::clone(&shared),
-                fingerprint: None,
             },
             shared,
         )
@@ -50,10 +48,6 @@ impl FileStore for MemFileStore {
             .get(rel)
             .cloned()
             .ok_or_else(|| format!("missing {}", rel.display()))
-    }
-
-    fn fingerprint(&self, _rel: &Path) -> Option<String> {
-        self.fingerprint.map(str::to_string)
     }
 
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -2206,19 +2200,6 @@ fn staging_an_edit_shares_the_base_lines_of_the_old_buffer() {
         &base,
         &ws.buffers[Path::new("a.txt")].base_lines
     ));
-}
-
-#[test]
-fn ensure_loaded_skips_the_disk_read_while_the_fingerprint_holds() {
-    let (mut store, disk) = MemFileStore::with_files(&[("a.txt", "one\n")]);
-    store.fingerprint = Some("same");
-    let mut ws = Workspace::new(store);
-    let _ = ws.peek("a.txt", Some(1), Some(1), None, "agent");
-    disk.lock()
-        .unwrap()
-        .insert(PathBuf::from("a.txt"), b"two\n".to_vec());
-    let _ = ws.peek("a.txt", Some(1), Some(1), None, "agent");
-    assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["one"]);
 }
 
 #[test]

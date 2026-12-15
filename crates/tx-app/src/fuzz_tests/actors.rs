@@ -746,12 +746,9 @@ fn staged_count(workspace: &Workspace<MemStore>) -> usize {
     count
 }
 
-/// What a crashed service keeps: the buffers without their file markers.
+/// What a crashed service keeps: the buffers.
 fn snapshot(workspace: &Workspace<MemStore>) -> WorkspaceSnapshot {
-    let mut buffers: Vec<_> = workspace.buffers.values().cloned().collect();
-    for buffer in &mut buffers {
-        buffer.disk_fingerprint = None;
-    }
+    let buffers: Vec<_> = workspace.buffers.values().cloned().collect();
     WorkspaceSnapshot {
         next_tx_id: workspace.next_tx_id(),
         state_seq: workspace.state_seq(),
