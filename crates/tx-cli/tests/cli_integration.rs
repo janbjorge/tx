@@ -1918,7 +1918,9 @@ fn cli_commands_run_in_process() {
     }
     let stop = repo.run(&["hook"], Some(&stop_hook_payload("Stop", &repo.dir)));
     assert_eq!(stop.status.code(), Some(0), "{}", stdout_str(&stop));
-    let edit = repo.run(&["exec"], Some(&program));
+    // A reload makes older versions stale, so the program names the current one.
+    let current = replace_line_program("a.txt@v5", 2, "two", &["TWO"]);
+    let edit = repo.run(&["exec"], Some(&current));
     assert_eq!(edit.status.code(), Some(0), "{}", stdout_str(&edit));
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     assert_eq!(repo.read("a.txt"), "one\nTWO\nthree\n");

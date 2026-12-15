@@ -7,7 +7,7 @@ use crate::exec::program_paths;
 use crate::persist::{MAX_CLIENT_SESSIONS, PersistDelta};
 use crate::store::{FileStore, LogDetail, Store};
 use crate::workspace::{TxRecord, TxStatus, Workspace, WorkspaceSnapshot};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use tx_domain::protocol::{Event, Request, Response};
 
@@ -158,6 +158,7 @@ fn run<F: FileStore, S: Store>(
     }
     let start_seq = ws.state_seq();
     let reads_before = ws.read_entries();
+    let versions_before = buffer_versions(&ws);
     let (response, events, mut delta) = match req {
         Request::Snapshot { session, limit, by } => {
             let sessions = store.load_client_sessions()?;
@@ -173,6 +174,7 @@ fn run<F: FileStore, S: Store>(
     };
     populate_observation_delta(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
+    record_reloaded_buffers(&ws, &versions_before, &mut delta);
     if mode == Mode::Probe && events.is_empty() && !delta.is_empty() && delta.is_empty_but_reads() {
         let handled = Handled {
             response,
@@ -330,11 +332,38 @@ fn commit_delta<F: FileStore>(ws: &Workspace<F>, events: &[Event]) -> PersistDel
 fn persisted_buffer_paths<F: FileStore>(ws: &Workspace<F>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for (rel, buf) in &ws.buffers {
-        if buf.is_dirty() || !buf.history.is_empty() {
+        if buf.is_dirty() || !buf.history.is_empty() || buf.version > 1 {
             paths.push(rel.clone());
         }
     }
     paths
+}
+
+fn buffer_versions<F: FileStore>(ws: &Workspace<F>) -> BTreeMap<PathBuf, u64> {
+    let mut versions = BTreeMap::new();
+    for (rel, buf) in &ws.buffers {
+        versions.insert(rel.clone(), buf.version);
+    }
+    versions
+}
+
+/// Store a buffer that a reload moved to a new version, also when the
+/// request failed or left it clean. Without the row, the next request
+/// would load the file as v1 again and a client could name a version
+/// that now points at other text.
+fn record_reloaded_buffers<F: FileStore>(
+    ws: &Workspace<F>,
+    before: &BTreeMap<PathBuf, u64>,
+    delta: &mut PersistDelta,
+) {
+    for (rel, buf) in &ws.buffers {
+        if buf.version > 1 && before.get(rel) != Some(&buf.version) {
+            delta
+                .upsert_buffers
+                .entry(rel.clone())
+                .or_insert_with(|| buf.clone());
+        }
+    }
 }
 
 /// Delete the stored row of each candidate buffer that the request dropped
@@ -347,7 +376,7 @@ fn record_cleared_buffers<F: FileStore>(
     for rel in candidates {
         let should_delete = match ws.buffers.get(&rel) {
             None => true,
-            Some(buf) => !buf.is_dirty() && buf.history.is_empty(),
+            Some(buf) => !buf.is_dirty() && buf.history.is_empty() && buf.version <= 1,
         };
         if should_delete {
             delta.delete_buffers.insert(rel);

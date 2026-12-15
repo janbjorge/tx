@@ -206,13 +206,15 @@ fn reload_of_a_deleted_file_deletes_its_buffer_from_the_store() {
 }
 
 #[test]
-fn reload_of_a_file_on_disk_keeps_no_row_for_the_clean_buffer() {
+fn reload_of_a_file_on_disk_keeps_the_row_of_the_new_version() {
     let root = staged_root("reload-present");
     let resp = root.run(Request::Reload {
         paths: vec!["src/a.txt".into()],
     });
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
-    assert!(root.snapshot().buffers.is_empty());
+    let buffers = root.snapshot().buffers;
+    assert_eq!(buffers.len(), 1);
+    assert!(buffers[0].version > 1);
 }
 
 #[test]
@@ -444,6 +446,41 @@ fn a_first_read_of_an_unchanged_file_lets_a_text_edit_through() {
     assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
     let resp = root.run(replace_line(ACTOR, "beta", "Beta"));
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
+}
+
+fn version_of(output: &str) -> u64 {
+    let after = output.split("@v").nth(1).expect("a path@vN header");
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().expect("a version number")
+}
+
+fn replace_span_at(version: u64) -> Request {
+    Request::Exec {
+        program: format!(
+            "replace {{\n  file {{ src/a.txt@v{version} }}\n  target {{ lines 2..2 }}\n  first {{ BETA }}\n  last {{ BETA }}\n  with {{ Beta }}\n}}\n"
+        ),
+        actor: ACTOR.into(),
+        intent: "span at a version".into(),
+        diff: false,
+    }
+}
+
+#[test]
+fn a_file_reloaded_after_a_disk_change_keeps_its_version() {
+    let root = staged_root("reload-version");
+    assert_eq!(root.run(commit_all()).exit_code, 0);
+    let old = version_of(&root.run(peek_all(ACTOR)).output);
+    fs::write(root.dir.join("src/a.txt"), "alpha\nBETA\ngamma\ndelta\n").expect("change disk");
+
+    let first = version_of(&root.run(peek_all(ACTOR)).output);
+    assert!(first > old, "reload gave v{first}, was v{old}");
+    let second = version_of(&root.run(peek_all(ACTOR)).output);
+    assert_eq!(second, first);
+
+    let stale = root.run(replace_span_at(old));
+    assert_eq!(stale.exit_code, 2, "{}", stale.output);
+    let fresh = root.run(replace_span_at(first));
+    assert_eq!(fresh.exit_code, 0, "{}", fresh.output);
 }
 
 #[test]

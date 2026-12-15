@@ -371,18 +371,19 @@ fn stale_buffer_repo(name: &str) -> Repo {
     repo
 }
 
-/// The stale buffer is gone and peek reads the disk text.
-fn assert_stale_buffer_dropped(repo: &Repo) {
+/// The reloaded buffer keeps its row and its version, so an older version
+/// stays stale in the next process.
+fn assert_reloaded_buffer_kept(repo: &Repo) {
     assert_eq!(
         repo.ok("bot-a", &["status"]),
         format!(
-            "root: {}  open: 0  dirty: 0  staged_tx: 0\n",
+            "root: {}  open: 1  dirty: 0  staged_tx: 0\n",
             repo.root_text()
         )
     );
     assert_eq!(
         repo.ok("bot-a", &["peek", "demo.txt", "1..2"]),
-        "demo.txt@v1  1..2 (2/2 lines)\n1|external-one\n2|external-two\n"
+        "demo.txt@v4  1..2 (2/2 lines)\n1|external-one\n2|external-two\n"
     );
 }
 
@@ -411,27 +412,27 @@ fn committed_clean_buffer_stays_open_in_the_next_process() {
 }
 
 #[test]
-fn peek_after_external_write_drops_the_stale_buffer() {
+fn peek_after_external_write_keeps_the_reloaded_version() {
     let repo = stale_buffer_repo("stale-peek");
     assert_eq!(
         repo.ok("bot-a", &["peek", "demo.txt", "1..2"]),
         "demo.txt@v4  1..2 (2/2 lines)\n1|external-one\n2|external-two\n"
     );
-    assert_stale_buffer_dropped(&repo);
+    assert_reloaded_buffer_kept(&repo);
 }
 
 #[test]
-fn find_after_external_write_drops_the_stale_buffer() {
+fn find_after_external_write_keeps_the_reloaded_version() {
     let repo = stale_buffer_repo("stale-find");
     assert_eq!(
         repo.ok("bot-a", &["find", "external"]),
         "demo.txt@v4\n1:external-one\n2:external-two\n"
     );
-    assert_stale_buffer_dropped(&repo);
+    assert_reloaded_buffer_kept(&repo);
 }
 
 #[test]
-fn failed_exec_after_external_write_drops_the_stale_buffer() {
+fn failed_exec_after_external_write_keeps_the_reloaded_version() {
     let repo = stale_buffer_repo("stale-exec");
     // A commit prunes old versions, so this reports a conflict (exit 2), not STALE (exit 4).
     let out = repo.exec(
@@ -447,7 +448,7 @@ fn failed_exec_after_external_write_drops_the_stale_buffer() {
         "{out_text}"
     );
     assert!(out_text.ends_with(NOTHING_STAGED_TAIL), "{out_text}");
-    assert_stale_buffer_dropped(&repo);
+    assert_reloaded_buffer_kept(&repo);
 }
 
 #[test]
