@@ -8,32 +8,34 @@ The Evidence column names five research reports in /tmp/txroadmap. They are not 
 
 ## Status
 
-Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and small test programs.
+Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and small test programs. Updated on 2026-12-15 on tx 0.7.2 (7054dbc): a sentence with a date is from that date. The numbers of the Haiku XL run come from [its summary](research/bench/2026-12-13-haiku-xl-350b8d1/summary.md) and from one-off scripts over its transcripts.
 
 | ID | Status | Evidence or gap |
 |---|---|---|
 | T1 | Decided | D3 records the name. The help text and `docs/exec.md` do not use the name txn yet. |
-| T2 | Started | `replace` aligns its lines to the first target line (3fe94d5). A one-line value can hold braces, and tx refuses a value with two readings (3b08452). `insert` adds the target indent and a note when the first new line has no indent (31ce50a). Gaps: tx stages a `\n` in the `with` of a `sub` as two characters and exits 0. The D4 note for `insert` and `move` is not built. There is no D5 module and no rule id. |
+| T2 | Started | `replace` aligns its lines to the first target line (3fe94d5). A one-line value can hold braces, and tx refuses a value with two readings (3b08452). `insert` adds the target indent and a note when the first new line has no indent (31ce50a). Gaps: tx stages a `\n` in the `with` of a `sub` as two characters and exits 0. The D4 note for `insert` and `move` is not built. There is no D5 module and no rule id. 2026-12-15: tx reads a program slip that has one reading and prints a note (D13). txn has no way to change the final newline or the line endings of a file (T26). |
 | T3 | Started | `tx peek FILE --block brace:N` works, but `tx peek FILE brace:N` fails with `invalid span`. `tx find` has only `--max`. It removes the indent and gives no hit count. |
 | T4 | Started | A program with 3 parse errors gets the 3 errors in one reply, each with a `help:` line. The errors of a run also come in one reply. A missing file gets a `note:` line but no `help:` line. |
 | T5 | Not started | A rejected program does not show in `tx log` or `tx agents`. `tx log` has no `--all` option. |
 | T6 | Started | A `tx log` row has the actor, the line counts, the files and the intent. It has no time, also not with `--json`. |
-| T7 | Done | `bench/corpus.py check` passes. `bench/run.py` runs mode A for the tx arm. The A/B runs use 20 tasks from 12 repos. Their old arm (328714e) is the 0.3.0 baseline. |
-| T24 | Not started | `research/` has no number for the two shares. |
+| T7 | Done | `bench/corpus.py check` passes. `bench/run.py` runs mode A for the tx arm. The A/B runs use 20 tasks from 12 repos. Their old arm (328714e) is the 0.3.0 baseline. 2026-12-15: the corpus has 10,097 tasks from 35 repos (350b8d1), and 6 of the 20 tasks are no longer in it. `bench/replay.py` runs the saved programs of a run on the current build (4ac4590). |
+| T24 | Started | 2026-12-15: in the Haiku XL run, 14.9% of the tasks with a commit (1496/10073) had 2 or more accepted execs before the first commit. 12.1% of the tasks (1222/10097) used `undo`. `research/` has no page for the two shares yet. The decision on commit by default is open. |
 | T16 | Not started | "nothing to commit" does not list the files of other actors. `tx status` does not show the actor. |
-| T8 | Started | The harness runs the tx arm in mode A, on Sonnet by default. The A/B runs have 2 runs per arm. Not done: the str_replace, apply_patch and sed arms, 4 or more model families, 3 seeds and mode B. |
-| T9 | Not started | There is no catalogue test. |
+| T8 | Started | 2026-12-15: the harness runs the tx arm in mode A, on Haiku by default. The Haiku XL run has 10,097 tasks on tx 0.6.0: final pass 97.3% (9829) and first-try 83.3% (8408). Not done: the str_replace, apply_patch and sed arms, 4 or more model families, 3 seeds and mode B. `bench/run_ab.py` compares tx with native editing, but only on the 3 tasks of `bench/tasks.yml`. |
+| T9 | Not started | There is no catalogue test. 2026-12-15: the notes of the reading rules have no rule id, and `bench/run.py` does not save the notes. |
 | T10 | Not started | The codes are not the D7 codes. Today: 0 ok, 2 conflict, mismatch or usage error, 3 request or I/O failure, 4 stale on disk. In `tx exec`, a bad program exits 3 and a failed selection exits 2. |
-| T11 | Done | 2026-12-13: `create` makes a new file in the same transaction as other edits. It refuses a path that has a file, on disk or in a staged `create`. T8 has not measured it yet. |
-| T12 | Not started | There is no code. |
-| T13 | Not started | An `insert` with no blank line between two functions gives no note. |
+| T11 | Done | 2026-12-13: `create` makes a new file in the same transaction as other edits. It refuses a path that has a file, on disk or in a staged `create`. 2026-12-15: the Haiku XL run has 49 `create` tasks: final pass 91.8% (45) and first-try 87.8% (43). |
+| T12 | Started | 2026-12-15: there is no full `]p` rule. tx drops a block-margin slip in a file with tabs (cd4440d). It moves an `insert` that is 2 spaces too deep in a file that indents by 4 (633fc1f, baaaeac). First-try in files with tabs was 70.7% (1427/2017) in the Haiku XL run. A replay at a524158 gave 86.8% (1750/2017) there, and 93.9% (2444/2602) in files with no special property. |
+| T13 | Not started | An `insert` with no blank line between two functions gives no note. 2026-12-15: 51 of the 247 wrong results of the Haiku XL run differ from the commit only in blank lines. |
 | T14 | Not started | There is no `tx report`. |
 | T23 | Started | There is no `tx txn`. A refusal prints the form of its verb. |
-| T17 | Blocked | D2 is not met. |
+| T17 | Blocked | D2 is not met. 2026-12-15: a replay gives 90.5% first-try, but D2 needs a live run (T25). |
 | T18 | Not started | There is no man page and no completion script. The help shows the value of `TX_AGENT`, for example `[env: TX_AGENT=alice]`. |
 | T20 to T22 | Not started | T21 needs a new export, because 328714e removed `tx export`. |
 
 D2: counted again on 2026-12-12 with the fixed `run.py` (d8f4646), the first-try pass on the standard 20 tasks was 8/40, 15/40 and 15/40 for the old, new and fix arms of [the A/B runs](https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-11-ab/REPORT.md), 16/40 for the insert arm on 31ce50a and 16/40 for [the baseline](https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-12-baseline/REPORT.md) on ea1750f. The target is 90%. The first counts (23, 23, 22, 20 and 28 of 40) took a refused program for an accepted one when the agent ran `tx diff` after `tx exec` in the same shell call.
+
+D2 on 2026-12-15: the Haiku XL run gave 83.3% first-try (8408/10097) on tx 0.6.0. On 2026-12-14, tx got rules that read a program slip with one reading (D13). A replay of the first programs of the run on tx 0.7.2 (7054dbc) gives 90.5% (8923/9856). The replay cannot run 241 tasks, and they are not in this rate. The replay does not meet D2. We made the rules from these same programs, and a replay does not show what an agent does with the new notes. The replay shows 34 misreads: tx accepts a first program that it refused in the run, and the result is wrong. 33 of these tasks passed in the run after a retry. The replay marks 3 tasks as regressed. The commits 05477e8 and 633fc1f call such tasks replay artifacts. 635 first programs are still refused. For 35 of them, the harness refused the tool call before tx got it.
 
 Work outside the plan:
 
@@ -42,6 +44,9 @@ Work outside the plan:
 - [The SQLite study](research/sqlite/2026-12-11-study.md) has the findings F1 to F10. Two commits change how tx uses the write lock (9038d03, 2294a66).
 - The tag v0.4.0 marks the release of tx 0.4.0.
 - The paper check of scope, each and copy found no win on most of their tasks, so none of them is built ([PAPER.md](https://github.com/janbjorge/tx/blob/c6f7f53/research/bench/2026-12-12-shapes/PAPER.md)).
+- The tags v0.5.0 to v0.7.3 mark the next releases.
+- Property tests and fuzz targets check the parser, the printer and `exec`, and CI runs them (86c8c78, ca64158, b369f88, 2033fec, a8ff44e).
+- A fix stops a lost edit between two actors: a line that one actor deleted came back in an edit of the other (b3012f6). The property tests run two actors on one file with no agent (`crates/tx-app/src/fuzz_tests/actors.rs`). This covers a part of T20 [I].
 
 ## Decisions
 
@@ -61,7 +66,7 @@ D7. Exit codes: 0 is success. 1 means `tx find --exit-status` found no match. 2 
 
 D8 (trial). Humans review the result of a task, not each edit. In `tx watch`, agents edit faster than a person can review. T14 gives one report at the end of a task. Staged states stay, because agents need them: atomic programs, conflicts at edit time, and no half-finished edit in a build. Review verdicts are dropped. We check this decision again at the end of M2, with the T24 data.
 
-D9. We keep every T8 result in `research/`, also bad results. There is no public page for now.
+D9. We keep every T8 result in `research/`, also bad results. Since 2026-12-14, [the benchmark guide](docs/benchmarks.md) is a public page in the book (6d7e33f).
 
 D10. T18 can add `clap_complete` and `clap_mangen`.
 
@@ -69,7 +74,16 @@ D11. Review time of the maintainer is the limit. T20 to T22 move to after the 6 
 
 D12. The benchmark corpus comes from real commits in permissive repos (T7). Each task stores the before and after files, the commit message, the licence and the date. Mode A gives the agent the real diff, and it measures only the edit language. D2 uses mode A. Mode B gives the agent only the commit message, and we report it. Filters remove bots, merges, reverts, agent commits, unclear licences and messages that contain the answer. A model gets a score only on tasks after its training cutoff. Benchmark runs never clone, and the runner works in one sandbox. Prior art: /tmp/txroadmap/6-bench-prior-art.md.
 
-Open: ADR-0002 (no AST) stays valid until T8 gives data.
+D13 (2026-12-14). tx reads a program slip when the slip has one reading, and the reply has a note. tx refuses a slip with two readings, as D4 says. [ADR-0011](docs/adr/0011-edit-programs-use-a-strict-notation.md) lists the rules. A rule ships only when the replay shows no regression and no misread from that rule. The property-test models must state the same rule. The replay did not show the YAML fault that baaaeac fixed.
+
+Open:
+
+- ADR-0002 (no AST) stays valid until T8 gives data.
+- D2 names no model. It does not say if the measured rate or the lower limit of its interval must reach 90%. It sets no floor for final pass.
+- Are the reading rules of D13 a part of txn v1 (T17)?
+- Does txn get a way to change the final newline and the line endings, or do these tasks leave the D2 count (T26)?
+- Which harness gets the other T8 arms: `bench/run.py` or `bench/run_ab.py`?
+- Does `exec` commit by default (T24)?
 
 ## M1, weeks 1-2: stop silent damage, build the harness
 
@@ -92,21 +106,24 @@ T2 comes first, because today tx can stage broken code and exit 0. T5 comes earl
 | ID | Item | Goal | Size | Needs | Done when | Evidence |
 |---|---|---|---|---|---|---|
 | T8 | First-try benchmark | A | L | T2 to T5, T7 | A page in `research/` gives mode A first-try success, mode B results, rejects per task, silent-wrong rate and cost per task. It compares tx, str_replace, apply_patch and sed on 4 or more model families, with 3 seeds. It has the harness, the transcripts and a failure list. | LND 3, 4 |
-| T9 | Rule and refusal catalogue | A | M | T4, T5 | The D5 catalogue test passes. Each reject stores its rule id. | AUD 1.4 |
+| T9 | Rule and refusal catalogue | A | M | T4, T5 | First step, before T25: each note has a rule id, and `bench/run.py` saves the notes of each task. Then the D5 catalogue test passes, and each reject stores its rule id. | AUD 1.4; D13 |
 | T10 | Exit codes (D7) | A | M | T3, T9 | A test runs one case for each D7 code on each subcommand. | CLS |
 | T11 | `create` verb (D6) | A | M | T4, T9 | A move to a new module takes 1 exec, not 4. | AUD 1.7 |
-| T12 | Full `]p` indent rule | A | M | T2, T7 | T8 gives one result for D4 and one for the full `]p` rule. | D4 |
+| T12 | Insert indent and tabs | A | M | T2, T7 | T25 gives first-try for files with tabs and for files with no special property. No misread in the replay differs from the commit only in indent. | D4; Haiku XL run |
 | T13 | Blank-line note | A | S | none | A `move` or `insert` with no blank line gives a note. | AUD 1.5 |
 | T14 | End-of-task report (D8) | H | M | T5, T6 | The Stop hook and `tx report` print the files, a summary of each transaction, the intents, rejects, conflicts and fired rules. The text goes into a PR with no edits and no ANSI codes. | D8 |
-| T23 | Topic help (D3) | A | M | T9 | `tx txn <topic>` prints the purpose, the layout, 2 examples and common refusals. `tx exec --help` becomes a short overview. T8 counts the help calls. | D2 |
+| T25 | Live run for D2 | A | M | T9 first step | A live run of the corpus on the current build gives first-try, final pass and the notes that fired. A page in `research/` compares it with the Haiku XL run, task by task. | D2; D13 |
+| T26 | Final newline and line endings | A | S | none | The open question is decided. Then txn can change them, or the tasks that need a change are not in the D2 count. | Haiku XL run: 44 wrong results differ only in the final newline, and 0 of 6 CRLF tasks pass |
 
-T8 tests the main claim and decides the freeze (D2). It runs after the M1 fixes, so it does not measure faults that we know. T9, T10, T11 and T23 change what agents see, so they land before the freeze.
+T8 tests the main claim and decides the freeze (D2). It runs after the M1 fixes, so it does not measure faults that we know. T9, T10 and T11 change what agents see, so they land before the freeze.
+
+Changes on 2026-12-15: we add no reading rule before T25. The replay already shows 34 misreads, and the programs that are still refused mostly have a wrong locator, a wrong pattern or a slip with two readings [I]. T25 is the D2 check. T26 lands before the freeze, because it can change the grammar. T23 moves to after the 6 weeks: only 153 of 10,097 tasks made a third help call, and a shorter `tx exec --help` needs a live run of its own.
 
 ## M3, weeks 5-6: freeze
 
 | ID | Item | Goal | Size | Needs | Done when | Evidence |
 |---|---|---|---|---|---|---|
-| T17 | Freeze txn v1 | A | M | T8 to T12, T23 | CI parses each example in `docs/exec.md` and prints it back with no change. A grammar change fails CI unless `docs/notation-v1.md` changes. `tx --version` shows the txn version. | CLS |
+| T17 | Freeze txn v1 | A | M | T8 to T12, T25, T26 | CI parses each example in `docs/exec.md` and prints it back with no change. A grammar change fails CI unless `docs/notation-v1.md` changes. `tx --version` shows the txn version. | CLS |
 | T18 | Man page, completions, install page | H | M | T8, T9 | `man tx` and `tx completions zsh` work from a release build. Each option has help text. Help does not show `TX_AGENT` as a default. | AUD 2.8 |
 
 If T8 is below 90%, T17 waits and the grammar work continues. When time is short, T14 becomes only the Stop hook text. We never cut T8 or T17.
@@ -118,6 +135,7 @@ If T8 is below 90%, T17 waits and the grammar work continues. When time is short
 | T20 | Benchmark with concurrent agents | 2, 4 and 8 scripted agents lose no edits silently, or the page lists each failure. |
 | T21 | Agent Trace export | A transaction exports a record that the Agent Trace schema accepts. |
 | T22 | Host recipes | Claude Code and Codex pass a smoke script, and the T14 report shows the work. |
+| T23 | Topic help (D3) | `tx txn <topic>` prints the purpose, the layout, 2 examples and common refusals. A live run measures a shorter `tx exec --help` before it ships. T8 counts the help calls. |
 
 T15 is part of T14. T19 (review verdicts) is dropped (D8).
 
@@ -159,3 +177,5 @@ We did one web search for each name, with no check of registries, trademarks or 
 - Nobody checked the Agent Trace fields, a Homebrew tap or the crates.io name `tx-cli`.
 - No study shows that review of single hunks changes what humans accept.
 - All sizes are estimates [I].
+- No live run confirms the 90.5% first-try of the replay.
+- One-off scripts counted the classes of wrong results, the misreads, the T24 shares and the rates by file property. The scripts are not in the repo.
