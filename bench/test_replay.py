@@ -97,6 +97,28 @@ class ParseCallTest(unittest.TestCase):
         self.assertEqual(replay.parse_call("tx --agent x commit a.txt", ws)[0], ["tx", "commit", "a.txt"])
 
 
+class SummarizeTest(unittest.TestCase):
+    def summary(self, third: replay.Outcome) -> str:
+        s = replay.Settings(repo=Path("."), run_dir=Path("run"), out=Path("out.yml"), tasks=frozenset(), jobs=1)
+        rows = [{"task": "a-1", "round": 1, "pass": True, "first_exec_ok": True},
+                {"task": "b-2", "round": 1, "pass": True, "first_exec_ok": False},
+                {"task": "c-3", "round": 1, "pass": True, "first_exec_ok": True}]
+        outcomes = [replay.Outcome("a-1", 1, "first_ok", "pass", "", ()),
+                    replay.Outcome("b-2", 1, "first_rejected", "rejected", "error: expected `where`", ()),
+                    third]
+        return replay.summarize(s, rows, outcomes, "tx 0.0.0")
+
+    def test_every_replayed_task_counts_in_both_rates(self) -> None:
+        text = self.summary(replay.Outcome("c-3", 1, "first_ok", "pass", "", ()))
+        self.assertIn("tasks: 3\nnot replayed, left out: 0\n", text)
+        self.assertIn("first-try before: 66.7% (2/3)\nfirst-try now:    66.7% (2/3)\n", text)
+
+    def test_a_task_that_was_not_replayed_counts_in_neither_rate(self) -> None:
+        text = self.summary(replay.Outcome("c-3", 1, "harness", "unsupported", "", ("not a plain tx call",)))
+        self.assertIn("tasks: 3\nnot replayed, left out: 1\n", text)
+        self.assertIn("first-try before: 50.0% (1/2)\nfirst-try now:    50.0% (1/2)\n", text)
+
+
 @unittest.skipUnless(TX.exists(), "needs target/release/tx")
 class ReplayTaskTest(unittest.TestCase):
     def outcome(self, first_result: str, err: bool, passed: bool, commit: str = "tx commit") -> replay.Outcome:

@@ -11,14 +11,15 @@ Builds tx, replays each task, writes one row per task to --out, prints a summary
   uv run --no-project --python 3.14 --script bench/replay.py RUN_DIR --out /tmp/replay.yml
 
 The summary:
-  first-try before/now  first-try in the run, and with this build
+  first-try before/now  first-try in the run, and with this build, over the replayed tasks
   regressed             a task that worked before fails now; must be 0
   misread               tx accepts a program but the result is wrong; must be 0
   gain                  a rejected first program is now accepted and right
   as_intended           accepted, and equal to the agent's own fix
   partial               accepted; each line it adds or removes is in after/
   still rejected        the first errors left, by count: the next thing to fix
-  unsupported          a recorded command that is not a plain tx call; it is never run
+  unsupported           a recorded command that is not a plain tx call; it is never run,
+                        and the task counts in neither first-try rate
 
 Limit: a change to help or error text needs a real run (bench/run.py run --tasks ...).
 """
@@ -328,11 +329,15 @@ def pct(a: int, b: int) -> str:
 
 
 def summarize(s: Settings, rows: list[dict[str, Any]], outcomes: list[Outcome], version: str) -> str:
-    n = len(outcomes)
+    # A task that was not replayed has no result now, so it counts in neither rate.
+    left_out = {(o.task, o.round) for o in outcomes if o.group == "harness"}
+    counted = [r for r in rows if (r["task"], r.get("round", 1)) not in left_out]
+    n = len(counted)
     by = Counter((o.group, o.outcome) for o in outcomes)
-    before = sum(bool(r["pass"] and r["first_exec_ok"]) for r in rows)
+    before = sum(bool(r["pass"] and r["first_exec_ok"]) for r in counted)
     now = by["first_ok", "pass"] + by["first_ok", "fixed"] + by["first_rejected", "gain"]
-    out = [f"replay of {s.run_dir} with {version}", f"tasks: {n}",
+    out = [f"replay of {s.run_dir} with {version}", f"tasks: {len(outcomes)}",
+           f"not replayed, left out: {len(left_out)}",
            f"first-try before: {pct(before, n)}", f"first-try now:    {pct(now, n)}", ""]
     for group in ("first_ok", "first_rejected", "no_exec", "harness"):
         counts = {o: c for (g, o), c in sorted(by.items()) if g == group}
