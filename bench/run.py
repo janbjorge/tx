@@ -544,11 +544,11 @@ def run_all(s: Settings, dirs: list[Path]) -> None:
 
 
 def rescore(p: Patterns, d: Path) -> None:
-    """Recompute metrics from saved transcripts; the old rows stay in results.v1.yml."""
+    """Recompute metrics from saved transcripts; the rows of the first rescore stay in results.v1.yml."""
     v1 = d / "results.v1.yml"
     if not v1.exists():
         shutil.copy(d / "results.yml", v1)
-    rows = strict_yaml.read(v1)
+    rows = strict_yaml.read(d / "results.yml")
     for row in rows:
         with gzip.open(transcript_path(d, row["task"], row.get("round")), "rt") as f:
             m = parse_transcript(p, f.read().splitlines())

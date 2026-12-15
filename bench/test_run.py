@@ -234,6 +234,20 @@ class RunAllTest(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 10)
         self.assertFalse((self.s.out / "results.yml").exists())
 
+    def test_rescore_keeps_rows_added_after_the_first_rescore(self):
+        out = self.s.out
+        rows = self.run_all(dataclasses.replace(self.s, repeat=1))
+        run.rescore(run.Patterns(), out)
+        backup = (out / "results.v1.yml").read_text()
+        later = rows[0] | {"round": 2}
+        transcripts = out / "transcripts"
+        (transcripts / "demo-t1-r2.jsonl.gz").write_bytes((transcripts / "demo-t1-r1.jsonl.gz").read_bytes())
+        with (out / "results.yml").open("a") as f:
+            f.write(strict_yaml.dump([later]))
+        run.rescore(run.Patterns(), out)
+        self.assertEqual([r["round"] for r in strict_yaml.read(out / "results.yml")], [1, 2])
+        self.assertEqual((out / "results.v1.yml").read_text(), backup)
+
 
 class ProgressTest(unittest.TestCase):
     def row(self, **kw) -> dict:
