@@ -2,7 +2,7 @@ mod hook;
 
 use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process;
 use std::sync::mpsc;
@@ -243,6 +243,20 @@ fn main() {
     }
 }
 
+/// A reader that closes the pipe early (`tx peek ... | head`) is a normal end. The request is
+/// already done, so the exit code stays the one it earned.
+pub(crate) fn print_reply(text: &str) {
+    let mut stdout = io::stdout().lock();
+    if let Err(err) = stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        && err.kind() != io::ErrorKind::BrokenPipe
+    {
+        eprintln!("tx error: {err}");
+        process::exit(3);
+    }
+}
+
 fn run_async<F: std::future::Future<Output = Result<()>>>(fut: F) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -281,7 +295,7 @@ fn run() -> Result<()> {
             None => std::env::current_dir()?,
         };
         let resp = tx_local::init_workspace(&dir)?;
-        print!("{}", resp.output);
+        print_reply(&resp.output);
         process::exit(resp.exit_code);
     }
 
@@ -321,7 +335,7 @@ fn run() -> Result<()> {
     let actor = resolve_actor(cli.agent);
     let req = build_request(cli.cmd, actor)?;
     let resp = tx_local::send_local(&root, req)?;
-    print!("{}", resp.output);
+    print_reply(&resp.output);
     if resp.exit_code != 0 {
         process::exit(resp.exit_code);
     }
@@ -348,7 +362,7 @@ fn run_quickfix(
         },
     )?;
     if resp.exit_code != 0 {
-        print!("{}", resp.output);
+        print_reply(&resp.output);
         process::exit(resp.exit_code);
     }
     let files: Vec<FileSummary> = resp
@@ -359,7 +373,7 @@ fn run_quickfix(
         QuickfixMode::Status => format_status_quickfix(&files),
         QuickfixMode::Diff => format_diff_quickfix(&files),
     };
-    print!("{rendered}");
+    print_reply(&rendered);
     Ok(())
 }
 
@@ -372,7 +386,7 @@ fn run_open(
 ) -> Result<()> {
     let resp = tx_local::send_local(root, Request::GetStagedFile { path })?;
     if resp.exit_code != 0 {
-        print!("{}", resp.output);
+        print_reply(&resp.output);
         process::exit(resp.exit_code);
     }
     let staged: StagedFile = resp
@@ -404,12 +418,12 @@ fn run_open(
         tx_tui::editor::cleanup_preview_file(&preview_path);
     }
     run_res?;
-    println!(
-        "OK opened {}@v{} ({})",
+    print_reply(&format!(
+        "OK opened {}@v{} ({})\n",
         staged.path,
         staged.version,
         spec.display_name()
-    );
+    ));
     Ok(())
 }
 

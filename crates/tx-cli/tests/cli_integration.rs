@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1944,4 +1944,33 @@ fn commands_refuse_paths_inside_the_state_folder() {
         assert!(text.contains("inside .tx/"), "{args:?}: {text}");
     }
     assert_eq!(repo.read(".tx/.gitignore"), "*\n");
+}
+
+#[test]
+fn a_closed_stdout_pipe_ends_quietly_without_a_panic() {
+    let repo = TestRepo::new("broken-pipe");
+    let body = "line\n".repeat(30_000);
+    repo.write("big.txt", &body);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tx"))
+        .arg("--root")
+        .arg(&repo.dir)
+        .args(["peek", "big.txt", "1..30000"])
+        .env_remove("TX_AGENT")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn tx binary");
+    // The reply is far larger than the pipe buffer, so tx is still writing when we close.
+    let mut first_line = String::new();
+    let stdout = child.stdout.take().expect("child stdout");
+    BufReader::new(stdout)
+        .read_line(&mut first_line)
+        .expect("read first line");
+    assert!(first_line.starts_with("big.txt@v"), "{first_line}");
+    let out = child.wait_with_output().expect("wait for tx");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
 }
