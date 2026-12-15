@@ -17,7 +17,8 @@ use tx_domain::protocol::{ConflictInfo, Event, FocusInfo};
 /// Newest events that the store keeps for readers that poll.
 pub const EVENT_LIMIT: u64 = 1000;
 
-// `tx find` keeps the write lock while it walks the tree, so wait long for it.
+// A commit, or a `tx find` that has a read to save, keeps the write lock
+// while it works, so wait long for it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 const MIGRATIONS: &[(u32, &str)] = &[

@@ -111,6 +111,10 @@ impl<S: FileStore> Workspace<S> {
         }
     }
 
+    pub(crate) fn into_store(self) -> S {
+        self.store
+    }
+
     pub(crate) fn next_tx_id(&self) -> u64 {
         self.next_tx_id
     }

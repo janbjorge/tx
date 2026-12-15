@@ -1,16 +1,18 @@
 //! `tx_app::handle` runs one request against a real store: load, apply,
 //! save, commit. These checks run it against SQLite and a temp workspace.
 
+use rusqlite::Connection;
 use std::cell::Cell;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tx_app::{
-    EventsAfter, Handled, LogDetail, MAX_CLIENT_SESSIONS, OsFileStore, PersistDelta, Store,
-    WorkspaceSnapshot, handle,
+    EventsAfter, FileStore, Handled, LogDetail, MAX_CLIENT_SESSIONS, OsFileStore, PersistDelta,
+    Store, WorkspaceSnapshot, handle,
 };
 use tx_domain::protocol::{Event, Request, Response};
 use tx_store_sqlite::SqliteStore;
@@ -519,12 +521,6 @@ fn writing_requests() -> Vec<Request> {
             block: None,
             actor: ACTOR.into(),
         },
-        Request::Find {
-            pattern: "beta".into(),
-            paths: Vec::new(),
-            max: 10,
-            actor: ACTOR.into(),
-        },
         exec_upper_beta(),
         Request::Undo {
             tx_id: None,
@@ -646,4 +642,120 @@ fn a_write_request_waits_for_the_write_lock() {
     };
     let waited = time_behind_writer(&root, hold, peek);
     assert!(waited >= hold / 2, "peek took only {waited:?}");
+}
+
+fn find_for(actor: &str, pattern: &str) -> Request {
+    Request::Find {
+        pattern: pattern.into(),
+        paths: Vec::new(),
+        max: 10,
+        actor: actor.into(),
+    }
+}
+
+#[test]
+fn a_find_with_nothing_to_save_takes_no_write_lock() {
+    let root = TempRoot::new("find-read");
+    let mut store = Recording::new(root.store());
+    let resp = root
+        .run_on(&mut store, find_for(ACTOR, "beta"))
+        .expect("find")
+        .response;
+    assert!(resp.output.contains("beta"), "{}", resp.output);
+    assert_eq!(store.begins, ["begin_read"]);
+    assert!(!store.wrote);
+}
+
+#[test]
+fn a_find_that_has_a_read_to_save_runs_again_as_a_write() {
+    let root = staged_root("find-write");
+    let mut store = Recording::new(root.store());
+    let resp = root
+        .run_on(&mut store, find_for("reader", "BETA"))
+        .expect("find")
+        .response;
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(store.begins, ["begin_read", "begin"]);
+    let reads = root.snapshot().reads;
+    assert!(
+        reads.iter().any(|(actor, _, _)| actor == "reader"),
+        "{reads:?}"
+    );
+}
+
+/// A file store that tries to take the write lock on a second connection
+/// while the request walks the tree.
+struct WalkSpy {
+    inner: OsFileStore,
+    db: PathBuf,
+    writer_got_in: Arc<AtomicBool>,
+}
+
+impl FileStore for WalkSpy {
+    fn root_display(&self) -> String {
+        self.inner.root_display()
+    }
+    fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String> {
+        self.inner.resolve_rel_path(raw)
+    }
+    fn exists(&self, rel: &Path) -> bool {
+        self.inner.exists(rel)
+    }
+    fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
+        self.inner.read_bytes(rel)
+    }
+    fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.inner.write_atomic(rel, bytes)
+    }
+    fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
+        let conn = Connection::open(&self.db).expect("spy open");
+        conn.busy_timeout(Duration::ZERO).expect("spy timeout");
+        let got_in = conn.execute_batch("BEGIN IMMEDIATE; COMMIT;").is_ok();
+        self.writer_got_in.store(got_in, Ordering::SeqCst);
+        self.inner.list_files(search_roots)
+    }
+}
+
+#[test]
+fn another_writer_gets_in_while_a_find_walks_the_tree() {
+    let root = TempRoot::new("find-walk");
+    let mut store = root.store();
+    let writer_got_in = Arc::new(AtomicBool::new(false));
+    let files = WalkSpy {
+        inner: OsFileStore::new(&root.dir).expect("open file store"),
+        db: root.dir.join("state.db"),
+        writer_got_in: Arc::clone(&writer_got_in),
+    };
+    let resp = handle(files, &mut store, find_for(ACTOR, "beta"))
+        .expect("find")
+        .response;
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert!(
+        writer_got_in.load(Ordering::SeqCst),
+        "the find held the write lock during its walk"
+    );
+}
+
+#[test]
+fn a_file_staged_before_a_crash_at_commit_is_stale_until_reload() {
+    let root = staged_root("crash-reload");
+    let _ = root.run_on(&mut CrashAtCommit(root.store()), commit_all());
+    let peek = Request::Peek {
+        path: "src/a.txt".into(),
+        start: Some(1),
+        end: Some(1),
+        block: None,
+        actor: ACTOR.into(),
+    };
+    let stale = root.run(peek.clone());
+    assert_eq!(stale.exit_code, 4, "{}", stale.output);
+    assert!(stale.output.contains("tx reload"), "{}", stale.output);
+
+    let reload = root.run(Request::Reload {
+        paths: vec!["src/a.txt".into()],
+    });
+    assert_eq!(reload.exit_code, 0, "{}", reload.output);
+    let after = root.run(peek);
+    assert_eq!(after.exit_code, 0, "{}", after.output);
+    assert_eq!(root.disk(), EDITED);
 }

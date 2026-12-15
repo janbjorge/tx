@@ -55,8 +55,10 @@ A failed save fails the request with exit code `3` and keeps none of its
 changes.
 `tx commit` writes the source files first and then the database.
 A crash between the two leaves the new text on disk and the buffers staged.
-The next request sees the changed disk hash and does not write the staged
-text again.
+The next request that loads such a buffer fails with `STALE` and exit code
+`4`.
+It does not write the staged text again.
+Run `tx reload` on the file to drop the buffer.
 Save the staged diff when you need a separate artifact:
 
 ```sh

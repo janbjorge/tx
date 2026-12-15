@@ -50,7 +50,8 @@ fn is_read_only(req: &Request) -> bool {
         | Request::GetStagedFile { .. }
         | Request::GetTxFileDiff { .. }
         | Request::Snapshot { .. } => true,
-        // Find and Peek record focus, reads, or dropped buffers.
+        // Peek records focus. Find may record a read or a dropped buffer, so
+        // `handle` runs it in a read transaction first.
         Request::Find { .. }
         | Request::Peek { .. }
         | Request::Exec { .. }
@@ -70,23 +71,24 @@ fn forbid_writes(delta: &PersistDelta, events: &[Event]) -> Result<(), String> {
     Err("a read-only request tried to write".into())
 }
 
-/// Run `req` in one store transaction. A request that never writes uses a
-/// read transaction, so it does not wait for the write lock. A commit
-/// writes the source files before the store commits. A crash between the
-/// two leaves buffers whose disk hash no longer matches, so the next
-/// request drops them.
-pub fn handle<F: FileStore, S: Store>(
-    files: F,
-    store: &mut S,
-    req: Request,
-) -> Result<Handled, String> {
-    let read_only = is_read_only(&req);
-    if read_only {
-        store.begin_read()?;
-    } else {
-        store.begin()?;
-    }
-    let result = run(files, store, req, read_only).and_then(|handled| {
+/// How a request runs in its store transaction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Write,
+    /// A read transaction. A request that wants to write there fails.
+    Read,
+    /// A read transaction that stops when the request has something to save.
+    Probe,
+}
+
+/// The end of one run: the reply, or the file store back for a rerun.
+enum Ran<F> {
+    Done(Handled),
+    NeedsWrite(F),
+}
+
+fn finish<S: Store>(store: &mut S, result: Result<Handled, String>) -> Result<Handled, String> {
+    let result = result.and_then(|handled| {
         store.commit()?;
         Ok(handled)
     });
@@ -96,12 +98,50 @@ pub fn handle<F: FileStore, S: Store>(
     result
 }
 
+/// Run `req` in one store transaction. A request that never writes uses a
+/// read transaction, so it does not wait for the write lock. A `find` also
+/// starts in a read transaction, so its walk of the tree does not hold the
+/// write lock. It runs again in a write transaction only when it has a read
+/// to save. A commit writes the source files before the store commits. A
+/// crash between the two leaves buffers whose disk hash no longer matches.
+/// The next request that loads one fails with `STALE` until `tx reload`
+/// drops it.
+pub fn handle<F: FileStore, S: Store>(
+    mut files: F,
+    store: &mut S,
+    req: Request,
+) -> Result<Handled, String> {
+    if matches!(req, Request::Find { .. }) {
+        store.begin_read()?;
+        match run(files, store, req.clone(), Mode::Probe) {
+            Ok(Ran::Done(handled)) => return finish(store, Ok(handled)),
+            Ok(Ran::NeedsWrite(returned)) => {
+                files = returned;
+                store.rollback()?;
+            }
+            Err(err) => return finish(store, Err(err)),
+        }
+    }
+    let mode = if is_read_only(&req) {
+        store.begin_read()?;
+        Mode::Read
+    } else {
+        store.begin()?;
+        Mode::Write
+    };
+    let result = run(files, store, req, mode).map(|ran| match ran {
+        Ran::Done(handled) => handled,
+        Ran::NeedsWrite(_) => unreachable!("only a probe asks for a rerun"),
+    });
+    finish(store, result)
+}
+
 fn run<F: FileStore, S: Store>(
     files: F,
     store: &mut S,
     req: Request,
-    read_only: bool,
-) -> Result<Handled, String> {
+    mode: Mode,
+) -> Result<Ran<F>, String> {
     let loaded = load(&files, store, &req)?;
     let mut ws = Workspace::new(files);
     if let Some(snapshot) = loaded {
@@ -124,7 +164,10 @@ fn run<F: FileStore, S: Store>(
     };
     populate_observation_delta(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
-    if read_only {
+    if mode == Mode::Probe && !(delta.is_empty() && events.is_empty()) {
+        return Ok(Ran::NeedsWrite(ws.into_store()));
+    }
+    if mode != Mode::Write {
         forbid_writes(&delta, &events)?;
     }
     store.apply(&delta)?;
@@ -136,10 +179,10 @@ fn run<F: FileStore, S: Store>(
     if !numbered.is_empty() {
         store.append_events(&numbered)?;
     }
-    Ok(Handled {
+    Ok(Ran::Done(Handled {
         response,
         events: numbered,
-    })
+    }))
 }
 
 fn load<F: FileStore, S: Store>(

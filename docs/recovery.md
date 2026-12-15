@@ -145,8 +145,9 @@ A store from a newer `tx` is refused: upgrade `tx` to read it.
 
 `tx commit` writes the source files first and then saves its state.
 A crash between the two leaves the new text on disk.
-The next request sees the changed disk hash and drops those buffers.
+The next request that loads such a buffer fails with `STALE`.
 It does not write the staged text again.
+Run `tx reload` on the file to drop the buffer.
 
 A running watch client reads new events every 100 ms.
 After a failed read or missed events, it loads a complete state snapshot.

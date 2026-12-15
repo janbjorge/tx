@@ -1,6 +1,6 @@
 # ADR-0012: Workspace state lives in .tx/ behind the Store port
 
-Status: Accepted 2026-12-11; revised 2026-12-14
+Status: Accepted 2026-12-11; revised 2026-12-15
 
 ## Context
 
@@ -34,7 +34,10 @@ The state stays in one SQLite file in WAL mode. A request that can write
 starts with `BEGIN IMMEDIATE` and waits up to 30 s for the lock. A
 request that never writes starts with a deferred `BEGIN`. It reads one
 consistent state and does not wait for a writer. `handle` picks the
-kind from the request type. A read-only request that tries to write
+kind from the request type. `find` also starts with a deferred `BEGIN`,
+so its walk of the tree does not hold the lock. It repeats with
+`BEGIN IMMEDIATE` only when it has a read to save. A read-only request
+that tries to write
 fails, because a deferred transaction can lose its snapshot at the first
 write. SQLite gives transactions across processes with no server. The
 schema and its migrations already existed, so the import is a file copy.
@@ -68,7 +71,8 @@ Rejected alternatives:
   request that was running.
 - `tx commit` writes source files before the store commits. After a
   crash between the two, the disk hash of each written buffer no longer
-  matches, so the next request drops those buffers.
+  matches. The next request that loads one fails with `STALE`. Then
+  `tx reload` drops the buffer.
 - Writers wait for each other. A long request delays the other writers.
   Read-only requests, such as `status` and `log`, do not wait.
 - Each command pays process start and a store load. A request that names
