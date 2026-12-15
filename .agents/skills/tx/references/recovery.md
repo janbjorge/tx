@@ -83,14 +83,11 @@ Use these commands to inspect shared work:
 
 ## New files
 
-`tx` edits existing files only.
-New files need an initial disk entry before `tx` can stage content.
-
-1. Create an empty file at the new path. Never truncate an existing file.
-2. Stage the content with an `insert` statement in `tx exec`.
-3. Use `before first line` or `after last line` as the insert place.
-
-Creating the empty file changes disk outside `tx`.
+Use a `create` statement in `tx exec` to stage a new file.
+It names the path and gives the lines of the file.
+Use it only when no file has the path yet.
+The file reaches disk at `tx commit`.
+Do not `touch` the path first.
 
 ## Commit and handoff
 

@@ -109,10 +109,9 @@ It should ask you only when the intended result remains unclear.
 The [buffer model](concepts.md) explains the checks behind this behavior.
 
 `tx` edits existing files.
-For a new file, the agent must first create an empty disk entry.
-It then stages the content with an `insert` statement.
-The [file limits](limits.md#new-files-need-an-initial-disk-entry) explain
-that setup step.
+For a new file, the agent stages a `create` statement in `tx exec`.
+The [file limits](limits.md#new-files-use-a-create-statement) explain
+this.
 
 ## Keep related changes together
 

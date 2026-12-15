@@ -103,22 +103,17 @@ A missing search result therefore does not prove that the text is absent.
 They refuse a larger file with exit code 3, and they stage nothing.
 Each loaded line becomes one string in memory and in the state database.
 
-## New files need an initial disk entry
+## New files use a create statement
 
-The current editing workflow loads existing files.
-Create an empty file at a new path before adding its initial content.
-For example, if `src` exists and `src/new.rs` does not exist, run:
+A new path has no file to load.
+Stage the file with a `create` statement in `tx exec`.
+The statement names the path and gives the lines of the new file.
+No `touch` or other setup step is needed.
+The file reaches disk only at `tx commit`.
 
-```sh
-touch src/new.rs
-```
-
-This setup step changes disk outside `tx`.
-Then stage the content with an `insert` statement in `tx exec`.
-Use `before first line` or `after last line` as the place.
-Do not use a truncating shell command on an existing file.
-An agent should distinguish this setup step from the staged content it
-prepares afterward.
+Use `create` only when no file has the path yet.
+To change an existing file, use `replace`, `insert`, or another verb.
+See [Edit programs](exec.md) for the notation.
 
 ## Builds and tests use disk
 
