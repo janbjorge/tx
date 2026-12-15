@@ -228,8 +228,8 @@ fn dedent(source: &str) -> Option<String> {
     let lead = |line: &str| line.len() - line.trim_start_matches(' ').len();
     let first = source.split('\n').find(|line| !only_spaces(line))?;
     let indent = lead(first);
-    let shallower = |line: &&str| !only_spaces(line) && lead(line) < indent;
-    if indent == 0 || source.split('\n').any(|line| shallower(&line)) {
+    let shallower = |line: &str| !only_spaces(line) && lead(line) < indent;
+    if indent == 0 || source.split('\n').any(shallower) {
         return None;
     }
     let mut lines = Vec::new();

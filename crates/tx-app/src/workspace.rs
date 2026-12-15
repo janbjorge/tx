@@ -738,17 +738,18 @@ impl<S: FileStore> Workspace<S> {
         let (added, removed, diff) = if let Some(actor) = by
             && all_actors.len() > 1
         {
-            let actor_diff = if let Some(without_actor) =
+            if let Some(without_actor) =
                 self.without_actor_lines(rel, buf, &post_base_tx_ids, actor)
             {
                 let mut view = buf.clone();
                 view.base_lines = std::sync::Arc::new(without_actor);
-                view.full_unified_diff(deadline)
+                let (actor_added, actor_removed) = view.diff_line_counts(deadline);
+                (actor_added, actor_removed, view.full_unified_diff(deadline))
             } else {
-                self.actor_diff_for_path(rel, &staged_tx_ids)
-            };
-            let (actor_added, actor_removed) = count_diff_lines(&actor_diff);
-            (actor_added, actor_removed, actor_diff)
+                let actor_diff = self.actor_diff_for_path(rel, &staged_tx_ids);
+                let (actor_added, actor_removed) = count_diff_lines(&actor_diff);
+                (actor_added, actor_removed, actor_diff)
+            }
         } else {
             let (buf_added, buf_removed) = buf.diff_line_counts(deadline);
             (buf_added, buf_removed, buf.full_unified_diff(deadline))
