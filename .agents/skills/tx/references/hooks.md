@@ -20,7 +20,8 @@ The snippets below configure edit events only, not `SessionStart` or `Stop`.
 Both run with or without `TX_ENFORCE=1`.
 
 - `SessionStart` (`sessionStart` in Cursor): injects short `tx` workflow
-  rules on startup, resume, clear, and compact. Records the newest
+  rules on startup, resume, clear, and compact, but only when it finds a
+  workspace. Outside a workspace it prints nothing. Records the newest
   transaction id in workspace state.
 - `Stop` (`stop` in Cursor): checks staged edits for the stopping actor
   (`TX_AGENT`/`--agent`, else `session-<8 chars>`, else `agent`). Other

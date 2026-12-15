@@ -65,9 +65,11 @@ pub(crate) fn run_hook(enforce_flag: bool, root: Option<&Path>, actor: &str) -> 
     let payload = serde_json::from_str::<Value>(&raw_input).unwrap_or(Value::Null);
     let root = hook_root(root, &payload, &fallback_cwd);
     if is_session_start_event(&payload) {
-        if let Some(root) = &root {
-            record_session_start(root, &payload);
-        }
+        // Outside a workspace tx cannot work, so the session gets no rules to follow.
+        let Some(root) = &root else {
+            return 0;
+        };
+        record_session_start(root, &payload);
         return emit_decision(evaluate_session_start_event(&payload));
     }
     if is_stop_event(&payload) {

@@ -1974,3 +1974,28 @@ fn a_closed_stdout_pipe_ends_quietly_without_a_panic() {
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+#[test]
+fn session_start_hook_is_silent_outside_a_workspace() {
+    let bare = std::env::temp_dir().join(format!("tx-cli-no-ws-{}", std::process::id()));
+    fs::create_dir_all(&bare).expect("create bare folder");
+    let payload = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "cwd": bare.display().to_string(),
+    })
+    .to_string();
+    let silent = run_hook_without_root(&bare, &payload, &[]);
+    let _ = fs::remove_dir_all(&bare);
+    assert_eq!(silent.status.code(), Some(0));
+    assert_eq!(stdout_str(&silent), "");
+
+    let repo = TestRepo::new("hook-session-start-ws");
+    let payload = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "cwd": repo.dir.display().to_string(),
+    })
+    .to_string();
+    let announced = repo.run(&["hook"], Some(&payload));
+    assert_eq!(announced.status.code(), Some(0));
+    assert!(stdout_str(&announced).contains("This workspace uses tx"));
+}
