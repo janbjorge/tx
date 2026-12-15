@@ -43,6 +43,8 @@ BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parent
 DEFAULT_TASKS_PATH = BENCH_DIR / "tasks.yml"
 SKILL_SRC_DIR = REPO_ROOT / ".agents" / "skills" / "tx"
+DEFAULT_TIMEOUT_S = 900
+DEFAULT_MAX_BUDGET_USD = 1.0
 
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
@@ -723,7 +725,11 @@ def _run_mock_arm(
 
 
 def _run_claude_arm(
-    prompt: str, workdir: Path, env: dict[str, str]
+    prompt: str,
+    workdir: Path,
+    env: dict[str, str],
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    max_budget_usd: float = DEFAULT_MAX_BUDGET_USD,
 ) -> UsageMetrics:
     cmd = [
         "claude",
@@ -733,6 +739,8 @@ def _run_claude_arm(
         "json",
         "--permission-mode",
         "bypassPermissions",
+        "--max-budget-usd",
+        str(max_budget_usd),
     ]
     proc = subprocess.run(
         cmd,
@@ -741,6 +749,7 @@ def _run_claude_arm(
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout_s,
     )
     if proc.returncode != 0 and not proc.stdout.strip():
         raise RuntimeError(
@@ -764,7 +773,10 @@ def _resolve_agent_cmd() -> list[str]:
 
 
 def _run_agent_arm(
-    prompt: str, workdir: Path, env: dict[str, str]
+    prompt: str,
+    workdir: Path,
+    env: dict[str, str],
+    timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> UsageMetrics:
     cmd = [
         *_resolve_agent_cmd(),
@@ -784,6 +796,7 @@ def _run_agent_arm(
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout_s,
     )
     if proc.returncode != 0 and not proc.stdout.strip():
         raise RuntimeError(
@@ -793,7 +806,11 @@ def _run_agent_arm(
 
 
 def _run_cmd_arm(
-    template: str, prompt: str, workdir: Path, env: dict[str, str]
+    template: str,
+    prompt: str,
+    workdir: Path,
+    env: dict[str, str],
+    timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> UsageMetrics:
     rendered = template.format(
         prompt=shlex.quote(prompt),
@@ -807,6 +824,7 @@ def _run_cmd_arm(
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout_s,
     )
     if proc.returncode != 0 and not proc.stdout.strip():
         raise RuntimeError(
@@ -821,6 +839,8 @@ def run_arm(
     runner: str,
     tx_bin: str,
     runner_cmd: str | None = None,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    max_budget_usd: float = DEFAULT_MAX_BUDGET_USD,
 ) -> ArmResult:
     """Execute one arm (native or tx) for a single task inside a fresh tempdir."""
     with tempfile.TemporaryDirectory(prefix=f"tx-bench-{task['id']}-{arm}-") as tmp:
@@ -838,13 +858,17 @@ def run_arm(
             if runner == "mock":
                 usage = _run_mock_arm(task["id"], arm, workdir, tx_bin, env)
             elif runner == "claude":
-                usage = _run_claude_arm(task["prompt"], workdir, env)
+                usage = _run_claude_arm(
+                    task["prompt"], workdir, env, timeout_s, max_budget_usd
+                )
             elif runner in ("agent", "cursor"):
-                usage = _run_agent_arm(task["prompt"], workdir, env)
+                usage = _run_agent_arm(task["prompt"], workdir, env, timeout_s)
             elif runner == "cmd":
                 if not runner_cmd:
                     raise ValueError("--runner-cmd is required when --runner cmd")
-                usage = _run_cmd_arm(runner_cmd, task["prompt"], workdir, env)
+                usage = _run_cmd_arm(
+                    runner_cmd, task["prompt"], workdir, env, timeout_s
+                )
             else:
                 raise ValueError(f"unsupported runner: {runner}")
         except Exception as exc:  # noqa: BLE001
@@ -973,37 +997,44 @@ def run_benchmark(
     tx_bin: str | None = None,
     task_filter: list[str] | None = None,
     tasks_path: Path = DEFAULT_TASKS_PATH,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    max_budget_usd: float = DEFAULT_MAX_BUDGET_USD,
+    out_path: Path | None = None,
 ) -> BenchmarkReport:
-    """Run all selected tasks across both native and tx arms."""
+    """Run all selected tasks across both native and tx arms.
+
+    The report goes to out_path after each task, so a dead run keeps its results.
+    """
     resolved_tx = resolve_tx_bin(tx_bin)
     tasks = load_tasks(tasks_path=tasks_path, task_filter=task_filter)
-    comparisons: list[TaskComparison] = []
+    report = BenchmarkReport(runner=runner, tx_bin=resolved_tx)
 
     for task in tasks:
-        native_res = run_arm(
-            task=task,
-            arm="native",
-            runner=runner,
-            tx_bin=resolved_tx,
-            runner_cmd=runner_cmd,
-        )
-        tx_res = run_arm(
-            task=task,
-            arm="tx",
-            runner=runner,
-            tx_bin=resolved_tx,
-            runner_cmd=runner_cmd,
-        )
-        comparisons.append(
+        arms = {
+            arm: run_arm(
+                task=task,
+                arm=arm,
+                runner=runner,
+                tx_bin=resolved_tx,
+                runner_cmd=runner_cmd,
+                timeout_s=timeout_s,
+                max_budget_usd=max_budget_usd,
+            )
+            for arm in ("native", "tx")
+        }
+        report.tasks.append(
             TaskComparison(
                 task_id=task["id"],
                 description=task.get("description", ""),
-                native=native_res,
-                tx=tx_res,
+                native=arms["native"],
+                tx=arms["tx"],
             )
         )
+        if out_path:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            strict_yaml.write(out_path, report.to_dict())
 
-    return BenchmarkReport(runner=runner, tx_bin=resolved_tx, tasks=comparisons)
+    return report
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1036,6 +1067,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to write full YAML benchmark report",
     )
+    parser.add_argument(
+        "--timeout-s",
+        type=int,
+        default=DEFAULT_TIMEOUT_S,
+        help="Seconds one arm may run before it counts as failed (default: 900)",
+    )
+    parser.add_argument(
+        "--max-budget-usd",
+        type=float,
+        default=DEFAULT_MAX_BUDGET_USD,
+        help="Spend limit in USD for one claude arm (default: 1.0)",
+    )
     return parser
 
 
@@ -1052,17 +1095,15 @@ def main(argv: list[str] | None = None) -> int:
         runner_cmd=args.runner_cmd,
         tx_bin=args.tx_bin,
         task_filter=task_filter,
+        timeout_s=args.timeout_s,
+        max_budget_usd=args.max_budget_usd,
+        out_path=Path(args.out) if args.out else None,
     )
 
     print(f"runner: {report.runner}")
     print(f"tx_bin: {report.tx_bin}")
     print()
     print(format_markdown_report(report.tasks))
-
-    if args.out:
-        out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        strict_yaml.write(out_path, report.to_dict())
 
     clean = all(
         c.native.passed and c.tx.passed and not c.native.contaminated

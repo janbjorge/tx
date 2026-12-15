@@ -108,7 +108,7 @@ class ContaminationTests(unittest.TestCase):
         }
         usage = run_ab.UsageMetrics(input_tokens=1, output_tokens=1)
 
-        def agent_runs_tx_init(_prompt, workdir, _env):
+        def agent_runs_tx_init(_prompt, workdir, _env, _timeout):
             (workdir / ".tx").mkdir()
             return usage
 
@@ -165,6 +165,74 @@ class CrashedArmTests(unittest.TestCase):
         table = run_ab.format_markdown_report([good, crashed])
         self.assertIn("n/a", table)
         self.assertIn("1 task(s) left out", table)
+
+
+class RunLimitTests(unittest.TestCase):
+    TASK = {
+        "id": "single_fn_edit",
+        "fixture": "single_fn_edit",
+        "prompt": "fix bug",
+        "verify_cmd": "python -c 'pass'",
+    }
+
+    def test_timeout_is_a_failed_arm_not_a_crash(self) -> None:
+        result = run_ab.run_arm(
+            task=self.TASK,
+            arm="native",
+            runner="cmd",
+            tx_bin="/usr/bin/true",
+            runner_cmd="sleep 30",
+            timeout_s=1,
+        )
+        self.assertFalse(result.passed)
+        self.assertIn("timed out", result.error or "")
+
+    def test_claude_arm_passes_budget_and_timeout(self) -> None:
+        fake_proc = subprocess.CompletedProcess(
+            args=["claude"], returncode=0, stdout="{}", stderr=""
+        )
+        with mock.patch("subprocess.run", return_value=fake_proc) as mock_run:
+            run_ab._run_claude_arm("fix bug", Path("/tmp/demo-work"), {}, 5, 0.5)
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--max-budget-usd") + 1], "0.5")
+        self.assertEqual(mock_run.call_args.kwargs["timeout"], 5)
+
+    def test_out_file_holds_finished_tasks_when_the_run_dies(self) -> None:
+        def arm(name: str) -> run_ab.ArmResult:
+            return run_ab.ArmResult(
+                arm=name,
+                usage=run_ab.UsageMetrics(input_tokens=1),
+                wall_ms=1,
+                passed=True,
+                verify_exit_code=0,
+            )
+
+        results = iter([arm("native"), arm("tx")])
+
+        def run_arm_then_die(**_kwargs):
+            for result in results:
+                return result
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "report.yml"
+            with (
+                mock.patch.object(run_ab, "resolve_tx_bin", return_value="/x/tx"),
+                mock.patch.object(run_ab, "run_arm", side_effect=run_arm_then_die),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                run_ab.main(
+                    [
+                        "--runner", "mock",
+                        "--tasks", "single_fn_edit,multi_file_rename",
+                        "--out", str(out_file),
+                    ]
+                )
+            text = out_file.read_text()
+        self.assertIn("single_fn_edit", text)
+        self.assertNotIn("multi_file_rename", text)
+
 
 
 class ParseUsageTests(unittest.TestCase):
@@ -320,6 +388,7 @@ class AgentRunnerTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            timeout=run_ab.DEFAULT_TIMEOUT_S,
         )
         self.assertEqual(metrics.total_input_tokens, 1550)
         self.assertEqual(metrics.output_tokens, 150)
