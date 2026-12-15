@@ -136,6 +136,37 @@ class ContaminationTests(unittest.TestCase):
         self.assertIn("tx_bin: /x/tx", buf.getvalue())
 
 
+class CrashedArmTests(unittest.TestCase):
+    def _comp(self, task_id: str, native_tokens: int, tx_tokens: int, tx_ok: bool = True):
+        def arm(name: str, tokens: int, ok: bool) -> run_ab.ArmResult:
+            return run_ab.ArmResult(
+                arm=name,
+                usage=run_ab.UsageMetrics(input_tokens=tokens),
+                wall_ms=1,
+                passed=ok,
+                verify_exit_code=0 if ok else 1,
+                error=None if ok else "crash",
+            )
+
+        return run_ab.TaskComparison(
+            task_id, "", arm("native", native_tokens, True), arm("tx", tx_tokens, tx_ok)
+        )
+
+    def test_crashed_arm_is_left_out_of_savings(self) -> None:
+        good = self._comp("good", 1000, 500)
+        crashed = self._comp("crashed", 1000, 0, tx_ok=False)
+        totals = run_ab.compute_totals([good, crashed])
+        self.assertEqual(totals["native_total_tokens"], 1000)
+        self.assertEqual(totals["tx_total_tokens"], 500)
+        self.assertEqual(totals["pct_saved"], 50.0)
+        self.assertEqual(totals["left_out"], 1)
+        self.assertEqual(good.pct_saved, 50.0)
+        self.assertIsNone(crashed.pct_saved)
+        table = run_ab.format_markdown_report([good, crashed])
+        self.assertIn("n/a", table)
+        self.assertIn("1 task(s) left out", table)
+
+
 class ParseUsageTests(unittest.TestCase):
     def test_parses_claude_code_json_shape(self) -> None:
         raw = json.dumps(

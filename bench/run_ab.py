@@ -105,11 +105,20 @@ class TaskComparison:
     tx: ArmResult
 
     @property
-    def tokens_saved(self) -> int:
+    def comparable(self) -> bool:
+        """True when both arms passed, so their token counts can be compared."""
+        return self.native.passed and self.tx.passed
+
+    @property
+    def tokens_saved(self) -> int | None:
+        if not self.comparable:
+            return None
         return self.native.usage.total_tokens - self.tx.usage.total_tokens
 
     @property
-    def pct_saved(self) -> float:
+    def pct_saved(self) -> float | None:
+        if not self.comparable:
+            return None
         return pct_saved(self.native.usage.total_tokens, self.tx.usage.total_tokens)
 
 
@@ -129,7 +138,9 @@ class BenchmarkReport:
                     "task_id": item.task_id,
                     "description": item.description,
                     "tokens_saved": item.tokens_saved,
-                    "pct_saved": round(item.pct_saved, 2),
+                    "pct_saved": (
+                        None if item.pct_saved is None else round(item.pct_saved, 2)
+                    ),
                     "native": _arm_to_dict(item.native),
                     "tx": _arm_to_dict(item.tx),
                 }
@@ -859,16 +870,19 @@ def run_arm(
 
 
 def compute_totals(comparisons: list[TaskComparison]) -> dict[str, Any]:
-    native_in = sum(c.native.usage.total_input_tokens for c in comparisons)
-    native_out = sum(c.native.usage.output_tokens for c in comparisons)
-    native_total = sum(c.native.usage.total_tokens for c in comparisons)
+    # A failed arm has zero tokens and would look like a saving, so token
+    # sums and savings count only tasks where both arms passed.
+    counted = [c for c in comparisons if c.comparable]
+    native_in = sum(c.native.usage.total_input_tokens for c in counted)
+    native_out = sum(c.native.usage.output_tokens for c in counted)
+    native_total = sum(c.native.usage.total_tokens for c in counted)
     native_turns = sum(c.native.usage.num_turns for c in comparisons)
     native_wall_ms = sum(c.native.wall_ms for c in comparisons)
     native_passed = sum(1 for c in comparisons if c.native.passed)
 
-    tx_in = sum(c.tx.usage.total_input_tokens for c in comparisons)
-    tx_out = sum(c.tx.usage.output_tokens for c in comparisons)
-    tx_total = sum(c.tx.usage.total_tokens for c in comparisons)
+    tx_in = sum(c.tx.usage.total_input_tokens for c in counted)
+    tx_out = sum(c.tx.usage.output_tokens for c in counted)
+    tx_total = sum(c.tx.usage.total_tokens for c in counted)
     tx_turns = sum(c.tx.usage.num_turns for c in comparisons)
     tx_wall_ms = sum(c.tx.wall_ms for c in comparisons)
     tx_passed = sum(1 for c in comparisons if c.tx.passed)
@@ -889,9 +903,14 @@ def compute_totals(comparisons: list[TaskComparison]) -> dict[str, Any]:
         "tx_turns": tx_turns,
         "tx_wall_ms": tx_wall_ms,
         "tx_passed": tx_passed,
-        "tokens_saved": native_total - tx_total,
-        "pct_saved": round(pct_saved(native_total, tx_total), 2),
+        "left_out": len(comparisons) - len(counted),
+        "tokens_saved": native_total - tx_total if counted else None,
+        "pct_saved": round(pct_saved(native_total, tx_total), 2) if counted else None,
     }
+
+
+def _pct_text(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:+.1f}%"
 
 
 def format_markdown_report(comparisons: list[TaskComparison]) -> str:
@@ -916,7 +935,7 @@ def format_markdown_report(comparisons: list[TaskComparison]) -> str:
             f"| `{comp.task_id}` "
             f"| {n.usage.total_input_tokens} / {n.usage.output_tokens} / {n.usage.total_tokens} "
             f"| {t.usage.total_input_tokens} / {t.usage.output_tokens} / {t.usage.total_tokens} "
-            f"| {comp.pct_saved:+.1f}% "
+            f"| {_pct_text(comp.pct_saved)} "
             f"| {n.usage.num_turns} / {t.usage.num_turns} "
             f"| {n.wall_ms} / {t.wall_ms} "
             f"| {n_pass} / {t_pass} |"
@@ -927,7 +946,7 @@ def format_markdown_report(comparisons: list[TaskComparison]) -> str:
         f"| **TOTAL** "
         f"| {tot['native_input_tokens']} / {tot['native_output_tokens']} / {tot['native_total_tokens']} "
         f"| {tot['tx_input_tokens']} / {tot['tx_output_tokens']} / {tot['tx_total_tokens']} "
-        f"| {tot['pct_saved']:+.1f}% "
+        f"| {_pct_text(tot['pct_saved'])} "
         f"| {tot['native_turns']} / {tot['tx_turns']} "
         f"| {tot['native_wall_ms']} / {tot['tx_wall_ms']} "
         f"| {tot['native_passed']}/{tot['task_count']} / {tot['tx_passed']}/{tot['task_count']} |"
@@ -938,6 +957,12 @@ def format_markdown_report(comparisons: list[TaskComparison]) -> str:
             f"WARNING: {tot['contaminated']} native arm(s) used tx. "
             "Remove tx from user-level skills (~/.cursor/skills, ~/.claude/skills) "
             "and rerun."
+        )
+    if tot["left_out"]:
+        rows.append("")
+        rows.append(
+            f"NOTE: {tot['left_out']} task(s) left out of the token totals "
+            "because an arm failed."
         )
     return "\n".join(rows)
 
