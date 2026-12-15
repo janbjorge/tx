@@ -13,30 +13,6 @@ use crate::statement::Reader;
 /// do not count. The parser reports one error for each bad statement.
 /// One leading byte order mark is dropped, because editors add it.
 pub fn parse(source: &str) -> Result<Program, ParseFailure> {
-    parse_mapped(source).map(|parsed| parsed.program)
-}
-
-/// A program, and the notes of its repairs. The parser does not repair, so
-/// the notes are always empty and a line of the tree is a line of the input.
-pub struct Parsed {
-    pub program: Program,
-    pub notes: Vec<String>,
-}
-
-impl Parsed {
-    /// The line of the sent text for a line of the tree: the same line.
-    #[must_use]
-    pub fn sent_line(&self, line: usize) -> usize {
-        line
-    }
-}
-
-/// `parse`, with the notes of its repairs (always empty).
-pub fn parse_noted(source: &str) -> Result<(Program, Vec<String>), ParseFailure> {
-    parse_mapped(source).map(|parsed| (parsed.program, parsed.notes))
-}
-
-pub fn parse_mapped(source: &str) -> Result<Parsed, ParseFailure> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     if let Err(error) = check_line_ends(source) {
         return Err(failure(source, vec![error]));
@@ -225,7 +201,7 @@ impl Run<'_> {
         }
     }
 
-    fn finish(mut self, source: &str) -> Result<Parsed, ParseFailure> {
+    fn finish(mut self, source: &str) -> Result<Program, ParseFailure> {
         if !self.ended && self.errors.is_empty() {
             // A statement still open is cut off: report the missing end only.
             let mut last = None;
@@ -248,11 +224,8 @@ impl Run<'_> {
         if !self.errors.is_empty() {
             return Err(failure(source, self.errors));
         }
-        Ok(Parsed {
-            program: Program {
-                statements: self.statements,
-            },
-            notes: Vec::new(),
+        Ok(Program {
+            statements: self.statements,
         })
     }
 }

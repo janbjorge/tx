@@ -29,7 +29,7 @@ mod fuzz_tests;
 
 pub use ast::{BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb};
 pub use diagnostic::{Diagnostic, render_rejection, render_with_notes};
-pub use parse::{Parsed, parse, parse_mapped, parse_noted};
+pub use parse::parse;
 pub use print::print_pipe;
 pub use reference::reference;
 
