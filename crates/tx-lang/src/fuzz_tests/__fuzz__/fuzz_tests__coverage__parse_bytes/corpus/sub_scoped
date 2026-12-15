@@ -1,8 +1,14 @@
-sub {
-  file { f.txt }
-  target { line }
-  where { alpha }
-  find { alpha }
-  with { $$ }
-  expect { 1 }
-}
+sub
+  file
+    | f.txt
+  target
+    | line
+  where
+    | alpha
+  find
+    | alpha
+  with
+    | $$
+  expect
+    | 1
+end

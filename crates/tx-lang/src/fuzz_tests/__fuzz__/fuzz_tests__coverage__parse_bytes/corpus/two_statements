@@ -1,11 +1,16 @@
-delete {
-  file { f.txt }
-  target { line }
-  where { alpha }
-}
+delete
+  file
+    | f.txt
+  target
+    | line
+  where
+    | alpha
 
-insert {
-  file { f.txt }
-  place { after last line }
-  with { tail }
-}
+insert
+  file
+    | f.txt
+  place
+    | after last line
+  with
+    | tail
+end

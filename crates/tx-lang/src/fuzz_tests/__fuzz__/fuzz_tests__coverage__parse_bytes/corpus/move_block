@@ -1,9 +1,12 @@
-move {
-  file { f.txt }
-  target { line }
-  where { delta }
-  to {
-    file { f.txt }
-    place { before first line }
-  }
-}
+move
+  file
+    | f.txt
+  target
+    | line
+  where
+    | delta
+  to
+    | f.txt
+  place
+    | before first line
+end

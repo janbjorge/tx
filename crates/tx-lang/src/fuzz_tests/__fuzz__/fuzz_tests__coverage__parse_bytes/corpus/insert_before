@@ -1,6 +1,10 @@
-insert {
-  file { f.txt }
-  place { before line }
-  where { bravo }
-  with { new }
-}
+insert
+  file
+    | f.txt
+  place
+    | before line
+  where
+    | bravo
+  with
+    | new
+end

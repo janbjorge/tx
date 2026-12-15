@@ -1,5 +1,8 @@
-delete {
-  file { f.txt }
-  target { block indent }
-  where { bravo }
-}
+delete
+  file
+    | f.txt
+  target
+    | block indent
+  where
+    | bravo
+end

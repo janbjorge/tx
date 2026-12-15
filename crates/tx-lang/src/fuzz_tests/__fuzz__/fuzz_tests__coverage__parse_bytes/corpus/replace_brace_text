@@ -1,6 +1,10 @@
-replace {
-  file { f.txt }
-  target { line }
-  where { alpha }
-  with { last { } } }
-}
+replace
+  file
+    | f.txt
+  target
+    | line
+  where
+    | alpha
+  with
+    | last { }
+end

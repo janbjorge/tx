@@ -1,6 +1,10 @@
-replace {
-  file { f.txt }
-  target { line }
-  where { nothing-here }
-  with { x }
-}
+replace
+  file
+    | f.txt
+  target
+    | line
+  where
+    | nothing-here
+  with
+    | x
+end

@@ -1,5 +1,8 @@
-delete {
-  file { f.txt }
-  target { line }
-  where { delta }
-}
+delete
+  file
+    | f.txt
+  target
+    | line
+  where
+    | delta
+end

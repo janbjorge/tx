@@ -1,3 +1,4 @@
-rename {
-  file { f.txt }
-}
+rename
+  file
+    | f.txt
+end

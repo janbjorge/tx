@@ -1,7 +1,7 @@
-create {
-  file { g.txt }
-  with {
-    hello
-    world
-  }
-}
+create
+  file
+    | g.txt
+  with
+    | hello
+    | world
+end

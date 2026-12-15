@@ -1,8 +1,10 @@
-replace {
-  file { f.txt }
-  target { line }
-  where { alpha }
-  with {
-    	indented
-  }
-}
+replace
+  file
+    | f.txt
+  target
+    | line
+  where
+    | alpha
+  with
+    | 	indented
+end

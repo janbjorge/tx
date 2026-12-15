@@ -1,8 +1,10 @@
-replace {
-  file { f.txt }
-  target { block brace }
-  where { fn main }
-  with {
-    fn main() {}
-  }
-}
+replace
+  file
+    | f.txt
+  target
+    | block brace
+  where
+    | fn main
+  with
+    | fn main() {}
+end

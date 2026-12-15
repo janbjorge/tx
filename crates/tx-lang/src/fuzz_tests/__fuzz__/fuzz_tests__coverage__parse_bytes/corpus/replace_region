@@ -1,10 +1,13 @@
-replace {
-  file { f.txt }
-  target { region }
-  from { alpha }
-  until { charlie }
-  with {
-    one
-    two
-  }
-}
+replace
+  file
+    | f.txt
+  target
+    | region
+  from
+    | alpha
+  until
+    | charlie
+  with
+    | one
+    | two
+end

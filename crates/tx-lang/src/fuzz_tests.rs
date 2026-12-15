@@ -4,34 +4,56 @@
 //! restriction on a generated value cites the rule that forces it.
 
 mod coverage;
-mod repair;
 
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 
-use crate::lines::FIELD_NAMES;
 use crate::{
     BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb, parse, render_rejection,
 };
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
+// Words that are structure on a line of their own and text after a leader.
+const WORDS: [&str; 14] = [
+    "replace", "delete", "insert", "move", "sub", "create", "file", "target", "where", "with",
+    "to", "place", "find", "end",
+];
+
+// The lines of a printed program, as text for a nested `tx` program.
+const NESTED: [&str; 9] = [
+    "replace",
+    "  file",
+    "    | a.rs",
+    "  target",
+    "    | line",
+    "  where",
+    "    | fn x",
+    "  with",
+    "end",
+];
+
 // A value never holds a line end: the notation reads one value line per
 // program line, and the parser rejects a carriage return.
 fn raw_text() -> BoxedStrategy<String> {
     prop_oneof![
-        3 => "[a-z0-9 {}\t$é日🙂]{0,12}",
-        // A value that starts with a field name and a brace needs a block.
-        2 => (select(FIELD_NAMES.to_vec()), " {0,2}", "[a-z }]{0,4}")
-            .prop_map(|(name, lead, tail)| format!("{lead}{name} {{{tail}")),
-        // A brace, or a space before one, is text: tx does not count braces.
-        1 => select(vec!["}", " }", "x }", "last { } }", "{", "{ }"]).prop_map(String::from),
-        // A value that ends with a space or a tab needs a block.
+        3 => "[\\PC\t]{0,12}",
+        2 => "[a-z0-9 {}|\t$é日🙂]{0,12}",
+        // A verb, a field name or `end` is text after the leader.
+        2 => select(WORDS.to_vec()).prop_map(String::from),
+        2 => (select(WORDS.to_vec()), " {0,2}", "[a-z |{}]{0,4}")
+            .prop_map(|(word, lead, tail)| format!("{lead}{word} {tail}")),
+        // A bar, a brace and white space are text: the leader is only `| `.
+        1 => select(vec!["}", "|", "| x", "||", " ", "  ", "\t", "{ }", "end"])
+            .prop_map(String::from),
         2 => ("[a-z]{1,6}", "[ \t]{1,3}").prop_map(|(word, tail)| format!("{word}{tail}")),
-        // A leading space is part of the value.
         2 => (" {1,4}", "[a-z]{1,6}").prop_map(|(lead, word)| format!("{lead}{word}")),
+        // A line of only spaces has one exact form.
+        1 => " {1,6}",
+        // A nested program is text.
+        2 => select(NESTED.to_vec()).prop_map(String::from),
     ]
     .boxed()
 }
@@ -129,7 +151,7 @@ fn scope() -> impl Strategy<Value = Scope> {
     ]
 }
 
-// A `with` block holds at least one line: `with { }` is one empty line.
+// A `with` field holds at least one line: `|` alone is one empty line.
 fn with_lines() -> impl Strategy<Value = Vec<String>> {
     prop::collection::vec(raw_text(), 1..4)
 }
@@ -157,7 +179,6 @@ fn verb() -> BoxedStrategy<Verb> {
             files,
             place,
             with,
-            as_written: false,
         }),
         // A move takes one source path and one destination path.
         (files(1), target(), files(1), place()).prop_map(
@@ -187,8 +208,8 @@ fn verb() -> BoxedStrategy<Verb> {
     .boxed()
 }
 
-// `Statement::line` is the line of the opening `VERB {`: each statement
-// before it takes its printed lines and one empty line.
+// `Statement::line` is the line of the verb: each statement before it takes
+// its printed lines, without the final `end`, and one empty line.
 fn program() -> impl Strategy<Value = Program> {
     prop::collection::vec(verb(), 1..4).prop_map(|verbs| {
         let mut statements = Vec::new();
@@ -198,7 +219,7 @@ fn program() -> impl Strategy<Value = Program> {
             let alone = Program {
                 statements: vec![statement],
             };
-            line += alone.to_string().matches('\n').count() + 1;
+            line += alone.to_string().matches('\n').count();
             statements.extend(alone.statements);
         }
         Program { statements }
@@ -228,7 +249,7 @@ fn mutation() -> impl Strategy<Value = Mutation> {
         (
             any::<Index>(),
             any::<Index>(),
-            select(vec!['{', '}', ' ', '\t', 'x'])
+            select(vec!['|', '}', ' ', '\t', 'x', '\n'])
         )
             .prop_map(|(line, column, ch)| Mutation::InsertChar { line, column, ch }),
     ]
@@ -281,7 +302,7 @@ fn mutated_program() -> impl Strategy<Value = String> {
 fn source_text() -> impl Strategy<Value = String> {
     prop_oneof![
         2 => "[\\PC\n]{0,80}",
-        2 => "(replace|file|with|line|where|[ {}\n]){0,30}",
+        2 => "(replace|file|with|line|where|end|\\||[ \n]){0,30}",
         4 => mutated_program(),
         1 => mutated_program().prop_map(|text| format!("{BYTE_ORDER_MARK}{text}")),
     ]
@@ -295,33 +316,53 @@ fn verbs(program: &Program) -> Vec<&Verb> {
     verbs
 }
 
-#[test]
-fn short_space_line_in_block_reads_as_empty() {
-    let source = [
-        "insert {",
-        "  file { a }",
-        "  place { before first line }",
-        "  with {",
-        "     ",
-        " ",
-        "  }",
-        "}",
-        "",
-    ]
-    .join("\n");
-    let canonical = source.replace("\n \n", "\n\n");
-    let program = parse(&source).unwrap();
-    assert_eq!(program.to_string(), canonical);
+/// The lines of a printed program, without the final line end.
+fn printed_lines(text: &str) -> Vec<&str> {
+    text.strip_suffix('\n')
+        .unwrap_or(text)
+        .split('\n')
+        .collect()
 }
 
-#[test]
-fn one_line_with_block_prints_inline() {
-    let source = "create {\n  file { a }\n  with {\n    x\n  }\n}\n";
-    let program = parse(source).unwrap();
-    assert_eq!(
-        program.to_string(),
-        "create {\n  file { a }\n  with { x }\n}\n"
-    );
+/// Spaces and tabs for one line of a layout: indent, trailing white space of a
+/// structure line, and the blank lines before it.
+type Gap = (String, String, Vec<String>);
+
+fn gaps() -> impl Strategy<Value = Vec<Gap>> {
+    prop::collection::vec(
+        (
+            "[ \t]{0,4}",
+            "[ \t]{0,2}",
+            prop::collection::vec("[ \t]{0,3}", 0..3),
+        ),
+        1..8,
+    )
+}
+
+// Leading white space never counts. A structure line (not a text line) may
+// have trailing white space and blank lines before it; a text line may not,
+// because its text is exact and a blank line inside a field is an error.
+fn relayout(text: &str, gaps: &[Gap]) -> String {
+    let mut out = String::new();
+    for (at, line) in printed_lines(text).into_iter().enumerate() {
+        let (indent, trail, blanks) = &gaps[at % gaps.len()];
+        let line = line.trim_start();
+        if line.starts_with('|') {
+            out.push_str(indent);
+            out.push_str(line);
+            out.push('\n');
+        } else {
+            for blank in blanks {
+                out.push_str(blank);
+                out.push('\n');
+            }
+            out.push_str(indent);
+            out.push_str(line);
+            out.push_str(trail);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 proptest! {
@@ -331,19 +372,54 @@ proptest! {
         prop_assert_eq!(parse(&text), Ok(program));
     }
 
-    /// Not a byte round trip: ADR-0011 allows a one-line with block and blank block lines.
+    /// A program ends with `end`: a program cut off at a line end fails.
     #[test]
-    fn canonical_fixed_point(source in source_text()) {
-        let Ok(first) = parse(&source) else {
-            return Ok(());
-        };
-        let printed = first.to_string();
-        let Ok(second) = parse(&printed) else {
-            return Err(TestCaseError::fail("the canonical print does not parse"));
-        };
-        prop_assert_eq!(second.to_string(), printed);
-        prop_assert_eq!(verbs(&second), verbs(&first));
-        prop_assert_eq!(parse(&second.to_string()), Ok(second));
+    fn proper_prefix_fails(program in program()) {
+        let text = program.to_string();
+        let lines = printed_lines(&text);
+        for cut in 0..lines.len() {
+            let prefix: String = lines[..cut].iter().map(|line| [*line, "\n"].concat()).collect();
+            prop_assert!(parse(&prefix).is_err(), "parsed the prefix of {cut} lines:\n{prefix}");
+        }
+    }
+
+    /// Indent and blank lines between fields and statements are layout.
+    #[test]
+    fn layout_is_not_meaning(program in program(), gaps in gaps()) {
+        let text = relayout(&program.to_string(), &gaps);
+        match parse(&text) {
+            Ok(again) => prop_assert_eq!(verbs(&again), verbs(&program)),
+            Err(failure) => prop_assert!(false, "{failure}\n{text}"),
+        }
+    }
+
+    /// The leader is a bar and a space: `|x` is an error.
+    #[test]
+    fn leader_without_space_fails(program in program(), pick in any::<Index>()) {
+        let text = program.to_string();
+        let lines = printed_lines(&text);
+        // A text that starts with a space would read as another text.
+        let leaders: Vec<usize> = (0..lines.len())
+            .filter(|&at| {
+                lines[at]
+                    .trim_start()
+                    .strip_prefix("| ")
+                    .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(' '))
+            })
+            .collect();
+        let at = leaders[pick.index(leaders.len())];
+        let broken: String = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                if index == at {
+                    format!("{}\n", line.replacen("| ", "|", 1))
+                } else {
+                    format!("{line}\n")
+                }
+            })
+            .collect();
+        prop_assert!(parse(&broken).is_err(), "parsed:\n{broken}");
     }
 
     #[test]

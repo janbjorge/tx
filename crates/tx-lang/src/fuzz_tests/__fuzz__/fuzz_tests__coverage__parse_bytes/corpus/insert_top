@@ -1,9 +1,10 @@
-insert {
-  file { f.txt }
-  place { before first line }
-  with {
-    top
-    
-    more
-  }
-}
+insert
+  file
+    | f.txt
+  place
+    | before first line
+  with
+    | top
+    |
+    | more
+end
