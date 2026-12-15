@@ -315,7 +315,18 @@ fn undo_delta<F: FileStore>(ws: &Workspace<F>, events: &[Event], exit_code: i32)
             }
         }
     }
+    prune_finished_tx_rows(ws, &mut delta);
     delta
+}
+
+/// Delete finished tx rows older than the oldest finished tx left in the
+/// log, after `drop_old_finished_txs` trimmed it in memory.
+fn prune_finished_tx_rows<F: FileStore>(ws: &Workspace<F>, delta: &mut PersistDelta) {
+    delta.delete_finished_tx_before = ws
+        .tx_log
+        .iter()
+        .find(|rec| rec.status != TxStatus::Staged)
+        .map(|rec| rec.id);
 }
 
 fn commit_delta<F: FileStore>(ws: &Workspace<F>, events: &[Event]) -> PersistDelta {
@@ -330,11 +341,7 @@ fn commit_delta<F: FileStore>(ws: &Workspace<F>, events: &[Event]) -> PersistDel
                 delta.upsert_buffers.insert(rel, buf.clone());
             }
         }
-        delta.delete_finished_tx_before = ws
-            .tx_log
-            .iter()
-            .find(|rec| rec.status != TxStatus::Staged)
-            .map(|rec| rec.id);
+        prune_finished_tx_rows(ws, &mut delta);
         for &tx_id in tx_ids {
             if let Some(record) = ws.tx_record(tx_id) {
                 delta.upsert_tx_log.insert(record.id, record.clone());
@@ -421,8 +428,12 @@ fn reload_delta<F: FileStore>(
         };
         if let Some(record) = ws.tx_record(*tx_id) {
             delta.upsert_tx_log.insert(record.id, record.clone());
+        } else {
+            // Dropped from the log by the cap in this request; it is reverted.
+            delta.delete_tx_ids.insert(*tx_id);
         }
     }
+    prune_finished_tx_rows(ws, &mut delta);
     delta
 }
 

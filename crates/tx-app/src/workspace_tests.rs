@@ -2051,6 +2051,51 @@ fn commit_keeps_only_newest_finished_transactions() {
     assert_eq!(ws.tx_log.last().map(|tx| tx.id), Some(1100));
 }
 
+#[test]
+fn undo_keeps_only_newest_finished_transactions() {
+    let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\n")]);
+    let mut ws = Workspace::new(store);
+    for round in 1..=1100 {
+        let version = ws
+            .buffers
+            .get(Path::new("a.txt"))
+            .map_or(1, |buf| buf.version);
+        let op = replace_line("a.txt", version, 1, "x0", &format!("x{round}"));
+        assert_eq!(ws.exec(&op, "agent", "edit", false).0.exit_code, 0);
+        assert_eq!(ws.undo(None, "agent").0.exit_code, 0);
+    }
+    assert_eq!(ws.tx_log.len(), 1000);
+    assert_eq!(ws.tx_log.first().map(|tx| tx.id), Some(101));
+    assert_eq!(ws.tx_log.last().map(|tx| tx.id), Some(1100));
+    assert!(ws.tx_log.iter().all(|tx| tx.status == TxStatus::Reverted));
+}
+
+#[test]
+fn reload_reverting_many_staged_txs_keeps_log_bounded() {
+    let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\n")]);
+    let mut ws = Workspace::new(store);
+    for round in 1..=1100 {
+        let version = ws
+            .buffers
+            .get(Path::new("a.txt"))
+            .map_or(1, |buf| buf.version);
+        let op = replace_line(
+            "a.txt",
+            version,
+            1,
+            &format!("x{}", round - 1),
+            &format!("x{round}"),
+        );
+        assert_eq!(ws.exec(&op, "agent", "edit", false).0.exit_code, 0);
+    }
+    let (resp, _) = ws.reload(&[]);
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(ws.tx_log.len(), 1000);
+    assert_eq!(ws.tx_log.first().map(|tx| tx.id), Some(101));
+    assert_eq!(ws.tx_log.last().map(|tx| tx.id), Some(1100));
+    assert!(ws.tx_log.iter().all(|tx| tx.status == TxStatus::Reverted));
+}
+
 #[cfg(unix)]
 fn symlink_commit_setup(tag: &str) -> (PathBuf, Workspace<crate::store::OsFileStore>) {
     use std::fs;

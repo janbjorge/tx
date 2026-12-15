@@ -458,6 +458,7 @@ impl<S: FileStore> Workspace<S> {
             }
         }
         self.tx_log[idx].status = TxStatus::Reverted;
+        self.drop_old_finished_txs();
 
         let events = vec![Event::TxReverted {
             tx_id: target_id,
@@ -952,8 +953,8 @@ impl<S: FileStore> Workspace<S> {
             if !buf.is_dirty() {
                 continue;
             }
-            match self.store.read_bytes(rel) {
-                Ok(disk_bytes) => {
+            match self.store.read_bytes_capped(rel, MAX_LOAD_BYTES, 0) {
+                Ok(Some(disk_bytes)) => {
                     if sha256_hex(&disk_bytes) != buf.disk_hash {
                         return Err(Response::err(
                             4,
@@ -964,6 +965,17 @@ impl<S: FileStore> Workspace<S> {
                             ),
                         ));
                     }
+                }
+                // A file now past the load limit cannot match the staged hash.
+                Ok(None) => {
+                    return Err(Response::err(
+                        4,
+                        format!(
+                            "STALE {} (modified externally on disk; run `tx reload {}`)\n",
+                            rel.display(),
+                            rel.display()
+                        ),
+                    ));
                 }
                 Err(_) if buf.is_new() => {}
                 Err(_) => {
@@ -1360,6 +1372,7 @@ impl<S: FileStore> Workspace<S> {
                 });
             }
         }
+        self.drop_old_finished_txs();
         self.record_events(&events);
         let message = if removed_count == 0 {
             format!("RELOADED {reloaded} buffers from disk\n")
