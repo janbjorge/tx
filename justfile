@@ -79,6 +79,10 @@ bench-api *args:
 bench-api-test:
     uv run --script bench/test_study_api.py
 
+# Run the Neovim plugin tests (needs nvim; not part of check or CI).
+nvim-test:
+    nvim --headless -u NONE -l editors/nvim/tests/actor.lua
+
 # Validate the release version and packaging plan.
 release-plan tag="":
     dist plan ${1:+--tag="$1"}

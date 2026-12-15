@@ -144,6 +144,8 @@ cp editors/nvim/plugin/tx.lua \
 Run `:TxFiles` to open the staged-file quickfix list.
 Use `:TxOpen path` to open staged content in a read-only `tx://` buffer.
 Use `:TxDiff path` to compare that buffer with the disk file.
+The plugin runs tx as the actor in `TX_AGENT`, or as `nvim` when it is
+not set.
 
 For example, `:TxDiff src/main.rs` shows the proposed file beside its disk
 content.

@@ -1,7 +1,9 @@
 local M = {}
 
 local function tx_command(args)
-  local command = { "tx" }
+  -- Without an actor, human reads would be recorded as the shared default "agent".
+  local actor = vim.env.TX_AGENT
+  local command = { "tx", "--agent", (actor and actor ~= "") and actor or "nvim" }
   for _, arg in ipairs(args) do
     table.insert(command, arg)
   end
