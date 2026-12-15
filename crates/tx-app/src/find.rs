@@ -1,4 +1,4 @@
-use crate::store::{FileStore, state_dir_refusal};
+use crate::store::{FileStore, resolve_user_path};
 use crate::workspace::{Workspace, reloaded_buffer};
 use regex::Regex;
 use std::fmt::Write as _;
@@ -92,13 +92,10 @@ impl<S: FileStore> Workspace<S> {
 
         let mut roots = Vec::new();
         for path in paths {
-            let rel = match self.store.resolve_rel_path(path) {
+            let rel = match resolve_user_path(&self.store, path) {
                 Ok(rel) => rel,
-                Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
+                Err(resp) => return (resp, vec![]),
             };
-            if let Some(refusal) = state_dir_refusal(&rel, path) {
-                return (Response::err(2, format!("{refusal}\n")), vec![]);
-            }
             roots.push(rel);
         }
 

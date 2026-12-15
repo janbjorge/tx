@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tx_domain::protocol::Event;
+use tx_domain::protocol::{Event, Response};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 const MAX_SYMLINK_DEPTH: usize = 40;
@@ -114,6 +114,17 @@ fn canonicalize_existing_prefix(path: &Path, raw: &str) -> Result<PathBuf, Strin
             }
         }
     }
+}
+
+/// Resolve a path the user wrote, or refuse a path inside `.tx/`.
+pub(crate) fn resolve_user_path(store: &impl FileStore, raw: &str) -> Result<PathBuf, Response> {
+    let rel = store
+        .resolve_rel_path(raw)
+        .map_err(|err| Response::err(3, format!("{err}\n")))?;
+    if let Some(refusal) = state_dir_refusal(&rel, raw) {
+        return Err(Response::err(2, format!("{refusal}\n")));
+    }
+    Ok(rel)
 }
 
 /// Why `rel` is off limits when it is inside `.tx/`: that folder holds

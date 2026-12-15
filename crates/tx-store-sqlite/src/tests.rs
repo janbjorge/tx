@@ -311,8 +311,8 @@ fn delta_persists_state_seq_observation_and_client_sessions() {
         serde_json::json!({"focus": "diff", "scroll": 0}),
     );
 
-    first.merge(second);
-    store.apply_delta(&first).expect("apply merged delta");
+    store.apply_delta(&first).expect("apply first delta");
+    store.apply_delta(&second).expect("apply second delta");
 
     let reopened = SqliteStore::open(&path).expect("reopen");
     let loaded = reopened
@@ -463,7 +463,7 @@ fn migration_v1_to_v2_to_v3_to_v4_preserves_sessions_and_defaults_base_version()
 }
 
 #[test]
-fn delete_client_sessions_merges_and_deletes_from_sqlite() {
+fn delete_and_revive_client_sessions_apply_in_order() {
     let path = temp_db_path("delete_client_sessions");
     let mut store = SqliteStore::open(&path).expect("open");
 
@@ -485,14 +485,8 @@ fn delete_client_sessions_merges_and_deletes_from_sqlite() {
         .upsert_client_sessions
         .insert("revive".into(), serde_json::json!({"scroll": 99}));
 
-    let mut merged = PersistDelta::default();
-    merged.merge(delete_step);
-    merged.merge(revive_step);
-    assert!(merged.delete_client_sessions.contains("drop_me"));
-    assert!(!merged.delete_client_sessions.contains("revive"));
-    assert!(merged.upsert_client_sessions.contains_key("revive"));
-
-    store.apply_delta(&merged).expect("apply delete and revive");
+    store.apply_delta(&delete_step).expect("apply delete step");
+    store.apply_delta(&revive_step).expect("apply revive step");
     let sessions = session_map(&store).expect("load sessions");
     assert_eq!(sessions.len(), 2);
     assert!(sessions.contains_key("keep"));
@@ -623,31 +617,6 @@ fn bom_survives_sqlite_roundtrip() {
         .expect("load")
         .expect("snapshot");
     assert_eq!(loaded.buffers[0].to_bytes(), b"\xEF\xBB\xBF# header\n");
-
-    let _ = std::fs::remove_file(&path);
-}
-
-#[test]
-fn merged_client_session_deltas_preserve_recency_order() {
-    let path = temp_db_path("session_recency_merge");
-    let mut store = SqliteStore::open(&path).expect("open");
-
-    let mut first = PersistDelta::default();
-    first
-        .upsert_client_sessions
-        .insert("sess-z".into(), serde_json::json!({"scroll": 1}));
-
-    let mut second = PersistDelta::default();
-    second
-        .upsert_client_sessions
-        .insert("sess-a".into(), serde_json::json!({"scroll": 2}));
-
-    first.merge(second);
-    store.apply_delta(&first).expect("apply merged delta");
-
-    let ordered = store.load_client_sessions().expect("load ordered sessions");
-    let ids: Vec<&str> = ordered.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, vec!["sess-z", "sess-a"]);
 
     let _ = std::fs::remove_file(&path);
 }

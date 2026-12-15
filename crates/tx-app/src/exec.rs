@@ -859,6 +859,8 @@ impl Site<'_> {
     }
 }
 
+/// `tx-lang` and `tx-domain` each define `BlockKind` and neither may
+/// depend on the other, so this crate converts between the two enums.
 fn domain_kind(kind: BlockKind) -> DomainKind {
     match kind {
         BlockKind::Indent => DomainKind::Indent,
