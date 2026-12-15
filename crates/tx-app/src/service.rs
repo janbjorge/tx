@@ -6,7 +6,7 @@
 use crate::exec::program_paths;
 use crate::persist::{MAX_CLIENT_SESSIONS, PersistDelta};
 use crate::store::{FileStore, LogDetail, Store};
-use crate::workspace::{TxRecord, TxStatus, Workspace, WorkspaceSnapshot};
+use crate::workspace::{TxStatus, Workspace, WorkspaceSnapshot};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use tx_domain::protocol::{Event, Request, Response};
@@ -277,11 +277,6 @@ fn validate_session_id(session: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn find_tx_record<F: FileStore>(ws: &Workspace<F>, tx_id: u64) -> Option<&TxRecord> {
-    let index = ws.tx_log.binary_search_by_key(&tx_id, |rec| rec.id).ok()?;
-    ws.tx_log.get(index)
-}
-
 fn edit_delta<F: FileStore>(ws: &Workspace<F>, exit_code: i32) -> PersistDelta {
     if exit_code != 0 {
         return PersistDelta::default();
@@ -310,7 +305,7 @@ fn undo_delta<F: FileStore>(ws: &Workspace<F>, events: &[Event], exit_code: i32)
         let Event::TxReverted { tx_id, .. } = event else {
             continue;
         };
-        let Some(record) = find_tx_record(ws, *tx_id) else {
+        let Some(record) = ws.tx_record(*tx_id) else {
             continue;
         };
         delta.upsert_tx_log.insert(record.id, record.clone());
@@ -341,7 +336,7 @@ fn commit_delta<F: FileStore>(ws: &Workspace<F>, events: &[Event]) -> PersistDel
             .find(|rec| rec.status != TxStatus::Staged)
             .map(|rec| rec.id);
         for &tx_id in tx_ids {
-            if let Some(record) = find_tx_record(ws, tx_id) {
+            if let Some(record) = ws.tx_record(tx_id) {
                 delta.upsert_tx_log.insert(record.id, record.clone());
             } else {
                 delta.delete_tx_ids.insert(tx_id);
@@ -424,7 +419,7 @@ fn reload_delta<F: FileStore>(
         let Event::TxReverted { tx_id, .. } = event else {
             continue;
         };
-        if let Some(record) = find_tx_record(ws, *tx_id) {
+        if let Some(record) = ws.tx_record(*tx_id) {
             delta.upsert_tx_log.insert(record.id, record.clone());
         }
     }

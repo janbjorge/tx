@@ -37,10 +37,8 @@ fn parse_hunk_header(raw_line: &str) -> Option<DiffHunk> {
         return None;
     }
 
-    let old_range = old_token.strip_prefix('-')?;
-    let new_range = new_token.strip_prefix('+')?;
-    parse_hunk_range(old_range)?;
-    let parsed_line = parse_hunk_range(new_range)?;
+    parse_hunk_span(old_token, '-')?;
+    let (parsed_line, _) = parse_hunk_span(new_token, '+')?;
 
     let line = parsed_line.max(1);
     let context = trailing.trim();
@@ -53,15 +51,15 @@ fn parse_hunk_header(raw_line: &str) -> Option<DiffHunk> {
     Some(DiffHunk { line, label })
 }
 
-fn parse_hunk_range(range: &str) -> Option<usize> {
-    match range.split_once(',') {
-        Some((start_str, count_str)) => {
-            let start = parse_strict_usize(start_str)?;
-            parse_strict_usize(count_str)?;
-            Some(start)
-        }
-        None => parse_strict_usize(range),
-    }
+/// Parse a hunk span token such as `-5,3` (prefix `-`) into its start line
+/// and length. A span without a length has length 1.
+pub fn parse_hunk_span(token: &str, prefix: char) -> Option<(usize, usize)> {
+    let body = token.strip_prefix(prefix)?;
+    let (start, len) = match body.split_once(',') {
+        Some((start, len)) => (start, len),
+        None => (body, "1"),
+    };
+    Some((parse_strict_usize(start)?, parse_strict_usize(len)?))
 }
 
 fn parse_strict_usize(text: &str) -> Option<usize> {

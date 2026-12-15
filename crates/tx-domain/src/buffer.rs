@@ -206,6 +206,11 @@ impl Buffer {
         self.lines != *self.base_lines
     }
 
+    /// True when the history holds a delta of tx `tx_id`.
+    pub fn has_delta_for(&self, tx_id: u64) -> bool {
+        self.history.iter().any(|delta| delta.tx_id == tx_id)
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = String::new();
         if self.bom && !self.lines.is_empty() {
@@ -676,7 +681,7 @@ impl Buffer {
 
     /// Apply a splice replacing `old_len` lines from `start_1based` with `new_lines`,
     /// returning the removed lines without computing a diff.
-    pub fn splice_lines(
+    pub fn apply_splice(
         &mut self,
         start_1based: usize,
         old_len: usize,
@@ -715,22 +720,10 @@ impl Buffer {
         actor: &str,
         tx_id: u64,
     ) {
-        self.splice_lines(start_1based, old_len, new_lines, actor, tx_id);
+        self.apply_splice(start_1based, old_len, new_lines, actor, tx_id);
         if let Some(delta) = self.history.last_mut() {
             delta.undo = true;
         }
-    }
-
-    /// Apply a splice replacing `old_len` lines from `start_1based` with `new_lines`.
-    pub fn apply_splice(
-        &mut self,
-        start_1based: usize,
-        old_len: usize,
-        new_lines: Vec<String>,
-        actor: &str,
-        tx_id: u64,
-    ) -> Vec<String> {
-        self.splice_lines(start_1based, old_len, new_lines, actor, tx_id)
     }
 
     pub fn diff_line_counts(&self, deadline: Option<Instant>) -> (u64, u64) {
@@ -1178,41 +1171,22 @@ mod tests {
     }
 
     #[test]
-    fn splice_lines_matches_apply_splice() {
-        let cases: &[(&[u8], usize, usize, &[&str])] = &[
-            (b"one\ntwo\nthree\n", 2, 1, &["TWO", "TWO_B"]),
-            (b"one\ntwo\n", 0, 1, &["zero"]),
-            (b"one\ntwo\n", 99, 50, &["tail"]),
-            (b"one\ntwo\ntail\n", 2, 100, &["end"]),
-            (b"", 1, 0, &["first"]),
-            (b"one\ntwo\n", 1, 0, &[]),
-            (b"one\ntwo\n", 1, 2, &[]),
-        ];
+    fn apply_splice_edge_cases() {
+        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"one\ntwo\nthree\n").unwrap();
+        buf.apply_splice(2, 1, vec!["TWO".into(), "TWO_B".into()], "agent", 1);
+        assert_eq!(buf.lines, ["one", "TWO", "TWO_B", "three"]);
 
-        for (case_idx, (bytes, start, old_len, replacement)) in cases.iter().enumerate() {
-            let mut spliced = Buffer::from_bytes(PathBuf::from("a.txt"), bytes).unwrap();
-            let mut applied = Buffer::from_bytes(PathBuf::from("a.txt"), bytes).unwrap();
-            let new_lines: Vec<String> =
-                replacement.iter().map(|line| (*line).to_string()).collect();
-            let tx_id = u64::try_from(case_idx + 1).unwrap();
+        let mut empty = Buffer::from_bytes(PathBuf::from("a.txt"), b"").unwrap();
+        empty.apply_splice(1, 0, vec!["first".into()], "agent", 1);
+        assert_eq!(empty.lines, ["first"]);
 
-            let removed_spliced =
-                spliced.splice_lines(*start, *old_len, new_lines.clone(), "agent", tx_id);
-            let removed_applied = applied.apply_splice(*start, *old_len, new_lines, "agent", tx_id);
+        let mut unchanged = Buffer::from_bytes(PathBuf::from("a.txt"), b"one\ntwo\n").unwrap();
+        unchanged.apply_splice(1, 0, Vec::new(), "agent", 1);
+        assert_eq!(unchanged.lines, ["one", "two"]);
 
-            assert_eq!(removed_spliced, removed_applied);
-            assert_eq!(spliced.lines, applied.lines);
-            assert_eq!(spliced.version, applied.version);
-            assert_eq!(spliced.history.len(), applied.history.len());
-            for (left, right) in spliced.history.iter().zip(&applied.history) {
-                assert_eq!(left.version, right.version);
-                assert_eq!(left.start, right.start);
-                assert_eq!(left.old_len, right.old_len);
-                assert_eq!(left.new_len, right.new_len);
-                assert_eq!(left.actor, right.actor);
-                assert_eq!(left.tx_id, right.tx_id);
-            }
-        }
+        let mut all = Buffer::from_bytes(PathBuf::from("a.txt"), b"one\ntwo\n").unwrap();
+        all.apply_splice(1, 2, Vec::new(), "agent", 1);
+        assert_eq!(all.lines, Vec::<String>::new());
     }
 
     #[test]
@@ -1425,7 +1399,7 @@ mod tests {
     #[test]
     fn an_undone_edit_does_not_conflict_with_a_span_from_before_it() {
         let mut buf = distinct_buffer(10);
-        let removed = buf.splice_lines(4, 2, vec!["changed".into()], "agent-a", 1);
+        let removed = buf.apply_splice(4, 2, vec!["changed".into()], "agent-a", 1);
         buf.undo_splice(4, 1, removed, "agent-a", 1);
         assert_eq!(buf.version, 3);
 

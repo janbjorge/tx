@@ -1706,29 +1706,26 @@ fn scan_site<'a>(
 
 /// The files of a count, with their counts when there are several files.
 fn found_in(counts: &[FileCount<'_>]) -> String {
-    let mut listing = String::new();
-    for (index, found) in counts.iter().enumerate() {
-        if index > 0 {
-            listing.push_str(", ");
-        }
-        listing.push_str(found.path);
-        if counts.len() > 1 {
-            let _ = write!(listing, " ({})", found.count);
-        }
-    }
-    listing
+    join_paths(counts, counts.len() > 1)
 }
 
 /// The paths of the files of a count, with no counts.
 fn paths_of(counts: &[FileCount<'_>]) -> String {
-    let mut paths = String::new();
+    join_paths(counts, false)
+}
+
+fn join_paths(counts: &[FileCount<'_>], with_counts: bool) -> String {
+    let mut out = String::new();
     for (index, found) in counts.iter().enumerate() {
         if index > 0 {
-            paths.push_str(", ");
+            out.push_str(", ");
         }
-        paths.push_str(found.path);
+        out.push_str(found.path);
+        if with_counts {
+            let _ = write!(out, " ({})", found.count);
+        }
     }
-    paths
+    out
 }
 
 /// Rows with a match under one `PATH@vN` header for each file. The cap

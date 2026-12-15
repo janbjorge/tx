@@ -239,14 +239,7 @@ fn format_focus_banner(last_focus: Option<&FocusInfo>, state: &WatchState) -> St
         );
     }
     if let Some(latest) = state.txs.first() {
-        return format!(
-            "[{}] tx#{} (+{} -{}) {}",
-            latest.actor,
-            latest.id,
-            latest.added,
-            latest.removed,
-            latest.files.join(",")
-        );
+        return crate::tx_applied_banner(latest);
     }
     "waiting for agent activity...".into()
 }

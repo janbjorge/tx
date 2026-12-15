@@ -1018,6 +1018,18 @@ fn matches_filter(filter: Option<&str>, actor: &str) -> bool {
     filter.is_none_or(|expected| actor == expected)
 }
 
+/// The banner for a transaction that an actor applied.
+pub(crate) fn tx_applied_banner(tx: &TxSummary) -> String {
+    format!(
+        "[{}] tx#{} (+{} -{}) {}",
+        tx.actor,
+        tx.id,
+        tx.added,
+        tx.removed,
+        tx.files.join(",")
+    )
+}
+
 fn apply_event(state: &mut WatchState, ev: Event) {
     match ev {
         Event::Focus {
@@ -1036,14 +1048,7 @@ fn apply_event(state: &mut WatchState, ev: Event) {
             if !matches_filter(state.filter.as_deref(), &tx.actor) {
                 return;
             }
-            state.focus_banner = format!(
-                "[{}] tx#{} (+{} -{}) {}",
-                tx.actor,
-                tx.id,
-                tx.added,
-                tx.removed,
-                tx.files.join(",")
-            );
+            state.focus_banner = tx_applied_banner(&tx);
             state.prepend_tx(tx);
         }
         Event::TxReverted { tx_id, actor } => {

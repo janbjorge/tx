@@ -11,6 +11,7 @@ use tx_domain::protocol::{
     ConflictInfo, Event, FileSummary, FocusInfo, Response, StagedFile, TxFileDiff, TxSummary,
     WorkspaceView,
 };
+use tx_domain::quickfix::parse_hunk_span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -163,13 +164,18 @@ impl<S: FileStore> Workspace<S> {
                         path: path.clone(),
                         reason: reason.clone(),
                     });
-                    if self.recent_conflicts.len() > MAX_RECENT_CONFLICTS {
-                        let excess = self.recent_conflicts.len() - MAX_RECENT_CONFLICTS;
-                        self.recent_conflicts.drain(0..excess);
-                    }
+                    self.trim_recent_conflicts();
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Drop the oldest conflicts above `MAX_RECENT_CONFLICTS`.
+    fn trim_recent_conflicts(&mut self) {
+        if self.recent_conflicts.len() > MAX_RECENT_CONFLICTS {
+            let excess = self.recent_conflicts.len() - MAX_RECENT_CONFLICTS;
+            self.recent_conflicts.drain(0..excess);
         }
     }
 
@@ -187,10 +193,7 @@ impl<S: FileStore> Workspace<S> {
         for (actor, rel, version) in snapshot.reads {
             self.reads.insert((actor, rel), version);
         }
-        if self.recent_conflicts.len() > MAX_RECENT_CONFLICTS {
-            let excess = self.recent_conflicts.len() - MAX_RECENT_CONFLICTS;
-            self.recent_conflicts.drain(0..excess);
-        }
+        self.trim_recent_conflicts();
     }
 
     pub(crate) fn ensure_loaded(&mut self, rel: &Path) -> Result<&mut Buffer, (i32, String)> {
@@ -289,6 +292,16 @@ impl<S: FileStore> Workspace<S> {
             .copied()
     }
 
+    /// The transaction with id `tx_id`, found by binary search. The log stays
+    /// sorted by id, because ids increase as transactions are staged.
+    pub(crate) fn tx_record(&self, tx_id: u64) -> Option<&TxRecord> {
+        let index = self
+            .tx_log
+            .binary_search_by_key(&tx_id, |rec| rec.id)
+            .ok()?;
+        self.tx_log.get(index)
+    }
+
     pub(crate) fn peek(
         &mut self,
         path: &str,
@@ -377,7 +390,7 @@ impl<S: FileStore> Workspace<S> {
             let has_delta = self
                 .buffers
                 .get(&inv.path)
-                .is_some_and(|buf| buf.history.iter().any(|delta| delta.tx_id == target.id));
+                .is_some_and(|buf| buf.has_delta_for(target.id));
             if !has_delta {
                 return Err(Response::err(
                     3,
@@ -577,7 +590,7 @@ impl<S: FileStore> Workspace<S> {
     ) -> Response {
         let deadline = diff_deadline();
         if let Some(id) = tx_id {
-            return match self.tx_log.iter().find(|tx| tx.id == id) {
+            return match self.tx_record(id) {
                 Some(tx) => Response::ok(tx.diff.clone()),
                 None => Response::err(3, format!("tx#{id} not found\n")),
             };
@@ -877,13 +890,13 @@ impl<S: FileStore> Workspace<S> {
             Ok(resolved) => resolved,
             Err(err) => return Response::err(3, format!("{err}\n")),
         };
-        let Some(target_idx) = self.tx_log.iter().position(|tx| tx.id == tx_id) else {
+        let Some(target) = self.tx_record(tx_id) else {
             return Response::err(3, format!("tx#{tx_id} not found\n"));
         };
-        if self.tx_log[target_idx].status == TxStatus::Reverted {
+        if target.status == TxStatus::Reverted {
             return Response::err(3, format!("tx#{tx_id} was reverted\n"));
         }
-        if !self.tx_log[target_idx].files.contains(&rel) {
+        if !target.files.contains(&rel) {
             return Response::err(3, format!("tx#{tx_id} did not modify {}\n", rel.display()));
         }
         let Some(buf) = self.buffers.get(&rel) else {
@@ -895,7 +908,7 @@ impl<S: FileStore> Workspace<S> {
                 ),
             );
         };
-        if !buf.history.iter().any(|delta| delta.tx_id == tx_id) {
+        if !buf.has_delta_for(tx_id) {
             // A kept committed delta means pruning dropped the older ones; a reload keeps none.
             let pruned = buf
                 .history
@@ -922,7 +935,7 @@ impl<S: FileStore> Workspace<S> {
             apply_tx_inverses(&mut after_lines, tx, &rel);
         }
         let mut before_lines = after_lines.clone();
-        apply_tx_inverses(&mut before_lines, &self.tx_log[target_idx], &rel);
+        apply_tx_inverses(&mut before_lines, target, &rel);
         let diff = TxFileDiff {
             tx_id,
             path: rel.display().to_string(),
@@ -1398,21 +1411,11 @@ fn rebase_unwind_across_kept(
     Some(pos)
 }
 
-fn parse_hunk_span_len(token: &str, prefix: char) -> Option<usize> {
-    let body = token.strip_prefix(prefix)?;
-    match body.split_once(',') {
-        Some((_, len_str)) => len_str.parse::<usize>().ok(),
-        None => Some(1),
-    }
-}
-
 fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
     let rest = line.strip_prefix("@@ ")?;
     let mut parts = rest.split(' ');
-    let old_token = parts.next()?;
-    let new_token = parts.next()?;
-    let old_len = parse_hunk_span_len(old_token, '-')?;
-    let new_len = parse_hunk_span_len(new_token, '+')?;
+    let (_, old_len) = parse_hunk_span(parts.next()?, '-')?;
+    let (_, new_len) = parse_hunk_span(parts.next()?, '+')?;
     Some((old_len, new_len))
 }
 
