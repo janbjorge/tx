@@ -79,6 +79,13 @@ bench-api *args:
 bench-api-test:
     uv run --script bench/test_study_api.py
 
+# Run the Python unit tests for the benchmark and the layer check.
+py-test:
+    uv run --script bench/test_harness.py
+    uv run --script bench/test_run.py
+    uv run --script bench/test_replay.py
+    uv run --script scripts/test_check_layers.py
+
 # Run the Neovim plugin tests (needs nvim; not part of check or CI).
 nvim-test:
     nvim --headless -u NONE -l editors/nvim/tests/actor.lua
@@ -106,4 +113,4 @@ release-smoke target directory="target/distrib":
     uv run --script scripts/test_release.py "$1" "$2"
 
 # Run all local gates before committing.
-check: (fmt "--check") lint layers docs test
+check: (fmt "--check") lint layers docs py-test test

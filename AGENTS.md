@@ -89,7 +89,8 @@ just lint          # cargo clippy --workspace --all-targets -- -D warnings
 just layers        # hexagonal crate boundary check
 just docs          # skill sync, doc sources, and checker tests
 just test          # cargo test --workspace
-just check         # runs all five gates above
+just py-test       # Python unit tests for the benchmark and layer check
+just check         # runs all six gates above
 just fuzz-deep     # property tests, 1000000 cases, release (CI runs 100000)
 ```
 

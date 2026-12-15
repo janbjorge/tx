@@ -108,3 +108,4 @@ jobs:
           tool: just,uv
       - run: just test
       - run: just docs-examples
+      - run: just py-test
