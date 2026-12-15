@@ -458,13 +458,16 @@ def progress(row: dict, rows: list[dict], n_done: int, n_todo: int, elapsed_s: f
 
 
 def summarize(rows: list[dict]) -> str:
+    faults = sum(r["failure"] == "harness" for r in rows)
+    rows = [r for r in rows if r["failure"] != "harness"]
     n = len(rows)
 
     def total(k: str) -> float:
         return sum(r[k] or 0 for r in rows)
 
     out = ["# Mode A trial summary", "",
-           f"- tasks: {n}", f"- final pass: {pct(sum(r['pass'] for r in rows), n)}",
+           f"- tasks: {n}", f"- harness faults, left out: {faults}",
+           f"- final pass: {pct(sum(r['pass'] for r in rows), n)}",
            f"- first-try pass (pass and first exec ok): {pct(sum(r['pass'] and r['first_exec_ok'] for r in rows), n)}",
            f"- pass with no reject: {pct(sum(r['pass'] and not r['exec_rejects'] for r in rows), n)}",
            f"- cost total: USD {total('cost_usd'):.2f}", f"- duration total: {total('duration_s'):.0f}s",
@@ -507,6 +510,9 @@ def run_all(s: Settings, dirs: list[Path]) -> None:
     s.out.mkdir(parents=True, exist_ok=True)
     results = s.out / "results.yml"
     rows = strict_yaml.read(results) if results.exists() and results.stat().st_size else []
+    if any(r["failure"] == "harness" for r in rows):  # the harness failed, not the agent: run those again
+        rows = [r for r in rows if r["failure"] != "harness"]
+        strict_yaml.write(results, rows)
     done = {(r["task"], r.get("round", 1)) for r in rows}
     if done:
         print(f"resume: {len(done)} row(s) already in {results}", flush=True)

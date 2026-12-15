@@ -234,6 +234,21 @@ class RunAllTest(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 10)
         self.assertFalse((self.s.out / "results.yml").exists())
 
+    def test_resume_reruns_harness_rows_but_not_real_failures(self):
+        task = self.root / "bench" / "corpus" / "tasks" / "demo" / "t2"
+        put(task, "after/new.txt", b"y\n")
+        put(task, "meta.yml", b'slug: "demo"\n')
+        once = dataclasses.replace(self.s, repeat=1)
+        rows = self.run_all(once)
+        for row in rows:
+            if row["task"] == "demo-t1":
+                row.update(failure="harness", harness_err="boom", **{"pass": False})
+        strict_yaml.write(once.out / "results.yml", rows)
+        rows = self.run_all(once)
+        self.assertEqual(self.calls.read_text().count("call"), 3)
+        self.assertEqual(sorted((r["task"], r["failure"]) for r in rows),
+                         [("demo-t1", None), ("demo-t2", "no_commit")])
+
     def test_rescore_keeps_rows_added_after_the_first_rescore(self):
         out = self.s.out
         rows = self.run_all(dataclasses.replace(self.s, repeat=1))
@@ -266,6 +281,15 @@ class ProgressTest(unittest.TestCase):
                          "[2/4] demo-t2 r1: FAIL wrong_result | exec 1 rej 1 12s $0.004 | "
                          "pass 50% (1/2) first-try 50% (1/2) $0.01 | 1m left\n"
                          "    error: expected `where` --> program:3")
+
+    def test_summary_leaves_harness_rows_out_of_the_pass_rate(self):
+        extra = {"reject_lines": [], "leaks": [], "help_calls": 0, "tool_calls": 0, "denied_calls": 0,
+                 "repo": "demo", "file_types": ["txt"]}
+        ok = self.row(**extra)
+        fault = self.row(**extra, failure="harness", harness_err="boom", **{"pass": False})
+        text = run.summarize([ok, fault])
+        self.assertIn("- final pass: 100% (1/1)", text)
+        self.assertIn("- harness faults, left out: 1", text)
 
 
 if __name__ == "__main__":
