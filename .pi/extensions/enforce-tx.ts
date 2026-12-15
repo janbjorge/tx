@@ -5,6 +5,10 @@
  * exactly what Claude Code and Cursor block: native edit/write on an
  * existing, tx-loadable file inside the workspace root. New files and files
  * outside the workspace stay allowed.
+ *
+ * Also injects tx's workflow rules into the system prompt, sourced from
+ * `tx hook` (SessionStart) so the text never drifts from the Rust source.
+ * Without them, a blocked model does not know the tx notation and flails.
  */
 
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -27,6 +31,28 @@ export default function (pi: ExtensionAPI) {
 
     if (result.status === 2) {
       return { block: true, reason: result.stderr.trim() };
+    }
+  });
+
+  let context: string | null | undefined;
+  pi.on("before_agent_start", (event, ctx) => {
+    if (context === undefined) {
+      context = null;
+      const result = spawnSync("tx", ["hook"], {
+        input: JSON.stringify({ hook_event_name: "SessionStart", cwd: ctx.cwd }),
+        encoding: "utf8",
+      });
+      try {
+        const parsed = JSON.parse(result.stdout || "null") as {
+          hookSpecificOutput?: { additionalContext?: string };
+        };
+        context = parsed?.hookSpecificOutput?.additionalContext ?? null;
+      } catch {
+        context = null;
+      }
+    }
+    if (context) {
+      event.systemPromptOptions.sections.tx_workflow = context;
     }
   });
 }

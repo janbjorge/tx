@@ -162,6 +162,8 @@ delegates to `tx hook --enforce` so its edit guard stays in step with the
 Rust hook: it blocks native `edit` and `write` calls on existing,
 tx-loadable files inside the workspace root. New files and files outside the
 workspace stay allowed.
+It also injects tx's workflow rules into the system prompt so a blocked
+model knows the notation.
 
 ```ts
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -184,6 +186,28 @@ export default function (pi: ExtensionAPI) {
 
     if (result.status === 2) {
       return { block: true, reason: result.stderr.trim() };
+    }
+  });
+
+  let context: string | null | undefined;
+  pi.on("before_agent_start", (event, ctx) => {
+    if (context === undefined) {
+      context = null;
+      const result = spawnSync("tx", ["hook"], {
+        input: JSON.stringify({ hook_event_name: "SessionStart", cwd: ctx.cwd }),
+        encoding: "utf8",
+      });
+      try {
+        const parsed = JSON.parse(result.stdout || "null") as {
+          hookSpecificOutput?: { additionalContext?: string };
+        };
+        context = parsed?.hookSpecificOutput?.additionalContext ?? null;
+      } catch {
+        context = null;
+      }
+    }
+    if (context) {
+      event.systemPromptOptions.sections.tx_workflow = context;
     }
   });
 }
