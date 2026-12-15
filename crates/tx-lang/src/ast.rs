@@ -29,9 +29,6 @@ pub enum Verb {
         files: Vec<FileRef>,
         place: Place,
         with: Vec<String>,
-        /// True when `with` has lines that came as written, with no margin.
-        /// Only then does the executor check their depth against the place.
-        as_written: bool,
     },
     /// `files` holds exactly one path: the parser rejects several.
     Move {
@@ -64,7 +61,7 @@ pub struct FileRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// `first` and `last` are `None` only in a place of one line, as in
-    /// `place { after lines 7..7 }`: the version already names that line.
+    /// `place | after lines 7..7`: the version already names that line.
     Lines {
         start: usize,
         end: usize,
@@ -97,7 +94,7 @@ pub enum Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
     AllLines,
-    /// `target { line }` with no `where`: the one line that `find` matches.
+    /// `target | line` with no `where`: the one line that `find` matches.
     MatchingLine,
     Target(Target),
 }
@@ -164,9 +161,6 @@ pub enum Help {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseFailure {
     pub errors: Vec<Diagnostic>,
-    /// True when a field line has the wrong indentation. The display then
-    /// adds a note, so one reply carries both the error and the layout fix.
-    pub layout_note: bool,
 }
 
 impl fmt::Display for ParseFailure {
@@ -183,14 +177,7 @@ impl fmt::Display for ParseFailure {
                 Help::Form(_) | Help::None => {}
             }
         }
-        let mut notes = Vec::new();
-        if self.layout_note {
-            notes.push(
-                "note: also write two spaces before each field line, and two more for each level"
-                    .to_string(),
-            );
-        }
-        notes.extend(crate::reference::closing_notes(&forms, needs_verbs));
+        let notes = crate::reference::closing_notes(&forms, needs_verbs);
         formatter.write_str(&render_with_notes(&self.errors, &notes))
     }
 }

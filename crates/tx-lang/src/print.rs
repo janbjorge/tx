@@ -1,170 +1,36 @@
 use std::fmt;
 
-use crate::ast::{FileRef, Place, Program, Scope, Statement, Target, Verb};
-use crate::lines::FIELD_NAMES;
+use crate::ast::{FileRef, Place, Program, Scope, Target, Verb};
 
 impl fmt::Display for Program {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, statement) in self.statements.iter().enumerate() {
-            if index > 0 {
-                formatter.write_str("\n")?;
-            }
-            for line in statement_lines(statement) {
-                writeln!(formatter, "{line}")?;
-            }
-        }
-        Ok(())
+        formatter.write_str(&print_pipe(self))
     }
 }
 
-/// Why a value of one line cannot use the one-line form `NAME { TEXT }`.
-/// tx finds TEXT by position, so each reason is a case where a slip in
-/// the line would give a TEXT that the writer did not mean. A brace is
-/// not a reason: tx does not count braces (ADR-0011). An empty value is
-/// not a reason: its one spelling is `NAME { }`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reason {
-    FieldName,
-    Space,
-}
-
-/// The first reason, in the order of the checks, that `value` needs a
-/// block. `None` means that the value has the one-line form. The parser
-/// and the printer both use this one check.
-pub(crate) fn block_reason(value: &str) -> Option<Reason> {
-    if leading_field(value).is_some() {
-        Some(Reason::FieldName)
-    } else if value.ends_with([' ', '\t']) {
-        Some(Reason::Space)
-    } else {
-        None
-    }
-}
-
-/// True when a value of one line has the one-line form.
-pub(crate) fn is_inline(value: &str) -> bool {
-    block_reason(value).is_none()
-}
-
-/// The field name that the value starts with, when a brace follows it.
-pub(crate) fn leading_field(value: &str) -> Option<&'static str> {
-    let trimmed = value.trim_start();
-    for name in FIELD_NAMES {
-        if let Some(rest) = trimmed.strip_prefix(name)
-            && rest.starts_with(" {")
-        {
-            return Some(name);
-        }
-    }
-    None
-}
-
-/// The lines of a field, not indented. An empty value line stays empty.
-/// An empty value of one line is `NAME { }`, with one space.
+/// The lines of a field in the pipe notation, not indented: the name, then
+/// each value line after `| ` with two spaces before it. An empty value
+/// line is `|`.
 pub(crate) fn field_lines<T: AsRef<str>>(name: &str, values: &[T]) -> Vec<String> {
-    if let [only] = values
-        && is_inline(only.as_ref())
-    {
-        let text = only.as_ref();
-        if text.is_empty() {
-            return vec![format!("{name} {{ }}")];
-        }
-        return vec![format!("{name} {{ {text} }}")];
-    }
-    let mut lines = vec![format!("{name} {{")];
+    let mut lines = vec![name.to_string()];
     for value in values {
-        lines.push(value.as_ref().to_string());
-    }
-    lines.push("}".to_string());
-    for line in &mut lines[1..=values.len()] {
-        if !line.is_empty() {
-            line.insert_str(0, "  ");
+        let text = value.as_ref();
+        if text.is_empty() {
+            lines.push("  |".to_string());
+        } else {
+            lines.push(format!("  | {text}"));
         }
     }
     lines
 }
 
-/// Indent lines by two spaces. An empty line stays empty.
+/// Indent lines by two spaces.
 pub(crate) fn pad_lines(lines: Vec<String>) -> Vec<String> {
     let mut padded = Vec::new();
     for line in lines {
-        if line.is_empty() {
-            padded.push(line);
-        } else {
-            padded.push(format!("  {line}"));
-        }
+        padded.push(format!("  {line}"));
     }
     padded
-}
-
-fn statement_lines(statement: &Statement) -> Vec<String> {
-    let (name, body) = match &statement.verb {
-        Verb::Replace {
-            files,
-            target,
-            with,
-        } => {
-            let mut body = file_lines(files);
-            body.extend(target_lines(target));
-            body.extend(field_lines("with", with));
-            ("replace", body)
-        }
-        Verb::Delete { files, target } => {
-            let mut body = file_lines(files);
-            body.extend(target_lines(target));
-            ("delete", body)
-        }
-        Verb::Insert {
-            files, place, with, ..
-        } => {
-            let mut body = file_lines(files);
-            body.extend(place_lines(place));
-            body.extend(field_lines("with", with));
-            ("insert", body)
-        }
-        Verb::Move {
-            files,
-            target,
-            to_file,
-            to_place,
-        } => {
-            let mut body = file_lines(files);
-            body.extend(target_lines(target));
-            let mut inner = file_lines(std::slice::from_ref(to_file));
-            inner.extend(place_lines(to_place));
-            body.push("to {".to_string());
-            body.extend(pad_lines(inner));
-            body.push("}".to_string());
-            ("move", body)
-        }
-        Verb::Sub {
-            files,
-            scope,
-            find,
-            with,
-            expect,
-        } => {
-            let mut body = file_lines(files);
-            match scope {
-                Scope::AllLines => body.extend(field_lines("target", &["all lines"])),
-                Scope::MatchingLine => body.extend(field_lines("target", &["line"])),
-                Scope::Target(target) => body.extend(target_lines(target)),
-            }
-            body.extend(field_lines("find", &[find]));
-            body.extend(field_lines("with", &[with]));
-            body.extend(field_lines("expect", &[expect.to_string()]));
-            ("sub", body)
-        }
-        Verb::Create { files, with } => {
-            let mut body = file_lines(files);
-            body.extend(field_lines("with", with));
-            ("create", body)
-        }
-    };
-    let mut lines = vec![format!("{name} {{")];
-    lines.extend(pad_lines(body));
-    lines.push("}".to_string());
-    lines
 }
 
 fn file_text(file: &FileRef) -> String {
@@ -172,14 +38,6 @@ fn file_text(file: &FileRef) -> String {
         Some(version) => format!("{}@v{version}", file.path),
         None => file.path.clone(),
     }
-}
-
-fn file_lines(files: &[FileRef]) -> Vec<String> {
-    let mut texts = Vec::new();
-    for file in files {
-        texts.push(file_text(file));
-    }
-    field_lines("file", &texts)
 }
 
 fn target_head(target: &Target) -> String {
@@ -191,46 +49,156 @@ fn target_head(target: &Target) -> String {
     }
 }
 
-fn locator_lines(target: &Target) -> Vec<String> {
-    let mut lines = Vec::new();
-    match target {
-        Target::Lines { first, last, .. } => {
-            for (name, text) in [("first", first), ("last", last)] {
-                if let Some(text) = text {
-                    lines.extend(field_lines(name, &[text]));
+/// The pipe notation of a program, in the one canonical layout: verb at
+/// column 0, field names at column 2, text lines at column 4 as "| TEXT"
+/// ("|" for an empty line), a blank line between statements, then "end".
+#[must_use]
+pub fn print_pipe(program: &Program) -> String {
+    let mut out = String::new();
+    for (index, statement) in program.statements.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let (verb, fields) = pipe_fields(&statement.verb);
+        out.push_str(verb);
+        out.push('\n');
+        for (name, values) in fields {
+            out.push_str("  ");
+            out.push_str(name);
+            out.push('\n');
+            for value in values {
+                if value.is_empty() {
+                    out.push_str("    |\n");
+                } else {
+                    out.push_str("    | ");
+                    out.push_str(&value);
+                    out.push('\n');
                 }
             }
         }
+    }
+    out.push_str("end\n");
+    out
+}
+
+type PipeFields = Vec<(&'static str, Vec<String>)>;
+
+fn pipe_files(files: &[FileRef]) -> PipeFields {
+    vec![("file", files.iter().map(file_text).collect())]
+}
+
+fn pipe_text(name: &'static str, text: &str) -> PipeFields {
+    vec![(name, vec![text.to_string()])]
+}
+
+fn pipe_target(target: &Target) -> PipeFields {
+    let mut fields = pipe_text("target", &target_head(target));
+    fields.extend(pipe_locator(target));
+    fields
+}
+
+fn pipe_locator(target: &Target) -> PipeFields {
+    match target {
+        Target::Lines { first, last, .. } => {
+            let mut fields = PipeFields::new();
+            for (name, text) in [("first", first), ("last", last)] {
+                if let Some(text) = text {
+                    fields.extend(pipe_text(name, text));
+                }
+            }
+            fields
+        }
         Target::Line { where_text } | Target::Block { where_text, .. } => {
-            lines.extend(field_lines("where", &[where_text]));
+            pipe_text("where", where_text)
         }
         Target::Region { from, until } => {
-            lines.extend(field_lines("from", &[from]));
-            lines.extend(field_lines("until", &[until]));
+            let mut fields = pipe_text("from", from);
+            fields.extend(pipe_text("until", until));
+            fields
         }
     }
-    lines
 }
 
-fn target_lines(target: &Target) -> Vec<String> {
-    let mut lines = field_lines("target", &[target_head(target)]);
-    lines.extend(locator_lines(target));
-    lines
-}
-
-fn place_lines(place: &Place) -> Vec<String> {
+fn pipe_place(place: &Place) -> PipeFields {
     match place {
-        Place::BeforeFirstLine => field_lines("place", &["before first line"]),
-        Place::AfterLastLine => field_lines("place", &["after last line"]),
+        Place::BeforeFirstLine => pipe_text("place", "before first line"),
+        Place::AfterLastLine => pipe_text("place", "after last line"),
         Place::Before(target) | Place::After(target) => {
             let word = if matches!(place, Place::Before(_)) {
                 "before"
             } else {
                 "after"
             };
-            let mut lines = field_lines("place", &[format!("{word} {}", target_head(target))]);
-            lines.extend(locator_lines(target));
-            lines
+            let mut fields = pipe_text("place", &format!("{word} {}", target_head(target)));
+            fields.extend(pipe_locator(target));
+            fields
+        }
+    }
+}
+
+fn pipe_fields(verb: &Verb) -> (&'static str, PipeFields) {
+    let with = |lines: &[String]| vec![("with", lines.to_vec())];
+    match verb {
+        Verb::Replace {
+            files,
+            target,
+            with: lines,
+        } => {
+            let mut fields = pipe_files(files);
+            fields.extend(pipe_target(target));
+            fields.extend(with(lines));
+            ("replace", fields)
+        }
+        Verb::Delete { files, target } => {
+            let mut fields = pipe_files(files);
+            fields.extend(pipe_target(target));
+            ("delete", fields)
+        }
+        Verb::Insert {
+            files,
+            place,
+            with: lines,
+            ..
+        } => {
+            let mut fields = pipe_files(files);
+            fields.extend(pipe_place(place));
+            fields.extend(with(lines));
+            ("insert", fields)
+        }
+        Verb::Move {
+            files,
+            target,
+            to_file,
+            to_place,
+        } => {
+            let mut fields = pipe_files(files);
+            fields.extend(pipe_target(target));
+            fields.extend([("to", vec![file_text(to_file)])]);
+            fields.extend(pipe_place(to_place));
+            ("move", fields)
+        }
+        Verb::Sub {
+            files,
+            scope,
+            find,
+            with: replacement,
+            expect,
+        } => {
+            let mut fields = pipe_files(files);
+            match scope {
+                Scope::AllLines => fields.extend(pipe_text("target", "all lines")),
+                Scope::MatchingLine => fields.extend(pipe_text("target", "line")),
+                Scope::Target(target) => fields.extend(pipe_target(target)),
+            }
+            fields.extend(pipe_text("find", find));
+            fields.extend(pipe_text("with", replacement));
+            fields.extend(pipe_text("expect", &expect.to_string()));
+            ("sub", fields)
+        }
+        Verb::Create { files, with: lines } => {
+            let mut fields = pipe_files(files);
+            fields.extend(with(lines));
+            ("create", fields)
         }
     }
 }

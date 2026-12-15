@@ -1,4 +1,4 @@
-//! Syntax tree, parser, and canonical printer for the `tx exec` notation.
+//! Syntax tree, parser, and canonical printer for the `tx exec` pipe notation.
 //!
 //! The crate is pure: it holds no I/O and no regular-expression engine.
 
@@ -14,19 +14,15 @@ mod lines;
 mod parse;
 mod print;
 mod reference;
-mod refield;
 mod statement;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
-mod brace_tests;
-
+mod pipe_parse_tests;
 #[cfg(test)]
-mod closer_tests;
-#[cfg(test)]
-mod field_tests;
+mod pipe_print_tests;
 
 #[cfg(test)]
 mod fuzz_tests;
@@ -34,6 +30,7 @@ mod fuzz_tests;
 pub use ast::{BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb};
 pub use diagnostic::{Diagnostic, render_rejection, render_with_notes};
 pub use parse::{Parsed, parse, parse_mapped, parse_noted};
+pub use print::print_pipe;
 pub use reference::reference;
 
 /// The lines of one field of a statement, in the one spelling that the

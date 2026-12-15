@@ -10,20 +10,22 @@ use crate::diagnostic::Diagnostic;
 use crate::lines::Field;
 use crate::print::{field_lines, pad_lines};
 
-const LINES_HINT: &str = "write `first { TEXT }` and `last { TEXT }` with text from the first and \
+const PAD: &str = "  ";
+
+const LINES_HINT: &str = "write a `first` field and a `last` field with text from the first and \
                           the last line of the span";
-const WHERE_HINT: &str = "write `where { TEXT }` with the text that the line contains";
-const REGION_HINT: &str = "write `from { TEXT }`, then `until { TEXT }`, below `target { region }`";
+const WHERE_HINT: &str = "write a `where` field with the text that the line contains";
+const REGION_HINT: &str = "write a `from` field, then an `until` field, below the `target` field";
 const TARGETS: &str = "`lines N..N`, `line`, `block KIND` or `region`";
 const PLACES: &str = "`before TARGET`, `after TARGET`, `before first line` or `after last line`";
 const LOCATORS: [&str; 5] = ["where", "first", "last", "from", "until"];
 
-/// The fields of one statement, or of the `to` field of a move.
+/// The fields of one statement.
 pub(crate) struct Reader {
     items: VecDeque<Field>,
     seen: Vec<&'static str>,
     verb: &'static str,
-    nested: bool,
+    /// The program line that ends the statement: the next verb line or `end`.
     close: usize,
 }
 
@@ -31,12 +33,11 @@ pub(crate) struct Reader {
 type Path = (FileRef, usize);
 
 impl Reader {
-    pub(crate) fn new(items: Vec<Field>, verb: &'static str, nested: bool, close: usize) -> Self {
+    pub(crate) fn new(items: Vec<Field>, verb: &'static str, close: usize) -> Self {
         Self {
             items: items.into(),
             seen: Vec::new(),
             verb,
-            nested,
             close,
         }
     }
@@ -45,26 +46,19 @@ impl Reader {
         if name == "file" || LOCATORS.contains(&name) {
             return true;
         }
-        if self.nested {
-            return name == "place";
-        }
         matches!(
             (self.verb, name),
             ("replace", "target" | "with")
                 | ("delete", "target")
                 | ("insert", "place" | "with")
-                | ("move", "target" | "to")
+                | ("move", "target" | "to" | "place")
                 | ("sub", "target" | "find" | "with" | "expect")
                 | ("create", "with")
         )
     }
 
     fn owner(&self) -> String {
-        if self.nested {
-            "the `to` field".to_string()
-        } else {
-            format!("{} statement", self.verb)
-        }
+        format!("{} statement", self.verb)
     }
 
     pub(crate) fn finish(&mut self) -> Result<(), Diagnostic> {
@@ -87,7 +81,7 @@ impl Reader {
 
     fn missing(&self, name: &str, hint: &str) -> Diagnostic {
         let help = if hint.is_empty() {
-            format!("write the `{name}` field before the `}}`")
+            format!("write the `{name}` field before the next statement or `end`")
         } else {
             hint.to_string()
         };
@@ -115,7 +109,7 @@ impl Reader {
         if self.seen.contains(&name) {
             let error = Diagnostic::new(number, format!("`{name}` is given twice")).at(name);
             return match name {
-                "file" if self.verb == "move" && !self.nested => error
+                "file" if self.verb == "move" => error
                     .note("the destination of a move is in the `to` field")
                     .help("list all paths in one `file` field, one on each line"),
                 "file" => error.help("list all paths in one `file` field, one on each line"),
@@ -130,12 +124,7 @@ impl Reader {
             )
             .at(name)
             .help("remove this field");
-            return match (self.verb, name) {
-                ("move", "place") if !self.nested => {
-                    error.note("the place of a move goes in the `to` field")
-                }
-                _ => error,
-            };
+            return error;
         }
         let headline = match wanted {
             Some(field) => format!("expected `{field}`"),
@@ -152,28 +141,24 @@ impl Reader {
         if wanted == Some("first") {
             let mut lines = field_lines("first", &["TEXT"]);
             lines.extend(field_lines("last", &["TEXT"]));
-            return error.help_lines(indented(lines, self.pad()));
+            return error.help_lines(indented(lines, PAD));
         }
         error
     }
 
     fn owner_with_article(&self) -> String {
-        if self.nested {
-            self.owner()
-        } else {
-            format!("a {}", self.owner())
-        }
+        format!("a {}", self.owner())
     }
 
     fn files(&mut self) -> Result<Vec<Path>, Diagnostic> {
         let field = self.take("file", "")?;
-        paths(&field, self.nested)
+        paths(&field)
     }
 
-    fn check_versions(&self, files: &[Path], needs: bool) -> Result<(), Diagnostic> {
+    fn check_versions(files: &[Path], needs: bool) -> Result<(), Diagnostic> {
         let lone = files.len() == 1;
         for (file, number) in files {
-            check_version(*number, file, needs, self.nested, lone)?;
+            check_version(*number, file, needs, lone)?;
         }
         Ok(())
     }
@@ -181,7 +166,7 @@ impl Reader {
     pub(crate) fn replace(&mut self) -> Result<Verb, Diagnostic> {
         let files = self.files()?;
         let target = self.target()?;
-        self.check_versions(&files, is_lines(&target))?;
+        Self::check_versions(&files, is_lines(&target))?;
         let with = self.with_lines()?;
         Ok(Verb::Replace {
             files: refs(files),
@@ -193,7 +178,7 @@ impl Reader {
     pub(crate) fn delete(&mut self) -> Result<Verb, Diagnostic> {
         let files = self.files()?;
         let target = self.target()?;
-        self.check_versions(&files, is_lines(&target))?;
+        Self::check_versions(&files, is_lines(&target))?;
         Ok(Verb::Delete {
             files: refs(files),
             target,
@@ -203,13 +188,12 @@ impl Reader {
     pub(crate) fn insert(&mut self) -> Result<Verb, Diagnostic> {
         let files = self.files()?;
         let place = self.place()?;
-        self.check_versions(&files, place_is_lines(&place))?;
+        Self::check_versions(&files, place_is_lines(&place))?;
         let with = self.with_lines()?;
         Ok(Verb::Insert {
             files: refs(files),
             place,
             with,
-            as_written: false,
         })
     }
 
@@ -222,19 +206,19 @@ impl Reader {
             );
         }
         let target = self.target()?;
-        self.check_versions(&files, is_lines(&target))?;
+        Self::check_versions(&files, is_lines(&target))?;
         let to = self.take("to", "")?;
-        let mut inner = Self::new(to.inner, "move", true, to.close);
-        let mut to_files = inner.files()?;
+        // The place after `to` has its own locator fields, so a name can come twice.
+        self.seen.clear();
+        let mut to_files = paths(&to)?;
         if let Some((_, number)) = to_files.get(1) {
             return Err(
                 Diagnostic::new(*number, "a move has more than one destination file")
                     .help("write one statement for each destination"),
             );
         }
-        let to_place = inner.place()?;
-        inner.check_versions(&to_files, place_is_lines(&to_place))?;
-        inner.finish()?;
+        let to_place = self.place()?;
+        Self::check_versions(&to_files, place_is_lines(&to_place))?;
         let (to_file, _) = to_files.remove(0);
         Ok(Verb::Move {
             files: refs(files),
@@ -250,7 +234,7 @@ impl Reader {
             return Err(Diagnostic::new(*number, "a create has more than one file")
                 .help("write one statement for each file"));
         }
-        self.check_versions(&files, false)?;
+        Self::check_versions(&files, false)?;
         if let Some((file, number)) = files.first()
             && let Some(version) = file.version
         {
@@ -260,11 +244,10 @@ impl Reader {
             )
             .at(format!("@v{version}"))
             .help("write")
-            .help_lines(indented(field_lines("file", &[file.path.as_str()]), "  ")));
+            .help_lines(indented(field_lines("file", &[file.path.as_str()]), PAD)));
         }
         let with = self.take("with", "")?;
-        // `with { }` is one empty line, and nobody wants a file of one
-        // empty line.
+        // A `with` of one empty line is a file of one empty line, which nobody wants.
         if with.values == [""] {
             return Err(Diagnostic::new(with.line, "a create has no text")
                 .at("with")
@@ -282,7 +265,7 @@ impl Reader {
         let files = self.files()?;
         let scope = self.scope()?;
         let needs = matches!(&scope, Scope::Target(target) if is_lines(target));
-        self.check_versions(&files, needs)?;
+        Self::check_versions(&files, needs)?;
         let find = self.text("find", "")?;
         let with = self.take("with", "")?;
         if with.values.len() > 1 {
@@ -323,11 +306,9 @@ impl Reader {
         let field = self.take(name, hint)?;
         let text = one_line(&field)?;
         if text.is_empty() {
-            return Err(
-                Diagnostic::new(field.line, format!("the text of `{name}` is empty"))
-                    .at(name)
-                    .help(format!("write the text that the line contains in `{name}`")),
-            );
+            return Err(Diagnostic::new(field.line, format!("'{name}' is empty"))
+                .at(name)
+                .help(format!("write the text that the line contains in `{name}`")));
         }
         Ok(text.to_string())
     }
@@ -339,28 +320,24 @@ impl Reader {
         Ok(one_line(&field)?.to_string())
     }
 
-    fn pad(&self) -> &'static str {
-        if self.nested { "    " } else { "  " }
-    }
-
     fn target(&mut self) -> Result<Target, Diagnostic> {
         let field = self.take("target", "")?;
         let text = one_line(&field)?;
-        let words = lowered(text);
-        let head = target_head(&field, &as_strs(&words), TARGETS, (self.pad(), ""))?;
+        let words = words_of(text);
+        let head = target_head(&field, &as_strs(&words), TARGETS, (PAD, ""))?;
         self.locate(head, false)
     }
 
     fn scope(&mut self) -> Result<Scope, Diagnostic> {
         let field = self.take("target", "")?;
         let text = one_line(&field)?;
-        let words = lowered(text);
+        let words = words_of(text);
         let names = as_strs(&words);
         if names == ["all", "lines"] {
             return Ok(Scope::AllLines);
         }
         let wanted = "`all lines`, `lines N..N`, `line`, `block KIND` or `region`";
-        let head = target_head(&field, &names, wanted, (self.pad(), ""))?;
+        let head = target_head(&field, &names, wanted, (PAD, ""))?;
         // Without `where`, `line` is the line that `find` matches, and `expect`
         // checks the count. A span of one line may leave out `first` and `last`
         // for the same reason: the version names the line, and `find` checks it.
@@ -375,14 +352,9 @@ impl Reader {
     fn place(&mut self) -> Result<Place, Diagnostic> {
         let field = self.take("place", "")?;
         let text = one_line(&field)?;
-        let words = lowered(text);
+        let words = words_of(text);
         let names = as_strs(&words);
-        let pad = self.pad();
-        if let [word @ ("before" | "after"), ..] = names.as_slice()
-            && let Some(error) = nested_place(&field, word, text, pad)
-        {
-            return Err(error);
-        }
+        let pad = PAD;
         match names.as_slice() {
             ["before", "first", "line"] => Ok(Place::BeforeFirstLine),
             ["after", "last", "line"] => Ok(Place::AfterLastLine),
@@ -455,10 +427,10 @@ fn refs(files: Vec<Path>) -> Vec<FileRef> {
     plain
 }
 
-fn lowered(text: &str) -> Vec<String> {
+fn words_of(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     for word in text.split_whitespace() {
-        words.push(word.to_ascii_lowercase());
+        words.push(word.to_string());
     }
     words
 }
@@ -468,9 +440,9 @@ fn one_line(field: &Field) -> Result<&str, Diagnostic> {
     if field.values.len() > 1 {
         return Err(Diagnostic::new(
             field.value_line(1),
-            format!("`{}` takes one line", field.name),
+            format!("'{}' takes one line", field.name),
         )
-        .help(format!("write `{} {{ VALUE }}`", field.name)));
+        .help(format!("write one '| ' line after '{}'", field.name)));
     }
     Ok(field.values.first().map_or("", String::as_str))
 }
@@ -558,73 +530,6 @@ fn indented(lines: Vec<String>, pad: &str) -> Vec<String> {
     padded
 }
 
-/// A place that holds fields, as in `place { after target { lines 5..9 } }`.
-/// The place takes the words of a target field, and the other fields of
-/// the target go on the lines below it. The help is built from the text of
-/// the place, so the writer keeps their own values.
-fn nested_place(field: &Field, word: &str, text: &str, pad: &str) -> Option<Diagnostic> {
-    let rest = text.trim_start().get(word.len()..)?.trim_start();
-    let fields = inline_fields(rest)?;
-    let given = |name: &str| fields.iter().find(|(seen, _)| seen == name);
-    let head = match (given("target"), given("where")) {
-        (Some((_, head)), _) => head.clone(),
-        (None, Some(_)) => "line".to_string(),
-        (None, None) => return None,
-    };
-    let needs: &[&str] = match head.split_whitespace().next() {
-        Some("lines") => &["first", "last"],
-        Some("region") => &["from", "until"],
-        _ => &["where"],
-    };
-    let mut help = vec![format!("place {{ {word} {head} }}")];
-    for name in needs {
-        let value = given(name).map_or("TEXT", |(_, value)| value.as_str());
-        help.extend(field_lines(name, &[value]));
-    }
-    Some(
-        Diagnostic::new(
-            field.line,
-            "a place holds the words of a target, not a field",
-        )
-        .at(rest)
-        .note("the other fields of the target go on the lines below the place")
-        .help("write")
-        .help_lines(indented(help, pad)),
-    )
-}
-
-/// The `NAME { value }` groups of a text that holds fields one after
-/// another, as in `target { lines 5..9 } first { a }`. `None` when the
-/// text does not start with a field of a target.
-fn inline_fields(text: &str) -> Option<Vec<(String, String)>> {
-    let mut fields = Vec::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        let (name, after) = rest.split_once(" {")?;
-        if name != "target" && !LOCATORS.contains(&name) {
-            return None;
-        }
-        let after = after.strip_prefix(' ').unwrap_or(after);
-        let end = next_field(after).unwrap_or(after.len());
-        let value = after[..end].trim_end().strip_suffix('}')?.trim_end();
-        fields.push((name.to_string(), value.to_string()));
-        rest = after[end..].trim_start();
-    }
-    (!fields.is_empty()).then_some(fields)
-}
-
-/// The offset just past the `}` that closes a group, when another field
-/// of a target follows it.
-fn next_field(text: &str) -> Option<usize> {
-    let mut first: Option<usize> = None;
-    for name in ["target", "where", "first", "last", "from", "until"] {
-        if let Some(at) = text.find(&format!("}} {name} {{")) {
-            first = Some(first.map_or(at + 1, |seen| seen.min(at + 1)));
-        }
-    }
-    first
-}
-
 fn place_number_error(number: usize, word: &str, digits: &str, pad: &str) -> Diagnostic {
     let mut write = field_lines("place", &[format!("{word} line")]);
     write.extend(field_lines("where", &["TEXT"]));
@@ -704,8 +609,8 @@ fn whole_number<T: FromStr>(
 }
 
 /// The paths of a `file` field, one on each value line.
-fn paths(field: &Field, nested: bool) -> Result<Vec<Path>, Diagnostic> {
-    let pad = if nested { "    " } else { "  " };
+fn paths(field: &Field) -> Result<Vec<Path>, Diagnostic> {
+    let pad = PAD;
     let mut files: Vec<Path> = Vec::new();
     for (index, text) in field.values.iter().enumerate() {
         let number = field.value_line(index);
@@ -748,7 +653,7 @@ fn file_ref(number: usize, word: &str) -> Result<FileRef, Diagnostic> {
     // Only a trailing `@v` plus digits is a version; any other `@` belongs
     // to the path, as in `packages/@scope/lib/index.ts`.
     if let Some((head, suffix)) = word.rsplit_once('@')
-        && let Some(digits) = suffix.strip_prefix(['v', 'V'])
+        && let Some(digits) = suffix.strip_prefix('v')
         && !digits.is_empty()
         && digits.chars().all(|ch| ch.is_ascii_digit())
     {
@@ -777,18 +682,11 @@ fn file_ref(number: usize, word: &str) -> Result<FileRef, Diagnostic> {
 /// Only `PATH@3` on a `lines N..N` span, a version without the `v`, is an
 /// error here. `lone` is false for a `file` field with several paths,
 /// where one line cannot name the fix.
-fn check_version(
-    number: usize,
-    file: &FileRef,
-    needs: bool,
-    nested: bool,
-    lone: bool,
-) -> Result<(), Diagnostic> {
+fn check_version(number: usize, file: &FileRef, needs: bool, lone: bool) -> Result<(), Diagnostic> {
     if !needs || file.version.is_some() {
         return Ok(());
     }
-    let pad = if nested { "    " } else { "  " };
-    bare_number_version(number, file, pad, lone).map_or(Ok(()), Err)
+    bare_number_version(number, file, PAD, lone).map_or(Ok(()), Err)
 }
 
 fn bare_number_version(number: usize, file: &FileRef, pad: &str, lone: bool) -> Option<Diagnostic> {
