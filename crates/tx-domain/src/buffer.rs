@@ -215,17 +215,6 @@ impl Buffer {
         out.into_bytes()
     }
 
-    pub fn byte_len(&self) -> usize {
-        if self.lines.is_empty() {
-            return 0;
-        }
-        let bom_len = if self.bom { BOM.len_utf8() } else { 0 };
-        let sep_len = if self.crlf { 2 } else { 1 };
-        let content_len: usize = self.lines.iter().map(String::len).sum();
-        let newline_count = self.lines.len().saturating_sub(1) + usize::from(self.trailing_newline);
-        bom_len + content_len + newline_count * sep_len
-    }
-
     /// Refuse a version that the buffer has not reached. `(start, end)` is
     /// the span that the conflict shows.
     pub fn check_reached(
@@ -1563,7 +1552,6 @@ mod tests {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
         buf.apply_splice(1, 0, vec!["new".into()], "alice", 1);
         assert_eq!(buf.to_bytes(), b"\xEF\xBB\xBFnew\n# header\none\n");
-        assert_eq!(buf.byte_len(), buf.to_bytes().len());
     }
 
     #[test]
@@ -1583,10 +1571,8 @@ mod tests {
     fn bom_round_trips_unchanged_and_bom_only() {
         let buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
         assert_eq!(buf.to_bytes(), BOM_FILE);
-        assert_eq!(buf.byte_len(), BOM_FILE.len());
         let bare = Buffer::from_bytes(PathBuf::from("a.py"), b"\xEF\xBB\xBF").unwrap();
         assert_eq!(bare.to_bytes(), b"");
-        assert_eq!(bare.byte_len(), 0);
     }
 
     #[test]
@@ -1594,7 +1580,6 @@ mod tests {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
         buf.apply_splice(1, 2, vec![], "alice", 1);
         assert_eq!(buf.to_bytes(), b"");
-        assert_eq!(buf.byte_len(), 0);
     }
 
     #[test]
