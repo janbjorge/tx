@@ -215,7 +215,7 @@ impl<S: FileStore> Workspace<S> {
                             return Err((
                                 4,
                                 format!(
-                                    "STALE {} (modified externally on disk; run `tx reload {}` or `tx commit`)\n",
+                                    "STALE {} (modified externally on disk; run `tx reload {}`)\n",
                                     rel.display(),
                                     rel.display()
                                 ),

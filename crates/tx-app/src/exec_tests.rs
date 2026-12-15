@@ -2133,7 +2133,7 @@ fn stale_file_keeps_exit_four_at_the_file_line() {
     assert_eq!(
         response.output,
         reply(&[
-            "error: STALE f.txt (modified externally on disk; run `tx reload f.txt` or `tx commit`)",
+            "error: STALE f.txt (modified externally on disk; run `tx reload f.txt`)",
             " --> program:2",
             "  |",
             "2 |   file { f.txt }",

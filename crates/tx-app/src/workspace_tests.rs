@@ -203,6 +203,24 @@ fn commit_aborts_with_stale_when_disk_changed_externally() {
 }
 
 #[test]
+fn stale_message_names_reload_and_not_commit() {
+    let (store, disk) = MemFileStore::with_files(&[("a.txt", "one\n")]);
+    let mut ws = Workspace::new(store);
+    let edit = replace_line("a.txt", 1, 1, "one", "ONE");
+    assert_eq!(ws.exec(&edit, "agent-a", "edit", false).0.exit_code, 0);
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("a.txt"), b"external\n".to_vec());
+
+    let (resp, _) = ws.peek("a.txt", Some(1), Some(1), None, "agent-b");
+    assert_eq!(resp.exit_code, 4, "{}", resp.output);
+    assert_eq!(
+        resp.output,
+        "STALE a.txt (modified externally on disk; run `tx reload a.txt`)\n"
+    );
+}
+
+#[test]
 fn reload_invalidates_staged_txs_for_reloaded_file() {
     let (store, disk) = MemFileStore::with_files(&[("notes.txt", "line1\nline2\n")]);
     let mut ws = Workspace::new(store);
