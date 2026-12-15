@@ -73,13 +73,15 @@ still starts with a space after them, that space may stand for a tab, so
 `tx` keeps the rules above.
 An agent also puts a block value four spaces past `with` instead of two,
 so every new line of an `insert` has two spaces too many. In a file
-indented with four spaces, a first line that is two or six spaces
-deeper than the line above the place is no nesting step. Comment lines
+indented with four spaces, where every indent is a multiple of four, a
+first line that is two or six spaces deeper than the line above the
+place is no nesting step. Comment lines
 that start with `*` do not set that indent. `tx` moves
 all new lines two spaces left and says so in a note. It leaves the lines
-alone after a line that ends with `{`, `(`, `[` or `:` when they are
-two deeper, in a file with another indent, when a line has less than
-two spaces, and when an indent has a tab. These fixes compose: a slip
+alone after a line that ends with `{`, `(`, `[` or `:` or starts with
+`- ` when they are two deeper, in a file with another indent, when a
+line has less than two spaces, and when an indent has a tab. These
+fixes compose: a slip
 can leave the first line without an indent, and then `tx` adds the
 indent of the target line, as the insert section below describes.
 Inside a multi-line `with` block, every value line starts with the indent

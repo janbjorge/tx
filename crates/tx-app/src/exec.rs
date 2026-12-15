@@ -429,11 +429,13 @@ impl Site<'_> {
     }
 
     /// A writer who puts a block value 4 spaces past its field, not 2, gives
-    /// every new line 2 spaces too many. In a file indented by 4 spaces, a first
-    /// line 2 or 6 spaces deeper than the line above the place is no nesting
-    /// step, so tx moves all new lines 2 spaces left. Left alone: 2 deeper after
-    /// a line that opens a block (the writer may mean a step of 2), and lines
-    /// with less than 2 spaces. Returns true when it moved the lines.
+    /// every new line 2 spaces too many. In a file indented by 4 spaces (every
+    /// indent a multiple of 4), a first line 2 or 6 spaces deeper than the line
+    /// above the place is no nesting step, so tx moves all new lines 2 spaces
+    /// left. Left alone: 2 deeper after a line that opens a block (the writer
+    /// may mean a step of 2) or after a list item (2 deeper lines up with its
+    /// text), and lines with less than 2 spaces. Returns true when it moved
+    /// the lines.
     fn drop_margin_slip(&self, edit: &mut GapEdit) -> bool {
         let blank = |line: &String| line.trim().is_empty();
         let Some(first) = edit.lines.iter().find(|line| !blank(line)) else {
@@ -453,18 +455,20 @@ impl Site<'_> {
         if has_tab(first) || has_tab(above) || self.tabbed() {
             return false;
         }
-        let unit = self
+        let indents: Vec<usize> = self
             .buf
             .lines
             .iter()
             .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('*'))
             .map(|line| spaces(line))
             .filter(|&count| count > 0)
-            .min();
-        let opens = above.trim_end().ends_with(['{', '(', '[', ':']);
+            .collect();
+        let unit = indents.iter().min().copied();
+        let opens = above.trim_end().ends_with(['{', '(', '[', ':'])
+            || above.trim_start().starts_with("- ");
         let deeper = spaces(first).checked_sub(spaces(above));
         let slip = matches!(deeper, Some(6)) || (matches!(deeper, Some(2)) && !opens);
-        if unit != Some(4) || !slip {
+        if unit != Some(4) || indents.iter().any(|count| count % 4 != 0) || !slip {
             return false;
         }
         if edit

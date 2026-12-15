@@ -3651,6 +3651,28 @@ fn insert_keeps_the_depth_when_two_spaces_may_be_a_nesting_step() {
 }
 
 #[test]
+fn insert_keeps_a_key_that_lines_up_with_a_list_item_name() {
+    // Six spaces line up with the text of a list item at four, not a slip.
+    assert_insert_unchanged(
+        "tasks:\n    - name: start\n",
+        "  place { after line }\n  where { - name: start }\n",
+        &["      become: true"],
+        "tasks:\n    - name: start\n      become: true\n",
+    );
+}
+
+#[test]
+fn insert_keeps_a_block_scalar_line_in_a_file_with_a_six_space_indent() {
+    // Six spaces are no multiple of four, so the file is not indented by four.
+    assert_insert_unchanged(
+        "tasks:\n    - name: start\n      command: >\n        echo one\n",
+        "  place { after line }\n  where { command: > }\n",
+        &["        echo two"],
+        "tasks:\n    - name: start\n      command: >\n        echo two\n        echo one\n",
+    );
+}
+
+#[test]
 fn replace_reads_a_body_one_level_deep_and_aligns_its_value() {
     // Fields on four spaces and the value two levels past `with`: the value
     // lines keep two extra spaces, and tx aligns them to the target.

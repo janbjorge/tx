@@ -1,6 +1,6 @@
 # ADR-0011: Edit programs use a strict notation
 
-Status: Accepted 2026-12-10; revised 2026-12-14
+Status: Accepted 2026-12-10; revised 2026-12-15
 
 ## Context
 
@@ -187,12 +187,16 @@ Rejected alternatives:
   indents. The 8,405 first programs that passed before still pass).
 - New lines of an `insert` that sit two or six spaces deeper than the line
   above the place move two spaces left, when the file indents by four
-  spaces and every new line has those two spaces. The writer put the
+  spaces, every indent is a multiple of four, and every new line has
+  those two spaces. The writer put the
   block value four spaces past `with`, not two, so each line kept two
   spaces too many. `replace` already aligns to its target, so only
   `insert` needs the rule. The rule leaves a line that is two deeper
   after a line that ends with `{`, `(`, `[` or `:`, because a step of two
-  may be meant. It leaves a file with another indent, where two spaces
+  may be meant. It leaves a line that is two deeper after a list item
+  that starts with `- `, because two spaces line up with the item text.
+  It leaves a file with another indent, such as 6 or 10 spaces, where
+  two spaces
   are a normal step, and a block with a line that has less than two
   spaces. Lines of a block comment that start with `*` do not set the
   indent. The reply has a note (2026-12-14: 242 tasks of the Haiku XL run

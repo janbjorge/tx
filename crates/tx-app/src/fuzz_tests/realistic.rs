@@ -339,14 +339,16 @@ fn space_slip(file: &File, gap: usize, lines: &[String]) -> bool {
     if tabs > blanks {
         return false;
     }
-    let unit = file
+    let indents: Vec<usize> = file
         .lines
         .iter()
         .filter(|line| !blank(line) && !line.trim_start().starts_with('*'))
         .map(|line| spaces(line))
         .filter(|&count| count > 0)
-        .min();
-    let opens = above.trim_end().ends_with(['{', '(', '[', ':']);
+        .collect();
+    let unit = indents.iter().min().copied();
+    let opens =
+        above.trim_end().ends_with(['{', '(', '[', ':']) || above.trim_start().starts_with("- ");
     let Some(deeper) = spaces(first).checked_sub(spaces(above)) else {
         return false;
     };
@@ -354,7 +356,7 @@ fn space_slip(file: &File, gap: usize, lines: &[String]) -> bool {
     let short = lines
         .iter()
         .any(|line| !blank(line) && !line.starts_with("  "));
-    unit == Some(4) && slip && !short
+    unit == Some(4) && indents.iter().all(|count| count % 4 == 0) && slip && !short
 }
 
 fn cut_splice(files: &[File], spot: &Spot, lines: Vec<String>) -> Result<Splice, Expect> {

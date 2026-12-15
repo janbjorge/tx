@@ -281,10 +281,11 @@ fn strip_margin(tabbed: bool, with: &[String]) -> Option<Vec<String>> {
 }
 
 /// A block value written 4 spaces past its field leaves 2 spaces too many on
-/// every new line. In a file whose smallest space indent is 4, a first line
-/// 2 or 6 spaces deeper than the line above the gap moves 2 spaces left; 2
-/// deeper after a line that ends with an opener does not. Gives the moved
-/// lines and how much deeper the first line was.
+/// every new line. In a file whose space indents are all multiples of 4, a
+/// first line 2 or 6 spaces deeper than the line above the gap moves 2
+/// spaces left; 2 deeper after a line that ends with an opener or starts
+/// with `- ` does not. Gives the moved lines and how much deeper the first
+/// line was.
 fn drop_slip(file: &File, gap: usize, with: &[String]) -> Option<(Vec<String>, usize)> {
     let spaces = |line: &str| line.len() - line.trim_start_matches(' ').len();
     let first = with.iter().find(|line| !is_blank(line))?;
@@ -306,20 +307,22 @@ fn drop_slip(file: &File, gap: usize, with: &[String]) -> Option<(Vec<String>, u
     if tabs > blanks || has_tab(first) || has_tab(above) {
         return None;
     }
-    let unit = file
+    let indents: Vec<usize> = file
         .lines
         .iter()
         .filter(|line| !is_blank(line) && !line.trim_start().starts_with('*'))
         .map(|line| spaces(line))
         .filter(|&count| count > 0)
-        .min();
-    let opens = above.trim_end().ends_with(['{', '(', '[', ':']);
+        .collect();
+    let unit = indents.iter().min().copied();
+    let opens =
+        above.trim_end().ends_with(['{', '(', '[', ':']) || above.trim_start().starts_with("- ");
     let deeper = spaces(first).checked_sub(spaces(above))?;
     let slip = deeper == 6 || (deeper == 2 && !opens);
     let short = with
         .iter()
         .any(|line| !is_blank(line) && !line.starts_with("  "));
-    if unit != Some(4) || !slip || short {
+    if unit != Some(4) || indents.iter().any(|count| count % 4 != 0) || !slip || short {
         return None;
     }
     let moved = with
