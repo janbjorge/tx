@@ -565,6 +565,7 @@ fn buffer_upsert_rewrites_base_lines_only_when_the_base_changes() {
     assert_eq!(*loaded.buffers[0].base_lines, vec!["kept"]);
     assert_eq!(loaded.buffers[0].lines, vec!["beta"]);
 
+    buf.version = 3;
     buf.base_version = 2;
     delta.upsert_buffers.insert(rel_path, buf);
     store.apply_delta(&delta).expect("commit");

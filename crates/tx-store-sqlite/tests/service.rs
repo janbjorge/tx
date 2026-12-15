@@ -2,7 +2,7 @@
 //! save, commit. These checks run it against SQLite and a temp workspace.
 
 use rusqlite::Connection;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -270,6 +270,9 @@ impl Store for CrashAtCommit {
     ) -> Result<Option<WorkspaceSnapshot>, String> {
         Store::load_snapshot_of(&self.0, log, paths)
     }
+    fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String> {
+        Store::dirty_candidates(&self.0)
+    }
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
         Store::load_client_sessions(&self.0)
     }
@@ -507,6 +510,8 @@ struct Recording {
     inner: SqliteStore,
     begins: Vec<&'static str>,
     snapshot_loads: Cell<usize>,
+    full_loads: Cell<usize>,
+    loaded: RefCell<Vec<PathBuf>>,
     wrote: bool,
 }
 
@@ -516,6 +521,8 @@ impl Recording {
             inner,
             begins: Vec::new(),
             snapshot_loads: Cell::new(0),
+            full_loads: Cell::new(0),
+            loaded: RefCell::new(Vec::new()),
             wrote: false,
         }
     }
@@ -538,6 +545,7 @@ impl Store for Recording {
     }
     fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>, String> {
         self.snapshot_loads.set(self.snapshot_loads.get() + 1);
+        self.full_loads.set(self.full_loads.get() + 1);
         Store::load_snapshot(&self.inner, log)
     }
     fn load_snapshot_of(
@@ -546,7 +554,11 @@ impl Store for Recording {
         paths: &[PathBuf],
     ) -> Result<Option<WorkspaceSnapshot>, String> {
         self.snapshot_loads.set(self.snapshot_loads.get() + 1);
+        self.loaded.borrow_mut().extend(paths.iter().cloned());
         Store::load_snapshot_of(&self.inner, log, paths)
+    }
+    fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String> {
+        Store::dirty_candidates(&self.inner)
     }
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
         Store::load_client_sessions(&self.inner)
@@ -677,6 +689,76 @@ fn a_request_that_uses_the_workspace_loads_a_snapshot() {
     root.run_on(&mut store, Request::Status { json: false })
         .expect("status");
     assert_eq!(store.snapshot_loads.get(), 1);
+}
+
+#[test]
+fn status_commit_and_diff_load_only_the_staged_buffers() {
+    let root = TempRoot::new("narrow-load");
+    for name in ["b", "c"] {
+        fs::write(root.dir.join(format!("src/{name}.txt")), ORIGINAL).expect("write fixture");
+    }
+    let all_three = Request::Exec {
+        program: "sub {\n  file {\n    src/a.txt\n    src/b.txt\n    src/c.txt\n  }\n  target { all lines }\n  find { beta }\n  with { BETA }\n  expect { 3 }\n}\n".into(),
+        actor: ACTOR.into(),
+        intent: "upper beta".into(),
+        diff: false,
+    };
+    assert_eq!(root.run(all_three).exit_code, 0);
+    assert_eq!(root.run(commit_all()).exit_code, 0);
+    let staged = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    assert_eq!(staged.exit_code, 0, "{}", staged.output);
+
+    let status = root.run(Request::Status { json: false });
+    assert!(
+        status
+            .output
+            .contains("open: 3  dirty: 1  staged_tx: 1\n  M src/a.txt@v3\n"),
+        "{}",
+        status.output
+    );
+    let clean_diff = root.run(Request::Diff {
+        path: Some("src/b.txt".into()),
+        tx_id: None,
+        by: None,
+    });
+    assert_eq!(clean_diff.output, "");
+    let clean_commit = root.run(Request::Commit {
+        paths: vec!["src/b.txt".into()],
+        actor: ACTOR.into(),
+        json: false,
+        all: false,
+    });
+    assert_eq!(clean_commit.output, "nothing to commit\n");
+    let diff = Request::Diff {
+        path: None,
+        tx_id: None,
+        by: None,
+    };
+    for req in [Request::Status { json: false }, diff, commit_all()] {
+        let label = format!("{req:?}");
+        let mut store = Recording::new(root.store());
+        let resp = root
+            .run_on(&mut store, req)
+            .expect("handle request")
+            .response;
+        assert_eq!(resp.exit_code, 0, "{label}: {}", resp.output);
+        assert!(
+            resp.output.contains("src/a.txt"),
+            "{label}: {}",
+            resp.output
+        );
+        assert!(
+            !resp.output.contains("src/b.txt"),
+            "{label}: {}",
+            resp.output
+        );
+        assert_eq!(store.full_loads.get(), 0, "{label} loaded every buffer");
+        assert_eq!(
+            *store.loaded.borrow(),
+            [PathBuf::from("src/a.txt")],
+            "{label} loaded a clean buffer"
+        );
+    }
 }
 
 /// Run `req` while another connection holds the write lock for `hold`.

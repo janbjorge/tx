@@ -214,6 +214,9 @@ pub trait Store {
         log: LogDetail,
         paths: &[PathBuf],
     ) -> Result<Option<WorkspaceSnapshot>, String>;
+    /// The paths of the buffer rows that can hold staged edits, and the
+    /// number of all buffer rows. A row that this does not list is clean.
+    fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String>;
     /// The newest client sessions, oldest first.
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String>;
     /// Write one delta. It needs an open write transaction.

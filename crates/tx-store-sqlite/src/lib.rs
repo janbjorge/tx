@@ -70,6 +70,29 @@ impl SqliteStore {
         self.load_with(log, Some(paths))
     }
 
+    /// The paths of the buffer rows that can hold staged edits, and the
+    /// number of all buffer rows.
+    pub fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize)> {
+        // An edit raises the version above the base version. A commit sets
+        // the base version to the version again. Equal versions mean clean.
+        // The query reads no text column, so it skips the stored lines.
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT rel_path, version > base_version FROM buffers")?;
+        let mut rows = stmt.query([])?;
+        let mut paths = Vec::new();
+        let mut total = 0;
+        while let Some(row) = rows.next()? {
+            total += 1;
+            let rel_path: String = row.get(0)?;
+            let edited: bool = row.get(1)?;
+            if edited {
+                paths.push(PathBuf::from(rel_path));
+            }
+        }
+        Ok((paths, total))
+    }
+
     fn load_with(
         &self,
         log: LogDetail,
@@ -247,6 +270,9 @@ impl Store for SqliteStore {
         SqliteStore::load_snapshot_of(self, log, paths).map_err(|err| format!("{err:#}"))
     }
 
+    fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String> {
+        SqliteStore::dirty_candidates(self).map_err(|err| format!("{err:#}"))
+    }
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
         SqliteStore::load_client_sessions(self).map_err(|err| format!("{err:#}"))
     }
@@ -663,6 +689,10 @@ where
          WHERE rel_path = ?1 AND disk_hash = ?2 AND base_version = ?3",
     )?;
     for buf in buffers {
+        debug_assert!(
+            buf.version > buf.base_version || !buf.is_dirty(),
+            "a dirty buffer must have a version above its base version"
+        );
         let rel_path = buf.rel_path.to_string_lossy();
         let base_version = i64::try_from(buf.base_version).unwrap_or(i64::MAX);
         let version = i64::try_from(buf.version).unwrap_or(i64::MAX);

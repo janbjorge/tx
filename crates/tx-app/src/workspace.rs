@@ -95,6 +95,8 @@ pub(crate) struct Workspace<S: FileStore> {
     /// The version of each file that each actor last read with `peek` or
     /// `find`, keyed by actor and path.
     pub(crate) reads: HashMap<(String, PathBuf), u64>,
+    /// The number of stored buffer rows, when a request loaded only some.
+    pub(crate) open_rows: Option<usize>,
 }
 
 impl<S: FileStore> Workspace<S> {
@@ -108,6 +110,7 @@ impl<S: FileStore> Workspace<S> {
             last_focus: None,
             recent_conflicts: Vec::new(),
             reads: HashMap::new(),
+            open_rows: None,
         }
     }
 
@@ -455,6 +458,7 @@ impl<S: FileStore> Workspace<S> {
     }
 
     pub(crate) fn status(&self, json: bool) -> Response {
+        let open = self.open_rows.unwrap_or(self.buffers.len());
         let mut dirty_files = BTreeMap::new();
         for (path, buf) in &self.buffers {
             if buf.is_dirty() {
@@ -469,7 +473,7 @@ impl<S: FileStore> Workspace<S> {
 
         let payload = serde_json::json!({
             "root": self.store.root_display(),
-            "open_buffers": self.buffers.len(),
+            "open_buffers": open,
             "dirty_files": dirty_files,
             "staged_tx_count": staged_count,
             "total_tx_count": self.tx_log.len(),
@@ -482,7 +486,7 @@ impl<S: FileStore> Workspace<S> {
         let mut out = format!(
             "root: {}  open: {}  dirty: {}  staged_tx: {staged_count}\n",
             self.store.root_display(),
-            self.buffers.len(),
+            open,
             dirty_files.len()
         );
         for (path, ver) in &dirty_files {

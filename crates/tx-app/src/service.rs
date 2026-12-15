@@ -151,8 +151,9 @@ fn run<F: FileStore, S: Store>(
     req: Request,
     mode: Mode,
 ) -> Result<Ran<F>, String> {
-    let loaded = load(&files, store, &req)?;
+    let (loaded, open_rows) = load(&files, store, &req)?;
     let mut ws = Workspace::new(files);
+    ws.open_rows = open_rows;
     if let Some(snapshot) = loaded {
         ws.restore_snapshot(snapshot);
     }
@@ -207,19 +208,35 @@ fn load<F: FileStore, S: Store>(
     files: &F,
     store: &S,
     req: &Request,
-) -> Result<Option<WorkspaceSnapshot>, String> {
+) -> Result<(Option<WorkspaceSnapshot>, Option<usize>), String> {
     if matches!(req, Request::PutClientState { .. }) {
         // It needs only the client sessions, so it loads no snapshot.
-        return Ok(None);
+        return Ok((None, None));
     }
     let log = log_detail(req);
-    match touched_paths(files, req) {
-        Some(paths) => store.load_snapshot_of(log, &paths),
-        None => store.load_snapshot(log),
+    let Some(mut paths) = touched_paths(files, req) else {
+        return Ok((store.load_snapshot(log)?, None));
+    };
+    let mut open_rows = None;
+    if matches!(
+        req,
+        Request::Status { .. }
+            | Request::Diff { .. }
+            | Request::NetDiff { .. }
+            | Request::Commit { .. }
+    ) {
+        // These requests act on every buffer with staged edits, besides
+        // the ones they name. A clean buffer has nothing for them.
+        let (dirty, rows) = store.dirty_candidates()?;
+        paths.extend(dirty);
+        paths.sort();
+        paths.dedup();
+        open_rows = Some(rows);
     }
+    Ok((store.load_snapshot_of(log, &paths)?, open_rows))
 }
 
-/// The buffers that `req` reads, when it names them. Loading only those
+/// The buffers that `req` names. Loading only those
 /// keeps a request fast in a workspace with many staged files. `None`
 /// means every buffer.
 fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>> {
@@ -227,10 +244,15 @@ fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>>
         Request::Log { .. }
         | Request::Agents { .. }
         | Request::Snapshot { .. }
-        | Request::PutClientState { .. } => Vec::new(),
+        | Request::PutClientState { .. }
+        | Request::Status { .. } => Vec::new(),
         Request::Peek { path, .. }
         | Request::GetStagedFile { path }
         | Request::GetTxFileDiff { path, .. } => vec![path.clone()],
+        Request::Diff { path, .. } | Request::NetDiff { path, .. } => {
+            path.iter().cloned().collect()
+        }
+        Request::Commit { paths, .. } => paths.clone(),
         // A program that does not parse fails before it reads a buffer.
         Request::Exec { program, .. } => program_paths(program).unwrap_or_default(),
         _ => return None,
