@@ -79,8 +79,9 @@ uv run --no-project --python 3.14 --script bench/replay.py /tmp/run \
   --out /tmp/replay.yml
 ```
 
-The run needs the `claude` CLI.
-Use `--model` and `--runner` to test another agent.
+The run needs the `claude` CLI for the default runner.
+Use `--model` and `--runner` to test another agent, for example
+`--runner pi --model deepseek-flash` to drive the run with pi.
 Run the same command again to resume an interrupted run.
 
 [haiku-xl]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-13-haiku-xl-350b8d1/summary.md

@@ -129,7 +129,7 @@ def make_settings(args: argparse.Namespace) -> Settings:
         selection=Selection(tasks=tuple(args.tasks or ()), sample=args.sample, per_repo=args.per_repo,
                             seed=args.seed),
         runner=args.runner,
-        model=args.model or {"claude": "haiku", "cursor": "cursor-grok-4.6-high"}[args.runner],
+        model=args.model or {"claude": "haiku", "cursor": "cursor-grok-4.6-high", "pi": "deepseek-flash"}[args.runner],
         permission_mode=args.permission_mode,
         jobs=args.jobs,
         repeat=args.repeat,
@@ -226,6 +226,8 @@ class Metrics:
     result: dict | None = None
     init: dict | None = None
     reject_texts: list[str] = field(default_factory=list)
+    cost_usd: float = 0.0  # pi: sum of assistant message costs
+    turns: int = 0  # pi: assistant turns, from turn_end events
 
     def shell(self, p: Patterns, cmd: str, code: int, text: str) -> None:
         """Count one shell call that ran."""
@@ -284,10 +286,24 @@ def cursor_tool_call(p: Patterns, m: Metrics, ev: dict) -> None:
     m.shell(p, (shell.get("args") or {}).get("command", ""), code, text)
 
 
+def pi_tool_call(p: Patterns, m: Metrics, cmd: str, ev: dict) -> None:
+    """One pi bash execution, read from its command, exit code and output."""
+    m.tool_calls += 1
+    if ev.get("toolName") != "bash":
+        m.non_tx_calls += 1
+        return
+    res = ev.get("result") or {}
+    structured = res.get("structuredContent") or {}
+    text = structured.get("output") or "".join(
+        b.get("text", "") for b in (res.get("content") or []) if isinstance(b, dict))
+    m.shell(p, cmd, structured.get("exit_code", 0), text)
+
+
 def parse_transcript(p: Patterns, lines: list[str]) -> Metrics:
-    """Metrics from stream-json lines (Claude and Cursor formats)."""
+    """Metrics from stream-json lines (Claude, Cursor and pi formats)."""
     m = Metrics()
     commands: dict[str, str] = {}  # Claude tool_use id -> shell command
+    pi_commands: dict[str, str] = {}  # pi toolCallId -> bash command
     for ln in lines:
         try:
             ev = json.loads(ln)
@@ -310,6 +326,19 @@ def parse_transcript(p: Patterns, lines: list[str]) -> Metrics:
                 for b in content if isinstance(content, list) else []:
                     if b.get("type") == "tool_result" and b.get("tool_use_id") in commands:
                         claude_result(p, m, commands[b["tool_use_id"]], b)
+            case "tool_execution_start":
+                if ev.get("toolName") == "bash":
+                    pi_commands[ev.get("toolCallId")] = (ev.get("args") or {}).get("command", "")
+            case "tool_execution_end":
+                pi_tool_call(p, m, pi_commands.get(ev.get("toolCallId"), ""), ev)
+            case "message_end":
+                if ev.get("message", {}).get("role") == "assistant":
+                    usage = (ev.get("message") or {}).get("usage") or {}
+                    m.cost_usd += (usage.get("cost") or {}).get("total") or 0
+            case "turn_end":
+                m.turns += 1
+            case "agent_end":
+                m.result = m.result or {"total_cost_usd": m.cost_usd, "num_turns": m.turns}
     return m
 
 
@@ -346,6 +375,10 @@ def agent_command(s: Settings, ws: Path, prompt: str) -> tuple[list[str], str | 
     if s.runner == "cursor":
         return ["agent", "-p", "--output-format", "stream-json", "--model", s.model,
                 "--trust", "--force", "--workspace", str(ws), prompt], None
+    if s.runner == "pi":
+        return ["pi", "-p", "--provider", "deepseek", "--model", s.model, "--mode", "json",
+                "--tools", "bash", "--no-skills", "--no-extensions", "--no-context-files",
+                "--thinking", "off", "--no-mcp", "--no-session"], prompt
     return ["claude", "-p", "--model", s.model, "--safe-mode", "--strict-mcp-config",
             "--tools", "Bash", "--allowedTools", "Bash(tx:*)",
             "--permission-prompts", "none", "--permission-mode", s.permission_mode,
@@ -579,7 +612,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--per-repo", type=int, help="at most N tasks per repo")
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--repeat", type=int, default=1, help="run each task N times")
-    run.add_argument("--runner", default="claude", choices=("claude", "cursor"))
+    run.add_argument("--runner", default="claude", choices=("claude", "cursor", "pi"))
     run.add_argument("--model")
     run.add_argument("--permission-mode", default="auto", choices=("default", "auto"), help="default denies a heredoc that holds { and a quote")
     run.add_argument("--jobs", type=int, default=4)

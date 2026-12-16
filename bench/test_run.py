@@ -150,6 +150,36 @@ class CursorTranscriptTest(unittest.TestCase):
         self.assertIn("error: bad value", m.reject_texts[0])
 
 
+def pi_bash(cmd: str, code: int, out: str) -> list[str]:
+    start = {"type": "tool_execution_start", "toolCallId": cmd, "toolName": "bash",
+             "args": {"command": cmd}}
+    end = {"type": "tool_execution_end", "toolCallId": cmd, "toolName": "bash",
+           "result": {"structuredContent": {"exit_code": code, "output": out},
+                      "content": [{"type": "text", "text": out}]}, "isError": code != 0}
+    return [json.dumps(start), json.dumps(end)]
+
+
+class PiTranscriptTest(unittest.TestCase):
+    def test_counts(self):
+        lines: list[str] = []
+        for cmd, code, out in [("tx --help", 0, "usage"),
+                               ("tx exec <<'TX'\nbad\nTX", 3, "error: bad value"),
+                               ("tx exec <<'TX'\nok\nTX", 0, "OK tx#1"),
+                               ("cat a.c", 0, "a.c"),
+                               ("tx commit", 0, "COMMITTED")]:
+            lines += pi_bash(cmd, code, out)
+        lines += [json.dumps({"type": "message_end", "message": {"role": "assistant",
+                             "usage": {"cost": {"total": 0.001}}}}),
+                  json.dumps({"type": "turn_end"}),
+                  json.dumps({"type": "turn_end"}),
+                  json.dumps({"type": "agent_end"})]
+        m = run.parse_transcript(run.Patterns(), lines)
+        self.assertEqual((m.tool_calls, m.exec_calls, m.exec_rejects, m.first_exec_ok), (5, 2, 1, False))
+        self.assertEqual((m.non_tx_calls, m.help_calls, m.committed), (1, 1, True))
+        self.assertEqual((m.cost_usd, m.turns), (0.001, 2))
+        self.assertEqual(m.result, {"total_cost_usd": 0.001, "num_turns": 2})
+
+
 class SampleTest(unittest.TestCase):
     def test_per_repo_cap_and_seed(self):
         dirs = [Path(f"/x/{r}/{i}") for r in "ab" for i in range(4)]
