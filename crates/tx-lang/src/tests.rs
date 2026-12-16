@@ -943,6 +943,34 @@ fn the_reference_names_every_verb_and_block_kind() {
     assert!(!text.contains('{') || !text.contains("file {"));
 }
 
+#[test]
+fn the_reference_teaches_the_span_requirements() {
+    let text = reference();
+    assert!(text.contains("PATH@vN"), "span form says the file needs @vN");
+    assert!(
+        text.contains("required: the first line"),
+        "span form says first is required\n{text}"
+    );
+    assert!(
+        text.contains("required: the last line"),
+        "span form says last is required\n{text}"
+    );
+}
+
+#[test]
+fn the_reference_teaches_that_sub_with_is_one_line() {
+    let text = reference();
+    let at = text.find("\nsub: ").expect("sub entry");
+    let end = text[at..].find("\n\n").map(|off| at + off).unwrap_or(text.len());
+    assert!(text[at..end].contains("with is one line"), "{text}");
+}
+
+#[test]
+fn the_reference_teaches_that_one_line_fields_take_one_line() {
+    let text = reference();
+    assert_eq!(text.matches("takes one line").count(), 2, "{text}");
+}
+
 type Alternative = (Vec<String>, bool);
 
 type TargetHead = (&'static str, Vec<(&'static str, &'static str)>, bool);
@@ -1042,6 +1070,7 @@ fn fill_form(form: &str, fill: &Fill) -> String {
             program.push('\n');
         }
     }
+    program.push_str("end\n");
     program
 }
 

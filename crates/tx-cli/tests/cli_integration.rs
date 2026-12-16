@@ -1540,11 +1540,11 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
     assert_eq!(out.status.code(), Some(0));
     let help = stdout_str(&out);
     let forms = [
-        "  replace\n    file\n      | PATH\n    TARGET\n    with\n      | TEXT\n  end\n",
-        "  delete\n    file\n      | PATH\n    TARGET\n  end\n",
-        "  insert\n    file\n      | PATH\n    PLACE\n    with\n      | TEXT\n  end\n",
-        "  move\n    file\n      | PATH\n    TARGET\n    to\n      | PATH\n    PLACE\n  end\n",
-        "  sub\n    file\n      | PATH\n    SCOPE\n    find\n      | PATTERN\n    with\n      | TEXT\n    expect\n      | N\n  end\n",
+        "  replace\n    file\n      | PATH\n    TARGET\n    with\n      | TEXT\n",
+        "  delete\n    file\n      | PATH\n    TARGET\n",
+        "  insert\n    file\n      | PATH\n    PLACE\n    with\n      | TEXT\n",
+        "  move\n    file\n      | PATH\n    TARGET\n    to\n      | PATH\n    PLACE\n",
+        "  sub\n    file\n      | PATH\n    SCOPE\n    find\n      | PATTERN\n    with\n      | TEXT\n    expect\n      | N\n",
     ];
     for form in forms {
         assert!(help.contains(form), "{form}\n{help}");

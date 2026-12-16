@@ -13,42 +13,44 @@ pub(crate) const VERB_TABLE: [VerbEntry; 6] = [
     VerbEntry {
         name: "replace",
         summary: "put new lines in the place of the target",
-        form: "replace\n  file\n    | PATH\n  TARGET\n  with\n    | TEXT\nend",
+        form: "replace\n  file\n    | PATH\n  TARGET\n  with\n    | TEXT",
         parts: &["TARGET"],
     },
     VerbEntry {
         name: "delete",
         summary: "remove the target",
-        form: "delete\n  file\n    | PATH\n  TARGET\nend",
+        form: "delete\n  file\n    | PATH\n  TARGET",
         parts: &["TARGET"],
     },
     VerbEntry {
         name: "insert",
         summary: "add new lines at a place",
-        form: "insert\n  file\n    | PATH\n  PLACE\n  with\n    | TEXT\nend",
+        form: "insert\n  file\n    | PATH\n  PLACE\n  with\n    | TEXT",
         parts: &["PLACE"],
     },
     VerbEntry {
         name: "move",
         summary: "take the target to a place, also in a different file",
-        form: "move\n  file\n    | PATH\n  TARGET\n  to\n    | PATH\n  PLACE\nend",
+        form: "move\n  file\n    | PATH\n  TARGET\n  to\n    | PATH\n  PLACE",
         parts: &["TARGET", "PLACE"],
     },
     VerbEntry {
         name: "sub",
-        summary: "replace each match of a pattern in a scope",
-        form: "sub\n  file\n    | PATH\n  SCOPE\n  find\n    | PATTERN\n  with\n    | TEXT\n  expect\n    | N\nend",
+        summary: "replace each match of a pattern in a scope; with is one line",
+        form: "sub\n  file\n    | PATH\n  SCOPE\n  find\n    | PATTERN\n  with\n    | TEXT\n  expect\n    | N",
         parts: &["SCOPE"],
     },
     VerbEntry {
         name: "create",
         summary: "make a new file; no file has the path yet",
-        form: "create\n  file\n    | PATH\n  with\n    | TEXT\nend",
+        form: "create\n  file\n    | PATH\n  with\n    | TEXT",
         parts: &[],
     },
 ];
 
-const INTRO: &str = r"A program is one or more statements and a last line `end`.
+const INTRO: &str = r"A program is one or more statements and one `end` line at the very end.
+Each verb form below is one statement. A program with several statements
+writes `end` once, after the last statement.
 All statements stage as one transaction, or none do.
 Every statement sees the files as they were before the program.
 
@@ -74,11 +76,13 @@ const TARGET_DEFINITION: &str = r"TARGET is one of:
   where                     paren, or para
     | TEXT
 
-  target                    a span from a read; write the file as PATH@vN
-    | lines N..N            TEXT in first is in the first line of the span
-  first                     TEXT in last is in the last line of the span
-    | TEXT                  an empty line, as in a lone `|`: the line has
-  last                      no text
+  target                    a span from a read: the file is PATH@vN
+    | lines N..N
+
+  first                     required: the first line of the span
+    | TEXT
+
+  last                      required: the last line of the span
     | TEXT
 
   target                    the lines from the one line that contains FROM
@@ -86,7 +90,9 @@ const TARGET_DEFINITION: &str = r"TARGET is one of:
   from                      UNTIL; that line is not part of the region
     | FROM
   until
-    | UNTIL";
+    | UNTIL
+
+Each of where, first, last, from and until takes one line.";
 
 const PLACE_DEFINITION: &str = r"PLACE is one of:
   place                     before or after a TARGET: the words of its
@@ -106,7 +112,9 @@ const PLACE_DEFINITION: &str = r"PLACE is one of:
   place
     | after last line
 
-In a move, the PLACE follows the `to` field.";
+In a move, the PLACE follows the `to` field.
+
+Each of where, first and last takes one line.";
 
 const SCOPE_DEFINITION: &str = r"SCOPE is one of:
   target                    the file field can then name several paths
