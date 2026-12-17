@@ -1455,6 +1455,7 @@ dependencies = [
 name = "tx-domain"
 version = "0.8.2"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
