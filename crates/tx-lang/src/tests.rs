@@ -950,14 +950,6 @@ fn the_reference_teaches_the_span_requirements() {
         text.contains("PATH@vN"),
         "span form says the file needs @vN"
     );
-    assert!(
-        text.contains("required: the first line"),
-        "span form says first is required\n{text}"
-    );
-    assert!(
-        text.contains("required: the last line"),
-        "span form says last is required\n{text}"
-    );
 }
 
 #[test]

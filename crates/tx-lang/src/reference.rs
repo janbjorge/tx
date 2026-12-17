@@ -76,13 +76,11 @@ const TARGET_DEFINITION: &str = r"TARGET is one of:
   where                     paren, or para
     | TEXT
 
-  target                    a span from a read: the file is PATH@vN
-    | lines N..N
-
-  first                     required: the first line of the span
-    | TEXT
-
-  last                      required: the last line of the span
+  target                    a span from a read; write the file as PATH@vN
+    | lines N..N            TEXT in first is in the first line of the span
+  first                     TEXT in last is in the last line of the span
+    | TEXT                  an empty line, as in a lone `|`: the line has
+  last                      no text
     | TEXT
 
   target                    the lines from the one line that contains FROM
@@ -92,7 +90,7 @@ const TARGET_DEFINITION: &str = r"TARGET is one of:
   until
     | UNTIL
 
-Each of where, first, last, from and until takes one line.";
+Each of target, where, first, last, from and until takes one line.";
 
 const PLACE_DEFINITION: &str = r"PLACE is one of:
   place                     before or after a TARGET: the words of its
@@ -114,7 +112,7 @@ const PLACE_DEFINITION: &str = r"PLACE is one of:
 
 In a move, the PLACE follows the `to` field.
 
-Each of where, first and last takes one line.";
+Each of place, where, first and last takes one line.";
 
 const SCOPE_DEFINITION: &str = r"SCOPE is one of:
   target                    the file field can then name several paths
