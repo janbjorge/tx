@@ -1481,6 +1481,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tx-run"
+version = "0.8.2"
+dependencies = [
+ "serde_json",
+ "tx-app",
+ "tx-domain",
+]
+
+[[package]]
 name = "tx-store-sqlite"
 version = "0.8.2"
 dependencies = [

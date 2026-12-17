@@ -1,0 +1,16 @@
+[package]
+name = "tx-run"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Operating system adapters for tx run"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The manifest of a staged layer is a JSON file, and std has no JSON codec.
+serde_json = "1"
+tx-app = { path = "../tx-app" }
+tx-domain = { path = "../tx-domain" }
