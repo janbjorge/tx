@@ -1,6 +1,6 @@
 # ADR-0012: Workspace state lives in .tx/ behind the Store port
 
-Status: Accepted 2026-12-11; revised 2026-12-15
+Status: Accepted 2026-12-11; revised 2026-12-17
 
 ## Context
 
@@ -65,7 +65,9 @@ Rejected alternatives:
 
 ## Consequences
 
-- No process outlives a command, except a running `tx watch`. An
+- No process outlives a command, except a running `tx watch`. On
+  macOS, a process that a `tx run` command starts can also outlive it
+  if it leaves its process group (ADR-0013). An
   upgrade takes effect at the next command.
 - A request that replies has saved its change. A crash loses only the
   request that was running.

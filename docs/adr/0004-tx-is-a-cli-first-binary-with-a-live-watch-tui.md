@@ -1,6 +1,6 @@
 # ADR-0004: tx is a CLI-first binary with a live watch TUI
 
-Status: Accepted 2026-12-09; revised 2026-12-11
+Status: Accepted 2026-12-09; revised 2026-12-17
 
 ## Context
 
@@ -21,6 +21,8 @@ include `0` for success and `2` for edit conflicts or verification
 failures. Code `3` covers request, input, and I/O errors; code `4`
 reports stale disk content.
 The argument parser can also return `2` for invalid command syntax.
+`tx run` uses the exit codes of Unix wrapper commands instead
+(ADR-0013).
 Non-TTY output stays compact, deterministic, and free of ANSI codes.
 
 Output is short by default:

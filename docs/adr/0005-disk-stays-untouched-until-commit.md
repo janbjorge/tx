@@ -1,6 +1,6 @@
 # ADR-0005: Commit writes source files
 
-Status: Accepted 2026-12-09; revised 2026-12-11
+Status: Accepted 2026-12-09; revised 2026-12-17
 
 ## Context
 
@@ -45,5 +45,7 @@ Rejected alternatives:
 - Staging alone does not change source files in the working directory.
 - Atomic rename avoids exposing a partially written target file.
   It does not provide an all-or-nothing multi-file commit.
-- Compilers and test runners read staged changes only after `tx commit`
-  writes the relevant files.
+- Compilers and test runners in the working directory read staged
+  changes only after `tx commit` writes the relevant files.
+  `tx run` shows them the staged edits of one agent before commit,
+  and it does not write source files (ADR-0013).

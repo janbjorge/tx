@@ -17,3 +17,4 @@ are never reused, so a dropped record leaves a gap.
 | [0010](0010-documentation-uses-mdbook-and-github-pages.md) | Why-first documentation with mdBook and GitHub Pages |
 | [0011](0011-edit-programs-use-a-strict-notation.md) | Edit programs: `tx exec` and its strict notation |
 | [0012](0012-workspace-state-lives-in-a-tx-folder-behind-the-store-port.md) | Daemonless state in `.tx/`, the `Store` port |
+| [0013](0013-tx-run-builds-staged-edits-in-a-view.md) | `tx run`: builds in a view of one agent's staged edits |
