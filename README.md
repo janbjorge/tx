@@ -93,6 +93,7 @@ not change. It stages the tracked files that the command changes. It
 exits with the code of the command. The codes 125, 126 and 127 mean
 that `tx` failed, the command cannot run, or the command was not found.
 See [ADR-0013](docs/adr/0013-tx-run-builds-staged-edits-in-a-view.md).
+`tx gc` removes the views that `tx run` made. The next run makes them again.
 A `tx commit` writes files atomically one at a time, and does not create
 a Git commit.
 See [limits and guarantees](docs/limits.md) for the exact boundaries.

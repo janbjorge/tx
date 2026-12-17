@@ -1,3 +1,4 @@
+mod gc_cmd;
 mod hook;
 mod run_cmd;
 
@@ -168,6 +169,14 @@ enum Cmd {
         #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Remove the views of `tx run`
+    ///
+    /// A view whose run is in progress stays, and tx names it on stderr.
+    /// The next `tx run` builds a removed view again. With `--agent`, tx
+    /// removes only the view of that agent. `TX_AGENT` does the same.
+    ///
+    /// Exit code: 0 success, 3 I/O error.
+    Gc,
     /// Live human TUI watching agent edits and focus
     Watch {
         #[arg(long)]
@@ -315,6 +324,10 @@ fn run() -> Result<()> {
     if let Cmd::Run { command } = &cli.cmd {
         let actor = resolve_actor(cli.agent.clone());
         process::exit(run_cmd::run(cli.root.as_deref(), &actor, command));
+    }
+
+    if matches!(cli.cmd, Cmd::Gc) {
+        process::exit(gc_cmd::run(cli.root.as_deref(), cli.agent.as_deref()));
     }
 
     if matches!(cli.cmd, Cmd::Init) {
@@ -494,7 +507,12 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             all,
         }),
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
-        Cmd::Init | Cmd::Run { .. } | Cmd::Watch { .. } | Cmd::Open { .. } | Cmd::Hook { .. } => {
+        Cmd::Init
+        | Cmd::Run { .. }
+        | Cmd::Gc
+        | Cmd::Watch { .. }
+        | Cmd::Open { .. }
+        | Cmd::Hook { .. } => {
             unreachable!("handled before build_request")
         }
     }

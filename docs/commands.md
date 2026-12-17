@@ -133,6 +133,23 @@ The command keeps stdout.
 `tx run` works on macOS only for now.
 On Linux, it exits with code `125`.
 
+Use `gc` to remove the views that `tx run` made.
+A removed view costs time only: the next `tx run` builds it again.
+
+```text
+tx gc [--agent A]
+```
+
+`tx gc` removes each view that no run uses.
+It keeps a view that a run uses now, and names it on stderr.
+With `--agent A`, it looks at the view of A only.
+It also removes the temporary entries that a crash left.
+It never follows a symlink: it removes the link, not the target.
+The line on stderr looks like this:
+`tx gc: removed 2 views; skipped 1 in use (B)`.
+`tx gc` works on all platforms.
+It exits with `0`, or with `3` after an I/O error.
+
 ## Finish or recover
 
 Commit makes staged text available to builds, tests, and other disk tools.
@@ -200,3 +217,4 @@ The parser returns syntax errors before opening the workspace.
 `tx run` passes the exit code of the command through.
 A signal that stops the command also stops `tx` with the same signal.
 The codes `125`, `126`, and `127` above apply to `tx run` only.
+`tx gc` uses `0` and `3` only.

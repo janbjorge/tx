@@ -1,6 +1,7 @@
 //! Operating system adapters for `tx run` (ADR-0013). They implement the
 //! `ViewHost` and `Tracked` ports of `tx-app`.
 
+pub mod gc;
 mod git;
 #[cfg(target_os = "macos")]
 mod mac;
