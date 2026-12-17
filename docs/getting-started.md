@@ -56,6 +56,38 @@ For automated installs, set `TX_CLI_INSTALL_DIR` to the required directory.
 Set `TX_CLI_NO_MODIFY_PATH=1` to leave shell profiles unchanged.
 Pass these variables to `sh`, not to `curl`.
 
+### Use tx in Claude Code
+
+Install the `tx` plugin. It adds the `tx` skill and the agent hooks.
+
+```sh
+claude plugin marketplace add janbjorge/tx
+claude plugin install tx@tx
+```
+
+Restart Claude Code to load the plugin.
+The plugin does not install `tx`, so install the binary first.
+
+### Use tx in other coding agents
+
+Codex, Cursor, Gemini CLI, GitHub Copilot CLI, OpenCode, and Pi read
+skills from `~/.agents/skills/`.
+Copy the `tx` skill into that directory:
+
+```sh
+src=$(mktemp -d)
+git clone --depth 1 https://github.com/janbjorge/tx "$src"
+mkdir -p ~/.agents/skills
+cp -R "$src/.agents/skills/tx" ~/.agents/skills/
+```
+
+Start a new agent session to load the skill.
+In Gemini CLI and GitHub Copilot CLI, you can run `/skills reload`
+instead.
+To add hooks for these agents, read [enforcement hooks][hooks].
+
+[hooks]: https://github.com/janbjorge/tx/blob/main/.agents/skills/tx/references/hooks.md
+
 ## Create a small workspace
 
 Use a new directory so the example does not affect your project.

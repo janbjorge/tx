@@ -29,9 +29,8 @@ It does not prove that the change is correct.
 Give the agent the [bundled skill][skill] or [agent index][index].
 These describe editing, verification, and recovery.
 The agent uses the CLI directly and does not need an MCP server.
-In Claude Code, the `tx` plugin installs the skill and the hooks.
-Run `claude plugin marketplace add janbjorge/tx`, then
-`claude plugin install tx@tx`.
+To install the skill in Claude Code, Codex, Cursor, and other agents,
+read [use tx in Claude Code](getting-started.md#use-tx-in-claude-code).
 
 ## Share the same workspace
 
