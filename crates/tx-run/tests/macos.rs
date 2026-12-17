@@ -273,10 +273,8 @@ fn the_watchdog_kills_the_group_when_tx_dies() {
         outcome = running.try_wait().expect("wait");
         std::thread::sleep(Duration::from_millis(50));
     }
+    // The watchdog ends only when no member of the group is left.
     assert_eq!(outcome, Some(RunOutcome::Signaled(9)));
-    while group_alive(group) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
     assert!(!group_alive(group));
 }
 

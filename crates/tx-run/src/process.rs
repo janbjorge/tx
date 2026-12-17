@@ -13,7 +13,10 @@ use tx_app::{Command as RunCommand, RunOutcome};
 ///
 /// The watchdog is a shell in its own process group. Only this value holds
 /// the write end of its stdin pipe. When `tx` dies, the pipe closes and the
-/// shell kills the process group of the command.
+/// shell kills the process group of the command. A process that the
+/// command forks while the signal is on its way can escape the first
+/// kill. So the shell sends the signal again until no member is left.
+/// The shell then ends, and so it shows that the group is gone.
 #[derive(Debug)]
 pub struct Running {
     child: Child,
@@ -35,8 +38,10 @@ impl Running {
     }
 
     /// Close the pipe of the watchdog, as the death of `tx` does.
+    /// Wait until the watchdog ends, which is when the group is gone.
     pub fn simulate_tx_death(&mut self) {
         drop(self.watchdog.stdin.take());
+        let _ = self.watchdog.wait();
     }
 
     pub fn try_wait(&mut self) -> Result<Option<RunOutcome>, String> {
@@ -117,7 +122,9 @@ pub(crate) fn start(cwd: &Path, command: &RunCommand) -> Result<Start, String> {
 fn spawn_watchdog(group: u32) -> io::Result<Child> {
     Command::new("sh")
         .arg("-c")
-        .arg(format!("read _; kill -KILL -- -{group}"))
+        .arg(format!(
+            "read _; while kill -KILL -- -{group} 2>/dev/null; do sleep 0.05; done"
+        ))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
