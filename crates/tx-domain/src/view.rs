@@ -182,6 +182,35 @@ pub fn write_back(
     Ok(result)
 }
 
+/// A run of old lines that the new text replaces. `old_len` 0 is a pure
+/// insert before the old line `old_start`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hunk {
+    /// Index of the first replaced old line, from 0.
+    pub old_start: usize,
+    pub old_len: usize,
+    pub new_lines: Vec<String>,
+}
+
+/// The smallest line hunks that turn `old` into `new`, in file order.
+pub fn line_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
+    let mut hunks = Vec::new();
+    // The old index of an op is not reliable after an insert, so count it.
+    let mut old_pos = 0;
+    for op in similar::capture_diff_slices(similar::Algorithm::Myers, old, new) {
+        let (tag, old_range, new_range) = op.as_tag_tuple();
+        if tag != similar::DiffTag::Equal {
+            hunks.push(Hunk {
+                old_start: old_pos,
+                old_len: old_range.len(),
+                new_lines: new[new_range].to_vec(),
+            });
+        }
+        old_pos += old_range.len();
+    }
+    hunks
+}
+
 #[cfg(test)]
 #[path = "view_tests.rs"]
 mod tests;

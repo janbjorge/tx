@@ -90,10 +90,10 @@ enum Ran<F> {
     NeedsWrite(F),
 }
 
-fn finish<S: Store>(store: &mut S, result: Result<Handled, String>) -> Result<Handled, String> {
-    let result = result.and_then(|handled| {
+fn finish<S: Store, T>(store: &mut S, result: Result<T, String>) -> Result<T, String> {
+    let result = result.and_then(|value| {
         store.commit()?;
-        Ok(handled)
+        Ok(value)
     });
     if result.is_err() {
         let _ = store.rollback();
@@ -189,7 +189,21 @@ fn run<F: FileStore, S: Store>(
     if mode != Mode::Write {
         forbid_writes(&delta, &events)?;
     }
-    store.apply(&delta)?;
+    let numbered = save(store, start_seq, events, &delta)?;
+    Ok(Ran::Done(Handled {
+        response,
+        events: numbered,
+    }))
+}
+
+/// Persist `delta` and `events`. The events get numbers after `start_seq`.
+fn save<S: Store>(
+    store: &mut S,
+    start_seq: u64,
+    events: Vec<Event>,
+    delta: &PersistDelta,
+) -> Result<Vec<(u64, Event)>, String> {
+    store.apply(delta)?;
     let mut numbered = Vec::with_capacity(events.len());
     for (offset, event) in events.into_iter().enumerate() {
         let seq = start_seq.saturating_add(u64::try_from(offset).unwrap_or(0) + 1);
@@ -198,10 +212,56 @@ fn run<F: FileStore, S: Store>(
     if !numbered.is_empty() {
         store.append_events(&numbered)?;
     }
-    Ok(Ran::Done(Handled {
-        response,
-        events: numbered,
-    }))
+    Ok(numbered)
+}
+
+/// Run `work` on the state of one store transaction, for a use case that
+/// is not a request. A write transaction saves the one transaction that
+/// `work` staged and its events. `only` names the buffers to load. `None`
+/// loads each buffer that can hold staged edits.
+pub(crate) fn transact<F: FileStore, S: Store, T>(
+    files: F,
+    store: &mut S,
+    only: Option<&[PathBuf]>,
+    write: bool,
+    work: impl FnOnce(&mut Workspace<F>) -> Result<(T, Vec<Event>), String>,
+) -> Result<T, String> {
+    if write {
+        store.begin()?;
+    } else {
+        store.begin_read()?;
+    }
+    let result = transact_in(files, store, only, write, work);
+    finish(store, result)
+}
+
+fn transact_in<F: FileStore, S: Store, T>(
+    files: F,
+    store: &mut S,
+    only: Option<&[PathBuf]>,
+    write: bool,
+    work: impl FnOnce(&mut Workspace<F>) -> Result<(T, Vec<Event>), String>,
+) -> Result<T, String> {
+    let loaded = if let Some(paths) = only {
+        store.load_snapshot_of(LogDetail::Full, paths)?
+    } else {
+        let (dirty, _) = store.dirty_candidates()?;
+        store.load_snapshot_of(LogDetail::Full, &dirty)?
+    };
+    let mut ws = Workspace::new(files);
+    if let Some(snapshot) = loaded {
+        ws.restore_snapshot(snapshot);
+    }
+    let start_seq = ws.state_seq();
+    let versions_before = buffer_versions(&ws);
+    let (value, events) = work(&mut ws)?;
+    if write {
+        let mut delta = edit_delta(&ws, 0);
+        populate_observation_delta(&ws, &events, &mut delta);
+        record_reloaded_buffers(&ws, &versions_before, &mut delta);
+        save(store, start_seq, events, &delta)?;
+    }
+    Ok(value)
 }
 
 fn load<F: FileStore, S: Store>(

@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use proptest::prelude::*;
 
 use super::{
-    Change, Files, LayerOp, Manifest, SkipReason, UnsafePath, is_safe_path, plan_layer, write_back,
+    Change, Files, Hunk, LayerOp, Manifest, SkipReason, UnsafePath, is_safe_path, line_hunks,
+    plan_layer, write_back,
 };
 
 fn path(text: &str) -> PathBuf {
@@ -210,5 +211,57 @@ proptest! {
             prop_assert_eq!(layer.get(path), Some(content));
         }
         prop_assert!(plan_layer(&next, &plan.manifest).unwrap().ops.is_empty());
+    }
+}
+
+fn lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.split_whitespace() {
+        out.push(line.to_string());
+    }
+    out
+}
+
+/// Applies hunks from the bottom up, as a staged edit does.
+fn apply_hunks(old: &[String], hunks: &[Hunk]) -> Vec<String> {
+    let mut out = old.to_vec();
+    for hunk in hunks.iter().rev() {
+        let end = hunk.old_start + hunk.old_len;
+        out.splice(hunk.old_start..end, hunk.new_lines.clone());
+    }
+    out
+}
+
+#[test]
+fn line_hunks_are_minimal_for_replace_insert_and_delete() {
+    let old = lines("a b c d e");
+    let new = lines("a X c e f");
+    let found = line_hunks(&old, &new);
+    let hunk = |old_start, old_len, text| Hunk {
+        old_start,
+        old_len,
+        new_lines: lines(text),
+    };
+    assert_eq!(
+        found,
+        vec![hunk(1, 1, "X"), hunk(3, 1, ""), hunk(5, 0, "f")]
+    );
+}
+
+#[test]
+fn line_hunks_of_equal_text_are_empty() {
+    let same = lines("a b c");
+    assert_eq!(line_hunks(&same, &same), Vec::<Hunk>::new());
+    assert_eq!(line_hunks(&[], &[]), Vec::<Hunk>::new());
+}
+
+proptest! {
+    #[test]
+    fn line_hunks_rebuild_the_new_text(
+        old in proptest::collection::vec("[abc]", 0..12),
+        new in proptest::collection::vec("[abc]", 0..12),
+    ) {
+        let hunks = line_hunks(&old, &new);
+        prop_assert_eq!(apply_hunks(&old, &hunks), new);
     }
 }

@@ -651,25 +651,32 @@ impl<S: FileStore> Workspace<S> {
         out
     }
 
-    fn without_actor_lines(
+    /// The lines of `buf` after the staged transactions that `unwind` picks
+    /// leave it, and where each line came from. `None` means that an edit
+    /// that stays overlaps an edit that leaves.
+    pub(crate) fn unwound_lines(
         &self,
         rel: &Path,
         buf: &Buffer,
         post_base_tx_ids: &BTreeSet<u64>,
-        actor: &str,
-    ) -> Option<Vec<String>> {
+        unwind: impl Fn(&TxRecord) -> bool,
+    ) -> Option<Unwound> {
         let mut lines = buf.lines.clone();
+        let mut origin = Vec::with_capacity(lines.len());
+        for index in 0..lines.len() {
+            origin.push(Some(index));
+        }
         let mut kept_deltas: Vec<KeptDelta> = Vec::new();
         for tx in self.tx_log.iter().rev() {
             if tx.status != TxStatus::Staged || !post_base_tx_ids.contains(&tx.id) {
                 continue;
             }
-            let is_target_actor = tx.actor == actor;
+            let leaves = unwind(tx);
             for inverse in tx.inverse_ops.iter().rev() {
                 if inverse.path != rel {
                     continue;
                 }
-                if !is_target_actor {
+                if !leaves {
                     kept_deltas.push(KeptDelta {
                         start: inverse.start,
                         old_len: inverse.removed_lines.len(),
@@ -689,9 +696,21 @@ impl<S: FileStore> Workspace<S> {
                     return None;
                 }
                 lines.splice(idx..end_idx, inverse.removed_lines.iter().cloned());
+                origin.splice(idx..end_idx, vec![None; inverse.removed_lines.len()]);
             }
         }
-        Some(lines)
+        Some(Unwound { lines, origin })
+    }
+
+    fn without_actor_lines(
+        &self,
+        rel: &Path,
+        buf: &Buffer,
+        post_base_tx_ids: &BTreeSet<u64>,
+        actor: &str,
+    ) -> Option<Vec<String>> {
+        let unwound = self.unwound_lines(rel, buf, post_base_tx_ids, |tx| tx.actor == actor)?;
+        Some(unwound.lines)
     }
 
     fn summarize_dirty_file(
@@ -1383,6 +1402,13 @@ impl<S: FileStore> Workspace<S> {
     }
 }
 
+/// Buffer lines after an unwind. `origin` holds, for each line, its index in
+/// the buffer, or `None` for a line that the unwind put back.
+pub(crate) struct Unwound {
+    pub(crate) lines: Vec<String>,
+    pub(crate) origin: Vec<Option<usize>>,
+}
+
 struct KeptDelta {
     start: usize,
     old_len: usize,
@@ -1495,6 +1521,12 @@ fn write_failure_message(err: &WriteAllError) -> String {
 /// The largest file that `peek`, `exec`, and `reload` load into a buffer.
 /// A buffer holds one string for each line, and the state database stores it.
 pub(crate) const MAX_LOAD_BYTES: usize = 32 * 1024 * 1024;
+
+/// True when `bytes` can load as a buffer: within `MAX_LOAD_BYTES`, valid
+/// UTF-8, and one line ending style.
+pub(crate) fn is_loadable(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_LOAD_BYTES && Buffer::from_bytes(PathBuf::new(), bytes).is_ok()
+}
 
 /// Read the bytes of `rel` for a buffer. Refuse a file over `MAX_LOAD_BYTES`.
 fn read_loadable(store: &impl FileStore, rel: &Path) -> Result<Vec<u8>, String> {
