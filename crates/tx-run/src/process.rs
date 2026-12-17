@@ -1,5 +1,8 @@
 //! Start a command in its own process group, with a watchdog (D2).
 
+use rustix::process::{Pid, Signal, kill_process_group};
+use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -44,12 +47,29 @@ impl Running {
         }
     }
 
+    /// Forward SIGINT, SIGTERM and SIGHUP to the process group of the command
+    /// and wait for it. A terminal sends Ctrl-C to its own foreground group
+    /// only, and the command has another group. SIGCHLD wakes the wait.
     pub fn wait(mut self) -> Result<RunOutcome, String> {
-        let status = self
-            .child
-            .wait()
-            .map_err(|err| format!("cannot wait for the command: {err}"))?;
-        self.finish(status)
+        let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP, SIGCHLD])
+            .map_err(|err| format!("cannot catch signals: {err}"))?;
+        loop {
+            if let Some(outcome) = self.try_wait()? {
+                return Ok(outcome);
+            }
+            for signal in signals.wait() {
+                if signal != SIGCHLD {
+                    self.forward(signal);
+                }
+            }
+        }
+    }
+
+    fn forward(&self, signal: i32) {
+        let group = i32::try_from(self.child.id()).ok().and_then(Pid::from_raw);
+        if let (Some(group), Some(signal)) = (group, Signal::from_named_raw(signal)) {
+            let _ = kill_process_group(group, signal);
+        }
     }
 
     /// End the watchdog first. Its pipe must not close while it still runs,

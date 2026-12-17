@@ -115,6 +115,24 @@ has no diff.
 An actor-filtered diff can still depend on changes from other actors.
 Check the receiving base before applying it as a patch.
 
+## Run a command on staged edits
+
+Use `run` to build or test staged edits before you commit them.
+The command sees the files on disk with the staged edits of one agent.
+It writes to a private copy, so the files on disk do not change.
+Each Git-tracked file that the command changes becomes a staged edit.
+
+```text
+tx run [--agent A] -- PROGRAM [ARGS...]
+```
+
+Write `--` before the program, so `tx` does not read its flags.
+Run `tx commit` to write the staged edits to disk.
+`tx` writes its own messages to stderr only.
+The command keeps stdout.
+`tx run` works on macOS only for now.
+On Linux, it exits with code `125`.
+
 ## Finish or recover
 
 Commit makes staged text available to builds, tests, and other disk tools.
@@ -175,3 +193,10 @@ The parser returns syntax errors before opening the workspace.
 | `2` | An edit conflicted, or a verification check failed. |
 | `3` | A request, input, or I/O operation failed. |
 | `4` | A staged file changed externally on disk. |
+| `125` | `tx run` failed before the program started, or write-back failed. |
+| `126` | `tx run` found the program, but the program cannot run. |
+| `127` | `tx run` did not find the program. |
+
+`tx run` passes the exit code of the command through.
+A signal that stops the command also stops `tx` with the same signal.
+The codes `125`, `126`, and `127` above apply to `tx run` only.

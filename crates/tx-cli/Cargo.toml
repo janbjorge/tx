@@ -22,3 +22,8 @@ tx-app = { path = "../tx-app" }
 tx-local = { path = "../tx-local" }
 tx-domain = { path = "../tx-domain" }
 tx-tui = { path = "../tx-tui" }
+tx-run = { path = "../tx-run" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# std cannot reset a signal to its default action and raise it on itself.
+signal-hook = "0.4.6"

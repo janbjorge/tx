@@ -86,8 +86,13 @@ tx commit            # write selected files to disk atomically per file
 
 `tx` checks edit placement and expected match counts, not code
 correctness.
-Builds and tests read disk files, so commit the required files before
-running them.
+Builds and tests read disk files. Commit the required files before you
+run them, or use `tx run --agent NAME -- COMMAND` (macOS only for now).
+It shows the staged edits of NAME to the command, and the disk does
+not change. It stages the tracked files that the command changes. It
+exits with the code of the command. The codes 125, 126 and 127 mean
+that `tx` failed, the command cannot run, or the command was not found.
+See [ADR-0013](docs/adr/0013-tx-run-builds-staged-edits-in-a-view.md).
 A `tx commit` writes files atomically one at a time, and does not create
 a Git commit.
 See [limits and guarantees](docs/limits.md) for the exact boundaries.

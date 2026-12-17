@@ -22,7 +22,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "tx-run": {"tx-domain", "tx-app"},
     "tx-local": {"tx-domain", "tx-app", "tx-store-sqlite"},
     "tx-tui": {"tx-domain", "tx-local"},
-    "tx-cli": {"tx-domain", "tx-app", "tx-local", "tx-tui"},
+    "tx-cli": {"tx-domain", "tx-app", "tx-local", "tx-tui", "tx-run"},
 }
 
 # Crates that must remain pure and synchronous (no tokio, no std::fs / std::net).
