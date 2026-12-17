@@ -946,7 +946,10 @@ fn the_reference_names_every_verb_and_block_kind() {
 #[test]
 fn the_reference_teaches_the_span_requirements() {
     let text = reference();
-    assert!(text.contains("PATH@vN"), "span form says the file needs @vN");
+    assert!(
+        text.contains("PATH@vN"),
+        "span form says the file needs @vN"
+    );
     assert!(
         text.contains("required: the first line"),
         "span form says first is required\n{text}"
@@ -961,7 +964,7 @@ fn the_reference_teaches_the_span_requirements() {
 fn the_reference_teaches_that_sub_with_is_one_line() {
     let text = reference();
     let at = text.find("\nsub: ").expect("sub entry");
-    let end = text[at..].find("\n\n").map(|off| at + off).unwrap_or(text.len());
+    let end = text[at..].find("\n\n").map_or(text.len(), |off| at + off);
     assert!(text[at..end].contains("with is one line"), "{text}");
 }
 
