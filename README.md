@@ -124,6 +124,12 @@ To use `tx` with a coding agent, read
 [bundled skill](.agents/skills/tx/SKILL.md) or [agent index](llms.txt).
 Optional [enforcement hooks](.agents/skills/tx/references/hooks.md) can
 redirect supported edit tools to `tx`.
+In Claude Code, install the skill and hooks as a plugin:
+
+```sh
+claude plugin marketplace add janbjorge/tx
+claude plugin install tx@tx
+```
 
 ## Documentation and development
 

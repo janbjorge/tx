@@ -1,0 +1,11 @@
+{
+  "name": "tx",
+  "description": "Edit existing files transactionally through the tx CLI: the tx skill, plus SessionStart, Stop, and edit-guard hooks.",
+  "author": {
+    "name": "janbjorge"
+  },
+  "homepage": "https://github.com/janbjorge/tx",
+  "repository": "https://github.com/janbjorge/tx",
+  "license": "MIT",
+  "skills": "./.agents/skills/"
+}

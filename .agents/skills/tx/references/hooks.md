@@ -36,6 +36,16 @@ Both run with or without `TX_ENFORCE=1`.
 
 ## Claude Code (`.claude/settings.json` or `~/.claude/settings.json`)
 
+The `tx` plugin configures the edit, `SessionStart`, and `Stop` hooks:
+
+```sh
+claude plugin marketplace add janbjorge/tx
+claude plugin install tx@tx
+```
+
+The plugin does not install `tx`. Put `tx` on `PATH` first.
+To configure only the edit hook, use this snippet instead:
+
 ```json
 {
   "hooks": {

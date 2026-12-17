@@ -1,0 +1,14 @@
+{
+  "name": "tx",
+  "description": "The tx transactional file editor plugin for Claude Code.",
+  "owner": {
+    "name": "janbjorge"
+  },
+  "plugins": [
+    {
+      "name": "tx",
+      "source": "./",
+      "description": "Edit existing files transactionally through the tx CLI."
+    }
+  ]
+}
