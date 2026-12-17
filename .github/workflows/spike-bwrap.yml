@@ -1,0 +1,138 @@
+# Throwaway spike for plans/tx-run.md task 0. Delete after the log is read.
+name: spike-bwrap
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/spike-bwrap.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST: 1.100.1
+
+jobs:
+  bwrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.RUST }}
+
+      - name: host facts
+        run: |
+          uname -r
+          cat /etc/os-release | head -n 2
+          apt-cache policy bubblewrap
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          sysctl kernel.unprivileged_userns_clone || true
+
+      - name: build latest bubblewrap release
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build libcap-dev pkg-config
+          tag=$(git ls-remote --tags --refs --sort=-v:refname \
+            https://github.com/containers/bubblewrap 'v*' | head -n 1 | sed 's#.*/##')
+          echo "RESULT bwrap tag: $tag"
+          git clone -q --depth 1 --branch "$tag" https://github.com/containers/bubblewrap /tmp/bwrap-src
+          meson setup /tmp/bwrap-build /tmp/bwrap-src -Dman=disabled -Dtests=false
+          ninja -C /tmp/bwrap-build
+          echo "BWRAP=/tmp/bwrap-build/bwrap" >> "$GITHUB_ENV"
+          /tmp/bwrap-build/bwrap --version
+
+      - name: user namespace (AppArmor)
+        run: |
+          if "$BWRAP" --dev-bind / / --unshare-user --unshare-pid true; then
+            echo "RESULT userns: ok"
+          else
+            echo "RESULT userns: blocked, exit $?"
+            # Ubuntu 24.04 restricts unprivileged user namespaces by default.
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            "$BWRAP" --dev-bind / / --unshare-user --unshare-pid true \
+              && echo "RESULT userns after sysctl: ok"
+          fi
+
+      - name: overlay layers, order, write isolation
+        run: |
+          set -u
+          repo=$PWD
+          staged=/dev/shm/tx-spike-staged
+          upper=$RUNNER_TEMP/tx-spike-upper
+          work=$RUNNER_TEMP/tx-spike-work
+          mkdir -p "$staged/crates/tx-domain/src" "$upper" "$work"
+          echo "spike: staged layer" > "$staged/SPIKE.txt"
+          echo "spike: repo layer" > "$repo/SPIKE.txt"
+          before=$(git -C "$repo" ls-files -s | sha256sum)
+          run() {
+            "$BWRAP" --dev-bind / / --unshare-user --unshare-pid --die-with-parent \
+              --overlay-src "$repo" --overlay-src "$staged" \
+              --overlay "$upper" "$work" "$repo" --chdir "$repo" -- "$@"
+          }
+          echo "RESULT layer order, SPIKE.txt in view: $(run cat SPIKE.txt)"
+          run sh -c 'echo written-in-view > OUT.txt'
+          echo "RESULT OUT.txt in repo: $(test -e "$repo/OUT.txt" && echo yes || echo no)"
+          echo "RESULT upper holds: $(cd "$upper" && find . -type f | sort | tr '\n' ' ')"
+          after=$(git -C "$repo" ls-files -s | sha256sum)
+          echo "RESULT repo index unchanged: $([ "$before" = "$after" ] && echo yes || echo no)"
+
+      - name: whiteouts without root
+        run: |
+          d=/dev/shm/tx-spike-wh
+          mkdir -p "$d"
+          if mknod "$d/host" c 0 0 2>/dev/null; then
+            echo "RESULT host mknod 0/0 as user: ok"
+          else
+            echo "RESULT host mknod 0/0 as user: refused"
+          fi
+          if unshare -rm sh -c "mknod $d/userns c 0 0"; then
+            echo "RESULT userns mknod 0/0 on host tmpfs: ok"
+          else
+            echo "RESULT userns mknod 0/0 on host tmpfs: refused"
+          fi
+          if setfattr -n user.overlay.whiteout -v y "$d/x" 2>/dev/null \
+            || (touch "$d/x" && setfattr -n user.overlay.whiteout -v y "$d/x"); then
+            echo "RESULT user.overlay.whiteout xattr on tmpfs: ok"
+          else
+            echo "RESULT user.overlay.whiteout xattr on tmpfs: refused"
+          fi
+
+      - name: exit codes and signals through bwrap
+        run: |
+          b() { "$BWRAP" --dev-bind / / --unshare-user --unshare-pid --die-with-parent -- "$@"; }
+          b sh -c 'exit 3'; echo "RESULT exit 3 -> $?"
+          b sh -c 'kill -INT $$'; echo "RESULT SIGINT -> $?"
+          b sh -c 'kill -KILL $$'; echo "RESULT SIGKILL -> $?"
+          b /nonexistent/cmd; echo "RESULT not found -> $?"
+          python3 - "$BWRAP" <<'PY'
+          import os, signal, subprocess, sys
+          proc = subprocess.run([sys.argv[1], "--dev-bind", "/", "/", "--unshare-user",
+              "--unshare-pid", "--", "sh", "-c", "kill -TERM $$"])
+          print("RESULT SIGTERM as seen by waitpid:", proc.returncode)
+          PY
+
+      - name: SIGKILL of the parent leaves nothing
+        run: |
+          # sh stays the parent of bwrap, so SIGKILL of sh models a crash of tx.
+          sh -c "$BWRAP --dev-bind / / --unshare-user --unshare-pid --die-with-parent -- sleep 4242; :" &
+          sleep 1
+          kill -KILL $!
+          sleep 1
+          if pgrep -f 'sleep 4242'; then echo "RESULT orphan: yes"; else echo "RESULT orphan: no"; fi
+
+      - name: cargo test in a view
+        run: |
+          repo=$PWD
+          upper=$RUNNER_TEMP/tx-spike-cargo-upper
+          work=$RUNNER_TEMP/tx-spike-cargo-work
+          mkdir -p "$upper" "$work"
+          start=$(date +%s)
+          "$BWRAP" --dev-bind / / --unshare-user --unshare-pid --die-with-parent \
+            --overlay-src "$repo" --overlay "$upper" "$work" "$repo" --chdir "$repo" \
+            -- cargo test -p tx-domain --lib -q
+          echo "RESULT cargo test exit: $? in $(( $(date +%s) - start )) s"
+          echo "RESULT target in repo: $(test -d "$repo/target" && echo yes || echo no)"
+          echo "RESULT target in upper: $(test -d "$upper/target" && echo yes || echo no)"
