@@ -21,6 +21,8 @@ pub(crate) struct TuiSessionState {
     pub search_query: String,
     #[serde(default)]
     pub edits_only: bool,
+    #[serde(default)]
+    pub view_actor: Option<String>,
 }
 
 pub(crate) enum SyncMessage {
@@ -276,6 +278,7 @@ impl WatchState {
             scroll: self.scroll,
             search_query: self.search_query.clone(),
             edits_only: self.edits_only,
+            view_actor: self.view_actor.clone(),
         }
     }
 
@@ -319,6 +322,7 @@ impl WatchState {
         self.focus = saved.focus;
         self.follow = saved.follow;
         self.edits_only = saved.edits_only;
+        self.view_actor.clone_from(&saved.view_actor);
         self.search_query.clone_from(&saved.search_query);
         self.sync_search_matcher();
 
@@ -392,6 +396,7 @@ mod tests {
             scroll: 1,
             search_query: "target".into(),
             edits_only: false,
+            view_actor: None,
         };
         let snapshot = WorkspaceView {
             state_seq: 10,
@@ -543,6 +548,7 @@ mod tests {
             scroll: 2,
             search_query: "line".into(),
             edits_only: true,
+            view_actor: Some("worker-b".into()),
         };
         assert!(save_client_state(&root, "pane-a", &saved).await);
 
@@ -573,6 +579,7 @@ mod tests {
             scroll,
             search_query: String::new(),
             edits_only: false,
+            view_actor: None,
         }
     }
 

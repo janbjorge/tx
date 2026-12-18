@@ -19,8 +19,12 @@ first: reads (`peek`, `find`), refused programs (`✗`), staged
 transactions, commits (`✓`), and undos (`↶`).
 Each row shows how long ago it happened.
 A pause of a minute or more shows as a gap line.
-The header shows how long each agent has been idle, the staged count,
-and the refused count.
+The header shows the staged count and the refused count.
+With one agent it also shows how long that agent has been idle.
+With more agents, a strip under the header has one line per agent: its
+idle time, staged and refused counts, and newest event.
+Its refused count turns red while the agent has refusals since its
+last edit.
 The right pane follows the selected row: the diff of a transaction, or
 the whole reply that a refused program got.
 
@@ -43,6 +47,7 @@ The default session name is `default`.
 | `g` / `G`, `Home` / `End` | Go to the start or end of the active pane. |
 | `f` | Toggle follow mode. |
 | `e` | Show only transactions, or every event again. |
+| `1`-`5`, `0` | Show only the agent on that line of the strip, or every agent with `0`. |
 | `s` | Show or hide the script that made each transaction. |
 | `/` | Enter a search query. Press `Enter` to search. |
 | `Esc` | Clear the search. |

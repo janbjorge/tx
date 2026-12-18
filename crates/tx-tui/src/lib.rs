@@ -132,6 +132,8 @@ pub(crate) const BACKLOG_EVENTS: usize = MAX_ROWS;
 const GAP_MS: u64 = 60_000;
 /// An actor with an event this recent shows as active in the header.
 const ACTIVE_MS: u64 = 10_000;
+/// Agents that the strip lists, each with a digit key.
+const STRIP_AGENTS: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowKind {
@@ -310,6 +312,8 @@ struct WatchState {
     rows: Vec<Row>,
     row_sel: usize,
     edits_only: bool,
+    /// The agent whose rows the timeline shows; `None` shows every agent.
+    view_actor: Option<String>,
     now_ms: u64,
     diff_buffer: DiffBuffer,
     status_msg: String,
@@ -417,9 +421,13 @@ impl WatchState {
     }
 
     fn row_visible(&self, idx: usize) -> bool {
-        self.rows
-            .get(idx)
-            .is_some_and(|row| !self.edits_only || matches!(row.kind, RowKind::Tx(_)))
+        self.rows.get(idx).is_some_and(|row| {
+            (!self.edits_only || matches!(row.kind, RowKind::Tx(_)))
+                && self
+                    .view_actor
+                    .as_deref()
+                    .is_none_or(|actor| row.actor == actor)
+        })
     }
 
     fn first_visible_row(&self) -> usize {
@@ -491,16 +499,54 @@ impl WatchState {
 
     fn toggle_edits_only(&mut self) {
         self.edits_only = !self.edits_only;
-        if !self.row_visible(self.row_sel) {
-            let older = (self.row_sel..self.rows.len()).find(|&idx| self.row_visible(idx));
-            let idx = older.unwrap_or_else(|| self.first_visible_row());
-            self.select_row(idx);
-        }
+        self.reselect_visible();
         self.status_msg = if self.edits_only {
             "edits only".into()
         } else {
             "all events".into()
         };
+    }
+
+    /// Move off a row that the view hides: to the next older visible row,
+    /// else to the newest visible one.
+    fn reselect_visible(&mut self) {
+        if self.row_visible(self.row_sel) {
+            return;
+        }
+        let older = (self.row_sel..self.rows.len()).find(|&idx| self.row_visible(idx));
+        let idx = older.unwrap_or_else(|| self.first_visible_row());
+        self.select_row(idx);
+    }
+
+    /// Each actor with the index of its newest row, the most recent first.
+    fn agents(&self) -> Vec<(&str, usize)> {
+        let mut agents: Vec<(&str, usize)> = Vec::new();
+        for (idx, row) in self.rows.iter().enumerate() {
+            if !agents.iter().any(|(actor, _)| *actor == row.actor) {
+                agents.push((row.actor.as_str(), idx));
+            }
+        }
+        agents
+    }
+
+    /// Show only the rows of strip agent `slot`, counted from 1; 0 shows
+    /// every agent.
+    fn pick_agent(&mut self, slot: usize) {
+        if slot == 0 {
+            self.view_actor = None;
+            self.status_msg = "all agents".into();
+        } else {
+            let picked = self
+                .agents()
+                .get(slot - 1)
+                .map(|(actor, _)| (*actor).to_string());
+            let Some(actor) = picked.filter(|_| slot <= STRIP_AGENTS) else {
+                return;
+            };
+            self.status_msg = format!("only {actor}");
+            self.view_actor = Some(actor);
+        }
+        self.reselect_visible();
     }
 
     /// The refusals of the actor of row `idx`, from that row back to the
@@ -783,6 +829,7 @@ impl WatchState {
             rows: Vec::new(),
             row_sel: 0,
             edits_only: false,
+            view_actor: None,
             now_ms: 0,
             status_msg: String::new(),
             scroll: 0,
@@ -1297,6 +1344,12 @@ async fn handle_key(
             state.status_msg = format!("follow {}", if state.follow { "ON" } else { "OFF" });
         }
         KeyCode::Char('e') => state.toggle_edits_only(),
+        KeyCode::Char(digit @ '0'..='5') => {
+            let slot = digit
+                .to_digit(10)
+                .and_then(|slot| usize::try_from(slot).ok());
+            state.pick_agent(slot.unwrap_or(0));
+        }
         KeyCode::Char('U') => state.ask_undo(),
         KeyCode::Char('c') => state.ask_commit(),
         _ => {}
@@ -1359,29 +1412,18 @@ fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
         ),
         Span::raw("  "),
     ];
-    // The newest event of each actor, the most recent actor first.
-    let mut seen: Vec<(&str, u64)> = Vec::new();
-    for row in &state.rows {
-        if row.at_ms > 0 && !seen.iter().any(|(actor, _)| *actor == row.actor) {
-            seen.push((row.actor.as_str(), row.at_ms));
+    let agents = state.agents();
+    match agents.as_slice() {
+        [] => spans.push(Span::styled("waiting for agent activity...", dim)),
+        // With one agent the strip is hidden, so the header shows its idle time.
+        [(actor, newest)] => {
+            let (text, color) = idle_text(state.now_ms, state.rows[*newest].at_ms);
+            spans.push(Span::styled(
+                format!("{actor} {text}"),
+                Style::default().fg(color),
+            ));
         }
-    }
-    if seen.is_empty() {
-        spans.push(Span::styled("waiting for agent activity...", dim));
-    }
-    for (idx, (actor, at_ms)) in seen.iter().take(4).enumerate() {
-        if idx > 0 {
-            spans.push(Span::styled(" · ", dim));
-        }
-        let idle = state.now_ms.saturating_sub(*at_ms);
-        let (text, color) = if idle < ACTIVE_MS {
-            (format!("{actor} active"), Color::Green)
-        } else if idle < GAP_MS {
-            (format!("{actor} idle {}", long_age(idle)), Color::Gray)
-        } else {
-            (format!("{actor} idle {}", long_age(idle)), Color::Yellow)
-        };
-        spans.push(Span::styled(text, Style::default().fg(color)));
+        more => spans.push(Span::styled(format!("{} agents", more.len()), dim)),
     }
     let staged = state.txs.iter().filter(|tx| tx.status == "staged").count();
     let refused = state
@@ -1401,23 +1443,101 @@ fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+/// How long ago `at_ms` was, as `active` or `idle 2m14s`, and its color.
+fn idle_text(now_ms: u64, at_ms: u64) -> (String, Color) {
+    if at_ms == 0 {
+        return ("-".into(), Color::DarkGray);
+    }
+    let idle = now_ms.saturating_sub(at_ms);
+    if idle < ACTIVE_MS {
+        ("active".into(), Color::Green)
+    } else if idle < GAP_MS {
+        (format!("idle {}", long_age(idle)), Color::Gray)
+    } else {
+        (format!("idle {}", long_age(idle)), Color::Yellow)
+    }
+}
+
+/// One line per agent: its digit key, idle time, staged and refused
+/// counts, and its newest event. Refusals since its last edit show red.
+fn render_agents(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut lines = Vec::new();
+    for (slot, (actor, newest)) in state.agents().into_iter().take(STRIP_AGENTS).enumerate() {
+        let picked = state.view_actor.as_deref() == Some(actor);
+        let (idle, idle_color) = idle_text(state.now_ms, state.rows[newest].at_ms);
+        let staged = state
+            .txs
+            .iter()
+            .filter(|tx| tx.actor == actor && tx.status == "staged")
+            .count();
+        let refused = state
+            .rows
+            .iter()
+            .filter(|row| row.actor == actor && matches!(row.kind, RowKind::Refused { .. }))
+            .count();
+        let climbing = state.refusal_streak(newest) > 0;
+        let mut spans = vec![
+            Span::styled(
+                format!(" {} ", slot + 1),
+                if picked {
+                    Style::default().fg(Color::Black).bg(Color::Cyan)
+                } else {
+                    dim
+                },
+            ),
+            Span::styled(
+                format!(" {actor:<12} "),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("{idle:<12} "), Style::default().fg(idle_color)),
+            Span::styled(format!("{staged} staged  "), dim),
+            Span::styled(
+                format!("{refused} refused  "),
+                if climbing {
+                    Style::default().fg(Color::Red)
+                } else {
+                    dim
+                },
+            ),
+        ];
+        spans.extend(row_body(state, &state.rows[newest], None));
+        lines.push(Line::from(spans));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// The lines of the agent strip: one per agent, and none for a single agent.
+fn strip_height(state: &WatchState) -> u16 {
+    let agent_count = state.agents().len();
+    if agent_count < 2 {
+        return 0;
+    }
+    u16::try_from(agent_count.min(STRIP_AGENTS)).unwrap_or(0)
+}
+
 fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
     state.now_ms = now_ms();
+    let strip = strip_height(state);
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
+            Constraint::Length(strip),
             Constraint::Min(5),
             Constraint::Length(2),
         ])
         .split(frame.area());
 
     render_header(frame, outer[0], state);
+    if strip > 0 {
+        render_agents(frame, outer[1], state);
+    }
 
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
-        .split(outer[1]);
+        .split(outer[2]);
 
     state.diff_height = usize::from(body[1].height.saturating_sub(2).max(1));
     state.scroll = state.scroll.min(state.max_diff_scroll());
@@ -1459,7 +1579,7 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
                 }),
             ),
             Span::raw(
-                "  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [e] edits  [s] script  [o] open  [U] undo  [c] commit  [q] quit",
+                "  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [e] edits  [1-5/0] agent  [s] script  [o] open  [U] undo  [c] commit  [q] quit",
             ),
         ])
     };
@@ -1468,7 +1588,7 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
         state.status_msg.as_str(),
         Style::default().fg(Color::Magenta),
     ));
-    frame.render_widget(Paragraph::new(vec![status, keys]), outer[2]);
+    frame.render_widget(Paragraph::new(vec![status, keys]), outer[3]);
 }
 
 fn pane_border_style(active: bool) -> Style {
@@ -1498,6 +1618,15 @@ fn row_line(state: &WatchState, row: &Row, matcher: Option<&SearchMatcher>) -> L
         short_age(state.now_ms.saturating_sub(row.at_ms))
     };
     let mut spans = vec![Span::styled(format!("{age:>3} "), dim)];
+    spans.extend(row_body(state, row, matcher));
+    spans.push(Span::styled(format!("  @{}", row.actor), dim));
+    Line::from(spans)
+}
+
+/// What happened in `row`, without its age and actor.
+fn row_body(state: &WatchState, row: &Row, matcher: Option<&SearchMatcher>) -> Vec<Span<'static>> {
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut spans = Vec::new();
     match &row.kind {
         RowKind::Tx(id) => {
             if let Some(tx) = state.txs.iter().find(|tx| tx.id == *id) {
@@ -1546,8 +1675,7 @@ fn row_line(state: &WatchState, row: &Row, matcher: Option<&SearchMatcher>) -> L
             Style::default().fg(Color::Magenta),
         )),
     }
-    spans.push(Span::styled(format!("  @{}", row.actor), dim));
-    Line::from(spans)
+    spans
 }
 
 fn render_timeline(frame: &mut ratatui::Frame, area: Rect, state: &mut WatchState) {
@@ -1879,6 +2007,7 @@ mod tests {
             rows: Vec::new(),
             row_sel: 0,
             edits_only: false,
+            view_actor: None,
             now_ms: 0,
             diff_buffer: DiffBuffer::default(),
             status_msg: String::new(),
@@ -1977,6 +2106,34 @@ mod tests {
         assert_eq!(got[0], (20, &RowKind::Tx(5)));
         assert!(matches!(got[1], (10, RowKind::Focus { .. })));
         assert_eq!(got[2], (0, &RowKind::Tx(4)));
+    }
+
+    #[test]
+    fn agent_keys_narrow_the_timeline_to_one_agent() {
+        let mut state = sample_state(None, true);
+        apply_event(&mut state, peek_event("bob"), 1_000);
+        apply_event(&mut state, peek_event("alice"), 2_000);
+        apply_event(&mut state, refusal("two lines match"), 3_000);
+        let agents: Vec<&str> = state.agents().iter().map(|(actor, _)| *actor).collect();
+        assert_eq!(
+            agents,
+            ["alice", "bob"],
+            "the most recent agent comes first"
+        );
+
+        state.pick_agent(2);
+        assert_eq!(state.view_actor.as_deref(), Some("bob"));
+        assert_eq!(state.row_sel, 2, "the selection moves to bob's row");
+        assert_eq!(state.first_visible_row(), 2);
+
+        state.pick_agent(9);
+        assert_eq!(
+            state.view_actor.as_deref(),
+            Some("bob"),
+            "no agent on line 9"
+        );
+        state.pick_agent(0);
+        assert!(state.view_actor.is_none());
     }
 
     #[test]
