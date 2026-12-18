@@ -55,6 +55,10 @@ explosion or CRDT complexity. `docs/adr/` holds the settled decisions.
 - [Latency baseline](DAEMONLESS_LATENCY_2026-12-11.md): p50 and p95 of
   `tx` commands through the daemon, with a small and a large store.
   It is the baseline for the daemon removal.
+- [`tx run` views](tx-run/README.md): the shelved work on builds that
+  see staged edits. Clone timings and disk use on macOS, the ways to
+  get a union file system on macOS, and what other tools do. Gives
+  findings and makes no decision.
 
 ## Tags
 
