@@ -48,7 +48,7 @@ An older `tx` kept its state in `~/.cache/tx`.
 To keep that staged work, read [recovery](recovery.md) before you upgrade.
 
 For a fixed version, replace `latest/download` in the URL with
-`download/v0.8.2`.
+`download/v0.9.0`.
 Use the exact version URL for a prerelease.
 A prerelease does not replace the stable URL.
 
