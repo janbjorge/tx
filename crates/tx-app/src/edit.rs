@@ -153,7 +153,7 @@ impl<S: FileStore> Workspace<S> {
         let events = vec![Event::Conflict {
             actor: actor.to_string(),
             path: conflict_path.unwrap_or_default(),
-            reason: msg.lines().next().unwrap_or("conflict").to_string(),
+            reason: msg.trim_end().to_string(),
         }];
         self.record_events(&events);
         events

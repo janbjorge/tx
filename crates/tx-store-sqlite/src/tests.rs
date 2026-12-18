@@ -55,7 +55,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     drop(store);
 
     let reopened = SqliteStore::open(&path).expect("open second");
@@ -63,7 +63,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version_after, 9);
+    assert_eq!(version_after, 10);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -428,7 +428,7 @@ fn migration_v1_to_v2_to_v3_to_v4_preserves_sessions_and_defaults_base_version()
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
 
     let loaded = store
         .load_snapshot(LogDetail::Full)

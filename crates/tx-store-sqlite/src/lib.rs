@@ -12,7 +12,7 @@ use tx_app::{
     Store, TxRecord, TxStatus, WorkspaceSnapshot,
 };
 use tx_domain::buffer::{Buffer, LineDelta};
-use tx_domain::protocol::{ConflictInfo, Event, FocusInfo};
+use tx_domain::protocol::{ConflictInfo, Event, FocusInfo, StampedEvent};
 
 /// Newest events that the store keeps for readers that poll.
 pub const EVENT_LIMIT: u64 = 1000;
@@ -34,6 +34,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (7, include_str!("../migrations/0007_drop_metrics.sql")),
     (8, include_str!("../migrations/0008_events.sql")),
     (9, include_str!("../migrations/0009_reads.sql")),
+    (10, include_str!("../migrations/0010_event_time.sql")),
 ];
 
 pub struct SqliteStore {
@@ -195,12 +196,13 @@ impl SqliteStore {
 
     fn append_events(&mut self, events: &[(u64, Event)]) -> Result<()> {
         self.require_write_transaction()?;
+        let at_ms = now_ms();
         let mut insert = self
             .conn
-            .prepare_cached("INSERT INTO events (seq, frame_json) VALUES (?1, ?2)")?;
+            .prepare_cached("INSERT INTO events (seq, frame_json, at_ms) VALUES (?1, ?2, ?3)")?;
         for (seq, event) in events {
             let seq = i64::try_from(*seq).context("event seq out of range")?;
-            insert.execute(params![seq, serde_json::to_string(event)?])?;
+            insert.execute(params![seq, serde_json::to_string(event)?, at_ms])?;
         }
         let limit = i64::try_from(EVENT_LIMIT).unwrap_or(i64::MAX);
         self.conn.execute(
@@ -211,10 +213,24 @@ impl SqliteStore {
     }
 
     fn events_after(&self, seq: u64) -> Result<EventsAfter> {
+        Ok(match self.stamped_events_after(seq)? {
+            Some(events) => EventsAfter::Events(
+                events
+                    .into_iter()
+                    .map(|stamped| (stamped.seq, stamped.event))
+                    .collect(),
+            ),
+            None => EventsAfter::Gap,
+        })
+    }
+
+    /// The events after `seq` with the time each was saved, oldest first.
+    /// `None` means that the cap dropped events the reader has not seen.
+    pub fn stamped_events_after(&self, seq: u64) -> Result<Option<Vec<StampedEvent>>> {
         let after = i64::try_from(seq).unwrap_or(i64::MAX);
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT seq, frame_json FROM events WHERE seq > ?1 ORDER BY seq")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT seq, frame_json, at_ms FROM events WHERE seq > ?1 ORDER BY seq",
+        )?;
         let mut rows = stmt.query(params![after])?;
         let mut events = Vec::new();
         let mut expected = seq;
@@ -223,12 +239,29 @@ impl SqliteStore {
             expected = expected.saturating_add(1);
             // A missing number means the cap dropped events the reader has not seen.
             if u64::try_from(found).ok() != Some(expected) {
-                return Ok(EventsAfter::Gap);
+                return Ok(None);
             }
-            let frame_json: String = row.get(1)?;
-            events.push((expected, serde_json::from_str(&frame_json)?));
+            events.push(stamped_event(expected, row)?);
         }
-        Ok(EventsAfter::Events(events))
+        Ok(Some(events))
+    }
+
+    /// Up to `limit` of the newest events numbered `upto` or lower,
+    /// oldest first, for a reader that starts from a snapshot at `upto`.
+    pub fn recent_stamped_events(&self, upto: u64, limit: usize) -> Result<Vec<StampedEvent>> {
+        let upto = i64::try_from(upto).unwrap_or(i64::MAX);
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT seq, frame_json, at_ms FROM events WHERE seq <= ?1 ORDER BY seq DESC LIMIT ?2",
+        )?;
+        let mut rows = stmt.query(params![upto, limit])?;
+        let mut events = Vec::new();
+        while let Some(row) = rows.next()? {
+            let seq: i64 = row.get(0)?;
+            events.push(stamped_event(u64::try_from(seq).unwrap_or(0), row)?);
+        }
+        events.reverse();
+        Ok(events)
     }
 }
 
@@ -290,6 +323,25 @@ impl Store for SqliteStore {
     fn events_after(&self, seq: u64) -> Result<EventsAfter, String> {
         SqliteStore::events_after(self, seq).map_err(|err| format!("{err:#}"))
     }
+}
+
+/// One row of `SELECT seq, frame_json, at_ms FROM events`.
+fn stamped_event(seq: u64, row: &rusqlite::Row<'_>) -> Result<StampedEvent> {
+    let frame_json: String = row.get(1)?;
+    let at_ms: i64 = row.get(2)?;
+    Ok(StampedEvent {
+        seq,
+        at_ms: u64::try_from(at_ms).unwrap_or(0),
+        event: serde_json::from_str(&frame_json)?,
+    })
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 fn write_delta(conn: &Connection, delta: &PersistDelta) -> Result<()> {

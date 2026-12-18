@@ -46,8 +46,8 @@ The owner removed the single-edit commands on 2026-12-10, and then
 `tx batch` with its JSON ops. `exec` is the only edit command.
 
 Humans run `tx watch` in an adjacent terminal pane. It polls the events
-that each request saves (ADR-0009). It shows a transaction log, focus
-banner, colored diff view, and follow toggle. The `U` key requests undo;
+that each request saves (ADR-0009). It shows a timeline of reads,
+refusals, and transactions, a colored diff view, and a follow toggle.
 the `c` key requests commit.
 
 Rejected alternatives:

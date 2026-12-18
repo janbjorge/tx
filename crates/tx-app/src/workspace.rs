@@ -162,7 +162,8 @@ impl<S: FileStore> Workspace<S> {
                     self.recent_conflicts.push(ConflictInfo {
                         actor: actor.clone(),
                         path: path.clone(),
-                        reason: reason.clone(),
+                        // The full reason is in the event; status shows its first line.
+                        reason: reason.lines().next().unwrap_or_default().to_string(),
                     });
                     self.trim_recent_conflicts();
                 }

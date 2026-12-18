@@ -177,6 +177,14 @@ pub enum Event {
         end: usize,
         action: String,
     },
+    /// A `tx find` and the number of hits it printed.
+    Find {
+        actor: String,
+        pattern: String,
+        #[serde(default)]
+        paths: Vec<String>,
+        hits: usize,
+    },
     TxApplied {
         tx: TxSummary,
     },
@@ -195,6 +203,16 @@ pub enum Event {
         path: String,
         reason: String,
     },
+}
+
+/// A stored event with its sequence number and the Unix time in
+/// milliseconds when the store saved it. An event saved before the store
+/// kept times has `at_ms` 0.
+#[derive(Debug, Clone)]
+pub struct StampedEvent {
+    pub seq: u64,
+    pub at_ms: u64,
+    pub event: Event,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

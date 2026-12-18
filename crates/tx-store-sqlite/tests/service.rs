@@ -821,18 +821,25 @@ fn find_for(actor: &str, pattern: &str) -> Request {
 }
 
 #[test]
-fn a_find_with_nothing_to_save_takes_no_write_lock() {
+fn a_find_walks_in_a_read_transaction_and_writes_only_its_event() {
     let root = TempRoot::new("find-read");
-    // A first find saves the read, so the second has nothing new to save.
+    // A first find saves the read, so the second has only its event to save.
     root.run(find_for(ACTOR, "beta"));
     let mut store = Recording::new(root.store());
-    let resp = root
+    let handled = root
         .run_on(&mut store, find_for(ACTOR, "beta"))
-        .expect("find")
-        .response;
-    assert!(resp.output.contains("beta"), "{}", resp.output);
-    assert_eq!(store.begins, ["begin_read"]);
-    assert!(!store.wrote);
+        .expect("find");
+    assert!(
+        handled.response.output.contains("beta"),
+        "{}",
+        handled.response.output
+    );
+    // The walk runs under the read transaction; the write only saves the event.
+    assert_eq!(store.begins, ["begin_read", "begin"]);
+    assert!(matches!(
+        handled.events.as_slice(),
+        [(_, Event::Find { hits: 1, .. })]
+    ));
 }
 
 #[test]

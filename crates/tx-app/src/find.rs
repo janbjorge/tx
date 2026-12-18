@@ -150,7 +150,26 @@ impl<S: FileStore> Workspace<S> {
         } else if out.is_empty() {
             out.push_str("0 matches\n");
         }
-        (Response::ok(out), vec![])
+        let events = self.record_find(actor, pattern, paths, max.saturating_sub(remaining));
+        (Response::ok(out), events)
+    }
+
+    /// Record the event that lets a watcher see the search.
+    fn record_find(
+        &mut self,
+        actor: &str,
+        pattern: &str,
+        paths: &[String],
+        hits: usize,
+    ) -> Vec<Event> {
+        let events = vec![Event::Find {
+            actor: actor.to_string(),
+            pattern: pattern.to_string(),
+            paths: paths.to_vec(),
+            hits,
+        }];
+        self.record_events(&events);
+        events
     }
 }
 

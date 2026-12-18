@@ -1,11 +1,11 @@
-use crate::{FocusPane, MAX_WATCH_TXS, WatchState};
+use crate::{BACKLOG_EVENTS, FocusPane, MAX_WATCH_TXS, WatchState};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use tx_domain::protocol::{Event, FocusInfo, Request, Response, WorkspaceView};
+use tx_domain::protocol::{Event, Request, Response, StampedEvent, WorkspaceView};
 use tx_local::{EventFeed, send_local};
 
 /// How often watch reads the store for new events.
@@ -19,12 +19,21 @@ pub(crate) struct TuiSessionState {
     pub selected_tx_id: Option<u64>,
     pub scroll: usize,
     pub search_query: String,
+    #[serde(default)]
+    pub edits_only: bool,
 }
 
 pub(crate) enum SyncMessage {
-    Resynced { snapshot: Box<WorkspaceView> },
-    LiveEvent(Event),
-    Disconnected { reason: String },
+    /// A snapshot and the events at or before it, for the timeline.
+    Resynced {
+        snapshot: Box<WorkspaceView>,
+        backlog: Vec<StampedEvent>,
+    },
+    /// An event and the Unix time in ms when the store saved it.
+    LiveEvent(Event, u64),
+    Disconnected {
+        reason: String,
+    },
 }
 
 pub(crate) struct SessionSaver {
@@ -114,13 +123,14 @@ pub(crate) async fn load_snapshot(
     Ok(view)
 }
 
-/// Read the events after `seq` over `feed`, the kept connection. It
-/// opens the connection when there is none and drops it after a failure.
-async fn read_events_after(
+/// Run `read` on `feed`, the kept connection, off the async runtime.
+/// SQLite blocks. It opens the connection when there is none and drops it
+/// after a failure.
+async fn with_feed<T: Send + 'static>(
     root: &Path,
     feed: &mut Option<EventFeed>,
-    seq: u64,
-) -> Result<Option<Vec<(u64, Event)>>> {
+    read: impl FnOnce(&mut EventFeed) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let root = root.to_path_buf();
     let held = feed.take();
     let (held, result) = tokio::task::spawn_blocking(move || {
@@ -131,7 +141,7 @@ async fn read_events_after(
                 Err(err) => return (None, Err(err)),
             },
         };
-        let result = held.events_after(seq);
+        let result = read(&mut held);
         (Some(held), result)
     })
     .await?;
@@ -139,6 +149,29 @@ async fn read_events_after(
         *feed = held;
     }
     result
+}
+
+/// Read the events after `seq` over `feed`.
+async fn read_events_after(
+    root: &Path,
+    feed: &mut Option<EventFeed>,
+    seq: u64,
+) -> Result<Option<Vec<StampedEvent>>> {
+    with_feed(root, feed, move |held| held.events_after(seq)).await
+}
+
+/// A snapshot and the events at or before it, which the timeline shows
+/// as its history.
+pub(crate) async fn load_view(
+    root: &Path,
+    session: &str,
+    filter: Option<&str>,
+    feed: &mut Option<EventFeed>,
+) -> Result<(WorkspaceView, Vec<StampedEvent>)> {
+    let view = load_snapshot(root, session, filter).await?;
+    let upto = view.state_seq;
+    let backlog = with_feed(root, feed, move |held| held.recent(upto, BACKLOG_EVENTS)).await?;
+    Ok((view, backlog))
 }
 
 /// One poll. It reads the events after `cursor`. Without a cursor, or
@@ -156,9 +189,9 @@ async fn poll_once(
             Ok(Some(events)) => {
                 let mut next = seq;
                 let mut messages = Vec::with_capacity(events.len());
-                for (event_seq, event) in events {
-                    next = event_seq;
-                    messages.push(SyncMessage::LiveEvent(event));
+                for stamped in events {
+                    next = stamped.seq;
+                    messages.push(SyncMessage::LiveEvent(stamped.event, stamped.at_ms));
                 }
                 return (Some(next), messages);
             }
@@ -169,11 +202,14 @@ async fn poll_once(
             }
         }
     }
-    match load_snapshot(root, session, filter).await {
-        Ok(view) => {
+    match load_view(root, session, filter, feed).await {
+        Ok((view, backlog)) => {
             let next = view.state_seq;
             let snapshot = Box::new(view);
-            (Some(next), vec![SyncMessage::Resynced { snapshot }])
+            (
+                Some(next),
+                vec![SyncMessage::Resynced { snapshot, backlog }],
+            )
         }
         Err(err) => {
             let reason = format!("snapshot failed: {err}; retrying...");
@@ -231,19 +267,6 @@ pub(crate) async fn save_client_state(root: &Path, session: &str, state: &TuiSes
     resp.exit_code == 0
 }
 
-fn format_focus_banner(last_focus: Option<&FocusInfo>, state: &WatchState) -> String {
-    if let Some(focus) = last_focus {
-        return format!(
-            "[{}] {} {}:{}..{}",
-            focus.actor, focus.action, focus.path, focus.start, focus.end
-        );
-    }
-    if let Some(latest) = state.txs.first() {
-        return crate::tx_applied_banner(latest);
-    }
-    "waiting for agent activity...".into()
-}
-
 impl WatchState {
     pub(crate) fn to_session_state(&self) -> TuiSessionState {
         TuiSessionState {
@@ -252,6 +275,7 @@ impl WatchState {
             selected_tx_id: self.txs.get(self.selected).map(|tx| tx.id),
             scroll: self.scroll,
             search_query: self.search_query.clone(),
+            edits_only: self.edits_only,
         }
     }
 
@@ -294,17 +318,24 @@ impl WatchState {
     pub(crate) fn apply_session_state(&mut self, saved: &TuiSessionState) {
         self.focus = saved.focus;
         self.follow = saved.follow;
+        self.edits_only = saved.edits_only;
         self.search_query.clone_from(&saved.search_query);
         self.sync_search_matcher();
 
         self.restore_stream_cursor(saved);
     }
 
-    pub(crate) fn apply_snapshot(&mut self, snapshot: WorkspaceView, restore_client_state: bool) {
+    pub(crate) fn apply_snapshot(
+        &mut self,
+        snapshot: WorkspaceView,
+        backlog: &[StampedEvent],
+        restore_client_state: bool,
+    ) {
         let live_cursor = self.to_session_state();
         self.txs = snapshot.txs;
         self.rebuild_diff_buffer();
-        self.focus_banner = format_focus_banner(snapshot.last_focus.as_ref(), self);
+        self.rows = crate::timeline(&self.txs, backlog, self.filter.as_deref());
+        self.row_sel = 0;
 
         if restore_client_state {
             if let Some(raw_state) = snapshot.client_state
@@ -314,15 +345,15 @@ impl WatchState {
             } else if !self.txs.is_empty() {
                 self.select_tx(0);
             }
-            if let Some(conflict) = snapshot.recent_conflicts.last() {
-                self.status_msg = format!(
-                    "CONFLICT [{}] {}: {}",
-                    conflict.actor, conflict.path, conflict.reason
-                );
-            }
         } else {
             self.apply_session_state(&live_cursor);
             self.status_msg = "reconnected".into();
+        }
+        if self.follow {
+            let first = self.first_visible_row();
+            self.select_row(first);
+        } else {
+            self.sync_row_to_tx();
         }
     }
 }
@@ -333,7 +364,7 @@ mod tests {
     use crate::tests::sample_state_for_tests;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tx_domain::protocol::TxSummary;
+    use tx_domain::protocol::{FocusInfo, TxSummary};
 
     static SESSION_TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -360,6 +391,7 @@ mod tests {
             selected_tx_id: Some(2),
             scroll: 1,
             search_query: "target".into(),
+            edits_only: false,
         };
         let snapshot = WorkspaceView {
             state_seq: 10,
@@ -375,12 +407,13 @@ mod tests {
             client_state: Some(serde_json::to_value(&saved).expect("encode saved")),
         };
 
-        state.apply_snapshot(snapshot, true);
+        state.apply_snapshot(snapshot, &[], true);
         assert_eq!(state.focus, FocusPane::Diff);
         assert!(!state.follow);
         assert_eq!(state.selected, 1);
         assert_eq!(state.search_query, "target");
-        assert!(state.focus_banner.contains("b.rs:1..5"));
+        assert_eq!(state.rows.len(), 2, "each held tx has a timeline row");
+        assert_eq!(state.row_sel, 1, "the timeline follows the restored tx");
 
         // Corrupt client_state JSON falls back cleanly without panicking.
         let mut fallback = sample_state_for_tests();
@@ -391,7 +424,7 @@ mod tests {
             recent_conflicts: Vec::new(),
             client_state: Some(serde_json::json!({"focus": "unknown_future_pane"})),
         };
-        fallback.apply_snapshot(bad_snapshot, true);
+        fallback.apply_snapshot(bad_snapshot, &[], true);
         assert_eq!(fallback.focus, FocusPane::Transactions);
         assert_eq!(fallback.selected, 0);
     }
@@ -436,7 +469,7 @@ mod tests {
             .expect("sync channel open");
         assert!(matches!(
             received,
-            SyncMessage::LiveEvent(Event::TxApplied { .. })
+            SyncMessage::LiveEvent(Event::TxApplied { .. }, at_ms) if at_ms > 0
         ));
         remove_root(&root);
     }
@@ -472,10 +505,19 @@ mod tests {
             .await
             .expect("gap must reload a snapshot")
             .expect("sync channel open");
-        let SyncMessage::Resynced { snapshot } = received else {
+        let SyncMessage::Resynced { snapshot, backlog } = received else {
             panic!("gap must send a full snapshot first");
         };
         assert!(snapshot.state_seq >= 1001, "seq {}", snapshot.state_seq);
+        assert_eq!(
+            backlog.len(),
+            BACKLOG_EVENTS,
+            "a reload reads the newest events"
+        );
+        assert_eq!(
+            backlog.last().map(|stamped| stamped.seq),
+            Some(snapshot.state_seq)
+        );
 
         // After the reload the cursor is current, so a new event arrives live.
         let resp = request(&root, uppercase_line2_exec()).await.expect("exec");
@@ -486,7 +528,7 @@ mod tests {
             .expect("sync channel open");
         assert!(matches!(
             live,
-            SyncMessage::LiveEvent(Event::TxApplied { .. })
+            SyncMessage::LiveEvent(Event::TxApplied { .. }, _)
         ));
         remove_root(&root);
     }
@@ -500,6 +542,7 @@ mod tests {
             selected_tx_id: Some(3),
             scroll: 2,
             search_query: "line".into(),
+            edits_only: true,
         };
         assert!(save_client_state(&root, "pane-a", &saved).await);
 
@@ -529,6 +572,7 @@ mod tests {
             selected_tx_id,
             scroll,
             search_query: String::new(),
+            edits_only: false,
         }
     }
 

@@ -14,7 +14,15 @@ Run this command from the workspace:
 tx watch
 ```
 
-The transaction view shows who changed each file and why.
+The timeline on the left shows each agent's work as it happens, newest
+first: reads (`peek`, `find`), refused programs (`✗`), staged
+transactions, commits (`✓`), and undos (`↶`).
+Each row shows how long ago it happened.
+A pause of a minute or more shows as a gap line.
+The header shows how long each agent has been idle, the staged count,
+and the refused count.
+The right pane follows the selected row: the diff of a transaction, or
+the whole reply that a refused program got.
 
 Follow an agent named `worker-a` with a named review session:
 
@@ -34,6 +42,7 @@ The default session name is `default`.
 | `d` / `u`, `PageDown` / `PageUp`, `Ctrl-d` / `Ctrl-u` | Scroll the content pane a page. |
 | `g` / `G`, `Home` / `End` | Go to the start or end of the active pane. |
 | `f` | Toggle follow mode. |
+| `e` | Show only transactions, or every event again. |
 | `s` | Show or hide the script that made each transaction. |
 | `/` | Enter a search query. Press `Enter` to search. |
 | `Esc` | Clear the search. |
@@ -63,8 +72,9 @@ the selected transaction's first file.
 Other editors open only the after snapshot.
 
 Closing the view does not discard staged changes.
-The state database saves the selection, scroll position, search, and
-follow state.
+The state database saves the selection, scroll position, search, follow
+state, and the `e` filter.
+Events saved before tx kept times show `-` as their age.
 Reopen the same session to restore its saved view.
 The view reads new events every 100 ms.
 After a failed read or missed events, it restores the current workspace

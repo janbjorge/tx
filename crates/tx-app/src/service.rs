@@ -84,9 +84,10 @@ enum Mode {
 /// The end of one run: the reply, or the file store back for a rerun.
 enum Ran<F> {
     Done(Handled),
-    /// The reply of a probe whose only change is new reads. A read row
-    /// stays true whatever happens after it, so no rerun is needed.
-    SaveReads(Handled, Box<PersistDelta>),
+    /// The reply of a probe whose only changes are new reads and find
+    /// events. A read row stays true whatever happens after it, so no rerun
+    /// is needed. The events get their numbers when they are saved.
+    SaveReads(Handled, Box<PersistDelta>, Vec<Event>),
     NeedsWrite(F),
 }
 
@@ -118,10 +119,13 @@ pub fn handle<F: FileStore, S: Store>(
         store.begin_read()?;
         match run(files, store, req.clone(), Mode::Probe) {
             Ok(Ran::Done(handled)) => return finish(store, Ok(handled)),
-            Ok(Ran::SaveReads(handled, delta)) => {
+            Ok(Ran::SaveReads(mut handled, mut delta, events)) => {
                 store.rollback()?;
                 store.begin()?;
-                let saved = store.apply(&delta).map(|()| handled);
+                let saved = save_probe(store, &mut delta, events).map(|numbered| {
+                    handled.events = numbered;
+                    handled
+                });
                 return finish(store, saved);
             }
             Ok(Ran::NeedsWrite(returned)) => {
@@ -176,12 +180,21 @@ fn run<F: FileStore, S: Store>(
     populate_observation_delta(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
     record_reloaded_buffers(&ws, &versions_before, &mut delta);
-    if mode == Mode::Probe && events.is_empty() && !delta.is_empty() && delta.is_empty_but_reads() {
-        let handled = Handled {
-            response,
-            events: Vec::new(),
-        };
-        return Ok(Ran::SaveReads(handled, Box::new(delta)));
+    if mode == Mode::Probe
+        && events
+            .iter()
+            .all(|event| matches!(event, Event::Find { .. }))
+    {
+        // A find event gets its number in the write transaction that saves it.
+        let state_seq = delta.state_seq.take();
+        if delta.is_empty_but_reads() && !(delta.is_empty() && events.is_empty()) {
+            let handled = Handled {
+                response,
+                events: Vec::new(),
+            };
+            return Ok(Ran::SaveReads(handled, Box::new(delta), events));
+        }
+        delta.state_seq = state_seq;
     }
     if mode == Mode::Probe && !(delta.is_empty() && events.is_empty()) {
         return Ok(Ran::NeedsWrite(ws.into_store()));
@@ -213,6 +226,26 @@ fn save<S: Store>(
         store.append_events(&numbered)?;
     }
     Ok(numbered)
+}
+
+/// Save what a probe found in a write transaction. Another request may
+/// have saved events since the probe read `state_seq`, so the events get
+/// numbers after the stored one.
+fn save_probe<S: Store>(
+    store: &mut S,
+    delta: &mut PersistDelta,
+    events: Vec<Event>,
+) -> Result<Vec<(u64, Event)>, String> {
+    if events.is_empty() {
+        store.apply(delta)?;
+        return Ok(Vec::new());
+    }
+    let start_seq = store
+        .load_snapshot_of(LogDetail::Summary, &[])?
+        .map_or(0, |snapshot| snapshot.state_seq);
+    let count = u64::try_from(events.len()).unwrap_or(u64::MAX);
+    delta.state_seq = Some(start_seq.saturating_add(count));
+    save(store, start_seq, events, delta)
 }
 
 /// Run `work` on the state of one store transaction, for a use case that

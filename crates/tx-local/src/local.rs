@@ -4,8 +4,8 @@
 use crate::root::state_db_path;
 use anyhow::{Result, anyhow};
 use std::path::Path;
-use tx_app::{EventsAfter, Job, OsFileStore, RunReport, Store, Tracked, ViewHost, handle, run};
-use tx_domain::protocol::{Event, Request, Response};
+use tx_app::{Job, OsFileStore, RunReport, Tracked, ViewHost, handle, run};
+use tx_domain::protocol::{Request, Response, StampedEvent};
 use tx_store_sqlite::SqliteStore;
 
 /// Run `req` in this process against the workspace at `root`.
@@ -45,22 +45,26 @@ impl EventFeed {
 
     /// The stored events after `seq`, oldest first. `None` means that the
     /// store dropped some of them, so the reader must load a snapshot.
-    pub fn events_after(&mut self, seq: u64) -> Result<Option<Vec<(u64, Event)>>> {
+    pub fn events_after(&mut self, seq: u64) -> Result<Option<Vec<StampedEvent>>> {
         // Read the version before the events: a commit during the query
         // then shows as a new version at the next call.
         let version = self.store.data_version()?;
         if self.seen == Some((version, seq)) {
             return Ok(Some(Vec::new()));
         }
-        let EventsAfter::Events(events) =
-            Store::events_after(&self.store, seq).map_err(|err| anyhow!(err))?
-        else {
+        let Some(events) = self.store.stamped_events_after(seq)? else {
             self.seen = None;
             return Ok(None);
         };
-        let next = events.last().map_or(seq, |(last, _)| *last);
+        let next = events.last().map_or(seq, |last| last.seq);
         self.seen = Some((version, next));
         Ok(Some(events))
+    }
+
+    /// Up to `limit` of the newest events numbered `upto` or lower,
+    /// oldest first: the history before a snapshot at `upto`.
+    pub fn recent(&self, upto: u64, limit: usize) -> Result<Vec<StampedEvent>> {
+        self.store.recent_stamped_events(upto, limit)
     }
 }
 
@@ -101,7 +105,7 @@ mod tests {
         // send_local opens its own connection, as another tx process does.
         peek(&root);
         let events = feed.events_after(0).expect("read").expect("no gap");
-        let Some(&(next, _)) = events.last() else {
+        let Some(next) = events.last().map(|last| last.seq) else {
             panic!("the peek must reach the feed");
         };
         let after = feed.events_after(next).expect("read").expect("no gap");

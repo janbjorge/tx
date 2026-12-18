@@ -957,8 +957,7 @@ impl<S: FileStore> Workspace<S> {
     }
 
     /// The reply for the failed statements. The code and the path come
-    /// from the first failure. The event log keeps the first line of the
-    /// reply.
+    /// from the first failure. The event keeps the whole reply.
     fn reject_program(
         &mut self,
         source: &str,

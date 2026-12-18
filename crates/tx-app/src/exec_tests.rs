@@ -2363,10 +2363,14 @@ fn several_failures_are_recorded_once_with_the_first_path() {
     }
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].0, "f.txt");
-    assert_eq!(
-        conflicts[0].1,
-        "error: `where` text `zulu` locates no line of f.txt@v1"
+    // The event keeps the whole reply, so a watcher sees every failure.
+    assert_eq!(conflicts[0].1, response.output.trim_end());
+    assert!(
+        conflicts[0]
+            .1
+            .starts_with("error: `where` text `zulu` locates no line of f.txt@v1\n")
     );
+    assert!(conflicts[0].1.contains("g.txt"), "{}", conflicts[0].1);
 }
 
 #[test]

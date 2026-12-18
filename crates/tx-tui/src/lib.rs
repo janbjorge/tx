@@ -13,17 +13,17 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use session::{SessionSaver, SyncMessage, load_snapshot, request, spawn_sync_worker};
+use session::{SessionSaver, SyncMessage, load_view, request, spawn_sync_worker};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
-use tx_domain::protocol::{Event, Request, TxFileDiff, TxSummary};
+use tx_domain::protocol::{Event, Request, StampedEvent, TxFileDiff, TxSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,6 +124,176 @@ impl DiffBuffer {
 
 const MAX_WATCH_TXS: usize = 100;
 
+/// Rows the timeline keeps, newest first.
+const MAX_ROWS: usize = 500;
+/// Events that watch reads from before its snapshot, for the timeline.
+pub(crate) const BACKLOG_EVENTS: usize = MAX_ROWS;
+/// A pause of at least this long between two rows shows as a gap line.
+const GAP_MS: u64 = 60_000;
+/// An actor with an event this recent shows as active in the header.
+const ACTIVE_MS: u64 = 10_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowKind {
+    Tx(u64),
+    Focus {
+        action: String,
+        path: String,
+        start: usize,
+        end: usize,
+    },
+    Find {
+        pattern: String,
+        paths: Vec<String>,
+        hits: usize,
+    },
+    Refused {
+        path: String,
+        reason: String,
+    },
+    Committed {
+        files: Vec<String>,
+    },
+    Reverted {
+        tx_id: u64,
+    },
+}
+
+/// One timeline line: an event, its actor, and the Unix time in ms when
+/// the store saved it, 0 when unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    at_ms: u64,
+    actor: String,
+    kind: RowKind,
+}
+
+impl Row {
+    /// The row for `ev`, or `None` when the filter hides its actor.
+    fn of(ev: &Event, at_ms: u64, filter: Option<&str>) -> Option<Self> {
+        let (actor, kind) = match ev {
+            Event::Focus {
+                actor,
+                path,
+                start,
+                end,
+                action,
+            } => (
+                actor,
+                RowKind::Focus {
+                    action: action.clone(),
+                    path: path.clone(),
+                    start: *start,
+                    end: *end,
+                },
+            ),
+            Event::Find {
+                actor,
+                pattern,
+                paths,
+                hits,
+            } => (
+                actor,
+                RowKind::Find {
+                    pattern: pattern.clone(),
+                    paths: paths.clone(),
+                    hits: *hits,
+                },
+            ),
+            Event::TxApplied { tx } => (&tx.actor, RowKind::Tx(tx.id)),
+            Event::Conflict {
+                actor,
+                path,
+                reason,
+            } => (
+                actor,
+                RowKind::Refused {
+                    path: path.clone(),
+                    reason: reason.clone(),
+                },
+            ),
+            // A commit or an undo changes the status of filtered txs, so the
+            // filter keeps them.
+            Event::Committed { files, actor, .. } => {
+                return Some(Self {
+                    at_ms,
+                    actor: actor.clone(),
+                    kind: RowKind::Committed {
+                        files: files.clone(),
+                    },
+                });
+            }
+            Event::TxReverted { tx_id, actor } => {
+                return Some(Self {
+                    at_ms,
+                    actor: actor.clone(),
+                    kind: RowKind::Reverted { tx_id: *tx_id },
+                });
+            }
+        };
+        matches_filter(filter, actor).then(|| Self {
+            at_ms,
+            actor: actor.clone(),
+            kind,
+        })
+    }
+}
+
+/// The timeline of a snapshot, newest first: a row for each event of
+/// `backlog` (oldest first), then a row without a time for each tx of
+/// `txs` whose event the store no longer keeps.
+fn timeline(txs: &[TxSummary], backlog: &[StampedEvent], filter: Option<&str>) -> Vec<Row> {
+    let held = |id: u64| txs.iter().any(|tx| tx.id == id);
+    let mut rows: Vec<Row> = backlog
+        .iter()
+        .rev()
+        .filter_map(|stamped| Row::of(&stamped.event, stamped.at_ms, filter))
+        .filter(|row| match row.kind {
+            RowKind::Tx(id) => held(id),
+            _ => true,
+        })
+        .collect();
+    for tx in txs {
+        if !rows.iter().any(|row| row.kind == RowKind::Tx(tx.id)) {
+            rows.push(Row {
+                at_ms: 0,
+                actor: tx.actor.clone(),
+                kind: RowKind::Tx(tx.id),
+            });
+        }
+    }
+    rows
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// A short age for a timeline row: `45s`, `3m`, `2h`, or `4d`.
+fn short_age(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86_400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
+    }
+}
+
+/// A duration with its second unit: `45s`, `3m12s`, or `2h05m`.
+fn long_age(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m{:02}s", secs / 60, secs % 60),
+        _ => format!("{}h{:02}m", secs / 3600, secs % 3600 / 60),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectionState {
     Connected,
@@ -137,7 +307,10 @@ struct WatchState {
     focus: FocusPane,
     follow: bool,
     filter: Option<String>,
-    focus_banner: String,
+    rows: Vec<Row>,
+    row_sel: usize,
+    edits_only: bool,
+    now_ms: u64,
     diff_buffer: DiffBuffer,
     status_msg: String,
     scroll: usize,
@@ -192,6 +365,9 @@ impl WatchState {
     }
 
     fn selected_open_target(&self) -> Option<OpenTarget> {
+        if !self.row_is_tx() {
+            return None;
+        }
         let tx = self.txs.get(self.selected)?;
         tx.files.first().map(|path| OpenTarget {
             tx_id: tx.id,
@@ -240,6 +416,110 @@ impl WatchState {
         }
     }
 
+    fn row_visible(&self, idx: usize) -> bool {
+        self.rows
+            .get(idx)
+            .is_some_and(|row| !self.edits_only || matches!(row.kind, RowKind::Tx(_)))
+    }
+
+    fn first_visible_row(&self) -> usize {
+        (0..self.rows.len())
+            .find(|&idx| self.row_visible(idx))
+            .unwrap_or(0)
+    }
+
+    /// Whether the right pane shows the diff stream: the selected row is a
+    /// tx that watch holds, or there is no row.
+    fn row_is_tx(&self) -> bool {
+        self.rows.get(self.row_sel).is_none_or(
+            |row| matches!(row.kind, RowKind::Tx(id) if self.txs.iter().any(|tx| tx.id == id)),
+        )
+    }
+
+    fn select_row(&mut self, idx: usize) {
+        let Some(row) = self.rows.get(idx) else {
+            return;
+        };
+        let tx_id = match row.kind {
+            RowKind::Tx(id) => Some(id),
+            _ => None,
+        };
+        self.row_sel = idx;
+        if let Some(id) = tx_id
+            && let Some(tx_idx) = self.txs.iter().position(|tx| tx.id == id)
+        {
+            self.selected = tx_idx;
+            if let Some(start) = self.diff_buffer.section_start(tx_idx) {
+                self.scroll = start.min(self.max_diff_scroll());
+            }
+        }
+    }
+
+    /// Move to the next visible row, the older one when `older`.
+    fn step_row(&mut self, older: bool) {
+        let next = if older {
+            (self.row_sel + 1..self.rows.len()).find(|&idx| self.row_visible(idx))
+        } else {
+            (0..self.row_sel.min(self.rows.len()))
+                .rev()
+                .find(|&idx| self.row_visible(idx))
+        };
+        if let Some(idx) = next {
+            self.select_row(idx);
+        }
+    }
+
+    /// Point the timeline at the row of the selected tx.
+    fn sync_row_to_tx(&mut self) {
+        let Some(id) = self.txs.get(self.selected).map(|tx| tx.id) else {
+            return;
+        };
+        if let Some(idx) = self.rows.iter().position(|row| row.kind == RowKind::Tx(id)) {
+            self.row_sel = idx;
+        }
+    }
+
+    fn push_row(&mut self, row: Row) {
+        self.rows.insert(0, row);
+        self.rows.truncate(MAX_ROWS);
+        self.row_sel = if self.follow {
+            self.first_visible_row()
+        } else {
+            (self.row_sel + 1).min(self.rows.len() - 1)
+        };
+    }
+
+    fn toggle_edits_only(&mut self) {
+        self.edits_only = !self.edits_only;
+        if !self.row_visible(self.row_sel) {
+            let older = (self.row_sel..self.rows.len()).find(|&idx| self.row_visible(idx));
+            let idx = older.unwrap_or_else(|| self.first_visible_row());
+            self.select_row(idx);
+        }
+        self.status_msg = if self.edits_only {
+            "edits only".into()
+        } else {
+            "all events".into()
+        };
+    }
+
+    /// The refusals of the actor of row `idx`, from that row back to the
+    /// actor's last tx.
+    fn refusal_streak(&self, idx: usize) -> usize {
+        let Some(actor) = self.rows.get(idx).map(|row| row.actor.as_str()) else {
+            return 0;
+        };
+        let mut count = 0;
+        for row in self.rows[idx..].iter().filter(|row| row.actor == actor) {
+            match row.kind {
+                RowKind::Refused { .. } => count += 1,
+                RowKind::Tx(_) => break,
+                _ => {}
+            }
+        }
+        count
+    }
+
     fn viewport_title(&self) -> String {
         let Some(tx) = self.txs.get(self.selected) else {
             return "Live Viewport".into();
@@ -258,12 +538,14 @@ impl WatchState {
             if let Some(start) = self.diff_buffer.section_start(idx) {
                 self.scroll = start.min(self.max_diff_scroll());
             }
+            self.sync_row_to_tx();
         }
     }
 
     fn sync_selected_from_scroll(&mut self) {
         if let Some(tx_idx) = self.diff_buffer.tx_index_at_line(self.scroll) {
             self.selected = tx_idx;
+            self.sync_row_to_tx();
         }
     }
 
@@ -278,6 +560,9 @@ impl WatchState {
     }
 
     fn scroll_diff_down(&mut self, amount: usize) {
+        if !self.row_is_tx() {
+            return;
+        }
         let max_scroll = self.max_diff_scroll();
         let next = self.scroll.saturating_add(amount).min(max_scroll);
         if next != self.scroll {
@@ -290,6 +575,9 @@ impl WatchState {
     }
 
     fn scroll_diff_up(&mut self, amount: usize) {
+        if !self.row_is_tx() {
+            return;
+        }
         let next = self.scroll.saturating_sub(amount);
         if next != self.scroll {
             self.scroll = next;
@@ -393,7 +681,8 @@ impl WatchState {
         match self.focus {
             FocusPane::Transactions => {
                 self.follow = false;
-                self.select_tx(0);
+                let first = self.first_visible_row();
+                self.select_row(first);
             }
             FocusPane::Diff => {
                 self.scroll = 0;
@@ -406,8 +695,11 @@ impl WatchState {
         match self.focus {
             FocusPane::Transactions => {
                 self.follow = false;
-                if !self.txs.is_empty() {
-                    self.select_tx(self.txs.len() - 1);
+                if let Some(last) = (0..self.rows.len())
+                    .rev()
+                    .find(|&idx| self.row_visible(idx))
+                {
+                    self.select_row(last);
                 }
             }
             FocusPane::Diff => {
@@ -459,18 +751,14 @@ impl WatchState {
             KeyCode::Char('j') | KeyCode::Down => match self.focus {
                 FocusPane::Transactions => {
                     self.follow = false;
-                    if self.selected + 1 < self.txs.len() {
-                        self.select_tx(self.selected + 1);
-                    }
+                    self.step_row(true);
                 }
                 FocusPane::Diff => self.scroll_diff_down(1),
             },
             KeyCode::Char('k') | KeyCode::Up => match self.focus {
                 FocusPane::Transactions => {
                     self.follow = false;
-                    if self.selected > 0 {
-                        self.select_tx(self.selected - 1);
-                    }
+                    self.step_row(false);
                 }
                 FocusPane::Diff => self.scroll_diff_up(1),
             },
@@ -492,7 +780,10 @@ impl WatchState {
             focus: FocusPane::Transactions,
             follow: true,
             filter,
-            focus_banner: "waiting for agent activity...".into(),
+            rows: Vec::new(),
+            row_sel: 0,
+            edits_only: false,
+            now_ms: 0,
             status_msg: String::new(),
             scroll: 0,
             diff_height: 20,
@@ -558,10 +849,10 @@ impl Drop for TerminalGuard {
 }
 
 pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -> Result<()> {
-    let snapshot = load_snapshot(&root, &session, filter.as_deref()).await?;
+    let (snapshot, backlog) = load_view(&root, &session, filter.as_deref(), &mut None).await?;
     let cursor = snapshot.state_seq;
     let mut state = WatchState::new(Vec::new(), filter.clone());
-    state.apply_snapshot(snapshot, true);
+    state.apply_snapshot(snapshot, &backlog, true);
 
     let mut saver = SessionSaver::new(session.clone(), state.to_session_state());
     let mut sync_rx = spawn_sync_worker(root.clone(), session, filter, cursor);
@@ -669,14 +960,14 @@ async fn handle_input_event(ev: CEvent, root: &Path, state: &mut WatchState) -> 
 
 fn apply_sync_message(state: &mut WatchState, saver: &mut SessionSaver, msg: SyncMessage) {
     match msg {
-        SyncMessage::Resynced { snapshot } => {
+        SyncMessage::Resynced { snapshot, backlog } => {
             state.connection = ConnectionState::Connected;
-            state.apply_snapshot(*snapshot, false);
+            state.apply_snapshot(*snapshot, &backlog, false);
             saver.resume_after_reconnect(&state.to_session_state());
         }
-        SyncMessage::LiveEvent(ev) => {
+        SyncMessage::LiveEvent(ev, at_ms) => {
             state.connection = ConnectionState::Connected;
-            apply_event(state, ev);
+            apply_event(state, ev, at_ms);
         }
         SyncMessage::Disconnected { reason } => {
             state.connection = ConnectionState::Disconnected;
@@ -730,6 +1021,8 @@ async fn watch_loop(
     saver: &mut SessionSaver,
 ) -> Result<()> {
     let mut dirty = true;
+    // Redraw each second so the ages and idle times stay current.
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         if dirty {
             // Synchronized updates batch the frame atomically in terminals that support DEC 2026.
@@ -768,6 +1061,7 @@ async fn watch_loop(
                     saver.pause_until_reconnect(&current);
                 }
             }
+            _ = tick.tick() => dirty = true,
         }
 
         if open_editor {
@@ -997,9 +1291,12 @@ async fn handle_key(
             if state.follow {
                 state.selected = 0;
                 state.scroll = 0;
+                let first = state.first_visible_row();
+                state.select_row(first);
             }
             state.status_msg = format!("follow {}", if state.follow { "ON" } else { "OFF" });
         }
+        KeyCode::Char('e') => state.toggle_edits_only(),
         KeyCode::Char('U') => state.ask_undo(),
         KeyCode::Char('c') => state.ask_commit(),
         _ => {}
@@ -1018,73 +1315,41 @@ fn matches_filter(filter: Option<&str>, actor: &str) -> bool {
     filter.is_none_or(|expected| actor == expected)
 }
 
-/// The banner for a transaction that an actor applied.
-pub(crate) fn tx_applied_banner(tx: &TxSummary) -> String {
-    format!(
-        "[{}] tx#{} (+{} -{}) {}",
-        tx.actor,
-        tx.id,
-        tx.added,
-        tx.removed,
-        tx.files.join(",")
-    )
-}
-
-fn apply_event(state: &mut WatchState, ev: Event) {
+fn apply_event(state: &mut WatchState, ev: Event, at_ms: u64) {
+    let row = Row::of(&ev, at_ms, state.filter.as_deref());
     match ev {
-        Event::Focus {
-            actor,
-            path,
-            start,
-            end,
-            action,
-        } => {
-            if !matches_filter(state.filter.as_deref(), &actor) {
-                return;
-            }
-            state.focus_banner = format!("[{actor}] {action} {path}:{start}..{end}");
-        }
         Event::TxApplied { tx } => {
-            if !matches_filter(state.filter.as_deref(), &tx.actor) {
+            if row.is_none() {
                 return;
             }
-            state.focus_banner = tx_applied_banner(&tx);
             state.prepend_tx(tx);
         }
-        Event::TxReverted { tx_id, actor } => {
+        Event::TxReverted { tx_id, .. } => {
             for item in &mut state.txs {
                 if item.id == tx_id {
                     item.status = "reverted".into();
                 }
             }
             state.rebuild_diff_buffer();
-            state.status_msg = format!("tx#{tx_id} reverted by {actor}");
         }
-        Event::Committed {
-            files,
-            tx_ids,
-            actor,
-        } => {
+        Event::Committed { tx_ids, .. } => {
             for item in &mut state.txs {
                 if item.status == "staged" && tx_ids.contains(&item.id) {
                     item.status = "committed".into();
                 }
             }
             state.rebuild_diff_buffer();
-            state.status_msg = format!("committed {} files ({actor})", files.len());
         }
-        Event::Conflict {
-            actor,
-            path,
-            reason,
-        } => {
-            state.status_msg = format!("CONFLICT [{actor}] {path}: {reason}");
-        }
+        Event::Focus { .. } | Event::Find { .. } | Event::Conflict { .. } => {}
+    }
+    if let Some(row) = row {
+        state.push_row(row);
     }
 }
 
 fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
-    let header = Paragraph::new(Line::from(vec![
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut spans = vec![
         Span::styled(
             " tx watch ",
             Style::default()
@@ -1093,18 +1358,57 @@ fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(&state.focus_banner, Style::default().fg(Color::Yellow)),
-    ]));
-    frame.render_widget(header, area);
+    ];
+    // The newest event of each actor, the most recent actor first.
+    let mut seen: Vec<(&str, u64)> = Vec::new();
+    for row in &state.rows {
+        if row.at_ms > 0 && !seen.iter().any(|(actor, _)| *actor == row.actor) {
+            seen.push((row.actor.as_str(), row.at_ms));
+        }
+    }
+    if seen.is_empty() {
+        spans.push(Span::styled("waiting for agent activity...", dim));
+    }
+    for (idx, (actor, at_ms)) in seen.iter().take(4).enumerate() {
+        if idx > 0 {
+            spans.push(Span::styled(" · ", dim));
+        }
+        let idle = state.now_ms.saturating_sub(*at_ms);
+        let (text, color) = if idle < ACTIVE_MS {
+            (format!("{actor} active"), Color::Green)
+        } else if idle < GAP_MS {
+            (format!("{actor} idle {}", long_age(idle)), Color::Gray)
+        } else {
+            (format!("{actor} idle {}", long_age(idle)), Color::Yellow)
+        };
+        spans.push(Span::styled(text, Style::default().fg(color)));
+    }
+    let staged = state.txs.iter().filter(|tx| tx.status == "staged").count();
+    let refused = state
+        .rows
+        .iter()
+        .filter(|row| matches!(row.kind, RowKind::Refused { .. }))
+        .count();
+    spans.push(Span::styled(format!("   {staged} staged · "), dim));
+    spans.push(Span::styled(
+        format!("{refused} refused"),
+        if refused > 0 {
+            Style::default().fg(Color::Red)
+        } else {
+            dim
+        },
+    ));
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
+    state.now_ms = now_ms();
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Min(5),
-            Constraint::Length(1),
+            Constraint::Length(2),
         ])
         .split(frame.area());
 
@@ -1117,16 +1421,20 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
 
     state.diff_height = usize::from(body[1].height.saturating_sub(2).max(1));
     state.scroll = state.scroll.min(state.max_diff_scroll());
-    render_tx_list(frame, body[0], state);
-    render_diff_pane(frame, body[1], state);
+    render_timeline(frame, body[0], state);
+    if state.row_is_tx() {
+        render_diff_pane(frame, body[1], state);
+    } else {
+        render_detail_pane(frame, body[1], state);
+    }
 
     let follow_badge = if state.follow {
         "FOLLOW:ON"
     } else {
         "FOLLOW:OFF"
     };
-    let footer = if state.search_mode {
-        Paragraph::new(Line::from(vec![
+    let keys = if state.search_mode {
+        Line::from(vec![
             Span::styled(
                 " SEARCH ",
                 Style::default()
@@ -1139,9 +1447,9 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
                 "   [Enter] find  [Esc] cancel",
                 Style::default().fg(Color::DarkGray),
             ),
-        ]))
+        ])
     } else {
-        Paragraph::new(Line::from(vec![
+        Line::from(vec![
             Span::styled(
                 format!(" {follow_badge} "),
                 Style::default().fg(Color::Black).bg(if state.follow {
@@ -1151,12 +1459,16 @@ fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
                 }),
             ),
             Span::raw(
-                "  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [s] script  [o] open  [U] undo  [c] commit  [q] quit   ",
+                "  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [e] edits  [s] script  [o] open  [U] undo  [c] commit  [q] quit",
             ),
-            Span::styled(&state.status_msg, Style::default().fg(Color::Magenta)),
-        ]))
+        ])
     };
-    frame.render_widget(footer, outer[2]);
+    // The status has a line of its own, so the key list never clips it.
+    let status = Line::from(Span::styled(
+        state.status_msg.as_str(),
+        Style::default().fg(Color::Magenta),
+    ));
+    frame.render_widget(Paragraph::new(vec![status, keys]), outer[2]);
 }
 
 fn pane_border_style(active: bool) -> Style {
@@ -1178,47 +1490,110 @@ fn status_color(status: &str) -> Color {
     }
 }
 
-fn render_tx_list(frame: &mut ratatui::Frame, area: Rect, state: &mut WatchState) {
-    let matcher = state.search_matcher.as_ref();
-    let mut items = Vec::with_capacity(state.txs.len());
-    for tx in &state.txs {
-        let status_color = status_color(&tx.status);
-        let files = tx.files.join(",");
-        let label = if tx.intent.is_empty() {
-            files
-        } else {
-            format!("{files}  {}", tx.intent)
-        };
-        let mut spans = vec![Span::styled(
-            format!("#{} ", tx.id),
-            Style::default()
-                .fg(status_color)
-                .add_modifier(Modifier::BOLD),
-        )];
-        spans.extend(highlight_spans(&label, Style::default(), matcher));
-        spans.push(Span::styled(
-            format!("  @{}", tx.actor),
-            Style::default().fg(Color::DarkGray),
-        ));
-        items.push(ListItem::new(Line::from(spans)));
+fn row_line(state: &WatchState, row: &Row, matcher: Option<&SearchMatcher>) -> Line<'static> {
+    let dim = Style::default().fg(Color::DarkGray);
+    let age = if row.at_ms == 0 {
+        "-".to_string()
+    } else {
+        short_age(state.now_ms.saturating_sub(row.at_ms))
+    };
+    let mut spans = vec![Span::styled(format!("{age:>3} "), dim)];
+    match &row.kind {
+        RowKind::Tx(id) => {
+            if let Some(tx) = state.txs.iter().find(|tx| tx.id == *id) {
+                let files = tx.files.join(",");
+                let label = if tx.intent.is_empty() {
+                    files
+                } else {
+                    format!("{files}  {}", tx.intent)
+                };
+                spans.push(Span::styled(
+                    format!("#{} ", tx.id),
+                    Style::default()
+                        .fg(status_color(&tx.status))
+                        .add_modifier(Modifier::BOLD),
+                ));
+                spans.extend(highlight_spans(&label, Style::default(), matcher));
+            } else {
+                spans.push(Span::styled(format!("#{id} (no longer held)"), dim));
+            }
+        }
+        RowKind::Focus {
+            action,
+            path,
+            start,
+            end,
+        } => spans.push(Span::styled(format!("{action} {path}:{start}..{end}"), dim)),
+        RowKind::Find { pattern, hits, .. } => {
+            spans.push(Span::styled(format!("find '{pattern}' ({hits} hits)"), dim));
+        }
+        RowKind::Refused { path, reason } => {
+            let first = reason.lines().next().unwrap_or_default();
+            let first = first.strip_prefix("error: ").unwrap_or(first);
+            let text = if path.is_empty() {
+                format!("✗ {first}")
+            } else {
+                format!("✗ {path} {first}")
+            };
+            spans.push(Span::styled(text, Style::default().fg(Color::Red)));
+        }
+        RowKind::Committed { files } => spans.push(Span::styled(
+            format!("✓ commit {} files", files.len()),
+            Style::default().fg(Color::Green),
+        )),
+        RowKind::Reverted { tx_id } => spans.push(Span::styled(
+            format!("↶ undo #{tx_id}"),
+            Style::default().fg(Color::Magenta),
+        )),
     }
+    spans.push(Span::styled(format!("  @{}", row.actor), dim));
+    Line::from(spans)
+}
+
+fn render_timeline(frame: &mut ratatui::Frame, area: Rect, state: &mut WatchState) {
+    let matcher = state.search_matcher.as_ref();
+    let mut items = Vec::new();
+    let mut selected_item = None;
+    let mut newer_at: u64 = 0;
+    let mut shown = 0;
+    for (idx, row) in state.rows.iter().enumerate() {
+        if !state.row_visible(idx) {
+            continue;
+        }
+        let pause = newer_at.saturating_sub(row.at_ms);
+        if newer_at > 0 && row.at_ms > 0 && pause >= GAP_MS {
+            items.push(ListItem::new(Line::styled(
+                format!("    ·· {} gap ··", long_age(pause)),
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
+        if row.at_ms > 0 {
+            newer_at = row.at_ms;
+        }
+        if idx == state.row_sel {
+            selected_item = Some(items.len());
+        }
+        items.push(ListItem::new(row_line(state, row, matcher)));
+        shown += 1;
+    }
+    let title = if state.edits_only {
+        format!(" Edits ({shown}) ")
+    } else {
+        format!(" Timeline ({shown}) ")
+    };
     let list = List::new(items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(pane_border_style(state.focus == FocusPane::Transactions))
-                .title(format!(" Transactions ({}) ", state.txs.len())),
+                .title(title),
         )
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
                 .add_modifier(Modifier::BOLD),
         );
-    if state.txs.is_empty() {
-        state.tx_list_state.select(None);
-    } else {
-        state.tx_list_state.select(Some(state.selected));
-    }
+    state.tx_list_state.select(selected_item);
     frame.render_stateful_widget(list, area, &mut state.tx_list_state);
 }
 
@@ -1396,6 +1771,96 @@ fn render_diff_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) 
     frame.render_widget(diff_view, area);
 }
 
+/// The detail of the selected refusal: how many came in a row, the file,
+/// and the whole reply that the agent got.
+fn refusal_lines(state: &WatchState, path: &str, reason: &str) -> Vec<Line<'static>> {
+    let streak = state.refusal_streak(state.row_sel);
+    let head = if streak > 1 {
+        format!("exec refused, {streak} in a row since the last edit")
+    } else {
+        "exec refused".to_string()
+    };
+    let mut lines = vec![Line::styled(
+        head,
+        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+    )];
+    if !path.is_empty() {
+        lines.push(Line::from(format!("file: {path}")));
+    }
+    lines.push(Line::default());
+    lines.extend(reason.lines().map(|line| Line::from(line.to_string())));
+    lines
+}
+
+// shortcut: the detail pane does not scroll, so a refusal longer than the
+// pane is cut at its bottom; add a scroll offset if that shows up in use.
+fn render_detail_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
+    let Some(row) = state.rows.get(state.row_sel) else {
+        return;
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let kind = match &row.kind {
+        RowKind::Tx(id) => {
+            lines.push(Line::from(format!(
+                "tx#{id} is older than the {MAX_WATCH_TXS} txs that watch holds."
+            )));
+            "tx"
+        }
+        RowKind::Focus {
+            action,
+            path,
+            start,
+            end,
+        } => {
+            lines.push(Line::from(format!("{action} {path} lines {start}..{end}")));
+            action.as_str()
+        }
+        RowKind::Find {
+            pattern,
+            paths,
+            hits,
+        } => {
+            let scope = if paths.is_empty() {
+                "the workspace".to_string()
+            } else {
+                paths.join(", ")
+            };
+            lines.push(Line::from(format!(
+                "find '{pattern}' in {scope}: {hits} hits"
+            )));
+            "find"
+        }
+        RowKind::Refused { path, reason } => {
+            lines = refusal_lines(state, path, reason);
+            "refused"
+        }
+        RowKind::Committed { files } => {
+            lines.push(Line::from(format!("wrote {} files to disk", files.len())));
+            lines.extend(files.iter().map(|file| Line::from(format!("  {file}"))));
+            "commit"
+        }
+        RowKind::Reverted { tx_id } => {
+            lines.push(Line::from(format!("undid tx#{tx_id}")));
+            "undo"
+        }
+    };
+    let when = if row.at_ms == 0 {
+        String::new()
+    } else {
+        format!(
+            " · {} ago",
+            long_age(state.now_ms.saturating_sub(row.at_ms))
+        )
+    };
+    let detail = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(pane_border_style(state.focus == FocusPane::Diff))
+            .title(format!(" {kind} · {}{when} ", row.actor)),
+    );
+    frame.render_widget(detail, area);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1411,7 +1876,10 @@ mod tests {
             focus: FocusPane::Transactions,
             follow,
             filter,
-            focus_banner: String::new(),
+            rows: Vec::new(),
+            row_sel: 0,
+            edits_only: false,
+            now_ms: 0,
             diff_buffer: DiffBuffer::default(),
             status_msg: String::new(),
             scroll: 0,
@@ -1428,6 +1896,95 @@ mod tests {
 
     pub(super) fn sample_state_for_tests() -> WatchState {
         sample_state(None, true)
+    }
+
+    fn apply(state: &mut WatchState, ev: Event) {
+        apply_event(state, ev, 0);
+    }
+
+    fn peek_event(actor: &str) -> Event {
+        Event::Focus {
+            actor: actor.into(),
+            path: "a.rs".into(),
+            start: 1,
+            end: 5,
+            action: "peek".into(),
+        }
+    }
+
+    fn refusal(reason: &str) -> Event {
+        Event::Conflict {
+            actor: "alice".into(),
+            path: "a.rs".into(),
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn timeline_shows_reads_and_refusals_between_edits() {
+        let mut state = sample_state(None, true);
+        apply_event(&mut state, peek_event("alice"), 1_000);
+        apply_event(&mut state, refusal("line 4: two lines match"), 2_000);
+        apply_event(&mut state, refusal("line 4: still two"), 3_000);
+        assert_eq!(state.rows.len(), 3);
+        assert_eq!(state.row_sel, 0, "follow selects the newest row");
+        assert!(!state.row_is_tx(), "a refusal shows its detail, not a diff");
+        assert_eq!(state.refusal_streak(0), 2);
+
+        apply_event(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(1, "alice", "a.rs"),
+            },
+            4_000,
+        );
+        assert!(state.row_is_tx());
+        assert_eq!(state.refusal_streak(1), 2);
+        assert_eq!(state.rows[0].at_ms, 4_000);
+
+        state.follow = false;
+        state.step_row(true);
+        assert_eq!(state.row_sel, 1);
+        assert!(!state.row_is_tx());
+
+        state.toggle_edits_only();
+        assert_eq!(
+            state.row_sel, 0,
+            "edits only moves off a hidden row to a tx"
+        );
+        state.step_row(true);
+        assert_eq!(state.row_sel, 0, "edits only skips reads and refusals");
+    }
+
+    #[test]
+    fn timeline_from_backlog_is_newest_first_with_untimed_older_txs() {
+        let txs = vec![sample_tx(5, "alice", "a.rs"), sample_tx(4, "alice", "a.rs")];
+        let stamped = |seq, at_ms, event| StampedEvent { seq, at_ms, event };
+        let backlog = vec![
+            stamped(7, 10, peek_event("alice")),
+            stamped(
+                8,
+                20,
+                Event::TxApplied {
+                    tx: sample_tx(5, "alice", "a.rs"),
+                },
+            ),
+            stamped(9, 30, peek_event("bob")),
+        ];
+        let rows = timeline(&txs, &backlog, Some("alice"));
+        let got: Vec<(u64, &RowKind)> = rows.iter().map(|row| (row.at_ms, &row.kind)).collect();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[0], (20, &RowKind::Tx(5)));
+        assert!(matches!(got[1], (10, RowKind::Focus { .. })));
+        assert_eq!(got[2], (0, &RowKind::Tx(4)));
+    }
+
+    #[test]
+    fn ages_read_at_a_glance() {
+        assert_eq!(short_age(45_000), "45s");
+        assert_eq!(short_age(200_000), "3m");
+        assert_eq!(long_age(192_000), "3m12s");
+        assert_eq!(long_age(7_500_000), "2h05m");
     }
 
     #[test]
@@ -1552,6 +2109,7 @@ mod tests {
         tx_two.diff = second_diff;
         state.txs = vec![tx_one, tx_two];
         state.rebuild_diff_buffer();
+        state.rows = timeline(&state.txs, &[], None);
         state.select_tx(0);
 
         // tx_one: header(0) + 20 lines(1..=20) + separator(21) => tx_two starts at line 22.
@@ -1687,7 +2245,7 @@ mod tests {
 
         let mut tx_new = sample_tx(2, "bob", "b.rs");
         tx_new.diff = "+new 1\n+new 2\n+new 3\n".into();
-        apply_event(&mut state, Event::TxApplied { tx: tx_new });
+        apply(&mut state, Event::TxApplied { tx: tx_new });
 
         // Prepended section: 1 header + 3 diff lines + 1 separator = 5 lines.
         assert_eq!(state.selected, 1);
@@ -1872,7 +2430,7 @@ mod tests {
     fn apply_event_tracks_follow_filter_revert_commit_and_conflict() {
         let mut state = sample_state(Some("alice".into()), true);
 
-        apply_event(
+        apply(
             &mut state,
             Event::TxApplied {
                 tx: sample_tx(1, "bob", "other.rs"),
@@ -1880,7 +2438,7 @@ mod tests {
         );
         assert!(state.txs.is_empty());
 
-        apply_event(
+        apply(
             &mut state,
             Event::TxApplied {
                 tx: sample_tx(2, "alice", "src/lib.rs"),
@@ -1891,7 +2449,7 @@ mod tests {
         assert!(state.viewport_title().contains("tx#2"));
 
         state.follow = false;
-        apply_event(
+        apply(
             &mut state,
             Event::TxApplied {
                 tx: sample_tx(3, "alice", "src/lib.rs"),
@@ -1900,7 +2458,7 @@ mod tests {
         assert_eq!(state.txs.len(), 2);
         assert_eq!(state.selected, 1);
 
-        apply_event(
+        apply(
             &mut state,
             Event::TxReverted {
                 tx_id: 3,
@@ -1909,7 +2467,7 @@ mod tests {
         );
         assert_eq!(state.txs[0].status, "reverted");
 
-        apply_event(
+        apply(
             &mut state,
             Event::Committed {
                 files: vec!["src/lib.rs".into()],
@@ -1919,7 +2477,7 @@ mod tests {
         );
         assert_eq!(state.txs[1].status, "committed");
 
-        apply_event(
+        apply(
             &mut state,
             Event::Conflict {
                 actor: "bob".into(),
@@ -1927,26 +2485,34 @@ mod tests {
                 reason: "overlap".into(),
             },
         );
-        assert!(state.status_msg.contains("CONFLICT"));
+        assert!(
+            !state
+                .rows
+                .iter()
+                .any(|row| matches!(row.kind, RowKind::Refused { .. })),
+            "the filter hides the refusals of other actors"
+        );
+        apply(&mut state, refusal("overlap"));
+        assert!(matches!(state.rows[0].kind, RowKind::Refused { .. }));
     }
 
     #[test]
     fn partial_commit_leaves_other_staged_txs_staged() {
         let mut state = sample_state(None, true);
-        apply_event(
+        apply(
             &mut state,
             Event::TxApplied {
                 tx: sample_tx(1, "alice", "a.rs"),
             },
         );
-        apply_event(
+        apply(
             &mut state,
             Event::TxApplied {
                 tx: sample_tx(2, "bob", "b.rs"),
             },
         );
 
-        apply_event(
+        apply(
             &mut state,
             Event::Committed {
                 files: vec!["a.rs".into()],
@@ -1978,7 +2544,7 @@ mod tests {
     fn apply_event_follow_filter_requires_exact_actor_match() {
         let mut state = sample_state(Some("alice".into()), true);
 
-        apply_event(
+        apply(
             &mut state,
             Event::Focus {
                 actor: "alice-2".into(),
@@ -1989,12 +2555,11 @@ mod tests {
             },
         );
         assert!(
-            state.focus_banner.is_empty(),
-            "substring actor match leaked into focus_banner: {}",
-            state.focus_banner
+            state.rows.is_empty(),
+            "substring actor match leaked into the timeline"
         );
 
-        apply_event(
+        apply(
             &mut state,
             Event::Focus {
                 actor: "bob".into(),
@@ -2005,12 +2570,11 @@ mod tests {
             },
         );
         assert!(
-            state.focus_banner.is_empty(),
-            "path substring match leaked into focus_banner: {}",
-            state.focus_banner
+            state.rows.is_empty(),
+            "path substring match leaked into the timeline"
         );
 
-        apply_event(
+        apply(
             &mut state,
             Event::TxApplied {
                 tx: sample_tx(1, "alice-2", "src/lib.rs"),
@@ -2021,7 +2585,7 @@ mod tests {
             "substring actor match leaked into txs"
         );
 
-        apply_event(
+        apply(
             &mut state,
             Event::TxApplied {
                 tx: sample_tx(2, "bob", "src/alice.rs"),
@@ -2029,7 +2593,7 @@ mod tests {
         );
         assert!(state.txs.is_empty(), "path substring match leaked into txs");
 
-        apply_event(
+        apply(
             &mut state,
             Event::Focus {
                 actor: "alice".into(),
@@ -2039,9 +2603,9 @@ mod tests {
                 action: "peek".into(),
             },
         );
-        assert_eq!(state.focus_banner, "[alice] peek src/lib.rs:1..5");
+        assert!(matches!(&state.rows[0].kind, RowKind::Focus { path, .. } if path == "src/lib.rs"));
 
-        apply_event(
+        apply(
             &mut state,
             Event::TxApplied {
                 tx: sample_tx(3, "alice", "src/lib.rs"),
