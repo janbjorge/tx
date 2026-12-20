@@ -62,9 +62,6 @@ A model may have seen the commits in training, so newer commits are a
 safer test.
 The large run used one model, so we do not claim that the rates hold for
 another.
-The A/B harness `bench/run_ab.py` compares `tx` with native editing, but
-its mock runner counts bytes divided by four, so its savings are not a
-guide to real agent runs.
 
 ## Run it yourself
 

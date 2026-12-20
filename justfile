@@ -63,25 +63,8 @@ fuzz-deep cases="1000000":
 fuzz-cover package target time="60s":
     cargo +nightly bolero test -p "$1" "$2" -T "$3" --target "$(rustc +nightly -vV | sed -n 's/^host: //p')"
 
-# Run the A/B token-savings benchmark harness.
-bench *args:
-    uv run --script bench/run_ab.py {{args}}
-
-# Run benchmark harness unit and end-to-end tests.
-bench-test:
-    uv run --script bench/test_harness.py
-
-# Measure verified edit workflows with two tokenizers.
-bench-api *args:
-    uv run --script bench/study_api.py {{args}}
-
-# Test transcript counting and workflow equivalence.
-bench-api-test:
-    uv run --script bench/test_study_api.py
-
 # Run the Python unit tests for the benchmark and the layer check.
 py-test:
-    uv run --script bench/test_harness.py
     uv run --script bench/test_run.py
     uv run --script bench/test_replay.py
     uv run --script scripts/test_check_layers.py
