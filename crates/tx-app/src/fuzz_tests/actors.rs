@@ -750,8 +750,6 @@ fn snapshot(workspace: &Workspace<MemStore>) -> WorkspaceSnapshot {
         state_seq: workspace.state_seq(),
         buffers,
         tx_log: workspace.tx_log.clone(),
-        last_focus: workspace.last_focus().cloned(),
-        recent_conflicts: workspace.recent_conflicts().to_vec(),
         reads: workspace.read_entries(),
     }
 }

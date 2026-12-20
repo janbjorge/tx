@@ -1,6 +1,6 @@
 # ADR-0009: Client reconnect recovers state from sequenced snapshots
 
-Status: Accepted 2026-12-09; revised 2026-12-11
+Status: Accepted 2026-12-09; revised 2026-12-20
 
 ## Context
 
@@ -21,9 +21,9 @@ The state database owns workspace observation state and opaque client
 sessions. Clients render their own UI and recover through sequenced
 snapshots.
 
-1. `Workspace` in `tx-app` tracks a monotonic `state_seq`, the latest
-   focus event, and a bounded list of recent conflicts. Each emitted
-   event advances `state_seq` by one.
+1. `Workspace` in `tx-app` tracks a monotonic `state_seq`. Each
+   emitted event advances it by one. The store keeps it in a counter, so
+   a number never comes back after the cap drops its event.
 2. A request saves its events with their sequence numbers through
    `Store::append_events`, in the write transaction of its state change.
    `tx-store-sqlite` keeps the newest 1000 events (`EVENT_LIMIT`).
@@ -31,9 +31,9 @@ snapshots.
    oldest first. A missing number means that the cap dropped events the
    reader has not seen. The store then reports a gap.
 4. `Request::Snapshot` returns a `WorkspaceView` with `state_seq` and
-   transactions. The view also contains modified file summaries,
-   recent focus, and recent conflicts. A session key can select optional
-   opaque `client_state` JSON.
+   the newest transactions. A session key can select optional opaque
+   `client_state` JSON. Focus and conflicts reach a client only as
+   events.
 5. `Request::PutClientState` stores opaque JSON per session key in the
    `client_sessions` table. The store keeps the newest 64 sessions.
    `Workspace` does not own client sessions.

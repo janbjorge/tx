@@ -225,37 +225,6 @@ fn tx_root_overrides_the_current_directory() {
 }
 
 #[test]
-fn init_imports_the_cache_database_and_keeps_staged_work() {
-    let sandbox = Sandbox::new("import");
-    let source = sandbox.mkdir("source");
-    sandbox.init(&source);
-    sandbox.write("source/a.txt", "one\ntwo\n");
-    let staged = sandbox.tx(&source, &["exec"], Some(&replace_two("a.txt@v1")), &[]);
-    assert_eq!(staged.status.code(), Some(0), "{}", both(&staged));
-
-    // The old layout kept the state of a folder in ~/.cache/tx/<hash>.db.
-    let target = sandbox.mkdir("target");
-    sandbox.write("target/a.txt", "one\ntwo\n");
-    let hash = tx_domain::buffer::sha256_hex(text(&target).as_bytes());
-    let cache = sandbox.home().join(".cache/tx");
-    fs::create_dir_all(&cache).expect("create cache");
-    let legacy = cache.join(format!("{}.db", &hash[..16]));
-    fs::copy(source.join(".tx/state.db"), &legacy).expect("copy state");
-
-    let out = sandbox.tx(&target, &["init"], None, &[]);
-    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
-    assert!(stdout(&out).contains(&text(&legacy)), "{}", both(&out));
-    assert!(legacy.exists(), "init copies, it does not move");
-    let status = sandbox.ok(&target, &["status"]);
-    assert!(status.contains("M a.txt@v2"), "{status}");
-    sandbox.ok(&target, &["commit"]);
-    assert_eq!(
-        fs::read_to_string(target.join("a.txt")).expect("read"),
-        "one\nTWO\n"
-    );
-}
-
-#[test]
 fn hook_and_cli_resolve_the_same_root_from_a_subdirectory() {
     let sandbox = Sandbox::new("hook-root");
     let root = sandbox.mkdir("ws");

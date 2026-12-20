@@ -35,8 +35,6 @@ tx init
 
 `tx init` creates `.tx/state.db` and a `.tx/.gitignore` file that ignores
 the whole folder.
-If an older `tx` left state for that root in `~/.cache/tx`, `tx init`
-migrates it into `.tx/state.db`.
 
 ## Find and read
 

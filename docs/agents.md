@@ -57,8 +57,6 @@ export TX_ROOT=/absolute/path/to/project
 ```
 
 `tx init` refuses a directory that already has a `.tx/` directory.
-An older `tx` kept its state in `~/.cache/tx`.
-If that state exists for the directory, `tx init` copies it into `.tx/`.
 
 Give each agent a name so you can connect its changes to its task.
 In the first agent's shell, set its identity.

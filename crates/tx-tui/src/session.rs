@@ -368,7 +368,7 @@ mod tests {
     use crate::tests::sample_state_for_tests;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tx_domain::protocol::{FocusInfo, TxSummary};
+    use tx_domain::protocol::TxSummary;
 
     static SESSION_TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -403,14 +403,6 @@ mod tests {
         let snapshot = WorkspaceView {
             state_seq: 10,
             txs: vec![sample_tx(3, "alice"), sample_tx(2, "bob")],
-            last_focus: Some(FocusInfo {
-                actor: "alice".into(),
-                path: "b.rs".into(),
-                start: 1,
-                end: 5,
-                action: "peek".into(),
-            }),
-            recent_conflicts: Vec::new(),
             client_state: Some(serde_json::to_value(&saved).expect("encode saved")),
         };
 
@@ -427,8 +419,6 @@ mod tests {
         let bad_snapshot = WorkspaceView {
             state_seq: 1,
             txs: vec![sample_tx(1, "alice")],
-            last_focus: None,
-            recent_conflicts: Vec::new(),
             client_state: Some(serde_json::json!({"focus": "unknown_future_pane"})),
         };
         fallback.apply_snapshot(bad_snapshot, &[], true);

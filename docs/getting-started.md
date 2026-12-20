@@ -44,8 +44,8 @@ Each `tx` command runs in its own process.
 Thus an upgrade takes effect at the next command.
 Run the installer again to get the latest stable release.
 Then restart `tx watch` if you use it.
-An older `tx` kept its state in `~/.cache/tx`.
-To keep that staged work, read [recovery](recovery.md) before you upgrade.
+A new `tx` upgrades the state of tx 0.10.
+For state from an older `tx`, read [recovery](recovery.md) before you upgrade.
 
 For a fixed version, replace `latest/download` in the URL with
 `download/v0.10.0`.

@@ -175,7 +175,7 @@ fn run<F: FileStore, S: Store>(
         }
         other => apply_request(&mut ws, other),
     };
-    populate_observation_delta(&ws, &events, &mut delta);
+    record_state_seq(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
     record_reloaded_buffers(&ws, &versions_before, &mut delta);
     if mode == Mode::Probe
@@ -652,29 +652,9 @@ fn record_new_reads<F: FileStore>(
     }
 }
 
-fn populate_observation_delta<F: FileStore>(
-    ws: &Workspace<F>,
-    events: &[Event],
-    delta: &mut PersistDelta,
-) {
-    if events.is_empty() {
-        return;
-    }
-    delta.state_seq = Some(ws.state_seq());
-    let mut saw_focus = false;
-    let mut saw_conflict = false;
-    for event in events {
-        match event {
-            Event::Focus { .. } => saw_focus = true,
-            Event::Conflict { .. } => saw_conflict = true,
-            _ => {}
-        }
-    }
-    if saw_focus {
-        delta.last_focus = ws.last_focus().cloned();
-    }
-    if saw_conflict {
-        delta.replace_conflicts = Some(ws.recent_conflicts().to_vec());
+fn record_state_seq<F: FileStore>(ws: &Workspace<F>, events: &[Event], delta: &mut PersistDelta) {
+    if !events.is_empty() {
+        delta.state_seq = Some(ws.state_seq());
     }
 }
 

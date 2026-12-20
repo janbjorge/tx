@@ -1,6 +1,6 @@
 # ADR-0012: Workspace state lives in .tx/ behind the Store port
 
-Status: Accepted 2026-12-11; revised 2026-12-17
+Status: Accepted 2026-12-11; revised 2026-12-20
 
 ## Context
 
@@ -26,9 +26,8 @@ starts from the canonical path, so a symlink or a wrong-case path gives
 the same root. Outside a workspace, a command fails with exit code 2.
 
 `tx init` creates `.tx/`, a `.gitignore` that ignores the folder, and
-`state.db`. It refuses a folder that already has `.tx/`. If an older
-`tx` kept state for the folder in `~/.cache/tx`, `tx init` copies that
-database and its WAL file. `tx` never creates `.tx/` by itself.
+`state.db`. It refuses a folder that already has `.tx/`. `tx` never
+creates `.tx/` by itself.
 
 The state stays in one SQLite file in WAL mode. A request that can write
 starts with `BEGIN IMMEDIATE` and waits up to 30 s for the lock. A
@@ -39,10 +38,15 @@ so its walk of the tree does not hold the lock. It repeats with
 `BEGIN IMMEDIATE` only when it has a read to save. A read-only request
 that tries to write
 fails, because a deferred transaction can lose its snapshot at the first
-write. SQLite gives transactions across processes with no server. The
-schema and its migrations already existed, so the import is a file copy.
+write. SQLite gives transactions across processes with no server.
 Opening the store takes the lock only when the schema needs a
 migration. A current schema needs no lock, so opens do not wait.
+
+`migrations/schema.sql` holds the whole schema at one version. A new
+database gets it in one step. A database from tx 0.10, or from the
+version after it, moves its tables aside, gets the new schema, and
+copies its rows across. The store refuses an older database. Each open
+then knows one schema, not a chain of migrations.
 
 `tx-app` defines the `Store` port in `tx` terms, with no SQL types:
 begin a write, begin a read, commit, rollback, load the state or the

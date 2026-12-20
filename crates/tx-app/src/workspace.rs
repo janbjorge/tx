@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tx_domain::block::{BlockKind, OutlineEntry, outline_block, outline_entries, select_block};
 use tx_domain::buffer::{Buffer, diff_deadline, sha256_hex};
-use tx_domain::protocol::{
-    ConflictInfo, Event, FileSummary, FocusInfo, Response, TxSummary, WorkspaceView,
-};
+use tx_domain::protocol::{Event, FileSummary, Response, TxSummary, WorkspaceView};
 use tx_domain::time::utc_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +49,6 @@ pub struct TxRecord {
 
 /// Newest finished txs that the log keeps; older ones leave memory and SQLite.
 pub const FINISHED_TX_LIMIT: usize = 1000;
-const MAX_RECENT_CONFLICTS: usize = 20;
 const DEFAULT_SNAPSHOT_LIMIT: usize = 100;
 
 #[derive(Debug, Clone)]
@@ -60,8 +57,6 @@ pub struct WorkspaceSnapshot {
     pub state_seq: u64,
     pub buffers: Vec<Buffer>,
     pub tx_log: Vec<TxRecord>,
-    pub last_focus: Option<FocusInfo>,
-    pub recent_conflicts: Vec<ConflictInfo>,
     /// The version at which each actor last read each file.
     pub reads: Vec<(String, PathBuf, u64)>,
 }
@@ -98,8 +93,6 @@ pub(crate) struct Workspace<S: FileStore> {
     pub tx_log: Vec<TxRecord>,
     pub(crate) next_tx_id: u64,
     state_seq: u64,
-    last_focus: Option<FocusInfo>,
-    recent_conflicts: Vec<ConflictInfo>,
     /// The version of each file that each actor last read with `peek` or
     /// `find`, keyed by actor and path.
     pub(crate) reads: HashMap<(String, PathBuf), u64>,
@@ -115,8 +108,6 @@ impl<S: FileStore> Workspace<S> {
             tx_log: Vec::new(),
             next_tx_id: 1,
             state_seq: 0,
-            last_focus: None,
-            recent_conflicts: Vec::new(),
             reads: HashMap::new(),
             open_rows: None,
         }
@@ -134,57 +125,9 @@ impl<S: FileStore> Workspace<S> {
         self.state_seq
     }
 
-    pub(crate) fn last_focus(&self) -> Option<&FocusInfo> {
-        self.last_focus.as_ref()
-    }
-
-    pub(crate) fn recent_conflicts(&self) -> &[ConflictInfo] {
-        &self.recent_conflicts
-    }
-
     pub(crate) fn record_events(&mut self, events: &[Event]) {
-        for event in events {
-            self.state_seq = self.state_seq.saturating_add(1);
-            match event {
-                Event::Focus {
-                    actor,
-                    path,
-                    start,
-                    end,
-                    action,
-                } => {
-                    self.last_focus = Some(FocusInfo {
-                        actor: actor.clone(),
-                        path: path.clone(),
-                        start: *start,
-                        end: *end,
-                        action: action.clone(),
-                    });
-                }
-                Event::Conflict {
-                    actor,
-                    path,
-                    reason,
-                } => {
-                    self.recent_conflicts.push(ConflictInfo {
-                        actor: actor.clone(),
-                        path: path.clone(),
-                        // The full reason is in the event; status shows its first line.
-                        reason: reason.lines().next().unwrap_or_default().to_string(),
-                    });
-                    self.trim_recent_conflicts();
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Drop the oldest conflicts above `MAX_RECENT_CONFLICTS`.
-    fn trim_recent_conflicts(&mut self) {
-        if self.recent_conflicts.len() > MAX_RECENT_CONFLICTS {
-            let excess = self.recent_conflicts.len() - MAX_RECENT_CONFLICTS;
-            self.recent_conflicts.drain(0..excess);
-        }
+        let count = u64::try_from(events.len()).unwrap_or(u64::MAX);
+        self.state_seq = self.state_seq.saturating_add(count);
     }
 
     pub(crate) fn restore_snapshot(&mut self, snapshot: WorkspaceSnapshot) {
@@ -195,13 +138,10 @@ impl<S: FileStore> Workspace<S> {
             self.buffers.insert(buf.rel_path.clone(), buf);
         }
         self.tx_log = snapshot.tx_log;
-        self.last_focus = snapshot.last_focus;
-        self.recent_conflicts = snapshot.recent_conflicts;
         self.reads.clear();
         for (actor, rel, version) in snapshot.reads {
             self.reads.insert((actor, rel), version);
         }
-        self.trim_recent_conflicts();
     }
 
     pub(crate) fn ensure_loaded(&mut self, rel: &Path) -> Result<&mut Buffer, (i32, String)> {
@@ -905,24 +845,9 @@ impl<S: FileStore> Workspace<S> {
                 break;
             }
         }
-        let last_focus = match (&self.last_focus, by) {
-            (Some(focus), Some(actor)) if focus.actor != actor => None,
-            (focus, _) => focus.clone(),
-        };
-        let mut recent_conflicts = Vec::new();
-        for conflict in &self.recent_conflicts {
-            if let Some(actor) = by
-                && conflict.actor != actor
-            {
-                continue;
-            }
-            recent_conflicts.push(conflict.clone());
-        }
         WorkspaceView {
             state_seq: self.state_seq,
             txs,
-            last_focus,
-            recent_conflicts,
             client_state: None,
         }
     }

@@ -43,8 +43,6 @@ fn seeded_snapshot(count: u64) -> WorkspaceSnapshot {
         state_seq: count * 2,
         buffers,
         tx_log,
-        last_focus: None,
-        recent_conflicts: Vec::new(),
         reads: Vec::new(),
     }
 }
@@ -57,7 +55,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version, 12);
+    assert_eq!(version, SCHEMA_VERSION);
     drop(store);
 
     let reopened = SqliteStore::open(&path).expect("open second");
@@ -65,7 +63,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version_after, 12);
+    assert_eq!(version_after, SCHEMA_VERSION);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -121,18 +119,6 @@ fn snapshot_roundtrip_preserves_buffers_and_log() {
                 inserted_len: 1,
                 removed_lines: vec!["alpha".into()],
             }],
-        }],
-        last_focus: Some(FocusInfo {
-            actor: "agent-1".into(),
-            path: "src/lib.rs".into(),
-            start: 1,
-            end: 2,
-            action: "peek".into(),
-        }),
-        recent_conflicts: vec![ConflictInfo {
-            actor: "bot-b".into(),
-            path: "src/lib.rs".into(),
-            reason: "CONFLICT".into(),
         }],
         reads: Vec::new(),
     };
@@ -196,7 +182,7 @@ fn incremental_buffer_and_tx_log_delta_only_touches_changed_rows() {
     let row_changes = after - before;
     assert_eq!(
         row_changes, 3,
-        "expected 3 row changes (meta + 1 buffer + 1 tx), got {row_changes}"
+        "expected 3 row changes (counters + 1 buffer + 1 tx), got {row_changes}"
     );
 
     let mut delete_delta = PersistDelta::default();
@@ -279,24 +265,12 @@ fn delete_tx_ids_removes_only_named_rows() {
 }
 
 #[test]
-fn delta_persists_state_seq_observation_and_client_sessions() {
+fn delta_persists_state_seq_and_client_sessions() {
     let path = temp_db_path("sessions");
     let mut store = SqliteStore::open(&path).expect("open");
 
     let mut first = PersistDelta {
         state_seq: Some(4),
-        last_focus: Some(FocusInfo {
-            actor: "alice".into(),
-            path: "src/lib.rs".into(),
-            start: 10,
-            end: 20,
-            action: "peek".into(),
-        }),
-        replace_conflicts: Some(vec![ConflictInfo {
-            actor: "bob".into(),
-            path: "src/lib.rs".into(),
-            reason: "overlap".into(),
-        }]),
         ..PersistDelta::default()
     };
     first.upsert_client_sessions.insert(
@@ -326,12 +300,6 @@ fn delta_persists_state_seq_observation_and_client_sessions() {
         .expect("load snapshot")
         .expect("snapshot exists");
     assert_eq!(loaded.state_seq, 9);
-    assert_eq!(
-        loaded.last_focus.as_ref().map(|focus| focus.actor.as_str()),
-        Some("alice")
-    );
-    assert_eq!(loaded.recent_conflicts.len(), 1);
-    assert_eq!(loaded.recent_conflicts[0].reason, "overlap");
 
     let sessions = session_map(&reopened).expect("load sessions");
     assert_eq!(sessions.len(), 2);
@@ -401,70 +369,213 @@ fn begin_waits_past_five_seconds_for_another_writer() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A version 12 database with one row of each kind, as tx 0.10 saved it.
+fn seed_v12(path: &Path) {
+    let conn = Connection::open(path).expect("open raw");
+    conn.execute_batch(include_str!("../tests/fixtures/v12_schema.sql"))
+        .expect("build v12");
+    conn.execute_batch(
+        r#"PRAGMA user_version = 12;
+        INSERT INTO meta (key, value) VALUES
+            ('next_tx_id', '3'), ('state_seq', '7'), ('last_focus_json', '{}');
+        INSERT INTO buffers (
+            rel_path, disk_hash, version, trailing_newline, crlf, base_lines_json,
+            lines_json, history_json, base_version, bom, at_ms
+        ) VALUES
+            ('src/clean.rs', 'h1', 1, 1, 0, '["a"]', '["a"]', '[]', 1, 0, 5),
+            ('src/staged.rs', 'h2', 2, 1, 0, '["a"]', '["b"]', '[]', 1, 0, 5);
+        INSERT INTO reads (actor, rel_path, version, at_ms)
+            VALUES ('agent-1', 'src/staged.rs', 2, 5);
+        INSERT INTO tx_log (
+            id, actor, intent, status, files_json, added, removed, diff,
+            inverse_ops_json, script, staged_at_ms, done_at_ms
+        ) VALUES
+            (1, 'agent-1', 'one', 'committed', '["src/clean.rs"]', 1, 1, 'd1',
+             '[{"path":"src/clean.rs","start":1,"inserted_len":1,"removed_lines":["z"]}]',
+             's1', 10, 11),
+            (2, 'agent-1', 'two', 'staged', '["src/staged.rs"]', 1, 1, 'd2',
+             '[{"path":"src/staged.rs","start":1,"inserted_len":1,"removed_lines":["a"]}]',
+             's2', 12, 0);
+        INSERT INTO events (seq, frame_json, at_ms) VALUES (7,
+            '{"event":"focus","actor":"agent-1","path":"src/staged.rs","start":1,"end":1,"action":"peek"}',
+            13);
+        INSERT INTO client_sessions (session_id, state_json, updated_seq)
+            VALUES ('default', '{"scroll":4}', 2);
+        INSERT INTO recent_conflicts (actor, path, reason)
+            VALUES ('bob', 'src/staged.rs', 'overlap');"#,
+    )
+    .expect("seed v12 rows");
+}
+
 #[test]
-fn migration_v1_to_v2_to_v3_to_v4_preserves_sessions_and_defaults_base_version() {
-    let path = temp_db_path("migrate_v1_v2_v3_v4");
-    {
-        let conn = Connection::open(&path).expect("open raw");
-        conn.execute_batch(include_str!("../migrations/0001_init.sql"))
-            .expect("apply v1");
-        conn.execute_batch("PRAGMA user_version = 1;")
-            .expect("set v1");
-        conn.execute(
-            "INSERT INTO buffers (
-                rel_path, disk_hash, version, trailing_newline, crlf,
-                base_lines_json, lines_json, history_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params!["src/old.rs", "hash", 2, 1, 0, r#"["a"]"#, r#"["b"]"#, "[]"],
-        )
-        .expect("insert legacy buffer");
-        conn.execute_batch(include_str!("../migrations/0002_sessions.sql"))
-            .expect("apply v2");
-        conn.execute_batch("PRAGMA user_version = 2;")
-            .expect("set v2");
-        conn.execute(
-            "INSERT INTO client_sessions (session_id, state_json) VALUES (?1, ?2)",
-            params!["legacy", r#"{"scroll":4}"#],
-        )
-        .expect("insert legacy session");
-    }
+fn a_version_12_database_keeps_its_rows_after_the_upgrade() {
+    let path = temp_db_path("upgrade_v12");
+    seed_v12(&path);
 
-    let mut store = SqliteStore::open(&path).expect("migrate to v4");
-    let version: u32 = store
-        .conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .expect("query version");
-    assert_eq!(version, 12);
-
+    let store = SqliteStore::open(&path).expect("upgrade");
+    assert_eq!(
+        schema_version(&store.conn).expect("version"),
+        SCHEMA_VERSION
+    );
     let loaded = store
         .load_snapshot(LogDetail::Full)
-        .expect("load snapshot")
+        .expect("load")
         .expect("snapshot exists");
-    assert_eq!(loaded.buffers.len(), 1);
-    assert_eq!(loaded.buffers[0].base_version, 1);
-    assert_eq!(loaded.buffers[0].version, 2);
+    assert_eq!((loaded.next_tx_id, loaded.state_seq), (3, 7));
+    let mut lines: Vec<(String, Vec<String>)> = Vec::new();
+    for buf in &loaded.buffers {
+        lines.push((buf.rel_path.display().to_string(), buf.lines.clone()));
+    }
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            ("src/clean.rs".to_string(), vec!["a".to_string()]),
+            ("src/staged.rs".to_string(), vec!["b".to_string()]),
+        ]
+    );
+    assert_eq!(
+        loaded.reads,
+        [("agent-1".to_string(), PathBuf::from("src/staged.rs"), 2)]
+    );
+    assert_eq!(loaded.tx_log.len(), 2);
+    assert_eq!(loaded.tx_log[0].diff, "d1");
+    assert!(loaded.tx_log[0].inverse_ops.is_empty());
+    assert_eq!(loaded.tx_log[1].inverse_ops.len(), 1);
+    let events = store
+        .stamped_events_after(6)
+        .expect("events")
+        .expect("no gap");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        session_map(&store).expect("sessions")["default"]["scroll"],
+        4
+    );
 
-    let legacy_seq: i64 = store
+    let mut stmt = store
         .conn
-        .query_row(
-            "SELECT updated_seq FROM client_sessions WHERE session_id = 'legacy'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("query legacy updated_seq");
-    assert_eq!(legacy_seq, 0);
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .expect("prepare");
+    let mut tables: Vec<String> = Vec::new();
+    let mut rows = stmt.query([]).expect("query");
+    while let Some(row) = rows.next().expect("row") {
+        tables.push(row.get(0).expect("name"));
+    }
+    // SQLite never drops sqlite_sequence, which recent_conflicts created.
+    assert_eq!(
+        tables,
+        [
+            "buffers",
+            "client_sessions",
+            "counters",
+            "events",
+            "reads",
+            "sqlite_sequence",
+            "txs"
+        ]
+    );
+    drop(rows);
+    drop(stmt);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
 
+#[test]
+fn a_version_11_database_gets_tx_times_of_zero() {
+    let path = temp_db_path("upgrade_v11");
+    let v11 = include_str!("../tests/fixtures/v12_schema.sql")
+        .split("-- 0012_tx_time.sql")
+        .next()
+        .expect("v11 part");
+    Connection::open(&path)
+        .expect("open raw")
+        .execute_batch(&format!(
+            r"{v11}
+            PRAGMA user_version = 11;
+            INSERT INTO meta (key, value) VALUES ('next_tx_id', '2');
+            INSERT INTO tx_log (
+                id, actor, intent, status, files_json, added, removed, diff,
+                inverse_ops_json, script
+            ) VALUES (1, 'agent-1', 'one', 'committed', '[]', 0, 0, '', '[]', 's1');"
+        ))
+        .expect("seed v11");
+
+    let store = SqliteStore::open(&path).expect("upgrade");
+    let loaded = store
+        .load_snapshot(LogDetail::Summary)
+        .expect("load")
+        .expect("snapshot exists");
+    assert_eq!(loaded.next_tx_id, 2);
+    assert_eq!(loaded.tx_log.len(), 1);
+    assert_eq!(loaded.tx_log[0].script, "s1");
+    assert_eq!(
+        (loaded.tx_log[0].staged_at_ms, loaded.tx_log[0].done_at_ms),
+        (0, 0)
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn open_refuses_a_database_older_than_version_11() {
+    let path = temp_db_path("older-db");
+    Connection::open(&path)
+        .expect("open raw")
+        .execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY); PRAGMA user_version = 10;")
+        .expect("set v10");
+
+    let err = SqliteStore::open(&path).err().expect("older db must fail");
+    let text = format!("{err:#}");
+    assert!(text.contains("cannot upgrade"), "got: {text}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_clean_buffer_stores_no_copy_of_its_lines() {
+    let path = temp_db_path("clean_lines");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let clean = PathBuf::from("src/clean.rs");
+    let staged = PathBuf::from("src/staged.rs");
+    let mut edited = Buffer::from_bytes(staged.clone(), b"alpha\n").expect("buffer");
+    edited.lines[0] = "beta".into();
+    edited.version = 2;
     let mut delta = PersistDelta::default();
-    delta
-        .upsert_client_sessions
-        .insert("fresh".into(), serde_json::json!({"scroll": 9}));
-    store.apply_delta(&delta).expect("upsert fresh");
+    delta.upsert_buffers.insert(
+        clean.clone(),
+        Buffer::from_bytes(clean, b"alpha\n").expect("buffer"),
+    );
+    delta.upsert_buffers.insert(staged, edited);
+    store.apply_delta(&delta).expect("save");
 
-    let ordered = store.load_client_sessions().expect("load ordered sessions");
-    assert_eq!(ordered.len(), 2);
-    assert_eq!(ordered[0].0, "legacy");
-    assert_eq!(ordered[1].0, "fresh");
-
+    let stored: Vec<(String, Option<String>)> = {
+        let mut stmt = store
+            .conn
+            .prepare("SELECT rel_path, lines_json FROM buffers ORDER BY rel_path")
+            .expect("prepare");
+        let mut rows = stmt.query([]).expect("query");
+        let mut stored = Vec::new();
+        while let Some(row) = rows.next().expect("row") {
+            stored.push((row.get(0).expect("path"), row.get(1).expect("lines")));
+        }
+        stored
+    };
+    assert_eq!(
+        stored,
+        [
+            ("src/clean.rs".to_string(), None),
+            ("src/staged.rs".to_string(), Some(r#"["beta"]"#.to_string())),
+        ]
+    );
+    let loaded = store
+        .load_snapshot(LogDetail::Full)
+        .expect("load")
+        .expect("snapshot exists");
+    let clean_buf = loaded
+        .buffers
+        .iter()
+        .find(|buf| buf.rel_path == Path::new("src/clean.rs"))
+        .expect("clean buffer");
+    assert_eq!(clean_buf.lines, vec!["alpha"]);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -593,8 +704,6 @@ fn buffer_base_version_survives_sqlite_roundtrip() {
         state_seq: 1,
         buffers: vec![buf],
         tx_log: Vec::new(),
-        last_focus: None,
-        recent_conflicts: Vec::new(),
         reads: Vec::new(),
     };
 
@@ -786,7 +895,7 @@ fn data_version_changes_only_after_another_connection_commits() {
 
     let other = Connection::open(&path).expect("other open");
     other
-        .execute("INSERT INTO meta (key, value) VALUES ('probe', '1')", [])
+        .execute("UPDATE counters SET state_seq = 1", [])
         .expect("other write");
     assert_ne!(store.data_version().expect("version after commit"), before);
     let _ = std::fs::remove_file(&path);

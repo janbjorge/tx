@@ -2,11 +2,9 @@
 //! `.git`, and `tx init`, which makes one.
 
 use anyhow::{Context, Result, anyhow};
-use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use tx_domain::buffer::sha256_hex;
 use tx_domain::protocol::Response;
 use tx_store_sqlite::SqliteStore;
 
@@ -53,23 +51,8 @@ pub(crate) fn state_db_path(root: &Path) -> PathBuf {
     root.join(STATE_DIR).join("state.db")
 }
 
-/// Where tx kept the state database of `root` before `.tx/` existed.
-fn legacy_db_path(root: &Path) -> PathBuf {
-    let var = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let dir = if let Some(home) = var("HOME") {
-        PathBuf::from(home).join(".cache").join("tx")
-    } else if let Some(runtime) = var("XDG_RUNTIME_DIR") {
-        PathBuf::from(runtime).join("tx")
-    } else {
-        std::env::temp_dir().join("tx")
-    };
-    let hash = sha256_hex(root.to_string_lossy().as_bytes());
-    dir.join(format!("{}.db", &hash[..16]))
-}
-
 /// Make `dir` a workspace root: create `.tx/` and its state database.
-/// Refuse with exit code 2 when `.tx/` exists. Copy the database that an
-/// older tx kept for `dir` in the cache folder, if there is one.
+/// Refuse with exit code 2 when `.tx/` exists.
 pub fn init_workspace(dir: &Path) -> Result<Response> {
     let root =
         fs::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
@@ -102,17 +85,7 @@ fn fill_state_dir(root: &Path, state_dir: &Path) -> Result<String> {
     // The state belongs to this machine, so Git ignores the whole folder.
     fs::write(state_dir.join(".gitignore"), "*\n")?;
     let db_path = state_db_path(root);
-    let mut output = format!("initialized tx workspace {}\n", root.display());
-    let legacy = legacy_db_path(root);
-    if legacy.is_file() {
-        fs::copy(&legacy, &db_path)?;
-        // The WAL file holds commits that SQLite has not yet moved into the main file.
-        let wal = legacy.with_extension("db-wal");
-        if wal.is_file() {
-            fs::copy(&wal, db_path.with_extension("db-wal"))?;
-        }
-        let _ = writeln!(output, "imported state from {}", legacy.display());
-    }
+    let output = format!("initialized tx workspace {}\n", root.display());
     SqliteStore::open(&db_path)?;
     Ok(output)
 }

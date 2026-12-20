@@ -4,7 +4,6 @@ use crate::workspace::TxRecord;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use tx_domain::buffer::Buffer;
-use tx_domain::protocol::{ConflictInfo, FocusInfo};
 
 /// Newest client sessions that the store keeps.
 pub const MAX_CLIENT_SESSIONS: usize = 64;
@@ -47,8 +46,6 @@ impl<'a> IntoIterator for &'a OrderedSessions {
 pub struct PersistDelta {
     pub next_tx_id: Option<u64>,
     pub state_seq: Option<u64>,
-    pub last_focus: Option<FocusInfo>,
-    pub replace_conflicts: Option<Vec<ConflictInfo>>,
     pub upsert_buffers: BTreeMap<PathBuf, Buffer>,
     pub delete_buffers: BTreeSet<PathBuf>,
     pub upsert_tx_log: BTreeMap<u64, TxRecord>,
@@ -71,8 +68,6 @@ impl PersistDelta {
     pub fn is_empty_but_reads(&self) -> bool {
         self.next_tx_id.is_none()
             && self.state_seq.is_none()
-            && self.last_focus.is_none()
-            && self.replace_conflicts.is_none()
             && self.upsert_buffers.is_empty()
             && self.delete_buffers.is_empty()
             && self.upsert_tx_log.is_empty()

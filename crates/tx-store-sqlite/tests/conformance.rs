@@ -386,7 +386,8 @@ fn summary_load_leaves_out_diff_and_inverse_ops<S: Store>(open: Open<S>) {
     assert_eq!(full.tx_log[0].inverse_ops.len(), 1);
 }
 
-fn status_change_after_summary_load_keeps_diff_and_inverse_ops<S: Store>(open: Open<S>) {
+/// Undo takes only a staged tx, so a finished tx keeps no inverse ops.
+fn status_change_after_summary_load_keeps_diff_and_drops_inverse_ops<S: Store>(open: Open<S>) {
     let db = TempDb::new("summary-save");
     let mut store = open(&db.path());
     write(&mut store, &edit_delta(2, "a.txt"));
@@ -407,7 +408,7 @@ fn status_change_after_summary_load_keeps_diff_and_inverse_ops<S: Store>(open: O
         .expect("snapshot");
     assert_eq!(full.tx_log[0].status, TxStatus::Committed);
     assert_eq!(full.tx_log[0].diff, "--- a/a.txt\n+++ b/a.txt\n");
-    assert_eq!(full.tx_log[0].inverse_ops.len(), 1);
+    assert!(full.tx_log[0].inverse_ops.is_empty());
 }
 
 fn scoped_load_returns_only_the_named_buffers<S: Store>(open: Open<S>) {
@@ -464,7 +465,7 @@ fn sqlite_failing_write_inside_a_delta_leaves_nothing() {
     rusqlite::Connection::open(db.path())
         .expect("open raw sqlite")
         .execute_batch(
-            "CREATE TRIGGER fail_tx_log BEFORE INSERT ON tx_log
+            "CREATE TRIGGER fail_txs BEFORE INSERT ON txs
              BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
         )
         .expect("add failing trigger");
@@ -529,8 +530,8 @@ fn sqlite_summary_load_leaves_out_diff_and_inverse_ops() {
 }
 
 #[test]
-fn sqlite_status_change_after_summary_load_keeps_diff_and_inverse_ops() {
-    status_change_after_summary_load_keeps_diff_and_inverse_ops(sqlite);
+fn sqlite_status_change_after_summary_load_keeps_diff_and_drops_inverse_ops() {
+    status_change_after_summary_load_keeps_diff_and_drops_inverse_ops(sqlite);
 }
 
 #[test]

@@ -164,16 +164,16 @@ Check available disk space and permissions for the `.tx/` directory.
 The [architecture guide](architecture.md#keep-state-in-the-workspace)
 describes that directory.
 
-## Bring state from an older tx
+## Upgrade the state of an older tx
 
-An older `tx` kept its state in `~/.cache/tx`.
-`tx init` copies that state into `.tx/` when it finds state for the
-directory.
-It then prints `imported state from` and the old path.
-Before you upgrade, run `tx shutdown` with the old binary.
-That command saves all staged work of the old version to `~/.cache/tx`.
-After the upgrade, run `tx init` in the same workspace root.
-Later commands use only `.tx/state.db`.
+A new `tx` can change the format of `.tx/state.db`.
+Its first command upgrades the state of tx 0.10 in place.
+Staged work stays staged.
+After the upgrade, an older `tx` refuses the state.
+
+`tx` refuses the state of tx 0.9 or older.
+First commit or undo the staged work with the old binary.
+Then delete the `.tx/` directory and run `tx init` again.
 
 ## Check the exit code
 

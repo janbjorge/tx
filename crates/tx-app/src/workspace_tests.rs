@@ -1454,48 +1454,13 @@ fn state_seq_tracks_emitted_events_and_snapshot_view_filters_by_actor() {
     let full_view = ws.snapshot_view(10, None);
     assert_eq!(full_view.state_seq, expected_seq);
     assert_eq!(full_view.txs.len(), 1);
-    assert_eq!(
-        full_view
-            .last_focus
-            .as_ref()
-            .map(|focus| focus.actor.as_str()),
-        Some("alice")
-    );
-    assert_eq!(full_view.recent_conflicts.len(), 1);
-    assert_eq!(full_view.recent_conflicts[0].actor, "bob");
     assert!(full_view.client_state.is_none());
 
     let alice_view = ws.snapshot_view(10, Some("alice"));
     assert_eq!(alice_view.txs.len(), 1);
-    assert!(alice_view.last_focus.is_some());
-    assert_eq!(alice_view.recent_conflicts.len(), 0);
 
     let bob_view = ws.snapshot_view(10, Some("bob"));
     assert_eq!(bob_view.txs.len(), 0);
-    assert!(bob_view.last_focus.is_none());
-    assert_eq!(bob_view.recent_conflicts.len(), 1);
-}
-
-#[test]
-fn recent_conflicts_are_bounded_to_cap() {
-    let (store, _) = MemFileStore::with_files(&[("demo.txt", "alpha\nbeta\n")]);
-    let mut ws = Workspace::new(store);
-    let first_op = replace_line("demo.txt", 1, 1, "alpha", "ALPHA\n");
-    assert_eq!(ws.exec(&first_op, "alice", "init", false).0.exit_code, 0);
-
-    for attempt in 0..(MAX_RECENT_CONFLICTS + 5) {
-        let bad_op = replace_line("demo.txt", 1, 1, "alpha", &format!("CONFLICT_{attempt}\n"));
-        let (resp, _) = ws.exec(&bad_op, &format!("bot-{attempt}"), "race", false);
-        assert_eq!(resp.exit_code, 4);
-    }
-
-    let view = ws.snapshot_view(10, None);
-    assert_eq!(view.recent_conflicts.len(), MAX_RECENT_CONFLICTS);
-    assert_eq!(view.recent_conflicts[0].actor, "bot-5");
-    assert_eq!(
-        view.recent_conflicts[MAX_RECENT_CONFLICTS - 1].actor,
-        format!("bot-{}", MAX_RECENT_CONFLICTS + 4)
-    );
 }
 
 #[test]

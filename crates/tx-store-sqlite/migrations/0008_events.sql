@@ -1,4 +1,0 @@
-CREATE TABLE IF NOT EXISTS events (
-    seq INTEGER PRIMARY KEY,
-    frame_json TEXT NOT NULL
-);

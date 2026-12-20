@@ -199,30 +199,10 @@ pub struct StampedEvent {
     pub event: Event,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FocusInfo {
-    pub actor: String,
-    pub path: String,
-    pub start: usize,
-    pub end: usize,
-    pub action: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConflictInfo {
-    pub actor: String,
-    pub path: String,
-    pub reason: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceView {
     pub state_seq: u64,
     pub txs: Vec<TxSummary>,
-    #[serde(default)]
-    pub last_focus: Option<FocusInfo>,
-    #[serde(default)]
-    pub recent_conflicts: Vec<ConflictInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_state: Option<serde_json::Value>,
 }
@@ -344,25 +324,11 @@ mod tests {
         let view = WorkspaceView {
             state_seq: 42,
             txs: vec![],
-            last_focus: Some(FocusInfo {
-                actor: "alice".into(),
-                path: "src/lib.rs".into(),
-                start: 10,
-                end: 20,
-                action: "peek".into(),
-            }),
-            recent_conflicts: vec![ConflictInfo {
-                actor: "bob".into(),
-                path: "src/lib.rs".into(),
-                reason: "overlap".into(),
-            }],
             client_state: Some(serde_json::json!({"follow": false})),
         };
         let view_json = serde_json::to_string(&view).expect("encode view");
         let view_back: WorkspaceView = serde_json::from_str(&view_json).expect("decode view");
         assert_eq!(view_back.state_seq, 42);
-        assert_eq!(view_back.last_focus, view.last_focus);
-        assert_eq!(view_back.recent_conflicts, view.recent_conflicts);
         assert_eq!(view_back.client_state, view.client_state);
     }
 }
