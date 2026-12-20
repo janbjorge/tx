@@ -1425,7 +1425,7 @@ fn write_failure_message(err: &WriteAllError) -> String {
 
 /// The largest file that `peek`, `exec`, and `reload` load into a buffer.
 /// A buffer holds one string for each line, and the state database stores it.
-pub(crate) const MAX_LOAD_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_LOAD_BYTES: usize = 32 * 1024 * 1024;
 
 /// Read the bytes of `rel` for a buffer. Refuse a file over `MAX_LOAD_BYTES`.
 fn read_loadable(store: &impl FileStore, rel: &Path) -> Result<Vec<u8>, String> {

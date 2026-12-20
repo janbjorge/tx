@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use tx_app::MAX_LOAD_BYTES;
 use tx_domain::buffer::Buffer;
 
 const EDIT_TOOLS: &[&str] = &[
@@ -101,6 +102,13 @@ fn tx_can_edit(root: &Path, target: &Path) -> bool {
         return false;
     };
     if !real.starts_with(&root) {
+        return false;
+    }
+    // tx refuses a file over its load limit, so the hook must not block it.
+    let Ok(meta) = real.metadata() else {
+        return false;
+    };
+    if u64::try_from(MAX_LOAD_BYTES).is_ok_and(|max| meta.len() > max) {
         return false;
     }
     let Ok(bytes) = std::fs::read(&real) else {
@@ -730,6 +738,20 @@ mod tests {
         let raw = r#"{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"new.ipynb"}}"#;
         let decision = evaluate_payload(raw, Path::new("/repo"), |_| false);
         assert_eq!(decision, HookDecision::Allow);
+    }
+
+    #[test]
+    fn tx_can_edit_refuses_a_file_over_the_load_limit() {
+        let root = std::env::temp_dir().join(format!("tx-hook-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create root");
+        let small = root.join("small.txt");
+        std::fs::write(&small, "line\n").expect("write small");
+        let big = root.join("big.txt");
+        std::fs::write(&big, vec![b'a'; MAX_LOAD_BYTES + 1]).expect("write big");
+        assert!(tx_can_edit(&root, &small));
+        assert!(!tx_can_edit(&root, &big));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
