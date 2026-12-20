@@ -41,7 +41,9 @@ repository.
 
 - A chain such as `tx find 'fn main' | tx peek -` needs no copied text.
 - There is no JSON mode and no new flag. The text is the interface.
-- `peek -` and `outline -` send one request for each span or file, so a
-  long chain costs one state load for each.
+- `peek -` and `outline -` send one request for each span or file.
+  All requests of a chain use one open state database. Each request
+  still runs in its own transaction, because a read saves a read mark
+  and an event.
 - A change to the address grammar changes this interface. Change this
   record with it.

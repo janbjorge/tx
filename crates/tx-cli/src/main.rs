@@ -341,9 +341,10 @@ fn run() -> Result<()> {
         print_reply("0 addresses\n", 1);
         process::exit(1);
     }
+    let mut session = tx_local::LocalSession::open(&root)?;
     let mut code = 0;
     for req in requests {
-        let resp = tx_local::send_local(&root, req)?;
+        let resp = session.send(req)?;
         print_reply(&resp.output, resp.exit_code);
         code = code.max(resp.exit_code);
     }

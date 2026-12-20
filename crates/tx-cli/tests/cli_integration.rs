@@ -619,6 +619,59 @@ fn a_dash_path_reads_the_addresses_that_find_and_ls_print() {
 }
 
 #[test]
+fn a_peek_chain_prints_one_window_for_each_span_in_order() {
+    let repo = TestRepo::new("chain-peek");
+    let mut body = String::new();
+    for number in 1..=20 {
+        let _ = writeln!(body, "line {number}");
+    }
+    repo.write("a.txt", &body);
+    repo.write("b.txt", "other\nline b\n");
+
+    let found = repo.run(&["find", "line (3|18|b)"], None);
+    let peeked = repo.run(&["peek", "-"], Some(&reply_str(&found)));
+    assert_eq!(peeked.status.code(), Some(0));
+    assert_eq!(
+        reply_str(&peeked),
+        "a.txt@v1  1..6 (6/20 lines)\n1|line 1\n2|line 2\n3|line 3\n4|line 4\n5|line 5\n6|line 6\n\
+         a.txt@v1  15..20 (6/20 lines)\n15|line 15\n16|line 16\n17|line 17\n18|line 18\n19|line 19\n20|line 20\n\
+         b.txt@v1  1..2 (2/2 lines)\n1|other\n2|line b\n"
+    );
+}
+
+#[test]
+fn an_outline_chain_prints_one_outline_for_each_file_in_order() {
+    let repo = TestRepo::new("chain-outline");
+    repo.write("a.txt", "one\ntwo\n");
+    repo.write("b.txt", "other\n");
+
+    let listed = repo.run(&["ls"], None);
+    let outlined = repo.run(&["outline", "-"], Some(&reply_str(&listed)));
+    assert_eq!(outlined.status.code(), Some(0));
+    assert_eq!(
+        reply_str(&outlined),
+        "a.txt@v1  outline (2/2 lines)\n1|one\n2|two\nb.txt@v1  outline (1/1 lines)\n1|other\n"
+    );
+}
+
+#[test]
+fn a_failing_request_in_a_chain_keeps_the_earlier_replies_and_exits_non_zero() {
+    let repo = TestRepo::new("chain-fail");
+    repo.write("a.txt", "one\n");
+    repo.write("b.txt", "two\n");
+
+    let addresses = "a.txt@v1\n1:one\nmissing.txt@v1\n1:x\nb.txt@v1\n1:two\n";
+    let peeked = repo.run(&["peek", "-"], Some(addresses));
+    assert_eq!(peeked.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8_lossy(&peeked.stdout),
+        "a.txt@v1  1..1 (1/1 lines)\n1|one\nb.txt@v1  1..1 (1/1 lines)\n1|two\n"
+    );
+    let stderr = String::from_utf8_lossy(&peeked.stderr);
+    assert!(stderr.starts_with("cannot read missing.txt"), "{stderr}");
+}
+
+#[test]
 fn find_exits_1_on_no_match_and_an_error_goes_to_stderr() {
     let repo = TestRepo::new("find-none");
     repo.write("a.txt", "alpha\n");

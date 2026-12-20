@@ -3,17 +3,39 @@
 
 use crate::root::state_db_path;
 use anyhow::{Result, anyhow};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tx_app::{OsFileStore, handle};
 use tx_domain::protocol::{Request, Response, StampedEvent};
 use tx_store_sqlite::SqliteStore;
 
+/// One open state database for several requests. Each request still runs
+/// in its own transaction. A chain of requests saves the cost of one
+/// open and one close for each request.
+pub struct LocalSession {
+    root: PathBuf,
+    store: SqliteStore,
+}
+
+impl LocalSession {
+    pub fn open(root: &Path) -> Result<Self> {
+        let store = SqliteStore::open(&state_db_path(root))?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            store,
+        })
+    }
+
+    /// Run `req` in its own transaction against the workspace.
+    pub fn send(&mut self, req: Request) -> Result<Response> {
+        let files = OsFileStore::new(&self.root).map_err(|err| anyhow!(err))?;
+        let handled = handle(files, &mut self.store, req).map_err(|err| anyhow!(err))?;
+        Ok(handled.response)
+    }
+}
+
 /// Run `req` in this process against the workspace at `root`.
 pub fn send_local(root: &Path, req: Request) -> Result<Response> {
-    let files = OsFileStore::new(root).map_err(|err| anyhow!(err))?;
-    let mut store = SqliteStore::open(&state_db_path(root))?;
-    let handled = handle(files, &mut store, req).map_err(|err| anyhow!(err))?;
-    Ok(handled.response)
+    LocalSession::open(root)?.send(req)
 }
 
 /// Reads new events for a watcher over one kept connection. It skips the
@@ -77,6 +99,31 @@ mod tests {
         };
         let resp = send_local(root, req).expect("peek");
         assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    }
+
+    fn peek_of(path: &str) -> Request {
+        Request::Peek {
+            path: path.into(),
+            start: Some(1),
+            end: Some(1),
+            block: None,
+            actor: "alice".into(),
+        }
+    }
+
+    #[test]
+    fn a_session_gives_the_replies_of_separate_send_local_calls() {
+        let root = temp_root("session");
+        let mut session = LocalSession::open(&root).expect("open session");
+        for path in ["app.rs", "missing.rs", "app.rs"] {
+            let shared = session.send(peek_of(path)).expect("shared send");
+            let single = send_local(&root, peek_of(path)).expect("single send");
+            assert_eq!(shared.exit_code, single.exit_code);
+            assert_eq!(shared.output, single.output);
+        }
+        let missing = session.send(peek_of("missing.rs")).expect("missing send");
+        assert_ne!(missing.exit_code, 0, "{}", missing.output);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
