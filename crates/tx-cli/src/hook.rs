@@ -125,7 +125,7 @@ fn emit_decision(decision: HookDecision) -> i32 {
             2
         }
         HookDecision::BlockJson(body) => {
-            crate::print_reply(&format!("{body}\n"));
+            crate::print_reply(&format!("{body}\n"), 0);
             0
         }
     }

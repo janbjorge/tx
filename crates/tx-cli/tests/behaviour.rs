@@ -98,8 +98,10 @@ fn run_tx(root: &std::path::Path, agent: &str, args: &[&str], stdin_data: Option
     child.wait_with_output().expect("wait for tx")
 }
 
+/// The reply: stdout for exit 0 and 1, stderr for an error, exit 2 and up.
 fn text(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    let error = out.status.code().is_some_and(|code| code >= 2);
+    String::from_utf8_lossy(if error { &out.stderr } else { &out.stdout }).into_owned()
 }
 
 /// A `replace` of one line read at a version, with one or more new lines.
@@ -204,15 +206,15 @@ fn two_actors_on_separate_spans_both_apply_and_line_numbers_rebase() {
 }
 
 #[test]
-fn overlapping_edit_on_an_old_version_conflicts_with_exit_2_and_stages_nothing() {
+fn overlapping_edit_on_an_old_version_conflicts_with_exit_4_and_stages_nothing() {
     let repo = Repo::new("overlap");
     repo.write("notes.txt", "one\ntwo\nthree\n");
     let first = repo.exec("alice", &replace_line("notes.txt@v1", 2, "two", &["TWO"]));
     assert_eq!(first.status.code(), Some(0), "{}", text(&first));
 
-    // The plan expected exit 4 here; today an overlap with a staged edit is a conflict, exit 2.
+    // An overlap with a staged edit is a conflict, exit 4.
     let clash = repo.exec("bob", &replace_line("notes.txt@v1", 2, "two", &["CLASH"]));
-    assert_eq!(clash.status.code(), Some(2), "{}", text(&clash));
+    assert_eq!(clash.status.code(), Some(4), "{}", text(&clash));
     let clash_text = text(&clash);
     assert!(
         clash_text.starts_with(
@@ -264,14 +266,14 @@ fn external_write_under_a_dirty_buffer_is_stale_with_exit_4_and_stages_nothing()
 }
 
 #[test]
-fn failing_check_exits_2_and_changes_no_buffer() {
+fn failing_check_exits_3_and_changes_no_buffer() {
     let repo = Repo::new("check-fails");
     repo.write("a.txt", "alpha\nbeta\n");
     repo.write("b.txt", "gamma\n");
     let program = "replace\n  file\n    | a.txt\n  target\n    | line\n  where\n    | alpha\n  with\n    | ALPHA\n\nsub\n  file\n    | b.txt\n  target\n    | all lines\n  find\n    | gamma\n  with\n    | GAMMA\n  expect\n    | 2\nend\n";
 
     let out = repo.exec("alice", program);
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     assert!(text(&out).ends_with(NOTHING_STAGED_TAIL), "{}", text(&out));
 
     assert_eq!(repo.ok("alice", &["diff"]), "");
@@ -428,12 +430,12 @@ fn find_after_external_write_keeps_the_reloaded_version() {
 #[test]
 fn failed_exec_after_external_write_keeps_the_reloaded_version() {
     let repo = stale_buffer_repo("stale-exec");
-    // A commit prunes old versions, so this reports a conflict (exit 2), not STALE (exit 4).
+    // A commit prunes old versions, so this reports a conflict, not STALE; both exit 4.
     let out = repo.exec(
         "bot-a",
         &replace_line("demo.txt@v2", 1, "alpha", &["ALPHA"]),
     );
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out));
     let out_text = text(&out);
     assert!(
         out_text.starts_with(

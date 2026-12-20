@@ -151,7 +151,7 @@ Two statements in one program cannot edit the same line.
 An error names the program line and says what to write.
 Exit codes: 0 staged, 2 a selection or a check failed, 3 bad program,
 4 stale file.
-With no program on stdin for 5 seconds, tx exec exits 3.
+With no program on stdin for 5 seconds, tx exec exits 2.
 TX_EXEC_STDIN_TIMEOUT=<seconds> changes the wait; 0 waits forever.
 
 Example (move a function, fix an import):

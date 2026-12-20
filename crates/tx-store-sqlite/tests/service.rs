@@ -405,7 +405,7 @@ fn a_text_edit_without_a_new_read_still_conflicts() {
     assert_eq!(other.exit_code, 0, "{}", other.output);
 
     let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
-    assert_eq!(resp.exit_code, 2, "{}", resp.output);
+    assert_eq!(resp.exit_code, 4, "{}", resp.output);
 }
 
 fn commit_by(actor: &str) -> Request {
@@ -426,7 +426,7 @@ fn a_first_read_of_a_clean_file_still_guards_a_text_edit() {
     assert_eq!(root.run(commit_by("bot-b")).exit_code, 0);
 
     let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
-    assert_eq!(resp.exit_code, 2, "{}", resp.output);
+    assert_eq!(resp.exit_code, 4, "{}", resp.output);
     assert_eq!(root.disk(), EDITED);
 }
 
@@ -468,7 +468,7 @@ fn a_file_reloaded_after_a_disk_change_keeps_its_version() {
     assert_eq!(second, first);
 
     let stale = root.run(replace_span_at(old));
-    assert_eq!(stale.exit_code, 2, "{}", stale.output);
+    assert_eq!(stale.exit_code, 4, "{}", stale.output);
     let fresh = root.run(replace_span_at(first));
     assert_eq!(fresh.exit_code, 0, "{}", fresh.output);
 }
@@ -487,7 +487,7 @@ fn a_find_saves_its_read_without_a_rerun() {
     assert_eq!(root.run(commit_by("bot-b")).exit_code, 0);
 
     let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
-    assert_eq!(resp.exit_code, 2, "{}", resp.output);
+    assert_eq!(resp.exit_code, 4, "{}", resp.output);
     assert_eq!(store.begins, ["begin_read", "begin"]);
 }
 

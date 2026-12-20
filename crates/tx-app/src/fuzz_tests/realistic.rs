@@ -787,9 +787,9 @@ fn check_case(files: &[File], stmts: &[Stmt]) -> Result<Verdict, String> {
     let wanted = match expect(files, stmts) {
         Expect::Unspecified => return Ok(Verdict::Skipped),
         Expect::Rejected => {
-            if response.exit_code != 2 {
+            if response.exit_code != 3 {
                 return Err(format!(
-                    "want exit 2, got {}\n{context}",
+                    "want exit 3, got {}\n{context}",
                     response.exit_code
                 ));
             }

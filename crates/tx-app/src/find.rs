@@ -84,7 +84,7 @@ impl<S: FileStore> Workspace<S> {
             Ok(compiled) => compiled,
             Err(err) => {
                 return (
-                    Response::err(3, format!("invalid regex '{pattern}': {err}\n")),
+                    Response::err(2, format!("invalid regex '{pattern}': {err}\n")),
                     vec![],
                 );
             }
@@ -145,13 +145,16 @@ impl<S: FileStore> Workspace<S> {
         if !truncated {
             truncated = self.find_in_staged_new_files(&re, &roots, &mut remaining, &mut out, actor);
         }
+        let matched = !out.is_empty();
         if truncated && max > 0 {
             out.push_str("... (more matches truncated; pass --max to see more)\n");
         } else if out.is_empty() {
             out.push_str("0 matches\n");
         }
         let events = self.record_find(actor, pattern, paths, max.saturating_sub(remaining));
-        (Response::ok(out), events)
+        let mut response = Response::ok(out);
+        response.exit_code = i32::from(!matched);
+        (response, events)
     }
 
     /// Record the event that lets a watcher see the search.

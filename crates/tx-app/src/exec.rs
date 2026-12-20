@@ -327,7 +327,7 @@ impl Site<'_> {
     }
 
     fn reject(&self, diagnostic: Diagnostic) -> Failure {
-        Failure::new(2, Some(&self.file.path), diagnostic)
+        Failure::new(3, Some(&self.file.path), diagnostic)
     }
 
     fn conflict(&self, conflict: ConflictError) -> Failure {
@@ -803,7 +803,7 @@ fn collision(later: &Origin, earlier: &Origin, headline: String, help: &str) -> 
             earlier.verb, earlier.statement
         ))
         .help(help);
-    Failure::new(2, Some(&later.path), diagnostic)
+    Failure::new(3, Some(&later.path), diagnostic)
 }
 
 fn check_overlaps(plan: &mut Plan) -> Result<(), Failure> {
@@ -872,7 +872,7 @@ fn gap_inside(gap: &GapEdit, range: &RangeEdit) -> Failure {
         )
         .label("this statement")
         .help("write a destination outside the lines that the statement moves");
-        return Failure::new(2, Some(path), diagnostic);
+        return Failure::new(3, Some(path), diagnostic);
     }
     let (later, earlier) = order(&gap.origin, &range.origin);
     let headline = format!(
@@ -964,14 +964,14 @@ impl<S: FileStore> Workspace<S> {
         actor: &str,
         failures: Vec<Failure>,
     ) -> (Response, Vec<Event>) {
-        let code = failures.first().map_or(2, |failure| failure.code);
+        let code = failures.first().map_or(3, |failure| failure.code);
         let path = failures.first().and_then(|failure| failure.path.clone());
         let diagnostics: Vec<Diagnostic> = failures
             .into_iter()
             .map(|failure| failure.resolve(source))
             .collect();
         let text = format!("{}\n", render_rejection(&diagnostics));
-        let events = if code == 2 {
+        let events = if path.is_some() {
             self.record_rejected_edit(actor, &text, path)
         } else {
             vec![]
@@ -1005,7 +1005,7 @@ impl<S: FileStore> Workspace<S> {
             };
             if let Some(refusal) = state_dir_refusal(&rel, &file.path) {
                 let diagnostic = Diagnostic::new(line, refusal);
-                return Some(Failure::new(2, None, diagnostic).marked_path(&file.path));
+                return Some(Failure::new(3, None, diagnostic).marked_path(&file.path));
             }
             if creates {
                 return self.open_new_file(rel, file, line, loaded);
@@ -1050,7 +1050,7 @@ impl<S: FileStore> Workspace<S> {
         if loaded.contains(&rel) || staged || self.store.exists(&rel) {
             let diagnostic = Diagnostic::new(line, format!("{} exists", file.path))
                 .help("write a path that no file has, or edit the file with another verb");
-            return Some(Failure::new(2, Some(&file.path), diagnostic).marked_file(file));
+            return Some(Failure::new(3, Some(&file.path), diagnostic).marked_file(file));
         }
         if !self.buffers.get(&rel).is_some_and(Buffer::is_new) {
             self.buffers
@@ -1595,7 +1595,7 @@ fn zero_match_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) ->
                     .chain(field_example("expect", &literal.to_string())),
             )
     };
-    Failure::new(2, Some(path), diagnostic).marked_field("find", job.find)
+    Failure::new(3, Some(path), diagnostic).marked_field("find", job.find)
 }
 
 /// The pattern has a count of matches that `expect` does not name.
@@ -1627,7 +1627,7 @@ fn mismatch_failure(
         "write this if {wanted} intended, or narrow the scope or the pattern"
     ))
     .help_lines(field_example("expect", &total.to_string()));
-    Failure::new(2, Some(path), diagnostic).marked_field("expect", job.expect.to_string())
+    Failure::new(3, Some(path), diagnostic).marked_field("expect", job.expect.to_string())
 }
 
 /// `target | line` with no `where`: `find` takes the indent of the line
@@ -1641,7 +1641,7 @@ fn dedent_failure(job: &SubJob<'_>, found: &FileCount<'_>, number: usize) -> Fai
     .note("the line now")
     .note_lines([format!("{number}|{}", found.lines[number - 1])])
     .help("start `with` with the same indent, or start `find` after the indent, or add a `where` if you mean to drop it");
-    Failure::new(2, Some(found.path), diagnostic).marked_field("with", job.with)
+    Failure::new(3, Some(found.path), diagnostic).marked_field("with", job.with)
 }
 
 /// `target | line` with no `where`, and `find` matches several lines of a file.
@@ -1662,7 +1662,7 @@ fn several_lines_failure(
     .note("the lines with a match")
     .note_lines(list_matches(counts))
     .help("write `where` with text of the one line, or a `find` that matches one line");
-    Failure::new(2, Some(found.path), diagnostic).marked_field("find", job.find)
+    Failure::new(3, Some(found.path), diagnostic).marked_field("find", job.find)
 }
 
 /// The pattern has no match in one file of several.
@@ -1684,7 +1684,7 @@ fn absent_failure(counts: &[FileCount<'_>], absent: &FileCount<'_>) -> Failure {
     .label("no match in this file")
     .note(format!("the pattern has matches in {present}"))
     .help("remove this path from the `file` field, or change the pattern");
-    Failure::new(2, Some(absent.path), diagnostic).marked_path(absent.path)
+    Failure::new(3, Some(absent.path), diagnostic).marked_path(absent.path)
 }
 
 fn unchanged_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) -> Failure {
@@ -1695,7 +1695,7 @@ fn unchanged_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) -> 
     .label("every match is replaced by the same text")
     .note("`find` and `with` give the same text")
     .help("write a `with` text that differs from the match, or remove this statement");
-    Failure::new(2, Some(path), diagnostic).marked_field("find", job.find)
+    Failure::new(3, Some(path), diagnostic).marked_field("find", job.find)
 }
 
 fn check_sub_counts(

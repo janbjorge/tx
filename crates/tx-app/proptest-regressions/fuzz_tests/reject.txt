@@ -5,3 +5,7 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc e0d2519ef159e815c77145249c2521a1abe5a135b96d98bc212045f52d62e40d # shrinks to file = File { lines: ["k01 ab"], eol: "\n", final_eol: false }, shape = 1, form = 1, group = 0
+cc 4a0bb3c2fb5d1e7b8b66a1bb8fc37d52ed2ab7b41c8a1ab2d59389b7b9d83127 # shrinks to file = File { lines: ["k01"], eol: "\n", final_eol: false }, start = 1, reach = 1, first = 0, last = 1
+cc 7560f1fdec974e086df1b4aff527b36b9234affa3fdbb20c80f72f129de9ceef # shrinks to first = File { lines: ["k01"], eol: "\n", final_eol: false }, second = File { lines: ["k01"], eol: "\n", final_eol: false }, choice = 1, missing = false
+cc 4bd19a23727984041e297cd72541ce1b910eb08c9999b3e6881b49cc32aea784 # shrinks to (file, first_edit, span, versioned) = (File { lines: ["k01"], eol: "\n", final_eol: false }, Delete { span: (1, 1), spell: 0 }, (1, 1), false)
+cc 02ae89a38c417b73f903a0188d9af36b50b60a769d726772d4b9306b40e70aca # shrinks to (file, first_edit, span, versioned) = (File { lines: ["k01", "k02", "k03", "k04"], eol: "\n", final_eol: false }, Insert { gap: 0, with: [""], spell: 0 }, (1, 1), false)

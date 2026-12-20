@@ -775,7 +775,7 @@ impl Sut {
         match outcome {
             Outcome::Staged => assert_eq!(response.exit_code, 0, "{case}"),
             Outcome::Missing => assert_ne!(response.exit_code, 0, "{case}"),
-            Outcome::Conflict => assert_eq!(response.exit_code, 2, "{case}"),
+            Outcome::Conflict => assert_eq!(response.exit_code, 4, "{case}"),
         }
         let added = usize::from(outcome == Outcome::Staged);
         let staged_after = staged_count(&self.workspace);

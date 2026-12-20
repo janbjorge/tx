@@ -6,8 +6,8 @@
 //! - Two statements cannot take out a common line, add lines at the same place,
 //!   or put a place strictly inside lines that another statement takes out (a
 //!   move included, against its own source). A place at the edge of a span is fine.
-//! - A refusal stages nothing, in any file, and has the documented exit code: 2
-//!   for a selection or a check, 3 for a bad program.
+//! - A refusal stages nothing, in any file, and has the documented exit code: 3
+//!   for a selection, a check or a bad program, 4 for a conflict.
 //! - An accepted program gives the bytes of a plain splice model.
 
 use super::{ABSENT, File, PATH, Target, exec_on, file_strategy, join_lines, target_fields};
@@ -284,7 +284,7 @@ proptest! {
         let program = render_ops(&ops, file.lines.len());
         let (workspace, response) = exec_on(&file, &program);
         if conflict(&all_pieces(&ops)) {
-            assert_refused(&workspace, &response, &[2], &program)?;
+            assert_refused(&workspace, &response, &[3], &program)?;
             prop_assert_eq!(current(&workspace, PATH, &file.bytes()), file.bytes(), "{}", program);
         } else {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
@@ -303,17 +303,17 @@ fn spans_that_touch_are_accepted_and_spans_that_share_a_line_are_refused() {
     };
     let cases = [
         (vec![delete(1, 2), delete(3, 4)], 0),
-        (vec![delete(1, 2), delete(2, 3)], 2),
-        (vec![delete(2, 2), delete(2, 2)], 2),
-        (vec![delete(1, 3), delete(2, 2)], 2),
-        (vec![delete(3, 4), delete(1, 3)], 2),
+        (vec![delete(1, 2), delete(2, 3)], 3),
+        (vec![delete(2, 2), delete(2, 2)], 3),
+        (vec![delete(1, 3), delete(2, 2)], 3),
+        (vec![delete(3, 4), delete(1, 3)], 3),
     ];
     for (ops, code) in cases {
         let program = render_ops(&ops, 4);
         let (_workspace, response) = exec_on(&file, &program);
         assert_eq!(response.exit_code, code, "{program}\n{}", response.output);
         assert_eq!(
-            code == 2,
+            code == 3,
             response.output.contains("--> program:"),
             "{}",
             response.output
@@ -338,14 +338,14 @@ fn a_place_at_the_edge_of_a_span_is_accepted_and_one_inside_is_refused() {
         };
         let program = render_ops(&[span.clone(), insert], 4);
         let (_workspace, response) = exec_on(&file, &program);
-        let code = if gap == 2 { 2 } else { 0 };
+        let code = if gap == 2 { 3 } else { 0 };
         assert_eq!(
             response.exit_code, code,
             "gap {gap}\n{program}\n{}",
             response.output
         );
         assert_eq!(
-            code == 2,
+            code == 3,
             response.output.contains("--> program:"),
             "{}",
             response.output
@@ -364,13 +364,13 @@ fn a_move_into_its_own_source_is_refused_and_to_its_edge_is_accepted() {
         }];
         let program = render_ops(&ops, 4);
         let (workspace, response) = exec_on(&file, &program);
-        let code = if gap == 2 { 2 } else { 0 };
+        let code = if gap == 2 { 3 } else { 0 };
         assert_eq!(
             response.exit_code, code,
             "gap {gap}\n{program}\n{}",
             response.output
         );
-        if code == 2 {
+        if code == 3 {
             assert_nothing_staged(&workspace);
         } else {
             assert_eq!(text(&workspace, PATH), expected(&file, &ops), "gap {gap}");
@@ -488,7 +488,7 @@ proptest! {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
             prop_assert_eq!(text(&workspace, PATH), without(&file, only..only + 1));
         } else {
-            assert_refused(&workspace, &response, &[2], &program)?;
+            assert_refused(&workspace, &response, &[3], &program)?;
             prop_assert_eq!(current(&workspace, PATH, &file.bytes()), file.bytes());
         }
     }
@@ -519,7 +519,7 @@ proptest! {
             || !anchor_holds(&file.lines[start - 1], &first_text)
             || !anchor_holds(&file.lines[end - 1], &last_text)
         {
-            assert_refused(&workspace, &response, &[2], &program)?;
+            assert_refused(&workspace, &response, if end > count { &[4] } else { &[3] }, &program)?;
         } else {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
             prop_assert_eq!(text(&workspace, PATH), without(&file, start - 1..end));
@@ -622,7 +622,7 @@ proptest! {
             };
             prop_assert_eq!(text(&workspace, PATH), want, "{}", program);
         } else {
-            prop_assert_eq!(response.exit_code, 2, "{}\n{}", program, response.output);
+            prop_assert!(matches!(response.exit_code, 3 | 4), "{}\n{}", program, response.output);
             prop_assert_eq!(workspace.tx_log.len(), 1);
             prop_assert_eq!(text(&workspace, PATH), after_first);
         }
@@ -634,7 +634,7 @@ fn a_version_from_the_future_is_refused() {
     let file = File::from_text("k01 a\nk02 b\n");
     let program = "delete\n  file\n    | f.txt@v9\n  target\n    | lines 1..1\n  first\n    | k01\n  last\n    | k01\nend\n";
     let (workspace, response) = exec_on(&file, program);
-    assert_eq!(response.exit_code, 2, "{}", response.output);
+    assert_eq!(response.exit_code, 4, "{}", response.output);
     assert_nothing_staged(&workspace);
 }
 
@@ -694,7 +694,7 @@ proptest! {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
             prop_assert_eq!(text(&workspace, "new.txt"), made.clone());
         } else {
-            let allowed: &[i32] = if scenario == 4 { &[2, 3] } else { &[2] };
+            let allowed: &[i32] = &[3];
             assert_refused(&workspace, &response, allowed, &program)?;
             // A refused program must leave the path free for a later create.
             if scenario != 0 && scenario != 5 {
@@ -705,7 +705,7 @@ proptest! {
         }
         if scenario == 3 {
             let again = run(&mut workspace, &program);
-            prop_assert_eq!(again.exit_code, 2, "{}", again.output);
+            prop_assert_eq!(again.exit_code, 3, "{}", again.output);
             prop_assert_eq!(text(&workspace, "new.txt"), made);
             prop_assert_eq!(workspace.tx_log.len(), 1);
         }
@@ -751,7 +751,7 @@ proptest! {
             prop_assert_eq!(text(&workspace, OTHER), without_hit(&second, &needle));
             return Ok(());
         } else {
-            assert_refused(&workspace, &response, &[2], &program)?;
+            assert_refused(&workspace, &response, &[3], &program)?;
         }
         prop_assert_eq!(current(&workspace, PATH, &first.bytes()), first.bytes());
         prop_assert_eq!(current(&workspace, OTHER, &second.bytes()), second.bytes());
@@ -865,7 +865,7 @@ proptest! {
             let want_other = if both { second_text } else { second.bytes() };
             prop_assert_eq!(current(&workspace, OTHER, &second.bytes()), want_other);
         } else {
-            assert_refused(&workspace, &response, &[2], &program)?;
+            assert_refused(&workspace, &response, &[3], &program)?;
             prop_assert_eq!(current(&workspace, PATH, &first.bytes()), first.bytes());
             prop_assert_eq!(current(&workspace, OTHER, &second.bytes()), second.bytes());
         }

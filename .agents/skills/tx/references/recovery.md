@@ -7,20 +7,24 @@ multiple agents share one workspace.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Command succeeded or transaction staged. |
-| `2` | Selection, check, edit conflict, or CLI syntax error. |
-| `3` | Invalid `tx exec` program or stdin timeout. |
-| `4` | Disk file changed externally (stale buffer). |
+| `0` | The command succeeded. |
+| `1` | `tx find` found no match. |
+| `2` | A command-line error: an unknown flag, a bad argument or regex, a path inside `.tx/`, or no workspace. `tx` ran no request. |
+| `3` | The program failed: correct it and run it again. |
+| `4` | A `CONFLICT` or `STALE`: read the file again and retry. |
+| `5` | An I/O failure, such as a failed save or a failed write: report it. |
 
-Read the error text on exit `2` before retrying.
+Exit `0` and `1` print to stdout.
+Every other code prints its error to stderr.
+Read the error text before retrying.
 
-## Edit conflicts and rebasing (exit 2)
+## Edit conflicts and rebasing (exit 4)
 
 Unrelated edits can move a numbered span without invalidating it.
 `tx` rebases numbered spans across later changes.
 
-Overlapping versioned edits fail with exit `2`.
-Anchored edits also fail with exit `2` when another agent changed the matched
+Overlapping versioned edits fail with exit `4`.
+Anchored edits also fail with exit `4` when another agent changed the matched
 lines after your read.
 
 Follow these steps after a conflict:

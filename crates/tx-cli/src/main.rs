@@ -231,22 +231,30 @@ fn read_stdin_string() -> Result<String> {
 fn main() {
     if let Err(err) = run() {
         eprintln!("tx error: {err}");
-        process::exit(3);
+        process::exit(5);
     }
 }
 
-/// A reader that closes the pipe early (`tx peek ... | head`) is a normal end. The request is
-/// already done, so the exit code stays the one it earned.
-pub(crate) fn print_reply(text: &str) {
-    let mut stdout = io::stdout().lock();
-    if let Err(err) = stdout
-        .write_all(text.as_bytes())
-        .and_then(|()| stdout.flush())
+/// Exit 0 and 1 (no match) print to stdout, like grep; an error, 2 and up,
+/// prints to stderr. A reader that closes the pipe early (`tx peek ... | head`)
+/// is a normal end. The request is already done, so the exit code stays the one it earned.
+pub(crate) fn print_reply(text: &str, code: i32) {
+    let written = if code >= 2 {
+        write_flushed(io::stderr().lock(), text)
+    } else {
+        write_flushed(io::stdout().lock(), text)
+    };
+    if let Err(err) = written
         && err.kind() != io::ErrorKind::BrokenPipe
     {
         eprintln!("tx error: {err}");
-        process::exit(3);
+        process::exit(5);
     }
+}
+
+fn write_flushed(mut out: impl Write, text: &str) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    out.flush()
 }
 
 fn run_async<F: std::future::Future<Output = Result<()>>>(fut: F) -> Result<()> {
@@ -287,7 +295,7 @@ fn run() -> Result<()> {
             None => std::env::current_dir()?,
         };
         let resp = tx_local::init_workspace(&dir)?;
-        print_reply(&resp.output);
+        print_reply(&resp.output, resp.exit_code);
         process::exit(resp.exit_code);
     }
 
@@ -304,9 +312,15 @@ fn run() -> Result<()> {
     }
 
     let actor = resolve_actor(cli.agent);
-    let req = build_request(cli.cmd, actor)?;
+    let req = match build_request(cli.cmd, actor) {
+        Ok(req) => req,
+        Err(err) => {
+            eprintln!("tx error: {err}");
+            process::exit(2);
+        }
+    };
     let resp = tx_local::send_local(&root, req)?;
-    print_reply(&resp.output);
+    print_reply(&resp.output, resp.exit_code);
     if resp.exit_code != 0 {
         process::exit(resp.exit_code);
     }

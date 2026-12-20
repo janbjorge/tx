@@ -11,7 +11,7 @@ the person who owns the task.
 
 Suppose two agents read the same function and both try to replace it.
 The first edit can succeed.
-The second edit returns `CONFLICT` with exit code `2` if its target overlaps
+The second edit returns `CONFLICT` with exit code `4` if its target overlaps
 the first change.
 A text-anchored edit also returns `CONFLICT` if another agent changed
 its target after your last read of the file.
@@ -158,7 +158,7 @@ view state:
 tx watch --session review
 ```
 
-A failed save fails the request with exit code `3`.
+A failed save fails the request with exit code `5`.
 The request then keeps none of its changes.
 Check available disk space and permissions for the `.tx/` directory.
 The [architecture guide](architecture.md#keep-state-in-the-workspace)
@@ -178,7 +178,8 @@ Later commands use only `.tx/state.db`.
 ## Check the exit code
 
 Read the error text together with the exit code.
-CLI argument errors can also return `2` before `tx` runs the request.
-A command outside a workspace also returns `2`.
-Check stderr before treating every `2` as an edit conflict.
+Exit `2` is a command-line error, such as a bad argument or a command
+outside a workspace: `tx` ran no request.
+Exit `3` asks you to correct the program, and exit `4` to read again.
+An error prints to stderr.
 The [command reference](commands.md#exit-codes) lists the exit codes.

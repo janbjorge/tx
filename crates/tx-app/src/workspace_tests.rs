@@ -109,7 +109,7 @@ fn atomic_program_rolls_back_on_second_statement_conflict() {
         replace_line("b.txt", 1, 1, "WRONG_CHECKSUM", "ALPHA"),
     ]);
     let (resp, _) = ws.exec(&ops, "agent-1", "bad program", false);
-    assert_eq!(resp.exit_code, 2);
+    assert_eq!(resp.exit_code, 3);
     assert_eq!(ws.buffers[Path::new("a.txt")].lines[0], "one");
 }
 
@@ -748,7 +748,12 @@ fn find_output(files: &[(&str, &str)], pattern: &str, max: usize) -> String {
     let (store, _) = MemFileStore::with_files(files);
     let mut ws = Workspace::new(store);
     let (resp, _) = ws.find(pattern, &[], max, "agent-a");
-    assert_eq!(resp.exit_code, 0, "find failed: {}", resp.output);
+    assert_eq!(
+        resp.exit_code,
+        i32::from(resp.output == "0 matches\n"),
+        "find failed: {}",
+        resp.output
+    );
     resp.output
 }
 
@@ -981,7 +986,7 @@ fn block_replace_conflicts_when_interior_line_changed() {
 
     let block_replace_op = "replace\n  file\n    | lib.rs\n  target\n    | block brace\n  where\n    | fn compute()\n  with\n    | fn compute() {\n    |     let replaced = 0;\n    | }\nend\n";
     let (resp, _) = ws.exec(block_replace_op, "agent-a", "replace block", false);
-    assert_eq!(resp.exit_code, 2);
+    assert_eq!(resp.exit_code, 4);
     assert!(resp.output.contains("CONFLICT"));
 }
 
@@ -1221,7 +1226,7 @@ fn partial_commit_failure_records_written_files_and_emits_events() {
     );
 
     let (resp, events) = workspace.commit(&["a.txt".into(), "b.txt".into()], "human", true, false);
-    assert_eq!(resp.exit_code, 3);
+    assert_eq!(resp.exit_code, 5);
     assert!(resp.output.contains("disk full"), "output: {}", resp.output);
 
     let disk_guard = disk.lock().unwrap();
@@ -1277,7 +1282,7 @@ fn first_file_commit_failure_records_no_commit_and_emits_no_events() {
     );
 
     let (resp, events) = workspace.commit(&["a.txt".into(), "b.txt".into()], "human", true, false);
-    assert_eq!(resp.exit_code, 3);
+    assert_eq!(resp.exit_code, 5);
     assert!(resp.output.contains("disk full"), "output: {}", resp.output);
     assert!(events.is_empty());
 
@@ -1442,7 +1447,7 @@ fn state_seq_tracks_emitted_events_and_snapshot_view_filters_by_actor() {
     // Trigger a conflict from bob against the edited line.
     let conflict_op = replace_line("demo.txt", 1, 2, "beta", "OTHER\n");
     let (conflict_resp, conflict_events) = ws.exec(&conflict_op, "bob", "conflicting edit", false);
-    assert_eq!(conflict_resp.exit_code, 2);
+    assert_eq!(conflict_resp.exit_code, 4);
     let expected_seq = expected_seq + conflict_events.len() as u64;
     assert_eq!(ws.state_seq(), expected_seq);
 
@@ -1481,7 +1486,7 @@ fn recent_conflicts_are_bounded_to_cap() {
     for attempt in 0..(MAX_RECENT_CONFLICTS + 5) {
         let bad_op = replace_line("demo.txt", 1, 1, "alpha", &format!("CONFLICT_{attempt}\n"));
         let (resp, _) = ws.exec(&bad_op, &format!("bot-{attempt}"), "race", false);
-        assert_eq!(resp.exit_code, 2);
+        assert_eq!(resp.exit_code, 4);
     }
 
     let view = ws.snapshot_view(10, None);
@@ -1780,7 +1785,7 @@ fn commit_temp_file_failure_writes_no_file() {
     if !locked {
         return; // root ignores the mode, so the failure cannot happen
     }
-    assert_eq!(resp.exit_code, 3);
+    assert_eq!(resp.exit_code, 5);
     assert!(resp.output.contains("sub/b.txt"), "{}", resp.output);
     assert_eq!(on_disk, b"a\n");
     assert_eq!(ws.tx_log[0].status, TxStatus::Staged);
@@ -1798,7 +1803,7 @@ fn partial_commit_error_lists_written_files() {
     assert_eq!(ws.exec(&ops, "agent", "both", false).0.exit_code, 0);
 
     let (resp, _) = ws.commit(&["a.txt".into(), "b.txt".into()], "human", true, false);
-    assert_eq!(resp.exit_code, 3);
+    assert_eq!(resp.exit_code, 5);
     assert!(resp.output.contains("disk full"), "{}", resp.output);
     assert!(
         resp.output.contains("already written: a.txt"),
@@ -2230,7 +2235,7 @@ fn find_after_an_external_edit_keeps_the_version_rising() {
     let bob_l3 = replace_where("f.txt", "l3", "B3");
     assert_eq!(ws.exec(&bob_l3, "bob", "B3", false).0.exit_code, 0);
     let (stale, _) = ws.exec(&replace_where("f.txt", "B3", "A3"), "alice", "A3", false);
-    assert_eq!(stale.exit_code, 2, "{}", stale.output);
+    assert_eq!(stale.exit_code, 4, "{}", stale.output);
 }
 
 #[test]
@@ -2269,7 +2274,7 @@ fn a_partial_read_does_not_vouch_for_lines_it_did_not_show() {
 
     let alice = replace_where("f.txt", "foo =", "foo = 3");
     let (stale, _) = ws.exec(&alice, "alice", "foo 3", false);
-    assert_eq!(stale.exit_code, 2, "{}", stale.output);
+    assert_eq!(stale.exit_code, 4, "{}", stale.output);
     let (changed, _) = ws.peek("f.txt", Some(4), Some(4), None, "alice");
     assert_eq!(changed.exit_code, 0, "{}", changed.output);
     assert_eq!(ws.exec(&alice, "alice", "foo 3", false).0.exit_code, 0);

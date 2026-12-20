@@ -87,7 +87,7 @@ impl<S: FileStore> Workspace<S> {
         let acc = match Self::stage_ops(&mut staged, ops, actor, tx_id) {
             Ok(acc) => acc,
             Err((code, msg, conflict_path)) => {
-                let events = if code == 2 {
+                let events = if code == 4 {
                     self.record_rejected_edit(actor, &msg, conflict_path)
                 } else {
                     vec![]
@@ -277,7 +277,7 @@ pub(crate) fn format_conflict(rel: &Path, conflict: ConflictError) -> OpErr {
         conflict.reason,
         conflict.viewport
     );
-    (2, msg, Some(rel.display().to_string()))
+    (4, msg, Some(rel.display().to_string()))
 }
 
 fn split_input_text(text: &str) -> Vec<String> {

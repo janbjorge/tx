@@ -104,7 +104,7 @@ A `tx peek` or a `tx find` match counts as a read.
 If a read leaves out a line that another agent changed, `tx` keeps the
 earlier read.
 If another agent changed the target after that read, `tx` rejects the
-edit with exit code `2`.
+edit with exit code `4`.
 The edits of the agent itself do not cause this conflict.
 Without a read, `tx` checks from the version that it loaded from disk.
 It should ask you only when the intended result remains unclear.

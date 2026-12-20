@@ -78,7 +78,7 @@ tx exec [--intent TEXT] [--diff] < program
 
 `exec` reads the program from stdin.
 Quote the heredoc delimiter, as in `tx exec <<'TX'`.
-If stdin stays open with no program for 5 seconds, `exec` fails with exit 3.
+If stdin stays open with no program for 5 seconds, `exec` fails with exit 2.
 Set `TX_EXEC_STDIN_TIMEOUT` to change the seconds; `0` waits forever.
 `--intent` explains why the change is necessary.
 `--diff` adds the full diff after the report lines.
@@ -90,11 +90,11 @@ A numbered span takes the buffer version from a read, as in `path@v1`.
 `tx` accepts the span without it only when no edit since the file loaded
 moved or changed those lines.
 
-Exit code `2` means a selection or a check failed.
+Exit code `3` means the program failed: it did not parse, a selection or a
+check failed, or a file is missing.
 For example, a `where` field located zero or several lines.
-Exit code `3` means the program did not parse, a pattern is not valid, or
-a file is missing.
-Exit code `4` means a staged file changed on disk.
+Exit code `4` means a `CONFLICT` or `STALE`: another edit or a disk change
+came after your read.
 If several statements fail, the reply has one error for each of them.
 The exit code is the code of the first error.
 The [edit program guide](exec.md) gives the notation, examples, and errors.
@@ -171,12 +171,14 @@ The [agent guide](agents.md) explains optional hooks and shared workspaces.
 ## Exit codes
 
 Read the error text with the exit code to choose the next action.
-An edit conflict and a command-line syntax error can both return `2`.
-The parser returns syntax errors before opening the workspace.
+Exit codes `0` and `1` print to stdout, like grep.
+Every other code prints its error to stderr.
 
 | Code | Meaning |
 | --- | --- |
 | `0` | The command succeeded. |
-| `2` | An edit conflicted, or a verification check failed. |
-| `3` | A request, input, or I/O operation failed. |
-| `4` | A staged file changed externally on disk. |
+| `1` | `tx find` found no match. |
+| `2` | A command-line error: an unknown flag, a bad argument or regex, a path inside `.tx/`, or no workspace. `tx` ran no request. |
+| `3` | The program failed: correct it and run it again. |
+| `4` | A `CONFLICT` or `STALE`: read the file again and retry. |
+| `5` | An I/O failure, such as a failed save or a failed write: report it. |

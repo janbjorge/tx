@@ -51,7 +51,7 @@ I/O failure.
 ## Persistence has a crash window
 
 Each request saves its state to `.tx/state.db` before it replies.
-A failed save fails the request with exit code `3` and keeps none of its
+A failed save fails the request with exit code `5` and keeps none of its
 changes.
 `tx commit` writes the source files first and then the database.
 A crash between the two leaves the new text on disk and the buffers staged.

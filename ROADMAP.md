@@ -23,7 +23,7 @@ Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and s
 | T16 | Not started | "nothing to commit" does not list the files of other actors. `tx status` does not show the actor. |
 | T8 | Started | 2026-12-15: the harness runs the tx arm in mode A, on Haiku by default. The Haiku XL run has 10,097 tasks on tx 0.6.0: final pass 97.3% (9829) and first-try 83.3% (8408). Not done: the str_replace, apply_patch and sed arms, 4 or more model families, 3 seeds and mode B. `bench/run_ab.py` compares tx with native editing, but only on the 3 tasks of `bench/tasks.yml`. |
 | T9 | Not started | There is no catalogue test. 2026-12-15: the notes of the reading rules have no rule id, and `bench/run.py` does not save the notes. |
-| T10 | Not started | The codes are not the D7 codes. Today: 0 ok, 2 conflict, mismatch or usage error, 3 request or I/O failure, 4 stale on disk. In `tx exec`, a bad program exits 3 and a failed selection exits 2. |
+| T10 | Done | 2026-12-20: tx uses the D7 codes. A failed selection or check exits 3, a CONFLICT exits 4 like STALE, and a failed save or write exits 5. `tx find` exits 1 on no match. Errors print to stderr. |
 | T11 | Done | 2026-12-13: `create` makes a new file in the same transaction as other edits. It refuses a path that has a file, on disk or in a staged `create`. 2026-12-15: the Haiku XL run has 49 `create` tasks: final pass 91.8% (45) and first-try 87.8% (43). |
 | T12 | Started | 2026-12-15: there is no full `]p` rule. tx drops a block-margin slip in a file with tabs (cd4440d). It moves an `insert` that is 2 spaces too deep in a file that indents by 4 (633fc1f, baaaeac). First-try in files with tabs was 70.7% (1427/2017) in the Haiku XL run. A replay at a524158 gave 86.8% (1750/2017) there, and 93.9% (2444/2602) in files with no special property. |
 | T13 | Not started | An `insert` with no blank line between two functions gives no note. 2026-12-15: 51 of the 247 wrong results of the Haiku XL run differ from the commit only in blank lines. |
@@ -62,7 +62,7 @@ D5. Each text rule has an id, a description, one pure function and a table of te
 
 D6. txn gets a `create` verb. It creates a file in the same transaction as other edits. It refuses a file that exists. The verb saves a round trip and puts the new file in the log.
 
-D7. Exit codes: 0 is success. 1 means `tx find --exit-status` found no match. 2 is a command-line error. 3 means the program or a check failed, so correct the program. 4 is a conflict or STALE, so read again and retry. 5 is an I/O failure, so report it. Codes 0 to 2 follow grep and clap. The hook and `docs/agents.md` change in the same commit.
+D7. Exit codes: 0 is success. 1 means `tx find` found no match; it takes no flag, because agents, not humans, read the code.
 
 D8 (trial). Humans review the result of a task, not each edit. In `tx watch`, agents edit faster than a person can review. T14 gives one report at the end of a task. Staged states stay, because agents need them: atomic programs, conflicts at edit time, and no half-finished edit in a build. Review verdicts are dropped. We check this decision again at the end of M2, with the T24 data.
 

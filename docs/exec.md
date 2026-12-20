@@ -18,7 +18,7 @@ separate read turn.
 Send the program on stdin and quote the heredoc delimiter (`<<'TX'`) so
 the shell does not expand `$` or backslashes.
 
-If no program arrives on stdin within 5 seconds, `tx exec` exits 3.
+If no program arrives on stdin within 5 seconds, `tx exec` exits 2.
 This stops a script that forgot the heredoc from hanging.
 Set `TX_EXEC_STDIN_TIMEOUT` to the number of seconds to wait.
 A value of `0` waits forever.
@@ -311,10 +311,10 @@ Four target forms select lines in `replace`, `delete`, `move`, and scoped
 
 Numbered spans (`lines N..N`) rebase automatically when another edit
 inserts or deletes lines above them, and reject overlapping edits with
-exit code `2`.
+exit code `4`.
 Without a version, `tx` uses the span as written when every version since
 the file loaded gives the same lines.
-Otherwise `tx` refuses with exit code `2` and asks for the version from
+Otherwise `tx` refuses with exit code `3` and asks for the version from
 your read.
 Text-anchored targets (`line`, `block`, `region`) evaluate against the
 current buffer and check for edits by other actors since the version in
@@ -347,7 +347,7 @@ end
 ```
 
 Each listed file must satisfy the locate fields once, or the program fails
-with exit code `2` and names the offending file.
+with exit code `3` and names the offending file.
 In `sub`, `expect` sums substitutions across all listed files together.
 To make several independent edits in one file, write separate statements.
 
@@ -604,9 +604,8 @@ help: write 'where' and then '| fn timeout('
 | Code | Meaning |
 | --- | --- |
 | `0` | `tx` staged the program. |
-| `2` | A selection or check failed: ambiguous `where`, `expect` or anchor mismatch, overlapping statements, a conflict, or a `create` path that has a file. |
-| `3` | The program failed to parse, a regex is invalid, or a file is missing. |
-| `4` | A staged file changed externally on disk, or a file appeared at the path of a staged `create`. |
+| `3` | The program failed: it did not parse, a selection or check failed (ambiguous `where`, `expect` or anchor mismatch, overlapping statements, a `create` path that has a file), a regex is invalid, or a file is missing. |
+| `4` | A `CONFLICT` with an edit since your read, a staged file changed externally on disk, or a file appeared at the path of a staged `create`. |
 
 If multiple statements fail, the exit code matches the first error.
 

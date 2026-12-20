@@ -1198,7 +1198,7 @@ impl<S: FileStore> Workspace<S> {
             } else {
                 self.finalize_written_commit(actor, written).1
             };
-            return (Response::err(3, message), events);
+            return (Response::err(5, message), events);
         }
 
         if written.is_empty() {
