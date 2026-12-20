@@ -130,6 +130,18 @@ Use `create` only when no file has the path yet.
 To change an existing file, use `replace`, `insert`, or another verb.
 See [Edit programs](exec.md) for the notation.
 
+## Delete or rename a whole file
+
+`tx exec` has no statement that deletes or renames a whole file.
+Commit your staged edits of the file first.
+Then use `git rm`, `git mv`, `rm`, or `mv`.
+
+`tx` drops the buffer of a file that is gone and that has no staged edits.
+A file that is gone but has staged edits stops `tx commit` with exit
+code 4 and the message `STALE`.
+Run `tx reload <path>` to drop those staged edits.
+Then stage them again at the new path.
+
 ## Builds and tests use disk
 
 Compilers and ordinary test runners do not read staged buffers.

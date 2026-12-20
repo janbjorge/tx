@@ -30,7 +30,8 @@ lines after your read.
 Follow these steps after a conflict:
 
 1. Read the returned current lines and buffer version.
-2. Run `tx log` to inspect the other transaction's `--intent`.
+2. Run `tx log <path>` to see the transactions on that file and their
+   `--intent`.
 3. Send a new `tx exec` program against the current version.
 4. Ask the person only when the intended result remains unclear.
 
@@ -92,6 +93,16 @@ It names the path and gives the lines of the file.
 Use it only when no file has the path yet.
 The file reaches disk at `tx commit`.
 Do not `touch` the path first.
+
+## Delete or rename a whole file
+
+`tx exec` cannot delete or rename a whole file.
+Run `tx commit` for the file first, then use `git rm`, `git mv`,
+`rm`, or `mv`.
+A file that is gone but has staged edits fails `tx commit` with exit
+`4` and `STALE`.
+Run `tx reload <path>` to drop those edits, then stage them again at
+the new path.
 
 ## Commit and handoff
 

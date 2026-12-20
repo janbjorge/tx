@@ -616,6 +616,9 @@ Version 0 leaves out these features until a measured task needs them:
 `find`, a file rename inside a program, including leading comments in a
 block, scoped targets for verbs other than `sub`, and conditional
 inserts.
+To delete or rename a whole file, commit first and then use `git rm` or
+`git mv`. [Limits](limits.md#delete-or-rename-a-whole-file) has the
+steps.
 
 Variables, conditions, loops, multi-line patterns, and anchor snapping are
 not planned.
