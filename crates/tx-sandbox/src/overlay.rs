@@ -1,0 +1,756 @@
+//! Copy-on-write overlay: a read-only lower directory plus an in-memory upper layer.
+//!
+//! Path based: "" is the root and "a/b" is a path below it, so no protocol is
+//! needed to test it. A backend wraps it. The lower directory is never written.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tx_domain::view::ViewSpec;
+
+pub const ROOT_ID: u64 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    NotFound,
+    Exists,
+    NotDir,
+    IsDir,
+    NotEmpty,
+    Invalid,
+    /// A directory with lower content cannot move; the caller copies instead.
+    XDev,
+    NotSupported,
+    Io,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Dir,
+    Symlink,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Ts {
+    pub sec: i64,
+    pub nsec: i64,
+}
+
+impl Ts {
+    #[must_use]
+    pub fn now() -> Self {
+        let since = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        Self {
+            sec: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+            nsec: i64::from(since.subsec_nanos()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attr {
+    pub id: u64,
+    pub kind: Kind,
+    pub mode: u32,
+    pub nlink: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u64,
+    pub atime: Ts,
+    pub mtime: Ts,
+    pub ctime: Ts,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SetAttr {
+    pub mode: Option<u32>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub size: Option<u64>,
+    pub atime: Option<Ts>,
+    pub mtime: Option<Ts>,
+}
+
+#[derive(Clone)]
+enum Upper {
+    File { data: Vec<u8>, attr: Attr },
+    Dir { attr: Attr, opaque: bool },
+    Symlink { target: Vec<u8>, attr: Attr },
+    Whiteout,
+}
+
+impl Upper {
+    fn attr_mut(&mut self) -> Option<&mut Attr> {
+        match self {
+            Upper::File { attr, .. } | Upper::Dir { attr, .. } | Upper::Symlink { attr, .. } => {
+                Some(attr)
+            }
+            Upper::Whiteout => None,
+        }
+    }
+}
+
+type Map = BTreeMap<String, Upper>;
+
+#[derive(Default)]
+struct State {
+    upper: Map,
+    by_path: HashMap<String, u64>,
+    by_id: HashMap<u64, String>,
+    next_id: u64,
+}
+
+impl State {
+    fn id(&mut self, path: &str) -> u64 {
+        if let Some(&id) = self.by_path.get(path) {
+            return id;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.by_path.insert(path.to_string(), id);
+        self.by_id.insert(id, path.to_string());
+        id
+    }
+
+    /// Ids follow their entries when a subtree moves from `from` to `to`.
+    fn move_ids(&mut self, from: &str, to: &str) {
+        let old: Vec<(String, u64)> = self
+            .by_path
+            .iter()
+            .filter(|(key, _)| *key == from || under(key, from))
+            .map(|(key, &id)| (key.clone(), id))
+            .collect();
+        for (key, id) in old {
+            self.by_path.remove(&key);
+            let renamed = format!("{to}{}", &key[from.len()..]);
+            self.by_path.insert(renamed.clone(), id);
+            self.by_id.insert(id, renamed);
+        }
+    }
+
+    fn forget(&mut self, path: &str) {
+        let gone: Vec<String> = self
+            .by_path
+            .keys()
+            .filter(|key| *key == path || under(key, path))
+            .cloned()
+            .collect();
+        for key in gone {
+            if let Some(id) = self.by_path.remove(&key) {
+                self.by_id.remove(&id);
+            }
+        }
+    }
+}
+
+pub struct Overlay {
+    lower: PathBuf,
+    hidden: Vec<String>,
+    owner: (u32, u32), // uid/gid of new entries: the lower root's owner
+    state: Mutex<State>,
+}
+
+#[must_use]
+pub fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+#[must_use]
+pub fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// True when key is strictly below path.
+fn under(key: &str, path: &str) -> bool {
+    (path.is_empty() && !key.is_empty())
+        || (key.len() > path.len() && key.starts_with(path) && key.as_bytes()[path.len()] == b'/')
+}
+
+fn check_name(name: &str) -> Result<()> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+
+fn io_err(_: &io::Error) -> Error {
+    Error::Io
+}
+
+fn attr_from(meta: &fs::Metadata) -> Attr {
+    let file_type = meta.file_type();
+    let kind = if file_type.is_dir() {
+        Kind::Dir
+    } else if file_type.is_symlink() {
+        Kind::Symlink
+    } else if file_type.is_file() {
+        Kind::File
+    } else {
+        Kind::Other
+    };
+    Attr {
+        id: 0,
+        kind,
+        mode: meta.mode() & 0o7777,
+        nlink: u32::try_from(meta.nlink()).unwrap_or(u32::MAX),
+        uid: meta.uid(),
+        gid: meta.gid(),
+        size: meta.size(),
+        atime: Ts {
+            sec: meta.atime(),
+            nsec: meta.atime_nsec(),
+        },
+        mtime: Ts {
+            sec: meta.mtime(),
+            nsec: meta.mtime_nsec(),
+        },
+        ctime: Ts {
+            sec: meta.ctime(),
+            nsec: meta.ctime_nsec(),
+        },
+    }
+}
+
+/// Sets path, dropping whatever the upper layer had below it.
+fn put(upper: &mut Map, path: &str, entry: Upper) {
+    upper.retain(|key, _| !under(key, path));
+    upper.insert(path.to_string(), entry);
+}
+
+fn is_dir(attr: &Attr) -> bool {
+    attr.kind == Kind::Dir
+}
+
+impl Overlay {
+    /// Staged files of the spec load into the upper layer; its hidden names are absent.
+    pub fn new(lower: &Path, spec: &ViewSpec) -> io::Result<Self> {
+        let meta = fs::metadata(lower)?;
+        if !meta.is_dir() {
+            return Err(io::Error::other("lower is not a directory"));
+        }
+        let mut state = State {
+            next_id: ROOT_ID + 1,
+            ..State::default()
+        };
+        state.by_path.insert(String::new(), ROOT_ID);
+        state.by_id.insert(ROOT_ID, String::new());
+        let overlay = Self {
+            lower: lower.to_path_buf(),
+            hidden: spec.hidden().to_vec(),
+            owner: (meta.uid(), meta.gid()),
+            state: Mutex::new(state),
+        };
+        {
+            let mut state = overlay.lock();
+            for (path, data) in spec.files() {
+                let rel = path
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("view path is not UTF-8"))?;
+                overlay.stage(&mut state.upper, rel, data)?;
+            }
+        }
+        Ok(overlay)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("overlay lock poisoned")
+    }
+
+    fn stage(&self, upper: &mut Map, rel: &str, data: &[u8]) -> io::Result<()> {
+        let mut dir = String::new();
+        let parts: Vec<&str> = rel.split('/').collect();
+        for part in &parts[..parts.len() - 1] {
+            dir = join(&dir, part);
+            match self.attr_of(upper, &dir) {
+                Ok(attr) if is_dir(&attr) => {}
+                Ok(_) => {
+                    return Err(io::Error::other(format!(
+                        "staged path {rel} crosses a non-directory"
+                    )));
+                }
+                Err(_) => {
+                    let attr = self.new_attr(Kind::Dir, 0o755, 0);
+                    put(
+                        upper,
+                        &dir,
+                        Upper::Dir {
+                            attr,
+                            opaque: false,
+                        },
+                    );
+                }
+            }
+        }
+        let mut attr = self.new_attr(Kind::File, 0o644, data.len() as u64);
+        match self.attr_of(upper, rel) {
+            Ok(old) if old.kind == Kind::File => attr.mode = old.mode,
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "staged path {rel} replaces a non-file"
+                )));
+            }
+            Err(_) => {}
+        }
+        put(
+            upper,
+            rel,
+            Upper::File {
+                data: data.to_vec(),
+                attr,
+            },
+        );
+        Ok(())
+    }
+
+    /// The lower entry at path, unless hidden or an upper whiteout, non-dir or opaque dir
+    /// above it covers it. An upper entry at path itself is not considered.
+    fn lower_meta(&self, upper: &Map, path: &str) -> Option<fs::Metadata> {
+        let top = path.split('/').next().unwrap_or("");
+        if !path.is_empty() && self.hidden.iter().any(|name| name == top) {
+            return None;
+        }
+        let mut above = path;
+        while !above.is_empty() {
+            above = parent(above);
+            if !matches!(
+                upper.get(above),
+                None | Some(Upper::Dir { opaque: false, .. })
+            ) {
+                return None;
+            }
+        }
+        fs::symlink_metadata(self.lower.join(path)).ok()
+    }
+
+    fn attr_of(&self, upper: &Map, path: &str) -> Result<Attr> {
+        match upper.get(path) {
+            Some(Upper::Whiteout) => Err(Error::NotFound),
+            Some(
+                Upper::File { attr, .. } | Upper::Dir { attr, .. } | Upper::Symlink { attr, .. },
+            ) => Ok(attr.clone()),
+            None => self
+                .lower_meta(upper, path)
+                .map(|meta| attr_from(&meta))
+                .ok_or(Error::NotFound),
+        }
+    }
+
+    fn require_dir(&self, upper: &Map, path: &str) -> Result<()> {
+        if is_dir(&self.attr_of(upper, path)?) {
+            Ok(())
+        } else {
+            Err(Error::NotDir)
+        }
+    }
+
+    /// Merged listing, sorted by name.
+    fn children(&self, upper: &Map, dir: &str) -> Result<Vec<(String, Attr)>> {
+        self.require_dir(upper, dir)?;
+        let mut names: BTreeSet<String> = upper
+            .keys()
+            .filter(|key| !key.is_empty() && parent(key) == dir)
+            .map(|key| key.rsplit('/').next().unwrap_or(key).to_string())
+            .collect();
+        let opaque = matches!(upper.get(dir), Some(Upper::Dir { opaque: true, .. }));
+        if !opaque
+            && self.lower_meta(upper, dir).is_some()
+            && let Ok(entries) = fs::read_dir(self.lower.join(dir))
+        {
+            names.extend(
+                entries
+                    .flatten()
+                    .filter_map(|entry| entry.file_name().into_string().ok()),
+            );
+        }
+        Ok(names
+            .into_iter()
+            .filter_map(|name| {
+                self.attr_of(upper, &join(dir, &name))
+                    .ok()
+                    .map(|attr| (name, attr))
+            })
+            .collect())
+    }
+
+    /// The id of path, stable for the process lifetime until the entry is removed.
+    pub fn id(&self, path: &str) -> u64 {
+        self.lock().id(path)
+    }
+
+    /// `NotFound` for ids whose path is gone.
+    pub fn path(&self, id: u64) -> Result<String> {
+        self.lock().by_id.get(&id).cloned().ok_or(Error::NotFound)
+    }
+
+    pub fn getattr(&self, path: &str) -> Result<Attr> {
+        let mut state = self.lock();
+        let mut attr = self.attr_of(&state.upper, path)?;
+        attr.id = state.id(path);
+        Ok(attr)
+    }
+
+    pub fn lookup(&self, dir: &str, name: &str) -> Result<String> {
+        let state = self.lock();
+        self.require_dir(&state.upper, dir)?;
+        let path = match name {
+            "." => dir.to_string(),
+            ".." => parent(dir).to_string(),
+            _ => {
+                check_name(name)?;
+                join(dir, name)
+            }
+        };
+        self.attr_of(&state.upper, &path)?;
+        Ok(path)
+    }
+
+    pub fn readdir(&self, dir: &str) -> Result<Vec<(String, Attr)>> {
+        let mut state = self.lock();
+        let list = self.children(&state.upper, dir)?;
+        Ok(list
+            .into_iter()
+            .map(|(name, mut attr)| {
+                attr.id = state.id(&join(dir, &name));
+                (name, attr)
+            })
+            .collect())
+    }
+
+    /// Returns (bytes, eof). Lower files are read straight from disk.
+    pub fn read(&self, path: &str, offset: u64, count: usize) -> Result<(Vec<u8>, bool)> {
+        let state = self.lock();
+        match state.upper.get(path) {
+            Some(Upper::File { data, .. }) => {
+                let start = usize::try_from(offset)
+                    .unwrap_or(usize::MAX)
+                    .min(data.len());
+                let end = start.saturating_add(count).min(data.len());
+                Ok((data[start..end].to_vec(), end == data.len()))
+            }
+            Some(Upper::Dir { .. }) => Err(Error::IsDir),
+            Some(Upper::Symlink { .. }) => Err(Error::Invalid),
+            Some(Upper::Whiteout) => Err(Error::NotFound),
+            None => {
+                let meta = self.lower_meta(&state.upper, path).ok_or(Error::NotFound)?;
+                if meta.is_dir() {
+                    return Err(Error::IsDir);
+                }
+                if !meta.is_file() {
+                    return Err(Error::Invalid);
+                }
+                let mut file = fs::File::open(self.lower.join(path)).map_err(|err| io_err(&err))?;
+                file.seek(SeekFrom::Start(offset))
+                    .map_err(|err| io_err(&err))?;
+                let mut buf = Vec::new();
+                file.take(count as u64)
+                    .read_to_end(&mut buf)
+                    .map_err(|err| io_err(&err))?;
+                let eof = offset + buf.len() as u64 >= meta.len();
+                Ok((buf, eof))
+            }
+        }
+    }
+
+    pub fn readlink(&self, path: &str) -> Result<Vec<u8>> {
+        let state = self.lock();
+        match state.upper.get(path) {
+            Some(Upper::Symlink { target, .. }) => Ok(target.clone()),
+            Some(Upper::Whiteout) => Err(Error::NotFound),
+            Some(_) => Err(Error::Invalid),
+            None => {
+                let meta = self.lower_meta(&state.upper, path).ok_or(Error::NotFound)?;
+                if !meta.file_type().is_symlink() {
+                    return Err(Error::Invalid);
+                }
+                let target = fs::read_link(self.lower.join(path)).map_err(|err| io_err(&err))?;
+                Ok(target.into_os_string().into_vec())
+            }
+        }
+    }
+
+    /// Makes sure path lives in the upper layer, copying a lower entry up whole.
+    fn copy_up<'a>(&self, upper: &'a mut Map, path: &str) -> Result<&'a mut Upper> {
+        if !upper.contains_key(path) {
+            let meta = self.lower_meta(upper, path).ok_or(Error::NotFound)?;
+            let (lower_path, attr) = (self.lower.join(path), attr_from(&meta));
+            let entry = if meta.is_dir() {
+                Upper::Dir {
+                    attr,
+                    opaque: false,
+                }
+            } else if meta.file_type().is_symlink() {
+                let target = fs::read_link(&lower_path).map_err(|err| io_err(&err))?;
+                Upper::Symlink {
+                    target: target.into_os_string().into_vec(),
+                    attr,
+                }
+            } else if meta.is_file() {
+                Upper::File {
+                    data: fs::read(&lower_path).map_err(|err| io_err(&err))?,
+                    attr,
+                }
+            } else {
+                return Err(Error::NotSupported);
+            };
+            upper.insert(path.to_string(), entry);
+        }
+        match upper.get_mut(path) {
+            Some(Upper::Whiteout) | None => Err(Error::NotFound),
+            Some(entry) => Ok(entry),
+        }
+    }
+
+    fn apply(entry: &mut Upper, set: &SetAttr) -> Result<Attr> {
+        let now = Ts::now();
+        if let Some(size) = set.size {
+            match entry {
+                Upper::File { data, attr } => {
+                    data.resize(usize::try_from(size).map_err(|_| Error::Invalid)?, 0);
+                    (attr.size, attr.mtime) = (size, now);
+                }
+                Upper::Dir { .. } => return Err(Error::IsDir),
+                _ => return Err(Error::Invalid),
+            }
+        }
+        let attr = entry.attr_mut().ok_or(Error::NotFound)?;
+        if let Some(mode) = set.mode {
+            attr.mode = mode & 0o7777;
+        }
+        if let Some(uid) = set.uid {
+            attr.uid = uid;
+        }
+        if let Some(gid) = set.gid {
+            attr.gid = gid;
+        }
+        if let Some(atime) = set.atime {
+            attr.atime = atime;
+        }
+        if let Some(mtime) = set.mtime {
+            attr.mtime = mtime;
+        }
+        attr.ctime = now;
+        Ok(attr.clone())
+    }
+
+    pub fn setattr(&self, path: &str, set: &SetAttr) -> Result<Attr> {
+        let mut state = self.lock();
+        let mut attr = Self::apply(self.copy_up(&mut state.upper, path)?, set)?;
+        attr.id = state.id(path);
+        Ok(attr)
+    }
+
+    pub fn write(&self, path: &str, offset: u64, buf: &[u8]) -> Result<Attr> {
+        let mut state = self.lock();
+        let entry = self.copy_up(&mut state.upper, path)?;
+        let Upper::File { data, attr } = entry else {
+            return Err(if matches!(entry, Upper::Dir { .. }) {
+                Error::IsDir
+            } else {
+                Error::Invalid
+            });
+        };
+        // A zero-length write changes nothing (POSIX does not extend the file for it).
+        if !buf.is_empty() {
+            let start = usize::try_from(offset).map_err(|_| Error::Invalid)?;
+            let end = start.checked_add(buf.len()).ok_or(Error::Invalid)?;
+            if end > data.len() {
+                data.resize(end, 0);
+            }
+            data[start..end].copy_from_slice(buf);
+            let now = Ts::now();
+            (attr.size, attr.mtime, attr.ctime) = (data.len() as u64, now, now);
+        }
+        let mut attr = attr.clone();
+        attr.id = state.id(path);
+        Ok(attr)
+    }
+
+    /// Namespace change in dir: bump its mtime so clients drop cached listings.
+    fn touch(&self, upper: &mut Map, dir: &str) {
+        if let Ok(Upper::Dir { attr, .. }) = self.copy_up(upper, dir) {
+            let now = Ts::now();
+            (attr.mtime, attr.ctime) = (now, now);
+        }
+    }
+
+    fn new_attr(&self, kind: Kind, mode: u32, size: u64) -> Attr {
+        let now = Ts::now();
+        Attr {
+            id: 0,
+            kind,
+            mode,
+            nlink: if kind == Kind::Dir { 2 } else { 1 },
+            uid: self.owner.0,
+            gid: self.owner.1,
+            size,
+            atime: now,
+            mtime: now,
+            ctime: now,
+        }
+    }
+
+    /// Shared by create/mkdir/symlink: the parent must be a dir and path must not exist.
+    fn add(&self, path: &str, mut entry: Upper) -> Result<Attr> {
+        let mut state = self.lock();
+        check_name(path.rsplit('/').next().unwrap_or(path))?;
+        self.require_dir(&state.upper, parent(path))?;
+        if self.attr_of(&state.upper, path).is_ok() {
+            return Err(Error::Exists);
+        }
+        let mut attr = entry.attr_mut().ok_or(Error::Invalid)?.clone();
+        put(&mut state.upper, path, entry);
+        self.touch(&mut state.upper, parent(path));
+        attr.id = state.id(path);
+        Ok(attr)
+    }
+
+    /// Exclusive create of an empty file.
+    pub fn create(&self, path: &str, mode: u32) -> Result<Attr> {
+        let attr = self.new_attr(Kind::File, mode & 0o7777, 0);
+        self.add(
+            path,
+            Upper::File {
+                data: Vec::new(),
+                attr,
+            },
+        )
+    }
+
+    pub fn mkdir(&self, path: &str, mode: u32) -> Result<Attr> {
+        // Opaque: path is absent from the view, so any lower dir there must stay hidden.
+        let attr = self.new_attr(Kind::Dir, mode & 0o7777, 0);
+        self.add(path, Upper::Dir { attr, opaque: true })
+    }
+
+    pub fn symlink(&self, path: &str, target: &[u8]) -> Result<Attr> {
+        let attr = self.new_attr(Kind::Symlink, 0o755, target.len() as u64);
+        self.add(
+            path,
+            Upper::Symlink {
+                target: target.to_vec(),
+                attr,
+            },
+        )
+    }
+
+    /// Removes path and everything below it from the view; whiteouts a lower entry.
+    fn drop_entry(&self, state: &mut State, path: &str) {
+        state
+            .upper
+            .retain(|key, _| key != path && !under(key, path));
+        if self.lower_meta(&state.upper, path).is_some() {
+            state.upper.insert(path.to_string(), Upper::Whiteout);
+        }
+        self.touch(&mut state.upper, parent(path));
+        state.forget(path);
+    }
+
+    pub fn remove(&self, path: &str) -> Result<()> {
+        let mut state = self.lock();
+        if is_dir(&self.attr_of(&state.upper, path)?) {
+            return Err(Error::IsDir);
+        }
+        self.drop_entry(&mut state, path);
+        Ok(())
+    }
+
+    pub fn rmdir(&self, path: &str) -> Result<()> {
+        if path.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let mut state = self.lock();
+        if !self.children(&state.upper, path)?.is_empty() {
+            return Err(Error::NotEmpty);
+        }
+        self.drop_entry(&mut state, path);
+        Ok(())
+    }
+
+    pub fn rename(&self, from: &str, to: &str) -> Result<()> {
+        if from.is_empty() || to.is_empty() {
+            return Err(Error::Invalid);
+        }
+        check_name(to.rsplit('/').next().unwrap_or(to))?;
+        let mut state = self.lock();
+        let source = self.attr_of(&state.upper, from)?;
+        self.require_dir(&state.upper, parent(to))?;
+        if from == to {
+            return Ok(());
+        }
+        if under(to, from) {
+            return Err(Error::Invalid);
+        }
+        let source_is_dir = is_dir(&source);
+        if let Ok(dest) = self.attr_of(&state.upper, to) {
+            match (source_is_dir, is_dir(&dest)) {
+                (true, true) if !self.children(&state.upper, to)?.is_empty() => {
+                    return Err(Error::NotEmpty);
+                }
+                (true, false) => return Err(Error::NotDir),
+                (false, true) => return Err(Error::IsDir),
+                _ => {}
+            }
+        }
+        // (old key, entry); the source itself sorts first.
+        let mut moved: Vec<(String, Upper)> = if source_is_dir {
+            // Moving lower content would need a deep copy-up; callers fall back to copying.
+            let opaque = matches!(state.upper.get(from), Some(Upper::Dir { opaque: true, .. }));
+            if !opaque && self.lower_meta(&state.upper, from).is_some() {
+                return Err(Error::XDev);
+            }
+            let keys: Vec<String> = state
+                .upper
+                .keys()
+                .filter(|key| *key == from || under(key, from))
+                .cloned()
+                .collect();
+            let mut taken = Vec::new();
+            for key in keys {
+                let entry = state.upper.remove(&key).expect("listed");
+                taken.push((key, entry));
+            }
+            taken
+        } else {
+            let entry = self.copy_up(&mut state.upper, from)?.clone();
+            state.upper.remove(from);
+            vec![(from.to_string(), entry)]
+        };
+        let rest = moved.split_off(1);
+        let (_, mut entry) = moved.pop().expect("source entry");
+        if let Upper::Dir { opaque, .. } = &mut entry {
+            *opaque = true; // nothing from lower may show through at the destination
+        }
+        if let Some(attr) = entry.attr_mut() {
+            attr.ctime = Ts::now();
+        }
+        put(&mut state.upper, to, entry);
+        state.upper.extend(
+            rest.into_iter()
+                .map(|(key, sub)| (format!("{to}{}", &key[from.len()..]), sub)),
+        );
+        if self.lower_meta(&state.upper, from).is_some() {
+            state.upper.insert(from.to_string(), Upper::Whiteout);
+        }
+        self.touch(&mut state.upper, parent(from));
+        self.touch(&mut state.upper, parent(to));
+        state.forget(to);
+        state.move_ids(from, to);
+        Ok(())
+    }
+}

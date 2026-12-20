@@ -10,3 +10,4 @@ workspace = true
 [dependencies]
 nix = { version = "0.31", default-features = false, features = ["signal"] }
 signal-hook = "0.3"
+tx-domain = { path = "../tx-domain" }
