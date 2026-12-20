@@ -16,6 +16,13 @@ pub enum Request {
         block: Option<String>,
         actor: String,
     },
+    /// Show a file as closed indent folds, or open the fold at `line`.
+    Outline {
+        path: String,
+        #[serde(default)]
+        line: Option<usize>,
+        actor: String,
+    },
     /// Stage a notation program as one transaction. The text travels
     /// unparsed because `tx-domain` does not depend on `tx-lang`.
     Exec {

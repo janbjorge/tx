@@ -32,6 +32,7 @@ Workflow:
 Program verbs: replace, delete, insert, move, sub, create. tx exec --help prints the notation.
 Line numbers from path@vN stay valid after edits to other lines; tx rebases them.
 Review on demand: tx diff, tx status.
+Overview of a file: tx outline path [line] (indent folds; a line opens its fold).
 Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>
 Exit codes: 0 ok, 2 conflict/mismatch or usage error, 3 request/I/O failure, 4 stale on disk";
 
@@ -85,6 +86,13 @@ enum Cmd {
         /// Structural block selector: indent:N, brace:N, bracket:N, paren:N, or para:N
         #[arg(long)]
         block: Option<String>,
+    },
+    /// Show a file as closed indent folds: top-level lines, deeper runs as "... (N lines)"
+    Outline {
+        /// File path relative to workspace root
+        path: String,
+        /// Open the fold at this line, like vim zo: show its block one level deeper
+        line: Option<usize>,
     },
     /// Stage a program in the strict edit notation from stdin as one transaction
     #[command(after_help = tx_app::exec_reference())]
@@ -327,6 +335,7 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
                 actor,
             })
         }
+        Cmd::Outline { path, line } => Ok(Request::Outline { path, line, actor }),
         Cmd::Exec { intent, diff } => build_exec_request(actor, intent, diff),
         Cmd::Status { json, .. } => Ok(Request::Status { json }),
         Cmd::Log { limit, json, by } => Ok(Request::Log { limit, json, by }),

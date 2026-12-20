@@ -259,6 +259,71 @@ fn select_para_block(lines: &[String], idx: usize) -> Result<(usize, usize), Str
     Ok((idx + 1, end + 1))
 }
 
+/// One entry of an outline: a line to show, or a closed fold of deeper lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutlineEntry {
+    /// A 1-based line at the top level of the outline.
+    Line(usize),
+    /// The 1-based lines `start..=end`, all deeper than the top level.
+    Fold { start: usize, end: usize },
+}
+
+/// The outline of the 1-based lines `start..=end`, as closed vim indent
+/// folds: each line at the indent of the shallowest line shows, and each run
+/// of deeper lines becomes one fold. Blank lines and lines of closing
+/// delimiters only, such as `}` or `);`, are left out.
+#[must_use]
+pub fn outline_entries(lines: &[String], start: usize, end: usize) -> Vec<OutlineEntry> {
+    let mut kept = Vec::new();
+    for number in start..=end.min(lines.len()) {
+        let line = &lines[number - 1];
+        if !is_blank(line) && !is_closer_only(line) {
+            kept.push(number);
+        }
+    }
+    let Some(top) = kept
+        .iter()
+        .map(|&number| indent_width(&lines[number - 1]))
+        .min()
+    else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for number in kept {
+        if indent_width(&lines[number - 1]) == top {
+            entries.push(OutlineEntry::Line(number));
+        } else if let Some(OutlineEntry::Fold { end, .. }) = entries.last_mut() {
+            *end = number;
+        } else {
+            entries.push(OutlineEntry::Fold {
+                start: number,
+                end: number,
+            });
+        }
+    }
+    entries
+}
+
+/// Open the fold at the 1-based `line`, like vim `zo`: the indent block that
+/// starts there, as `(start, end, entries)`. The entries are the line itself
+/// and then the outline of the lines below it.
+pub fn outline_block(
+    lines: &[String],
+    line: usize,
+) -> Result<(usize, usize, Vec<OutlineEntry>), String> {
+    let (start, end) = select_block(lines, line, BlockKind::Indent)?;
+    let mut entries = vec![OutlineEntry::Line(start)];
+    entries.extend(outline_entries(lines, start + 1, end));
+    Ok((start, end, entries))
+}
+
+fn is_closer_only(line: &str) -> bool {
+    line.trim()
+        .trim_end_matches([';', ','])
+        .chars()
+        .all(|ch| matches!(ch, '}' | ']' | ')'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,5 +671,61 @@ mod tests {
                 "depth {depth}"
             );
         }
+    }
+
+    #[test]
+    fn outline_folds_every_run_below_the_top_level() {
+        let lines = rust_sample();
+        assert_eq!(
+            outline_entries(&lines, 1, lines.len()),
+            vec![
+                OutlineEntry::Line(1),
+                OutlineEntry::Line(3),
+                OutlineEntry::Fold { start: 4, end: 7 },
+                OutlineEntry::Line(9),
+                OutlineEntry::Fold { start: 10, end: 11 },
+            ]
+        );
+        assert_eq!(outline_entries(&[], 1, 0), Vec::new());
+    }
+
+    #[test]
+    fn outline_block_opens_one_fold() {
+        let lines = rust_sample();
+        assert_eq!(
+            outline_block(&lines, 3).unwrap(),
+            (
+                3,
+                7,
+                vec![
+                    OutlineEntry::Line(3),
+                    OutlineEntry::Line(4),
+                    OutlineEntry::Fold { start: 5, end: 5 },
+                    OutlineEntry::Line(7),
+                ]
+            )
+        );
+        assert!(outline_block(&lines, 2).is_err());
+    }
+
+    fn rust_sample() -> Vec<String> {
+        vec![
+            "use std::fmt;",
+            "",
+            "impl Thing {",
+            "    fn a(&self) {",
+            "        let x = 1;",
+            "    }",
+            "    const N: u8 = 1;",
+            "}",
+            "fn b() {",
+            "    if true {",
+            "        b();",
+            "    }",
+            "}",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
     }
 }

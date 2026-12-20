@@ -51,6 +51,7 @@ fn is_read_only(req: &Request) -> bool {
         // `handle` runs it in a read transaction first.
         Request::Find { .. }
         | Request::Peek { .. }
+        | Request::Outline { .. }
         | Request::Exec { .. }
         | Request::Undo { .. }
         | Request::Commit { .. }
@@ -287,7 +288,7 @@ fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>>
         | Request::Snapshot { .. }
         | Request::PutClientState { .. }
         | Request::Status { .. } => Vec::new(),
-        Request::Peek { path, .. } => vec![path.clone()],
+        Request::Peek { path, .. } | Request::Outline { path, .. } => vec![path.clone()],
         Request::Diff { path, .. } | Request::NetDiff { path, .. } => {
             path.iter().cloned().collect()
         }
@@ -495,7 +496,8 @@ fn apply_read_request<F: FileStore>(
             block,
             actor,
         } => ws.peek(&path, start, end, block, &actor),
-        _ => unreachable!("apply_read_request takes only find and peek"),
+        Request::Outline { path, line, actor } => ws.outline(&path, line, &actor),
+        _ => unreachable!("apply_read_request takes only find, peek and outline"),
     };
     let mut delta = PersistDelta::default();
     record_cleared_buffers(ws, persisted_before, &mut delta);
@@ -507,7 +509,9 @@ fn apply_request<F: FileStore>(
     req: Request,
 ) -> (Response, Vec<Event>, PersistDelta) {
     match req {
-        Request::Find { .. } | Request::Peek { .. } => apply_read_request(ws, req),
+        Request::Find { .. } | Request::Peek { .. } | Request::Outline { .. } => {
+            apply_read_request(ws, req)
+        }
         Request::Exec {
             program,
             actor,

@@ -491,6 +491,31 @@ fn find_groups_hits_by_file_and_peek_uses_bare_gutter() {
 }
 
 #[test]
+fn outline_folds_deeper_lines_and_opens_a_fold_at_a_line() {
+    let repo = TestRepo::new("outline");
+    repo.write(
+        "a.py",
+        "import os\n\nclass A:\n    x = 1\n    def run(self):\n        return 1\n\ndef main():\n    pass\n",
+    );
+    let out = repo.run(&["outline", "a.py"], None);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&out),
+        "a.py@v1  outline (3/9 lines)\n1|import os\n3|class A:\n  ... (3 lines)\n8|def main():\n  ... (1 lines)\n"
+    );
+
+    let open = repo.run(&["outline", "a.py", "3"], None);
+    assert_eq!(open.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&open),
+        "a.py@v1  outline 3..6 (3/4 lines)\n3|class A:\n4|    x = 1\n5|    def run(self):\n  ... (1 lines)\n"
+    );
+
+    let blank = repo.run(&["outline", "a.py", "2"], None);
+    assert_eq!(blank.status.code(), Some(3));
+}
+
+#[test]
 fn sub_renames_across_three_files_in_one_transaction_and_commits() {
     let repo = TestRepo::new("sub-rename");
     repo.write("src/a.rs", "fn old_name() {}\nlet x = old_name();\n");

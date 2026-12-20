@@ -47,12 +47,21 @@ Keep the returned buffer version with the line numbers for a later edit.
 tx find <regex> [path...] [--max N]
 tx peek <path> [N | start..end]
 tx peek <path> --block <kind>:<line>
+tx outline <path> [line]
 ```
 
 `find` returns at most 50 matches by default.
 It trims and clips match text, so do not copy that output as file content.
 Ranges use one-based line numbers and include both endpoints.
 Block kinds are `indent`, `brace`, `bracket`, `paren`, and `para`.
+`outline` prints a file as closed indent folds, as vim does with
+`foldmethod=indent`.
+It shows each top-level line with its number, and each run of deeper lines
+as one `... (N lines)` line.
+Blank lines and lines of closing delimiters only, such as `}`, are left out.
+`tx outline <path> <line>` opens the fold at that line: it shows the
+indent block that starts there, one level deeper.
+Use it to find a target in a large file without reading all of it.
 The [buffer model](concepts.md) explains how versions and blocks work.
 
 ## Edit with a program

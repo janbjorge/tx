@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use tx_domain::block::{BlockKind, select_block};
+use tx_domain::block::{BlockKind, OutlineEntry, outline_block, outline_entries, select_block};
 use tx_domain::buffer::{Buffer, diff_deadline, sha256_hex};
 use tx_domain::protocol::{
     ConflictInfo, Event, FileSummary, FocusInfo, Response, TxSummary, WorkspaceView,
@@ -346,6 +346,74 @@ impl<S: FileStore> Workspace<S> {
         }];
         self.record_events(&events);
         (Response::ok(view), events)
+    }
+
+    /// Show the outline of `path` as closed vim indent folds. With a `line`,
+    /// open the fold at that line instead, like vim `zo`.
+    pub(crate) fn outline(
+        &mut self,
+        path: &str,
+        line: Option<usize>,
+        actor: &str,
+    ) -> (Response, Vec<Event>) {
+        let rel = match resolve_user_path(&self.store, path) {
+            Ok(resolved) => resolved,
+            Err(resp) => return (resp, vec![]),
+        };
+        let buf = match self.ensure_loaded(&rel) {
+            Ok(loaded) => loaded,
+            Err((code, msg)) => return (Response::err(code, msg), vec![]),
+        };
+        let line_count = buf.lines.len();
+        let (start, end, entries) = match line {
+            None => (1, line_count, outline_entries(&buf.lines, 1, line_count)),
+            Some(line) => match outline_block(&buf.lines, line) {
+                Ok(found) => found,
+                Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
+            },
+        };
+        let mut shown = Vec::new();
+        for entry in &entries {
+            if let OutlineEntry::Line(number) = entry {
+                shown.push((*number, *number));
+            }
+        }
+        let range = if line.is_some() {
+            format!("{start}..{end} ")
+        } else {
+            String::new()
+        };
+        let mut out = format!(
+            "{}@v{}  outline {range}({}/{} lines)\n",
+            rel.display(),
+            buf.version,
+            shown.len(),
+            end + 1 - start
+        );
+        for entry in &entries {
+            match *entry {
+                OutlineEntry::Line(number) => {
+                    out.push_str(&buf.numbered_line(number).unwrap_or_default());
+                }
+                OutlineEntry::Fold {
+                    start: from,
+                    end: to,
+                } => {
+                    let _ = writeln!(out, "  ... ({} lines)", to + 1 - from);
+                }
+            }
+        }
+        let version = buf.version;
+        self.note_read(actor, &rel, version, &shown);
+        let events = vec![Event::Focus {
+            actor: actor.to_string(),
+            path: rel.display().to_string(),
+            start,
+            end: end.max(start),
+            action: "outline".into(),
+        }];
+        self.record_events(&events);
+        (Response::ok(out), events)
     }
 
     fn check_undo_safe(&self, idx: usize) -> Result<(), Response> {
