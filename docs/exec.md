@@ -42,7 +42,7 @@ line.
 
 `replace` swaps a target line, span, block, or region with the lines in
 `with`.
-Use it when you want to rewrite a known block or line range cleanly.
+Use it to rewrite a known block or line range.
 
 ![replace swaps a verified target span with new lines](images/verb-replace.svg)
 
@@ -157,8 +157,8 @@ before `after last line`.
 
 `move` cuts a target from one file and inserts it at a `PLACE` in the same
 file or another file.
-The program never repeats the moved text, which saves tokens and prevents
-transcription mistakes.
+The program does not repeat the moved text.
+This saves tokens and prevents transcription mistakes.
 
 ![move transfers a target block to another place or file](images/verb-move.svg)
 
@@ -317,8 +317,9 @@ the file loaded gives the same lines.
 Otherwise `tx` refuses with exit code `3` and asks for the version from
 your read.
 Text-anchored targets (`line`, `block`, `region`) evaluate against the
-current buffer and check for edits by other actors since the version in
-`file`, or else since your last read.
+current buffer.
+They check for edits by other actors since the version in `file`, or
+else since your last read.
 For a `block` or `region` of `replace`, `delete` or `move`, a deletion
 by another actor right below the lines also conflicts: it may have cut
 the last lines of the block.
@@ -555,7 +556,7 @@ OK tx#1 line 1: replace pricing.py@v2 2..4 (+3 -2)
 ```
 
 If any statement fails, `tx` stages nothing and prints compiler-style
-diagnostics pointing to the exact program lines to fix.
+diagnostics. They point to the exact program lines to fix.
 Selection and count errors include the matching file lines so you can
 correct the program without another `tx peek`:
 
@@ -573,15 +574,14 @@ note: the lines that contain it
 help: write text that only one of these lines contains
 ```
 
-If several lines contain the `where` text, `tx` takes the line whose whole
-text it is, apart from spaces at its edges, when exactly one line has
-that text. The reply then has a `note:` that names the line. With two
-such lines, or none, `tx` shows the error above. The `from` field of a
-region follows the same rule.
+Several lines can contain the `where` text. Then `tx` takes the one line
+whose whole text, apart from spaces at its edges, is that text. The reply
+then has a `note:` that names the line. With two such lines, or none,
+`tx` shows the error above. The `from` field of a region follows the
+same rule.
 
-`tx` does not repair a program. A program with a wrong form fails, and
-the error names the program line and gives the exact lines to write in
-`help`. Each of these is an error:
+A program with a wrong form fails. The error names the program line and
+gives the exact lines to write in `help`. Each of these is an error:
 
 - A line with text after a verb or a field name, such as `where fn timeout(`.
 - A text line with no space after the `|`.
@@ -611,11 +611,11 @@ If multiple statements fail, the exit code matches the first error.
 
 ## What version 0 leaves out
 
-Version 0 includes only proven needs.
-These features wait for a measured task that justifies them: `each` over
-all matching lines, `expect any`, regex in `where`, literal `find`, a file
-rename inside a program, including leading comments in a block, scoped
-targets for verbs other than `sub`, and conditional inserts.
+Version 0 leaves out these features until a measured task needs them:
+`each` over all matching lines, `expect any`, regex in `where`, literal
+`find`, a file rename inside a program, including leading comments in a
+block, scoped targets for verbs other than `sub`, and conditional
+inserts.
 
 Variables, conditions, loops, multi-line patterns, and anchor snapping are
 not planned.
