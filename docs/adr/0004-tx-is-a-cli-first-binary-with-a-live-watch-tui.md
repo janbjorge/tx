@@ -47,7 +47,7 @@ The owner removed the single-edit commands on 2026-12-10, and then
 Humans run `tx watch` in an adjacent terminal pane. It polls the events
 that each request saves (ADR-0009). It shows a timeline of reads,
 refusals, and transactions, a colored diff view, and a follow toggle.
-the `c` key requests commit.
+The `c` key requests commit.
 
 Rejected alternatives:
 

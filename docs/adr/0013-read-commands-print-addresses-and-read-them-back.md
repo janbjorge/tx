@@ -40,7 +40,7 @@ repository.
 ## Consequences
 
 - A chain such as `tx find 'fn main' | tx peek -` needs no copied text.
-- There is no JSON mode and no new flag. The text is the interface.
+- There is no JSON mode and no new flag. Callers read the plain text.
 - `peek -` and `outline -` send one request for each span or file.
   All requests of a chain use one open state database. Each request
   still runs in its own transaction, because a read saves a read mark

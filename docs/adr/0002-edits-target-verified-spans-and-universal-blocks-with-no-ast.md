@@ -73,7 +73,7 @@ Rejected alternatives:
   Markdown, and invalid files during a refactor.
 - `tx` needs no C grammar dependencies.
 - `tx` does not apply syntax-based formatting to comments or blank lines.
-- A `sub` statement provides textual replacement, not type-aware semantic
+- A `sub` statement replaces text. It does not do a type-aware semantic
   rename. Users run their own linters or compilers after commit.
 
 [research]: https://github.com/janbjorge/tx/blob/main/research/EDIT_INTERFACES.md

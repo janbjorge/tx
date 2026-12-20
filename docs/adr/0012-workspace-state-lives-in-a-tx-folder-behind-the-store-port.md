@@ -36,9 +36,9 @@ consistent state and does not wait for a writer. `handle` picks the
 kind from the request type. `find` also starts with a deferred `BEGIN`,
 so its walk of the tree does not hold the lock. It repeats with
 `BEGIN IMMEDIATE` only when it has a read to save. A read-only request
-that tries to write
-fails, because a deferred transaction can lose its snapshot at the first
-write. SQLite gives transactions across processes with no server.
+that tries to write fails, because a deferred transaction can lose its
+snapshot at the first write. SQLite gives transactions across processes
+with no server.
 Opening the store takes the lock only when the schema needs a
 migration. A current schema needs no lock, so opens do not wait.
 
@@ -46,7 +46,7 @@ migration. A current schema needs no lock, so opens do not wait.
 database gets it in one step. A database from tx 0.10, or from the
 version after it, moves its tables aside, gets the new schema, and
 copies its rows across. The store refuses an older database. Each open
-then knows one schema, not a chain of migrations.
+then knows one schema and runs no chain of migrations.
 
 `tx-app` defines the `Store` port in `tx` terms, with no SQL types:
 begin a write, begin a read, commit, rollback, load the state or the

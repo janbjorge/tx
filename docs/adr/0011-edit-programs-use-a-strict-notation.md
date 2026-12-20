@@ -18,9 +18,9 @@ The cost evidence in the draft [task corpus][corpus] does not support
 the notation today.
 The [turn model][model] holds the cost reasoning. It is a model, and no
 agent trial tested it. The owner decided on 2026-12-10 to build the
-notation anyway, and then to adopt it without a trial. The bet is this: if
-many agents use `tx`, later models learn the notation in training, and the
-teaching cost goes away. No measurement gates the notation.
+notation anyway, and then to adopt it without a trial. The owner bets
+that later models learn the notation in training if many agents use
+`tx`. The teaching cost then goes away. No measurement gates the notation.
 
 ## Decision
 
@@ -231,9 +231,8 @@ real one-line `with` values, the old rule moves 56 to a block (16.6%). The
 new guard moves 17 (5.0%). The guard refuses every extra closer. It also
 refuses a forgotten closer, except in the case below. `tx` finds the text
 by position, and the guard checks the one place where a slip changes that
-text. Each refusal that has
-two readings shows both, and each fix is the canonical print, so `tx`
-accepts it.
+text. Each refusal that has two readings shows both. Each fix is the
+canonical print, so `tx` accepts it.
 
 Two risks remain. One extra space inside the text, after `{`, gives another
 valid value, and no check can see it. A value that really ends with ` }`,
