@@ -1,0 +1,70 @@
+//! The `run` use case: build a command's view from the staged edits of one
+//! agent, then hand it to the `Sandbox` port. The port owns every process,
+//! mount and file of the run (ADR-0014).
+
+use crate::store::{FileStore, LogDetail, Store};
+use crate::workspace::Workspace;
+use tx_domain::view::ViewSpec;
+
+/// Top-level names that no view holds. `tx run` keeps build output and the
+/// workspace state out of the view (ADR-0014, D4).
+pub const HIDDEN_NAMES: [&str; 2] = ["target", ".tx"];
+
+/// Port: run a command on a view of the repository and return its exit
+/// code. An implementation shows `spec.files()` over the repository, hides
+/// `spec.hidden()`, and discards every write of the command at exit.
+pub trait Sandbox {
+    fn run(&self, spec: &ViewSpec, cmd: &[String], env: &[(String, String)])
+    -> Result<i32, String>;
+}
+
+/// Read the staged files of `actor` in one read transaction, end that
+/// transaction, then run `cmd` through `sandbox`. Later edits do not change
+/// the view. The store is never written.
+pub fn run<F: FileStore, S: Store, B: Sandbox>(
+    files: F,
+    store: &mut S,
+    actor: &str,
+    sandbox: &B,
+    cmd: &[String],
+    env: &[(String, String)],
+) -> Result<i32, String> {
+    store.begin_read()?;
+    let loaded = load_dirty(store);
+    // End the read transaction before the command starts, as `handle` does.
+    let ended = if loaded.is_ok() {
+        store.commit()
+    } else {
+        store.rollback()
+    };
+    ended?;
+    let mut ws = Workspace::new(files);
+    if let Some(snapshot) = loaded? {
+        ws.restore_snapshot(snapshot);
+    }
+    let staged = ws
+        .view_files(actor)
+        .into_iter()
+        .filter(|(path, _)| !is_hidden(path))
+        .collect();
+    let hidden = HIDDEN_NAMES
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    sandbox.run(&ViewSpec::new(staged, hidden)?, cmd, env)
+}
+
+fn load_dirty<S: Store>(store: &S) -> Result<Option<crate::workspace::WorkspaceSnapshot>, String> {
+    let (dirty, _rows) = store.dirty_candidates()?;
+    store.load_snapshot_of(LogDetail::Summary, &dirty)
+}
+
+fn is_hidden(path: &std::path::Path) -> bool {
+    path.components()
+        .next()
+        .is_some_and(|top| HIDDEN_NAMES.iter().any(|name| top.as_os_str() == *name))
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

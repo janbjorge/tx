@@ -1021,16 +1021,7 @@ impl<S: FileStore> Workspace<S> {
         own: Option<&str>,
     ) -> Result<Vec<PathBuf>, Response> {
         let targets = if paths.is_empty() {
-            self.buffers
-                .iter()
-                .filter(|(path, buf)| {
-                    buf.is_dirty()
-                        && own.is_none_or(|actor| {
-                            self.staged_txs_on(path).any(|tx| tx.actor == actor)
-                        })
-                })
-                .map(|(path, _)| path.clone())
-                .collect()
+            self.dirty_targets(own)
         } else {
             let mut out = Vec::new();
             for path in paths {
@@ -1085,6 +1076,29 @@ impl<S: FileStore> Workspace<S> {
             }
         }
         pending
+    }
+
+    /// The dirty buffers, or with `own` only those that hold a staged tx
+    /// of that actor. Other actors' edits in the same buffer do not matter.
+    fn dirty_targets(&self, own: Option<&str>) -> Vec<PathBuf> {
+        self.buffers
+            .iter()
+            .filter(|(path, buf)| {
+                buf.is_dirty()
+                    && own.is_none_or(|actor| self.staged_txs_on(path).any(|tx| tx.actor == actor))
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// The files that `tx run` shows to `actor` over the disk: the full
+    /// content of each dirty buffer that holds a staged tx of the actor.
+    /// It is the filter of a bare `commit` without the foreign-edit
+    /// refusal, so a shared buffer shows its whole content. Reads only.
+    pub(crate) fn view_files(&self, actor: &str) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = self.dirty_writes(self.dirty_targets(Some(actor)));
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        files
     }
 
     /// Without `all`, commit only the actor's own work: a bare commit takes
