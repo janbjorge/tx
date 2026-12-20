@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "tx-app"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bolero",
  "ignore",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "tx-cli"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1453,7 +1453,7 @@ dependencies = [
 
 [[package]]
 name = "tx-domain"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "tx-lang"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bolero",
  "proptest",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "tx-local"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "tx-app",
@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "tx-store-sqlite"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -1493,7 +1493,7 @@ dependencies = [
 
 [[package]]
 name = "tx-tui"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "crossterm",
