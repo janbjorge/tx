@@ -522,12 +522,23 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(out, payload)
     }
 
-    pub(crate) fn log(&self, limit: usize, json: bool, by: Option<&str>) -> Response {
+    pub(crate) fn log(
+        &self,
+        limit: usize,
+        json: bool,
+        by: Option<&str>,
+        path: Option<&str>,
+    ) -> Response {
+        let rel = match path.map(|raw| self.store.resolve_rel_path(raw)).transpose() {
+            Ok(rel) => rel,
+            Err(err) => return Response::err(3, format!("{err}\n")),
+        };
         let items: Vec<TxSummary> = self
             .tx_log
             .iter()
             .rev()
             .filter(|tx| by.is_none_or(|actor| tx.actor == actor))
+            .filter(|tx| rel.as_ref().is_none_or(|rel| tx.files.contains(rel)))
             .take(limit)
             .map(TxRecord::summary)
             .collect();

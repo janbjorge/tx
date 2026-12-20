@@ -124,7 +124,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show transaction log (optionally filtered by actor)
+    /// Show transaction log (optionally by file or actor)
     Log {
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -132,6 +132,7 @@ enum Cmd {
         json: bool,
         #[arg(long)]
         by: Option<String>,
+        path: Option<String>,
     },
     /// List actors and their staged/committed change summaries
     Agents {
@@ -469,7 +470,17 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
         Cmd::Outline { path, line } => Ok(Request::Outline { path, line, actor }),
         Cmd::Exec { intent, diff } => build_exec_request(actor, intent, diff),
         Cmd::Status { json, .. } => Ok(Request::Status { json }),
-        Cmd::Log { limit, json, by } => Ok(Request::Log { limit, json, by }),
+        Cmd::Log {
+            limit,
+            json,
+            by,
+            path,
+        } => Ok(Request::Log {
+            limit,
+            json,
+            by,
+            path,
+        }),
         Cmd::Agents { json } => Ok(Request::Agents { json }),
         Cmd::Diff { path, tx, by, .. } => Ok(Request::Diff {
             path,

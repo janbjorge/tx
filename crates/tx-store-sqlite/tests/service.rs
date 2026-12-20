@@ -110,6 +110,7 @@ fn log_returns_the_diff_of_each_transaction() {
         limit: 5,
         json: true,
         by: None,
+        path: None,
     });
     let data = resp.data.expect("log payload");
     assert_real_diff(data[0]["diff"].as_str().expect("diff text"));
@@ -570,6 +571,7 @@ fn read_only_requests() -> Vec<Request> {
             limit: 5,
             json: false,
             by: None,
+            path: None,
         },
         Request::Agents { json: false },
         Request::Diff {

@@ -149,12 +149,29 @@ fn filter_log_diff_and_agents_by_actor() {
     assert!(diff_a.output.contains("+a = 10"));
     assert!(!diff_a.output.contains("+b = 20"));
 
-    let log_b = ws.log(10, false, Some("agent-b"));
+    let log_b = ws.log(10, false, Some("agent-b"), None);
     assert!(log_b.output.contains("change b"));
     assert!(!log_b.output.contains("change a"));
 
-    let log_missing = ws.log(10, false, Some("agent-z"));
+    let log_missing = ws.log(10, false, Some("agent-z"), None);
     assert!(log_missing.output.contains("no transactions"));
+}
+
+#[test]
+fn log_filters_by_file() {
+    let (store, _) = MemFileStore::with_files(&[("a.txt", "one\n"), ("b.txt", "alpha\n")]);
+    let mut ws = Workspace::new(store);
+    let op_a = replace_line("a.txt", 1, 1, "one", "ONE");
+    let op_b = replace_line("b.txt", 1, 1, "alpha", "ALPHA");
+    assert_eq!(ws.exec(&op_a, "agent-a", "change a", false).0.exit_code, 0);
+    assert_eq!(ws.exec(&op_b, "agent-a", "change b", false).0.exit_code, 0);
+
+    let log_b = ws.log(10, false, None, Some("b.txt"));
+    assert!(log_b.output.contains("change b"));
+    assert!(!log_b.output.contains("change a"));
+
+    let log_untouched = ws.log(10, false, None, Some("c.txt"));
+    assert!(log_untouched.output.contains("no transactions"));
 }
 
 #[test]

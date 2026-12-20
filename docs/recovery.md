@@ -25,6 +25,8 @@ tx log
 ```
 
 The log gives you the actor and intent behind the other change.
+Add a path, as in `tx log src/main.rs`, to list only the transactions
+that changed that file.
 Check whether your intended result still needs an edit.
 Submit a new program with the current version and anchors if it does.
 Do not retry the same stale edit without checking its target.

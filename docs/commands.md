@@ -126,12 +126,15 @@ Agent filters help you inspect shared work without changing the commit scope.
 
 ```text
 tx status [--json]
-tx log [--limit N] [--by <agent>] [--json]
+tx log [path] [--limit N] [--by <agent>] [--json]
 tx agents [--json]
 tx diff [path] [--tx <id>] [--by <agent>]
 ```
 
 `log` returns 20 transactions by default.
+Give `log` a path to list only the transactions that changed that file.
+Use it to learn who changed a file and why before you edit it.
+A path that no transaction touched gives `no transactions`.
 Each log row shows the time `tx` staged the transaction, in UTC.
 With `--json`, each transaction has `staged_at_ms` and `done_at_ms`.
 These are Unix times in milliseconds.

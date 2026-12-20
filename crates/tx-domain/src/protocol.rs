@@ -46,6 +46,8 @@ pub enum Request {
         limit: usize,
         json: bool,
         by: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
     },
     Agents {
         json: bool,

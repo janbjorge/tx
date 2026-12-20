@@ -218,6 +218,7 @@ fn record_session_start(root: &Path, payload: &Value) {
         limit: 1,
         json: true,
         by: None,
+        path: None,
     };
     let Ok(resp) = tx_local::send_local(root, request) else {
         return;
@@ -246,6 +247,7 @@ fn query_stop_snapshot(root: &Path, actor: &str, mark: Option<u64>) -> Option<St
                     limit: usize::MAX,
                     json: true,
                     by: Some(actor.to_string()),
+                    path: None,
                 },
             )
             .ok()?,
