@@ -852,6 +852,55 @@ fn find_far_match_window_drops_the_indentation() {
 }
 
 #[test]
+fn find_keeps_the_version_of_a_clean_buffer_that_matches_disk() {
+    let (store, _) = MemFileStore::with_files(&[("f.txt", "one\ntwo\n")]);
+    let mut ws = Workspace::new(store);
+    let edit = replace_where("f.txt", "one", "uno");
+    assert_eq!(ws.exec(&edit, "agent-a", "uno", false).0.exit_code, 0);
+    assert_eq!(ws.commit(&[], "agent-a", false, false).0.exit_code, 0);
+
+    let (found, _) = ws.find("uno", &[], 20, "agent-b");
+    assert_eq!(found.output, "f.txt@v2\n1:uno\n");
+}
+
+#[test]
+fn find_probes_many_clean_buffers_in_one_wave() {
+    let names: Vec<String> = (0..80).map(|number| format!("f{number:02}.txt")).collect();
+    let files: Vec<(&str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), "needle\n"))
+        .collect();
+    let (store, disk) = MemFileStore::with_files(&files);
+    let mut ws = Workspace::new(store);
+    for name in &names {
+        assert_eq!(
+            ws.peek(name, Some(1), Some(1), None, "agent-a").0.exit_code,
+            0
+        );
+    }
+    {
+        let mut guard = disk.lock().unwrap();
+        guard.insert(PathBuf::from("f05.txt"), b"needle\nsecond\n".to_vec());
+        guard.insert(PathBuf::from("f06.txt"), b"bin\0needle\n".to_vec());
+    }
+
+    let (resp, _) = ws.find("needle|second", &[], 200, "agent-a");
+    assert!(
+        resp.output.contains("f05.txt@v3\n1:needle\n2:second\n"),
+        "{}",
+        resp.output
+    );
+    assert!(
+        resp.output.contains("f07.txt@v1\n1:needle\n"),
+        "{}",
+        resp.output
+    );
+    assert!(!resp.output.contains("f06.txt"), "{}", resp.output);
+    assert_eq!(resp.output.matches("@v").count(), 79, "{}", resp.output);
+    assert_eq!(ws.buffers[Path::new("f06.txt")].version, 1);
+}
+
+#[test]
 fn find_keeps_line_at_cap_whole() {
     let line = format!("needle{}", "x".repeat(FIND_TEXT_CAP - 6));
     let out = find_output(&[("a.txt", &line)], "needle", 20);

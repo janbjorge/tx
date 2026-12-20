@@ -1,6 +1,7 @@
 use crate::store::{FileStore, resolve_user_path};
 use crate::workspace::{Workspace, reloaded_buffer};
 use regex::Regex;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
@@ -23,15 +24,9 @@ impl<S: FileStore> Workspace<S> {
     // A failed refresh keeps the stale buffer: a later load then reloads it
     // past its old version, so no read version held by an actor comes back.
     fn refresh_clean_buffer_for_find(&mut self, rel: &Path) -> bool {
-        let Ok(Some(bytes)) =
-            self.store
-                .read_bytes_capped(rel, MAX_FIND_FILE_BYTES, FIND_BINARY_SNIFF_BYTES)
-        else {
+        let Some(bytes) = read_for_find(&self.store, rel) else {
             return false;
         };
-        if bytes.contains(&0) {
-            return false;
-        }
         if sha256_hex(&bytes) == self.buffers[rel].disk_hash {
             return true;
         }
@@ -138,10 +133,9 @@ impl<S: FileStore> Workspace<S> {
         actor: &str,
     ) -> bool {
         for wave in files.chunks(FIND_WAVE_FILES) {
-            let loaded = |rel: &Path| self.buffers.contains_key(rel);
-            let scans = scan_wave(&self.store, &loaded, wave, re, *remaining);
-            for (rel, scan) in wave.iter().zip(scans) {
-                if self.find_in_file(rel, scan, re, remaining, out, actor) {
+            let probed = scan_wave(&self.store, &self.buffers, wave, re, *remaining);
+            for (rel, probed) in wave.iter().zip(probed) {
+                if self.find_in_file(rel, probed, re, remaining, out, actor) {
                     return true;
                 }
             }
@@ -149,9 +143,47 @@ impl<S: FileStore> Workspace<S> {
         false
     }
 
-    /// Add the hits of one file. `scan` is its parallel scan, if it is not a
-    /// buffer. Return `true` when the hit limit cut the scan.
+    /// Add the hits of one file. `probed` is what the parallel scan learned
+    /// about it. Return `true` when the hit limit cut the scan.
     fn find_in_file(
+        &mut self,
+        rel: &Path,
+        probed: Probed,
+        re: &Regex,
+        remaining: &mut usize,
+        out: &mut String,
+        actor: &str,
+    ) -> bool {
+        let usable = match probed {
+            Probed::Dirty | Probed::Clean(Some(true)) => true,
+            Probed::Clean(Some(false)) => self.refresh_clean_buffer_for_find(rel),
+            Probed::Clean(None) => false,
+            Probed::Disk(scan) => return self.find_on_disk(rel, scan, re, remaining, out, actor),
+        };
+        usable && self.find_in_buffer(rel, re, remaining, out, actor)
+    }
+
+    /// Scan the lines of the buffer of `rel`. Return `true` when the hit
+    /// limit cut the scan.
+    fn find_in_buffer(
+        &mut self,
+        rel: &Path,
+        re: &Regex,
+        remaining: &mut usize,
+        out: &mut String,
+        actor: &str,
+    ) -> bool {
+        let buf = &self.buffers[rel];
+        let header = format!("{}@v{}", rel.display(), buf.version);
+        let version = buf.version;
+        let (cut, hits) = scan_lines(&header, &buf.lines, re, remaining, out);
+        self.note_hit(actor, rel, version, &hits);
+        cut
+    }
+
+    /// Add the hits of a file that is not a buffer. `scan` is its parallel
+    /// scan. Return `true` when the hit limit cut the scan.
+    fn find_on_disk(
         &mut self,
         rel: &Path,
         scan: Option<FileScan>,
@@ -160,17 +192,6 @@ impl<S: FileStore> Workspace<S> {
         out: &mut String,
         actor: &str,
     ) -> bool {
-        if let Some(is_dirty) = self.buffers.get(rel).map(Buffer::is_dirty) {
-            if !is_dirty && !self.refresh_clean_buffer_for_find(rel) {
-                return false;
-            }
-            let buf = &self.buffers[rel];
-            let header = format!("{}@v{}", rel.display(), buf.version);
-            let version = buf.version;
-            let (cut, hits) = scan_lines(&header, &buf.lines, re, remaining, out);
-            self.note_hit(actor, rel, version, &hits);
-            return cut;
-        }
         let Some(mut scan) = scan else {
             return false;
         };
@@ -215,6 +236,28 @@ struct FileScan {
     cut: bool,
 }
 
+/// What the parallel scan learned about one file of a wave.
+enum Probed {
+    /// A buffer with staged edits. Its lines are the text to scan.
+    Dirty,
+    /// A clean buffer. `Some(true)` means the disk text still has the hash
+    /// of the buffer. `None` means a file that `find` skips.
+    Clean(Option<bool>),
+    /// A file that is not a buffer, with its scan.
+    Disk(Option<FileScan>),
+}
+
+/// Read a file as `find` does. `None` means a file that `find` skips: too
+/// big, binary, or gone.
+fn read_for_find<S: FileStore>(store: &S, rel: &Path) -> Option<Vec<u8>> {
+    let Ok(Some(bytes)) =
+        store.read_bytes_capped(rel, MAX_FIND_FILE_BYTES, FIND_BINARY_SNIFF_BYTES)
+    else {
+        return None;
+    };
+    (!bytes.contains(&0)).then_some(bytes)
+}
+
 /// Scan one file on disk with at most `budget` hits. `None` means a file that
 /// `find` skips: too big, binary, not UTF-8, or gone.
 fn scan_unloaded<S: FileStore>(
@@ -223,14 +266,7 @@ fn scan_unloaded<S: FileStore>(
     re: &Regex,
     budget: usize,
 ) -> Option<FileScan> {
-    let Ok(Some(bytes)) =
-        store.read_bytes_capped(rel, MAX_FIND_FILE_BYTES, FIND_BINARY_SNIFF_BYTES)
-    else {
-        return None;
-    };
-    if bytes.contains(&0) {
-        return None;
-    }
+    let bytes = read_for_find(store, rel)?;
     let text = std::str::from_utf8(&bytes).ok()?;
     // Buffer::from_bytes drops a leading BOM, so line 1 must match without it.
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
@@ -246,21 +282,22 @@ fn scan_unloaded<S: FileStore>(
     })
 }
 
-/// Scan the files of `wave` that `loaded` does not name, on all cores. The
-/// result has one item for each file, in order.
+/// Probe the files of `wave` on all cores: scan the files that are not
+/// buffers, and compare each clean buffer with its file. The result has one
+/// item for each file, in order.
 fn scan_wave<S: FileStore>(
     store: &S,
-    loaded: &(impl Fn(&Path) -> bool + Sync),
+    buffers: &HashMap<PathBuf, Buffer>,
     wave: &[PathBuf],
     re: &Regex,
     budget: usize,
-) -> Vec<Option<FileScan>> {
-    let scan_one = |rel: &PathBuf| {
-        if loaded(rel) {
-            None
-        } else {
-            scan_unloaded(store, rel, re, budget)
-        }
+) -> Vec<Probed> {
+    let scan_one = |rel: &PathBuf| match buffers.get(rel) {
+        None => Probed::Disk(scan_unloaded(store, rel, re, budget)),
+        Some(buf) if buf.is_dirty() => Probed::Dirty,
+        Some(buf) => Probed::Clean(
+            read_for_find(store, rel).map(|bytes| sha256_hex(&bytes) == buf.disk_hash),
+        ),
     };
     let threads = thread::available_parallelism()
         .map_or(1, NonZero::get)
