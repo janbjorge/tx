@@ -46,8 +46,7 @@ Rejected alternatives:
 - Direct disk edits with file locks provide no line rebasing, staged
   undo, or live focus visibility.
 - A Git worktree for each agent increases disk and build-cache use.
-  It also needs a checkout and a Git index for each agent. For
-  builds, `tx run` gives each agent a view instead (ADR-0013).
+  It also needs a checkout and a Git index for each agent.
 - A CRDT DAG (Eg-walker / DeltaDB) adds distributed collaboration
   complexity. `LineDelta` rebasing handles non-overlapping local edits.
 - A local daemon that holds the buffers in RAM was the design until

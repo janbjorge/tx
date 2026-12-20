@@ -663,10 +663,6 @@ impl<S: FileStore> Workspace<S> {
         unwind: impl Fn(&TxRecord) -> bool,
     ) -> Option<Unwound> {
         let mut lines = buf.lines.clone();
-        let mut origin = Vec::with_capacity(lines.len());
-        for index in 0..lines.len() {
-            origin.push(Some(index));
-        }
         let mut kept_deltas: Vec<KeptDelta> = Vec::new();
         for tx in self.tx_log.iter().rev() {
             if tx.status != TxStatus::Staged || !post_base_tx_ids.contains(&tx.id) {
@@ -697,10 +693,9 @@ impl<S: FileStore> Workspace<S> {
                     return None;
                 }
                 lines.splice(idx..end_idx, inverse.removed_lines.iter().cloned());
-                origin.splice(idx..end_idx, vec![None; inverse.removed_lines.len()]);
             }
         }
-        Some(Unwound { lines, origin })
+        Some(Unwound { lines })
     }
 
     fn without_actor_lines(
@@ -1403,11 +1398,9 @@ impl<S: FileStore> Workspace<S> {
     }
 }
 
-/// Buffer lines after an unwind. `origin` holds, for each line, its index in
-/// the buffer, or `None` for a line that the unwind put back.
+/// Buffer lines after an unwind.
 pub(crate) struct Unwound {
     pub(crate) lines: Vec<String>,
-    pub(crate) origin: Vec<Option<usize>>,
 }
 
 struct KeptDelta {
@@ -1522,12 +1515,6 @@ fn write_failure_message(err: &WriteAllError) -> String {
 /// The largest file that `peek`, `exec`, and `reload` load into a buffer.
 /// A buffer holds one string for each line, and the state database stores it.
 pub(crate) const MAX_LOAD_BYTES: usize = 32 * 1024 * 1024;
-
-/// True when `bytes` can load as a buffer: within `MAX_LOAD_BYTES`, valid
-/// UTF-8, and one line ending style.
-pub(crate) fn is_loadable(bytes: &[u8]) -> bool {
-    bytes.len() <= MAX_LOAD_BYTES && Buffer::from_bytes(PathBuf::new(), bytes).is_ok()
-}
 
 /// Read the bytes of `rel` for a buffer. Refuse a file over `MAX_LOAD_BYTES`.
 fn read_loadable(store: &impl FileStore, rel: &Path) -> Result<Vec<u8>, String> {

@@ -31,9 +31,6 @@ Under `crates/`:
   schema migrations. It depends on `tx-app` and `tx-domain`.
 - `tx-local`: the in-process path that each `tx` command runs: workspace
   root resolution, `tx init`, and requests against `.tx/state.db`.
-- `tx-run`: operating system adapters for `tx run`: the macOS view
-  host and the Git list of tracked files. It depends on `tx-app`
-  and `tx-domain`.
 - `tx-tui`: `ratatui` live human TUI (`tx watch`).
 - `tx-cli`: thin `tx` binary composition root.
 

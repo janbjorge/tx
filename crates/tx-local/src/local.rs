@@ -4,7 +4,7 @@
 use crate::root::state_db_path;
 use anyhow::{Result, anyhow};
 use std::path::Path;
-use tx_app::{Job, OsFileStore, RunReport, Tracked, ViewHost, handle, run};
+use tx_app::{OsFileStore, handle};
 use tx_domain::protocol::{Request, Response, StampedEvent};
 use tx_store_sqlite::SqliteStore;
 
@@ -14,20 +14,6 @@ pub fn send_local(root: &Path, req: Request) -> Result<Response> {
     let mut store = SqliteStore::open(&state_db_path(root))?;
     let handled = handle(files, &mut store, req).map_err(|err| anyhow!(err))?;
     Ok(handled.response)
-}
-
-/// Run `job` in this process against the workspace at `root`. The use case
-/// opens one file store for each phase, so it takes a way to make them.
-pub fn run_local<H: ViewHost, T: Tracked>(
-    root: &Path,
-    host: &H,
-    tracked: &T,
-    job: &Job<'_>,
-) -> Result<RunReport> {
-    OsFileStore::new(root).map_err(|err| anyhow!(err))?;
-    let mut store = SqliteStore::open(&state_db_path(root))?;
-    let files = || OsFileStore::new(root).expect("the root was checked above");
-    Ok(run(files, &mut store, host, tracked, job))
 }
 
 /// Reads new events for a watcher over one kept connection. It skips the

@@ -65,9 +65,7 @@ Rejected alternatives:
 
 ## Consequences
 
-- No process outlives a command, except a running `tx watch`. On
-  macOS, a process that a `tx run` command starts can also outlive it
-  if it leaves its process group (ADR-0013). An
+- No process outlives a command, except a running `tx watch`. An
   upgrade takes effect at the next command.
 - A request that replies has saved its change. A crash loses only the
   request that was running.

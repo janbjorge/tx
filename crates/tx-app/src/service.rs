@@ -248,55 +248,6 @@ fn save_probe<S: Store>(
     save(store, start_seq, events, delta)
 }
 
-/// Run `work` on the state of one store transaction, for a use case that
-/// is not a request. A write transaction saves the one transaction that
-/// `work` staged and its events. `only` names the buffers to load. `None`
-/// loads each buffer that can hold staged edits.
-pub(crate) fn transact<F: FileStore, S: Store, T>(
-    files: F,
-    store: &mut S,
-    only: Option<&[PathBuf]>,
-    write: bool,
-    work: impl FnOnce(&mut Workspace<F>) -> Result<(T, Vec<Event>), String>,
-) -> Result<T, String> {
-    if write {
-        store.begin()?;
-    } else {
-        store.begin_read()?;
-    }
-    let result = transact_in(files, store, only, write, work);
-    finish(store, result)
-}
-
-fn transact_in<F: FileStore, S: Store, T>(
-    files: F,
-    store: &mut S,
-    only: Option<&[PathBuf]>,
-    write: bool,
-    work: impl FnOnce(&mut Workspace<F>) -> Result<(T, Vec<Event>), String>,
-) -> Result<T, String> {
-    let loaded = if let Some(paths) = only {
-        store.load_snapshot_of(LogDetail::Full, paths)?
-    } else {
-        let (dirty, _) = store.dirty_candidates()?;
-        store.load_snapshot_of(LogDetail::Full, &dirty)?
-    };
-    let mut ws = Workspace::new(files);
-    if let Some(snapshot) = loaded {
-        ws.restore_snapshot(snapshot);
-    }
-    let start_seq = ws.state_seq();
-    let versions_before = buffer_versions(&ws);
-    let (value, events) = work(&mut ws)?;
-    if write {
-        let mut delta = edit_delta(&ws, 0);
-        populate_observation_delta(&ws, &events, &mut delta);
-        record_reloaded_buffers(&ws, &versions_before, &mut delta);
-        save(store, start_seq, events, &delta)?;
-    }
-    Ok(value)
-}
-
 fn load<F: FileStore, S: Store>(
     files: &F,
     store: &S,

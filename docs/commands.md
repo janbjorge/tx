@@ -115,41 +115,6 @@ has no diff.
 An actor-filtered diff can still depend on changes from other actors.
 Check the receiving base before applying it as a patch.
 
-## Run a command on staged edits
-
-Use `run` to build or test staged edits before you commit them.
-The command sees the files on disk with the staged edits of one agent.
-It writes to a private copy, so the files on disk do not change.
-Each Git-tracked file that the command changes becomes a staged edit.
-
-```text
-tx run [--agent A] -- PROGRAM [ARGS...]
-```
-
-Write `--` before the program, so `tx` does not read its flags.
-Run `tx commit` to write the staged edits to disk.
-`tx` writes its own messages to stderr only.
-The command keeps stdout.
-`tx run` works on macOS only for now.
-On Linux, it exits with code `125`.
-
-Use `gc` to remove the views that `tx run` made.
-A removed view costs time only: the next `tx run` builds it again.
-
-```text
-tx gc [--agent A]
-```
-
-`tx gc` removes each view that no run uses.
-It keeps a view that a run uses now, and names it on stderr.
-With `--agent A`, it looks at the view of A only.
-It also removes the temporary entries that a crash left.
-It never follows a symlink: it removes the link, not the target.
-The line on stderr looks like this:
-`tx gc: removed 2 views; skipped 1 in use (B)`.
-`tx gc` works on all platforms.
-It exits with `0`, or with `3` after an I/O error.
-
 ## Finish or recover
 
 Commit makes staged text available to builds, tests, and other disk tools.
@@ -210,11 +175,3 @@ The parser returns syntax errors before opening the workspace.
 | `2` | An edit conflicted, or a verification check failed. |
 | `3` | A request, input, or I/O operation failed. |
 | `4` | A staged file changed externally on disk. |
-| `125` | `tx run` failed before the program started, or write-back failed. |
-| `126` | `tx run` found the program, but the program cannot run. |
-| `127` | `tx run` did not find the program. |
-
-`tx run` passes the exit code of the command through.
-A signal that stops the command also stops `tx` with the same signal.
-The codes `125`, `126`, and `127` above apply to `tx run` only.
-`tx gc` uses `0` and `3` only.

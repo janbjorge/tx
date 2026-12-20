@@ -47,5 +47,3 @@ Rejected alternatives:
   It does not provide an all-or-nothing multi-file commit.
 - Compilers and test runners in the working directory read staged
   changes only after `tx commit` writes the relevant files.
-  `tx run` shows them the staged edits of one agent before commit,
-  and it does not write source files (ADR-0013).

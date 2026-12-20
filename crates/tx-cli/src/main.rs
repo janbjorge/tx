@@ -1,6 +1,4 @@
-mod gc_cmd;
 mod hook;
-mod run_cmd;
 
 use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand};
@@ -36,8 +34,7 @@ Program verbs: replace, delete, insert, move, sub, create. tx exec --help prints
 Line numbers from path@vN stay valid after edits to other lines; tx rebases them.
 Review on demand: tx diff, tx status.
 Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>
-Exit codes: 0 ok, 2 conflict/mismatch or usage error, 3 request/I/O failure, 4 stale on disk
-tx run exit codes: the code of the command, or 125 tx failed, 126 command cannot run, 127 not found";
+Exit codes: 0 ok, 2 conflict/mismatch or usage error, 3 request/I/O failure, 4 stale on disk";
 
 const PEEK_AFTER_HELP: &str = "\
 Examples:
@@ -153,30 +150,6 @@ enum Cmd {
     },
     /// Reload buffer(s) from disk
     Reload { paths: Vec<String> },
-    /// Run a command against the staged edits of one agent
-    ///
-    /// The command sees the files on disk with the staged edits of the agent.
-    /// It writes to a private copy, so the files on disk do not change.
-    /// Each Git-tracked file that the command changes becomes a staged edit.
-    /// Use `tx commit` to write those edits to disk.
-    ///
-    /// Exit code: the code of the command. 125 means that tx failed. 126 means
-    /// that the command cannot run. 127 means that it was not found. A signal
-    /// that stops the command also stops tx. tx sends SIGINT, SIGTERM and
-    /// SIGHUP to the command. Only macOS works now.
-    Run {
-        /// The program and its arguments, after `--`
-        #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
-        command: Vec<String>,
-    },
-    /// Remove the views of `tx run`
-    ///
-    /// A view whose run is in progress stays, and tx names it on stderr.
-    /// The next `tx run` builds a removed view again. With `--agent`, tx
-    /// removes only the view of that agent. `TX_AGENT` does the same.
-    ///
-    /// Exit code: 0 success, 3 I/O error.
-    Gc,
     /// Live human TUI watching agent edits and focus
     Watch {
         #[arg(long)]
@@ -319,15 +292,6 @@ fn run() -> Result<()> {
             process::exit(code);
         }
         return Ok(());
-    }
-
-    if let Cmd::Run { command } = &cli.cmd {
-        let actor = resolve_actor(cli.agent.clone());
-        process::exit(run_cmd::run(cli.root.as_deref(), &actor, command));
-    }
-
-    if matches!(cli.cmd, Cmd::Gc) {
-        process::exit(gc_cmd::run(cli.root.as_deref(), cli.agent.as_deref()));
     }
 
     if matches!(cli.cmd, Cmd::Init) {
@@ -508,8 +472,6 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
         }),
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
         Cmd::Init
-        | Cmd::Run { .. }
-        | Cmd::Gc
         | Cmd::Watch { .. }
         | Cmd::Open { .. }
         | Cmd::Hook { .. } => {
