@@ -433,16 +433,18 @@ impl FileStore for OsFileStore {
                     continue;
                 }
                 let abs = entry.path();
-                // .tx/ holds tx's own state, which is not workspace text.
-                if abs
+                let Ok(rel) = abs.strip_prefix(&self.root) else {
+                    continue;
+                };
+                // .tx/ holds tx's own state, which is not workspace text. Test the path
+                // below the root: a root inside a folder named .tx or .git must still list.
+                if rel
                     .components()
                     .any(|comp| comp.as_os_str() == ".git" || comp.as_os_str() == ".tx")
                 {
                     continue;
                 }
-                if let Ok(rel) = abs.strip_prefix(&self.root) {
-                    out.push(rel.to_path_buf());
-                }
+                out.push(rel.to_path_buf());
             }
         }
         out
@@ -669,6 +671,18 @@ mod tests {
             .map(PathBuf::from)
             .collect();
         assert_eq!(listed, expected);
+    }
+
+    #[test]
+    fn list_files_works_when_the_root_sits_below_a_dot_tx_folder() {
+        let dir = TempDir::new("dot-tx-root");
+        let root = dir.path().join(".tx").join("work");
+        fs::create_dir_all(root.join(".git")).expect("create root");
+        fs::write(root.join("a.txt"), b"x").expect("write file");
+        fs::write(root.join(".git").join("config"), b"x").expect("write git file");
+        let store = OsFileStore::new(&root).expect("init store");
+
+        assert_eq!(store.list_files(&[]), vec![PathBuf::from("a.txt")]);
     }
 
     #[cfg(unix)]
