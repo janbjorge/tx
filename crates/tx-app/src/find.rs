@@ -311,9 +311,7 @@ where
         if hits.is_empty() {
             let _ = writeln!(out, "{header}");
         }
-        let indent = line.len() - line.trim_start().len();
-        let match_start = found.start().saturating_sub(indent);
-        let text = clip_hit_text(line.trim(), match_start);
+        let text = clip_hit_text(line.trim_end(), found.start());
         let _ = writeln!(out, "{}:{text}", idx + 1);
         match hits.last_mut() {
             Some((_, end)) if *end == idx => *end = idx + 1,

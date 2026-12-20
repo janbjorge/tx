@@ -467,14 +467,14 @@ fn find_groups_hits_by_file_and_peek_uses_bare_gutter() {
     assert_eq!(
         reply_str(&find_out),
         format!(
-            "a.py@v1\n2:value = 1\n3:return value\nb.py@v1\n1:value = 2\nc.txt@v1\n1:...{clipped}...\n"
+            "a.py@v1\n2:    value = 1\n3:    return value\nb.py@v1\n1:value = 2\nc.txt@v1\n1:...{clipped}...\n"
         )
     );
 
     let capped = repo.run(&["find", "value", "--max", "1"], None);
     assert_eq!(
         reply_str(&capped),
-        "a.py@v1\n2:value = 1\n... (more matches truncated; pass --max to see more)\n"
+        "a.py@v1\n2:    value = 1\n... (more matches truncated; pass --max to see more)\n"
     );
 
     let none = repo.run(&["find", "absent_token"], None);

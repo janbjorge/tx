@@ -50,7 +50,8 @@ tx ls [path...] [--match REGEX] [--max N]
 ```
 
 `find` returns at most 50 matches by default.
-It trims and clips match text, so do not copy that output as file content.
+It keeps the indentation of a match, trims trailing space, and clips long
+text, so do not copy that output as file content.
 Ranges use one-based line numbers and include both endpoints.
 Block kinds are `indent`, `brace`, `bracket`, `paren`, and `para`.
 `outline` prints a file as closed indent folds, as vim does with

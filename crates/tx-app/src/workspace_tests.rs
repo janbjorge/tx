@@ -814,13 +814,41 @@ fn find_lists_a_staged_new_file_under_the_requested_path() {
 }
 
 #[test]
-fn find_trims_indentation_and_trailing_whitespace() {
+fn find_keeps_indentation_and_trims_trailing_whitespace() {
     let out = find_output(
         &[("a.py", "def f():\n\t    return needle  \n")],
         "needle",
         20,
     );
-    assert_eq!(out, "a.py@v1\n2:return needle\n");
+    assert_eq!(out, "a.py@v1\n2:\t    return needle\n");
+}
+
+#[test]
+fn find_keeps_indented_line_at_cap_whole() {
+    let line = format!("  needle{}", "x".repeat(FIND_TEXT_CAP - 8));
+    let out = find_output(&[("a.txt", &line)], "needle", 20);
+    assert_eq!(out, format!("a.txt@v1\n1:{line}\n"));
+    assert!(!out.contains(FIND_CUT_MARK));
+}
+
+#[test]
+fn find_clips_indented_line_one_char_over_cap() {
+    let line = format!("  needle{}", "x".repeat(FIND_TEXT_CAP - 7));
+    let out = find_output(&[("a.txt", &line)], "needle", 20);
+    let kept = format!("  needle{}", "x".repeat(FIND_TEXT_CAP - 8));
+    assert_eq!(out, format!("a.txt@v1\n1:{kept}...\n"));
+}
+
+#[test]
+fn find_far_match_window_drops_the_indentation() {
+    let line = format!("    {}needle{}", "a".repeat(1000), "b".repeat(1000));
+    let out = find_output(&[("a.txt", &line)], "needle", 20);
+    let expected = format!(
+        "{}needle{}",
+        "a".repeat(FIND_LEAD_CONTEXT),
+        "b".repeat(FIND_TEXT_CAP - FIND_LEAD_CONTEXT - 6)
+    );
+    assert_eq!(out, format!("a.txt@v1\n1:...{expected}...\n"));
 }
 
 #[test]
@@ -835,7 +863,7 @@ fn find_keeps_line_at_cap_whole() {
 fn find_clips_long_line_with_early_match() {
     let line = format!("    needle{}", "x".repeat(500));
     let out = find_output(&[("a.txt", &line)], "needle", 20);
-    let expected = format!("needle{}", "x".repeat(FIND_TEXT_CAP - 6));
+    let expected = format!("    needle{}", "x".repeat(FIND_TEXT_CAP - 10));
     assert_eq!(out, format!("a.txt@v1\n1:{expected}...\n"));
 }
 

@@ -32,7 +32,8 @@ Output is short by default:
 - `--diff` adds the full diff after the `OK` lines.
   `tx diff` prints the full staged diff.
 - `tx find` prints one `path@vN` header for each file, then `LINE:TEXT`
-  matches. It trims indentation and clips text at 200 characters.
+  matches. It keeps indentation, trims trailing space, and clips text at
+  200 characters.
 - `tx peek` and conflict views use the bare gutter `LINE|TEXT`.
 - A conflict on a span longer than 12 lines shows only the first and
   last parts of the span.
