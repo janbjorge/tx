@@ -7,7 +7,8 @@ The agent can also commit and test the work when that fits your request.
 
 Start with one agent and your normal workflow.
 Add parallel agents when the task benefits from separate areas of work.
-`tx` coordinates edits; it does not choose tasks or resolve design questions.
+`tx` coordinates edits.
+You still choose the tasks and resolve design questions.
 
 ## Give the agent a clear task
 
@@ -105,7 +106,7 @@ If another agent changed the target after that read, `tx` rejects the
 edit with exit code `4`.
 The edits of the agent itself do not cause this conflict.
 Without a read, `tx` checks from the version that it loaded from disk.
-It should ask you only when the intended result remains unclear.
+The agent should ask you only when the intended result remains unclear.
 The [buffer model](concepts.md) explains the checks behind this behavior.
 
 `tx` edits existing files.
@@ -120,9 +121,10 @@ The agent writes one `tx exec` program with a statement for each change.
 All statements succeed together in staged buffers, or none apply.
 This does not make the later disk commit atomic across files.
 
-Planning also saves round trips.
-The agent reads all targets first, then sends one program for the change.
-That takes one request instead of one request for each edit.
+Plan the edit to save round trips.
+The agent reads all targets first.
+Then it sends one program for the change instead of one request for each
+edit.
 The [edit program guide](exec.md#plan-for-one-request) explains how.
 
 For a repeated text change, a `sub` statement can update several files.
@@ -179,7 +181,7 @@ Configure the hook for your host before enabling it.
 
 These hooks do not block every possible disk write.
 New-file creation remains allowed, and shell commands can still write files.
-The hooks support the workflow instructions; they do not replace them.
+Keep the workflow instructions: the hooks only support them.
 A separately configured stop hook asks the agent to commit before finishing.
 Use edit hooks alone when the handoff must leave changes staged for review.
 Run `tx <command> --help` for the flags supported by your installed version.

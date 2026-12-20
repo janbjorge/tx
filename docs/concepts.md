@@ -36,7 +36,7 @@ It does not request the historical file content.
 For example, the first agent can submit `10..12` with `@v1` after the
 insertion above.
 `tx` maps that range to `12..14`.
-This adjustment is called rebasing.
+`tx` calls this adjustment rebasing.
 
 ![Two inserted lines move the same target from 10..12 to 12..14.][rebasing]
 
@@ -71,7 +71,8 @@ A missed anchor rejects the program, and the error shows the lines now.
 
 An anchor does not override version checks.
 `tx` still rejects a target that includes overlapping later edits.
-The checks establish placement, not whether the replacement code is valid.
+The checks confirm placement.
+They do not check that the replacement code is valid.
 
 ## How blocks select a larger piece of text
 
@@ -115,8 +116,8 @@ This is useful when a code change and its documentation belong together.
 Undo reverses the latest staged transaction.
 A bare `tx undo` refuses a transaction that another actor staged.
 Pass its ID to undo it.
-Newer staged transactions must be undone first, even if they affect
-separate files.
+Undo newer staged transactions first, even if they affect separate
+files.
 Reloads and newer committed changes to the same file can also prevent undo.
 
 Commit writes the current text of selected dirty buffers to disk.

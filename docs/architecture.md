@@ -104,8 +104,8 @@ An accepted edit changes those buffers, not the source files on disk.
 `tx commit` writes selected dirty buffers to their source files.
 This boundary lets the human or agent choose when builds see the change.
 
-Each request writes the state database.
-This does not apply staged content to its source files.
+Each request writes the state database and leaves the source files
+unchanged.
 The [limits guide](limits.md) explains atomic per-file commits and external
 writes.
 
@@ -136,8 +136,8 @@ preserve staged work.
 
 ## Recover a live client
 
-A review terminal needs the current workspace state, not an incomplete
-stream of later events.
+A review terminal needs the complete current workspace state.
+A stream of later events alone does not give it.
 Each request saves its events with sequence numbers in the database.
 The watch client first loads a snapshot.
 The snapshot supplies the workspace view and its sequence number.
@@ -171,8 +171,8 @@ The [SQLite store][store] saves the state and events.
 The [terminal interface][tui] contains the live review view.
 The [CLI entry point][cli] connects command-line arguments to those
 services.
-Use these boundaries when investigating behavior so a client change does
-not require changes to the edit rules.
+Use these boundaries when you investigate behavior, so a client change
+does not require changes to the edit rules.
 
 [dependencies]: images/dependency-direction.svg
 [domain]: https://github.com/janbjorge/tx/tree/main/crates/tx-domain/src

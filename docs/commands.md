@@ -23,11 +23,11 @@ Without an actor name, a Claude Code session uses `session-` and the
 first 8 characters of its session id.
 Otherwise the actor defaults to `agent`.
 Paths in requests are relative to the workspace root.
-Paths inside `.tx/` are refused.
+`tx` refuses paths inside `.tx/`.
 
 ## Initialize a workspace
 
-Create `.tx/` in the current directory (or `--root`) before staging edits:
+Create `.tx/` in the current directory (or `--root`) before you stage edits:
 
 ```text
 tx init
@@ -58,7 +58,8 @@ Block kinds are `indent`, `brace`, `bracket`, `paren`, and `para`.
 `foldmethod=indent`.
 It shows each top-level line with its number, and each run of deeper lines
 as one `... (N lines)` line.
-Blank lines and lines of closing delimiters only, such as `}`, are left out.
+`outline` leaves out blank lines and lines of closing delimiters only,
+such as `}`.
 `tx outline <path> <line>` opens the fold at that line: it shows the
 indent block that starts there, one level deeper.
 Use it to find a target in a large file without reading all of it.
@@ -153,7 +154,7 @@ Check the receiving base before applying it as a patch.
 Commit makes staged text available to builds, tests, and other disk tools.
 When later edits undo earlier ones, commit writes no file.
 It still marks those transactions committed.
-Undo and reload change the staging area, with different effects.
+Undo and reload change the staging area in different ways.
 
 ```text
 tx undo [tx_id]
@@ -180,7 +181,8 @@ A rename error can leave earlier files written, and the error lists them.
 Reload discards staged content for the selected files.
 Without paths, it selects all loaded buffers.
 A multi-file staged transaction requires all its files in the reload request.
-Preserve needed work before reloading, as described in [recovery](recovery.md).
+Preserve needed work before you reload.
+The [recovery](recovery.md) guide explains how.
 
 ## Watch and integrate
 
