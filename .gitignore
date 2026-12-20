@@ -40,3 +40,6 @@ bench/corpus/tasks/
 # libFuzzer grows the corpus with files named by their SHA-1. Keep them
 # local; commit only the named seed files.
 crates/*/src/fuzz_tests/__fuzz__/*/corpus/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]
+
+# Raw agent transcripts of benchmark runs. Keep them local.
+research/bench/*/transcripts/
