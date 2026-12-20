@@ -2,14 +2,14 @@
 
 This example lets you prepare a change without changing the original file.
 You will read a greeting, stage new text, and compare the two versions.
-You will then write the change to disk.
-No coding agent or Git repository is required.
+Then you will write the change to disk.
+You do not need a coding agent or a Git repository.
 
 ## Install
 
 Prebuilt binaries support macOS and Linux on ARM64 and x86-64.
 You do not need Rust or administrator access.
-On Windows, use WSL2; native Windows is not supported.
+On Windows, use WSL2. `tx` does not support native Windows.
 Run the installer in your terminal.
 
 ```sh
@@ -32,7 +32,7 @@ files.
 The archives include the agent skill.
 The shell installer installs only the binary and shell setup files.
 
-Or install from source with Rust `1.100.1`.
+You can also install from source with Rust `1.100.1`.
 
 ```sh
 cargo install --locked --git https://github.com/janbjorge/tx tx-cli

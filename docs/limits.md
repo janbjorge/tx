@@ -79,9 +79,9 @@ The file then loads again as `@v1`.
 A file with staged edits never expires.
 
 Read a file again before you edit it with a version from long ago.
-The state database then stays small in a long-lived workspace.
+The expiry keeps the state database small in a long-lived workspace.
 
-## File-agnostic does not mean binary editing
+## Text files and size limits
 
 `tx` operates on UTF-8 text lines without a programming-language syntax
 tree.

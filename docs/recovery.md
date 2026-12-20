@@ -141,7 +141,7 @@ Each request saves its change in one database transaction before it
 replies.
 A crash, such as a killed process, loses only the request that was running.
 The next command reads the last saved state.
-A store from a newer `tx` is refused: upgrade `tx` to read it.
+`tx` refuses a store from a newer `tx`. Upgrade `tx` to read it.
 
 `tx commit` writes the source files first and then saves its state.
 A crash between the two leaves the new text on disk.
@@ -181,5 +181,5 @@ Read the error text together with the exit code.
 Exit `2` is a command-line error, such as a bad argument or a command
 outside a workspace: `tx` ran no request.
 Exit `3` asks you to correct the program, and exit `4` to read again.
-An error prints to stderr.
+`tx` prints errors to stderr.
 The [command reference](commands.md#exit-codes) lists the exit codes.

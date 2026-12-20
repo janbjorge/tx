@@ -1,9 +1,7 @@
 # Development
 
 A local build lets you test a change before other people use it.
-This guide covers the build, verification, and documentation work for a
-contribution.
-It stays in the repository, outside the public book.
+This guide stays in the repository, outside the public book.
 
 ## Set up a local build
 
@@ -44,7 +42,7 @@ Run the complete local checks before you submit the change:
 just check
 ```
 
-This command runs the five checks below.
+This command runs five checks.
 Use individual commands while you work to get feedback on a specific part.
 
 | Command | Check |

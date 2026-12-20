@@ -89,7 +89,7 @@ A buffer is the staged editable text for one file.
 A version gives coordinates a reference point for a read or edit.
 A transaction groups accepted staged changes.
 
-Staged text exists in a buffer but has not yet been committed to disk.
+Staged text exists in a buffer but not yet on disk.
 Commit means writing selected dirty buffers to disk.
 An actor is the agent name recorded on a transaction.
 
@@ -117,7 +117,7 @@ Update the relevant page when code behavior changes.
 Run examples against the implementation.
 Mark assumptions about versions, files, and prior steps.
 
-## Draw one idea at a time
+## Use diagrams
 
 Use a diagram when its layout explains a relationship better than prose.
 Show concrete states, changes, or dependencies that readers need to compare.

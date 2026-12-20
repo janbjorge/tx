@@ -5,7 +5,7 @@ and is it ready to test?
 `tx` keeps that decision separate from writing the files.
 You can inspect staged work, correct it, and choose which files reach disk.
 
-This guide assumes that you or an agent already staged a change.
+Start with a change that you or an agent already staged.
 For a complete example from an empty directory, use
 [install and try tx](getting-started.md).
 
