@@ -72,7 +72,9 @@ Do not reuse the pre-undo version for the restored text.
 ## Commit the files you want to test
 
 A build cannot read the staged text in `.tx/`.
-When the required files are ready, commit them to disk.
+To test staged edits without a commit, run `tx run -- cargo test`.
+The [run guide](run.md) explains what that command sees.
+To build on disk instead, commit the required files.
 
 ```sh
 tx commit src/main.rs src/lib.rs

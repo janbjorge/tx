@@ -146,7 +146,10 @@ Then stage them again at the new path.
 
 Compilers and ordinary test runners do not read staged buffers.
 A passing test before commit does not validate the proposed staged change.
-Commit the required files before running those checks.
+`tx run -- <cmd>` runs a build or test on the disk plus your staged edits,
+with no commit.
+The [run guide](run.md) lists its limits.
+To run those checks without `tx run`, commit the required files first.
 For a change confined to an existing `src/main.rs`, use:
 
 ```sh

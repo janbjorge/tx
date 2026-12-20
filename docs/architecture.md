@@ -16,10 +16,11 @@ different interfaces.
 
 ## Crate responsibilities
 
-The Rust workspace divides these responsibilities across seven crates.
+The Rust workspace divides these responsibilities across eight crates.
 The domain handles text and edit rules.
 The application layer combines those rules into workspace operations.
-The remaining crates connect the core to clients, storage, and the terminal.
+The remaining crates connect the core to clients, storage, the terminal,
+and the sandbox for `tx run`.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -29,6 +30,7 @@ The remaining crates connect the core to clients, storage, and the terminal.
 | `tx-store-sqlite` | The SQLite adapter for the `Store` port. |
 | `tx-local` | Workspace root, `tx init`, and the in-process request path. |
 | `tx-tui` | The live `tx watch` view. |
+| `tx-sandbox` | The sandbox backends and process supervisor for `tx run`. |
 | `tx-cli` | Argument parsing and application assembly. |
 
 ## Dependencies point toward the domain

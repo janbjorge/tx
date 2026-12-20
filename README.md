@@ -86,7 +86,10 @@ tx commit            # write selected files to disk atomically per file
 
 `tx` checks edit placement and expected match counts, not code
 correctness.
-Builds and tests read disk files. Commit the required files before you
+Builds and tests read disk files.
+To build on your staged edits without a commit, run `tx run -- <cmd>`
+(see the [run guide](docs/run.md)).
+Otherwise, commit the required files before you
 run them.
 A `tx commit` writes files atomically one at a time, and does not create
 a Git commit.

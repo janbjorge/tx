@@ -189,6 +189,23 @@ A multi-file staged transaction requires all its files in the reload request.
 Preserve needed work before you reload.
 The [recovery](recovery.md) guide explains how.
 
+## Build on staged edits
+
+Use `run` to build or test your staged edits before you commit them.
+The command sees the files on disk and the files where you staged edits.
+
+```text
+tx run -- <cmd>...
+```
+
+The command writes into memory, and its writes are lost at exit.
+`target/` and `.tx/` are not in the view.
+The exit code is the code of the command, or 128 plus the signal number
+when a signal ends it.
+If `tx` cannot set up the view, it prints the error and exits with `5`.
+For example, `tx run -- cargo test` runs the tests on your staged edits.
+The [run guide](run.md) explains the view and its limits.
+
 ## Watch and integrate
 
 Use watch for a live review.
