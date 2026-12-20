@@ -633,8 +633,7 @@ fn put_client_state(
 
 /// Save each changed read. A file without a stored buffer needs it too:
 /// another actor may change and commit that file before the next edit.
-// shortcut: one reads row per actor and file ever read, no pruning until
-// the file's buffer row is deleted; prune by age if the table grows large.
+/// The store drops a read that no request saves for a long time.
 fn record_new_reads<F: FileStore>(
     ws: &Workspace<F>,
     before: &[(String, PathBuf, u64)],

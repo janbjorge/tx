@@ -69,6 +69,18 @@ This command leaves source files unchanged and saves the staged diff in
 another file.
 The state database does not replace Git history or backups.
 
+## Idle state expires
+
+After a commit, `tx` keeps the state of the file.
+This keeps version numbers such as `@v5` valid.
+`tx` drops that state when no request saves the file for 30 days.
+It also drops each read record that no request saves for 30 days.
+The file then loads again as `@v1`.
+A file with staged edits never expires.
+
+Read a file again before you edit it with a version from long ago.
+The state database then stays small in a long-lived workspace.
+
 ## File-agnostic does not mean binary editing
 
 `tx` operates on UTF-8 text lines without a programming-language syntax

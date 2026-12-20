@@ -55,7 +55,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
     drop(store);
 
     let reopened = SqliteStore::open(&path).expect("open second");
@@ -63,7 +63,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version_after, 10);
+    assert_eq!(version_after, 11);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -428,7 +428,7 @@ fn migration_v1_to_v2_to_v3_to_v4_preserves_sessions_and_defaults_base_version()
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
 
     let loaded = store
         .load_snapshot(LogDetail::Full)
@@ -649,6 +649,88 @@ fn reads_roundtrip_and_go_with_their_buffer() {
         .expect("load")
         .map_or_default(|snapshot| snapshot.reads);
     assert!(reads.is_empty(), "reads outlived their buffer: {reads:?}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn an_idle_clean_buffer_and_its_reads_are_dropped_but_staged_edits_stay() {
+    let path = temp_db_path("idle_rows");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let clean = PathBuf::from("src/clean.rs");
+    let staged = PathBuf::from("src/staged.rs");
+    let mut committed = Buffer::from_bytes(clean.clone(), b"alpha\n").expect("buffer");
+    committed.version = 3;
+    committed.base_version = 3;
+    let mut edited = Buffer::from_bytes(staged.clone(), b"alpha\n").expect("buffer");
+    edited.lines[0] = "beta".into();
+    edited.version = 3;
+    let mut delta = PersistDelta::default();
+    delta.upsert_buffers.insert(clean.clone(), committed);
+    delta.upsert_buffers.insert(staged.clone(), edited);
+    delta.upsert_reads.insert(("agent-1".into(), clean), 3);
+    delta
+        .upsert_reads
+        .insert(("agent-1".into(), staged.clone()), 3);
+    store.apply_delta(&delta).expect("save");
+    store
+        .conn
+        .execute_batch("UPDATE buffers SET at_ms = 0; UPDATE reads SET at_ms = 0;")
+        .expect("age the rows");
+
+    let fresh = PathBuf::from("src/fresh.rs");
+    let mut next = PersistDelta::default();
+    next.upsert_buffers.insert(
+        fresh.clone(),
+        Buffer::from_bytes(fresh.clone(), b"gamma\n").expect("buffer"),
+    );
+    store.apply_delta(&next).expect("save fresh");
+
+    let loaded = store
+        .load_snapshot(LogDetail::Summary)
+        .expect("load")
+        .expect("snapshot exists");
+    let mut kept: Vec<PathBuf> = loaded
+        .buffers
+        .iter()
+        .map(|buf| buf.rel_path.clone())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, [fresh, staged.clone()]);
+    assert!(
+        loaded.reads.is_empty(),
+        "idle reads stayed: {:?}",
+        loaded.reads
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn an_idle_read_without_a_buffer_is_dropped() {
+    let path = temp_db_path("idle_reads");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let mut delta = PersistDelta::default();
+    delta
+        .upsert_reads
+        .insert(("agent-1".into(), PathBuf::from("a.rs")), 1);
+    store.apply_delta(&delta).expect("save");
+    store
+        .conn
+        .execute_batch("UPDATE reads SET at_ms = 0;")
+        .expect("age the read");
+
+    let mut next = PersistDelta::default();
+    next.upsert_reads
+        .insert(("agent-2".into(), PathBuf::from("b.rs")), 1);
+    store.apply_delta(&next).expect("save fresh");
+
+    let loaded = store
+        .load_snapshot(LogDetail::Summary)
+        .expect("load")
+        .expect("snapshot exists");
+    assert_eq!(
+        loaded.reads,
+        [("agent-2".to_string(), PathBuf::from("b.rs"), 1)]
+    );
     let _ = std::fs::remove_file(&path);
 }
 

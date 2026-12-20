@@ -21,6 +21,9 @@ pub const EVENT_LIMIT: u64 = 1000;
 // while it works, so wait long for it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// A clean buffer or a read that no request saved for this long is dropped.
+const IDLE_ROW_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
 const MIGRATIONS: &[(u32, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_sessions.sql")),
@@ -35,6 +38,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (8, include_str!("../migrations/0008_events.sql")),
     (9, include_str!("../migrations/0009_reads.sql")),
     (10, include_str!("../migrations/0010_event_time.sql")),
+    (11, include_str!("../migrations/0011_row_age.sql")),
 ];
 
 pub struct SqliteStore {
@@ -386,6 +390,9 @@ fn write_delta(conn: &Connection, delta: &PersistDelta) -> Result<()> {
     if !delta.upsert_reads.is_empty() {
         upsert_reads(conn, &delta.upsert_reads)?;
     }
+    if !delta.upsert_buffers.is_empty() || !delta.upsert_reads.is_empty() {
+        drop_idle_rows(conn, now_ms().saturating_sub(IDLE_ROW_TTL_MS))?;
+    }
     Ok(())
 }
 
@@ -701,14 +708,32 @@ fn read_from_row(row: &rusqlite::Row<'_>) -> Result<(String, PathBuf, u64)> {
     ))
 }
 
+/// Drop what no request saved since `cutoff_ms`: each old read, and each
+/// clean buffer with the reads of its file, as those versions name its
+/// history. A buffer with staged edits stays.
+fn drop_idle_rows(conn: &Connection, cutoff_ms: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM reads WHERE at_ms < ?1 OR rel_path IN (
+            SELECT rel_path FROM buffers WHERE at_ms < ?1 AND version <= base_version)",
+        params![cutoff_ms],
+    )?;
+    conn.execute(
+        "DELETE FROM buffers WHERE at_ms < ?1 AND version <= base_version",
+        params![cutoff_ms],
+    )?;
+    Ok(())
+}
+
 fn upsert_reads(conn: &Connection, reads: &BTreeMap<(String, PathBuf), u64>) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO reads (actor, rel_path, version) VALUES (?1, ?2, ?3)
-         ON CONFLICT(actor, rel_path) DO UPDATE SET version = excluded.version",
+        "INSERT INTO reads (actor, rel_path, version, at_ms) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(actor, rel_path) DO UPDATE SET
+            version = excluded.version, at_ms = excluded.at_ms",
     )?;
+    let at_ms = now_ms();
     for ((actor, rel), version) in reads {
         let version = i64::try_from(*version).unwrap_or(i64::MAX);
-        stmt.execute(params![actor, rel.to_string_lossy(), version])?;
+        stmt.execute(params![actor, rel.to_string_lossy(), version, at_ms])?;
     }
     Ok(())
 }
@@ -720,8 +745,8 @@ where
     let mut stmt = conn.prepare_cached(
         "INSERT INTO buffers (
             rel_path, disk_hash, base_version, version, trailing_newline, crlf,
-            base_lines_json, lines_json, history_json, bom
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            base_lines_json, lines_json, history_json, bom, at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(rel_path) DO UPDATE SET
             disk_hash = excluded.disk_hash,
             base_version = excluded.base_version,
@@ -731,15 +756,17 @@ where
             base_lines_json = excluded.base_lines_json,
             lines_json = excluded.lines_json,
             history_json = excluded.history_json,
-            bom = excluded.bom",
+            bom = excluded.bom,
+            at_ms = excluded.at_ms",
     )?;
     // The disk hash and the base version fix the base lines. A row with
     // both unchanged keeps its stored base lines, so an edit skips that write.
     let mut keep_base = conn.prepare_cached(
         "UPDATE buffers SET
-            version = ?4, trailing_newline = ?5, crlf = ?6, lines_json = ?7, history_json = ?8
+            version = ?4, trailing_newline = ?5, crlf = ?6, lines_json = ?7, history_json = ?8, at_ms = ?9
          WHERE rel_path = ?1 AND disk_hash = ?2 AND base_version = ?3",
     )?;
+    let at_ms = now_ms();
     for buf in buffers {
         debug_assert!(
             buf.version > buf.base_version || !buf.is_dirty(),
@@ -762,6 +789,7 @@ where
             crlf,
             lines_json,
             history_json,
+            at_ms,
         ])?;
         if updated == 1 {
             continue;
@@ -778,6 +806,7 @@ where
             lines_json,
             history_json,
             bom,
+            at_ms,
         ])?;
     }
     Ok(())
