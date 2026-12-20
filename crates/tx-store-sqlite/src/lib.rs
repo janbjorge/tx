@@ -39,6 +39,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (9, include_str!("../migrations/0009_reads.sql")),
     (10, include_str!("../migrations/0010_event_time.sql")),
     (11, include_str!("../migrations/0011_row_age.sql")),
+    (12, include_str!("../migrations/0012_tx_time.sql")),
 ];
 
 pub struct SqliteStore {
@@ -566,7 +567,7 @@ fn load_tx_log(conn: &Connection, log: LogDetail) -> Result<Vec<TxRecord>> {
         "SELECT id, actor, intent, status, files_json, added, removed,
                 CASE WHEN ?1 THEN diff ELSE '' END,
                 CASE WHEN ?1 THEN inverse_ops_json ELSE '[]' END,
-                script
+                script, staged_at_ms, done_at_ms
          FROM tx_log
          ORDER BY id ASC",
     )?;
@@ -583,6 +584,8 @@ fn load_tx_log(conn: &Connection, log: LogDetail) -> Result<Vec<TxRecord>> {
         let diff: String = row.get(7)?;
         let inverse_ops_json: String = row.get(8)?;
         let script: String = row.get(9)?;
+        let staged_at_ms: i64 = row.get(10)?;
+        let done_at_ms: i64 = row.get(11)?;
         let status = match status_raw.as_str() {
             "committed" => TxStatus::Committed,
             "reverted" => TxStatus::Reverted,
@@ -599,6 +602,8 @@ fn load_tx_log(conn: &Connection, log: LogDetail) -> Result<Vec<TxRecord>> {
             files,
             added: usize::try_from(added_raw).unwrap_or(0),
             removed: usize::try_from(removed_raw).unwrap_or(0),
+            staged_at_ms: u64::try_from(staged_at_ms).unwrap_or(0),
+            done_at_ms: u64::try_from(done_at_ms).unwrap_or(0),
             diff,
             inverse_ops,
         });
@@ -818,12 +823,23 @@ where
 {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO tx_log (
-            id, actor, intent, status, files_json, added, removed, diff, inverse_ops_json, script
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-         ON CONFLICT(id) DO UPDATE SET status = excluded.status",
+            id, actor, intent, status, files_json, added, removed, diff, inverse_ops_json, script,
+            staged_at_ms, done_at_ms
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+            CASE WHEN ?11 > 0 THEN ?11 ELSE ?13 END,
+            CASE WHEN ?4 = 'staged' THEN 0 WHEN ?12 > 0 THEN ?12 ELSE ?13 END
+         )
+         ON CONFLICT(id) DO UPDATE SET
+            status = excluded.status,
+            done_at_ms = CASE WHEN tx_log.status = 'staged' AND excluded.status != 'staged'
+                THEN ?13 ELSE tx_log.done_at_ms END",
     )?;
-    // Only the status of a tx changes after it is staged. A row keeps its diff
-    // and inverse ops, so a record loaded with `LogDetail::Summary` can be saved.
+    // Only the status of a tx changes after it is staged, and the store stamps
+    // its times: a new row gets ?13, now, unless the record has a time. A row
+    // keeps its diff and inverse ops, so a record loaded with
+    // `LogDetail::Summary` can be saved.
+    let now = now_ms();
     for record in records {
         let id = i64::try_from(record.id).unwrap_or(i64::MAX);
         let status = match record.status {
@@ -835,6 +851,8 @@ where
         let added = i64::try_from(record.added).unwrap_or(i64::MAX);
         let removed = i64::try_from(record.removed).unwrap_or(i64::MAX);
         let inverse_ops_json = serde_json::to_string(&record.inverse_ops)?;
+        let staged_at_ms = i64::try_from(record.staged_at_ms).unwrap_or(0);
+        let done_at_ms = i64::try_from(record.done_at_ms).unwrap_or(0);
         stmt.execute(params![
             id,
             record.actor,
@@ -846,6 +864,9 @@ where
             record.diff,
             inverse_ops_json,
             record.script,
+            staged_at_ms,
+            done_at_ms,
+            now,
         ])?;
     }
     Ok(())

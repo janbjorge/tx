@@ -10,6 +10,7 @@ use tx_domain::buffer::{Buffer, diff_deadline, sha256_hex};
 use tx_domain::protocol::{
     ConflictInfo, Event, FileSummary, FocusInfo, Response, TxSummary, WorkspaceView,
 };
+use tx_domain::time::utc_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -38,6 +39,12 @@ pub struct TxRecord {
     pub files: Vec<PathBuf>,
     pub added: usize,
     pub removed: usize,
+    /// Unix ms when the store saved the tx as staged; 0 when unknown.
+    #[serde(default)]
+    pub staged_at_ms: u64,
+    /// Unix ms when the tx was committed or reverted; 0 while staged or unknown.
+    #[serde(default)]
+    pub done_at_ms: u64,
     pub diff: String,
     pub inverse_ops: Vec<InverseSplice>,
 }
@@ -78,6 +85,8 @@ impl TxRecord {
                 .collect(),
             added: self.added,
             removed: self.removed,
+            staged_at_ms: self.staged_at_ms,
+            done_at_ms: self.done_at_ms,
             diff: self.diff.clone(),
         }
     }
@@ -593,9 +602,10 @@ impl<S: FileStore> Workspace<S> {
         for item in &items {
             let _ = writeln!(
                 out,
-                "#{} [{}] {} (+{} -{}) {} - {}",
+                "#{} [{}] {} {} (+{} -{}) {} - {}",
                 item.id,
                 item.status,
+                utc_text(item.staged_at_ms),
                 item.actor,
                 item.added,
                 item.removed,
@@ -622,6 +632,15 @@ impl<S: FileStore> Workspace<S> {
             for file in &tx.files {
                 entry.files.insert(file.display().to_string());
             }
+            for at in [tx.staged_at_ms, tx.done_at_ms] {
+                if at == 0 {
+                    continue;
+                }
+                if entry.first_at_ms == 0 || at < entry.first_at_ms {
+                    entry.first_at_ms = at;
+                }
+                entry.last_at_ms = entry.last_at_ms.max(at);
+            }
         }
 
         let payload = serde_json::to_value(&stats).unwrap_or(serde_json::Value::Null);
@@ -636,11 +655,12 @@ impl<S: FileStore> Workspace<S> {
             let files: Vec<&str> = info.files.iter().map(String::as_str).collect();
             let _ = writeln!(
                 out,
-                "{actor}  tx:{} (staged:{})  +{} -{}  files: {}",
+                "{actor}  tx:{} (staged:{})  +{} -{}  last: {}  files: {}",
                 info.tx_count,
                 info.staged_count,
                 info.added,
                 info.removed,
+                utc_text(info.last_at_ms),
                 files.join(",")
             );
         }
@@ -1591,6 +1611,9 @@ struct AgentStats {
     staged_count: usize,
     added: usize,
     removed: usize,
+    /// Unix ms of the oldest and the newest known time of the actor's txs.
+    first_at_ms: u64,
+    last_at_ms: u64,
     files: BTreeSet<String>,
 }
 

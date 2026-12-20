@@ -382,6 +382,8 @@ mod tests {
             files: vec!["a.rs".into()],
             added: 1,
             removed: 1,
+            staged_at_ms: 0,
+            done_at_ms: 0,
             diff: format!("+line {id}\n+more {id}\n"),
         }
     }

@@ -111,6 +111,8 @@ impl<S: FileStore> Workspace<S> {
             files: acc.touched_files.into_iter().collect(),
             added: acc.added,
             removed: acc.removed,
+            staged_at_ms: 0,
+            done_at_ms: 0,
             diff: diff.clone(),
             inverse_ops: acc.inverse_ops,
         };

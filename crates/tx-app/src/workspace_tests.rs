@@ -2314,3 +2314,36 @@ fn text_written_into_a_committed_empty_bom_file_has_no_bom() {
 
     assert_eq!(disk.lock().unwrap()[Path::new("b.txt")], b"x\n");
 }
+
+#[test]
+fn agents_report_the_oldest_and_newest_known_time_of_each_actor() {
+    let (store, _) = MemFileStore::with_files(&[]);
+    let mut ws = Workspace::new(store);
+    for (id, staged_at_ms, done_at_ms) in [(1, 1_000, 5_000), (2, 3_000, 0), (3, 0, 0)] {
+        ws.tx_log.push(TxRecord {
+            id,
+            actor: "alice".into(),
+            intent: String::new(),
+            script: String::new(),
+            status: TxStatus::Staged,
+            files: Vec::new(),
+            added: 0,
+            removed: 0,
+            staged_at_ms,
+            done_at_ms,
+            diff: String::new(),
+            inverse_ops: Vec::new(),
+        });
+    }
+    let resp = ws.agents(true);
+    let alice = &resp.data.expect("agents data")["alice"];
+    assert_eq!(alice["first_at_ms"], 1_000);
+    assert_eq!(alice["last_at_ms"], 5_000);
+    assert!(
+        ws.agents(false)
+            .output
+            .contains("last: 1970-01-01T00:00:05Z"),
+        "{}",
+        ws.agents(false).output
+    );
+}

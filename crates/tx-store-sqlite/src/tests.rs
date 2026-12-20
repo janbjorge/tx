@@ -32,6 +32,8 @@ fn seeded_snapshot(count: u64) -> WorkspaceSnapshot {
             files: vec![rel_path],
             added: 1,
             removed: 1,
+            staged_at_ms: 0,
+            done_at_ms: 0,
             diff: String::new(),
             inverse_ops: Vec::new(),
         });
@@ -55,7 +57,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     drop(store);
 
     let reopened = SqliteStore::open(&path).expect("open second");
@@ -63,7 +65,7 @@ fn migrations_are_idempotent_and_set_user_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version_after, 11);
+    assert_eq!(version_after, 12);
     let _ = std::fs::remove_file(&path);
 }
 
@@ -110,6 +112,8 @@ fn snapshot_roundtrip_preserves_buffers_and_log() {
             files: vec![PathBuf::from("src/lib.rs")],
             added: 1,
             removed: 1,
+            staged_at_ms: 0,
+            done_at_ms: 0,
             diff: "--- a/src/lib.rs\n+++ b/src/lib.rs\n".into(),
             inverse_ops: vec![InverseSplice {
                 path: PathBuf::from("src/lib.rs"),
@@ -173,6 +177,8 @@ fn incremental_buffer_and_tx_log_delta_only_touches_changed_rows() {
         files: vec![changed_path.clone()],
         added: 1,
         removed: 1,
+        staged_at_ms: 0,
+        done_at_ms: 0,
         diff: String::new(),
         inverse_ops: Vec::new(),
     };
@@ -428,7 +434,7 @@ fn migration_v1_to_v2_to_v3_to_v4_preserves_sessions_and_defaults_base_version()
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("query version");
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
 
     let loaded = store
         .load_snapshot(LogDetail::Full)
@@ -783,5 +789,44 @@ fn data_version_changes_only_after_another_connection_commits() {
         .execute("INSERT INTO meta (key, value) VALUES ('probe', '1')", [])
         .expect("other write");
     assert_ne!(store.data_version().expect("version after commit"), before);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_tx_keeps_its_staged_time_and_gets_its_done_time_once() {
+    let path = temp_db_path("tx_times");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let mut snapshot = seeded_snapshot(2);
+    store.save_snapshot(&snapshot).expect("save staged");
+    let load = |store: &SqliteStore| {
+        store
+            .load_snapshot(LogDetail::Summary)
+            .expect("load")
+            .expect("snapshot exists")
+            .tx_log
+    };
+    let staged = load(&store);
+    assert!(
+        staged
+            .iter()
+            .all(|tx| tx.staged_at_ms > 0 && tx.done_at_ms == 0)
+    );
+
+    snapshot.tx_log[0].status = TxStatus::Committed;
+    snapshot.tx_log[1].status = TxStatus::Reverted;
+    store.save_snapshot(&snapshot).expect("save done");
+    let done = load(&store);
+    for (before, after) in staged.iter().zip(&done) {
+        assert_eq!(after.staged_at_ms, before.staged_at_ms);
+        assert!(after.done_at_ms >= after.staged_at_ms);
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    store.save_snapshot(&snapshot).expect("save again");
+    let again = load(&store);
+    assert_eq!(
+        again.iter().map(|tx| tx.done_at_ms).collect::<Vec<_>>(),
+        done.iter().map(|tx| tx.done_at_ms).collect::<Vec<_>>()
+    );
     let _ = std::fs::remove_file(&path);
 }

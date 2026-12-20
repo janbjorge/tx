@@ -112,6 +112,15 @@ tx diff [path] [--tx <id>] [--by <agent>]
 ```
 
 `log` returns 20 transactions by default.
+Each log row shows the time `tx` staged the transaction, in UTC.
+With `--json`, each transaction has `staged_at_ms` and `done_at_ms`.
+These are Unix times in milliseconds.
+`done_at_ms` is the time of the commit or the undo.
+A time of `0` is unknown: the transaction is not done yet, or an older
+`tx` saved it.
+The text output shows an unknown time as `-`.
+`agents` shows the newest time of each agent as `last:`.
+With `--json`, each agent has `first_at_ms` and `last_at_ms`.
 A commit drops all but the newest 1000 committed or reverted
 transactions from the log.
 `diff --tx` shows a committed transaction only while `.tx/state.db` keeps

@@ -98,6 +98,18 @@ fn run_tx(root: &std::path::Path, agent: &str, args: &[&str], stdin_data: Option
     child.wait_with_output().expect("wait for tx")
 }
 
+/// The text with each UTC time, as in `2026-12-20T10:29:55Z`, written as `<time>`.
+fn masked(text: &str) -> String {
+    let words: Vec<&str> = text
+        .split(' ')
+        .map(|word| {
+            let stamp = word.len() == 20 && word.as_bytes()[10] == b'T' && word.ends_with('Z');
+            if stamp { "<time>" } else { word }
+        })
+        .collect();
+    words.join(" ")
+}
+
 /// The reply: stdout for exit 0 and 1, stderr for an error, exit 2 and up.
 fn text(out: &Output) -> String {
     let error = out.status.code().is_some_and(|code| code >= 2);
@@ -225,8 +237,8 @@ fn overlapping_edit_on_an_old_version_conflicts_with_exit_4_and_stages_nothing()
     assert!(clash_text.ends_with(NOTHING_STAGED_TAIL), "{clash_text}");
 
     assert_eq!(
-        repo.ok("bob", &["log"]),
-        "#1 [staged] alice (+1 -1) notes.txt - \n"
+        masked(&repo.ok("bob", &["log"])),
+        "#1 [staged] <time> alice (+1 -1) notes.txt - \n"
     );
     assert_eq!(
         repo.ok("bob", &["peek", "notes.txt", "2..2"]),
@@ -256,8 +268,8 @@ fn external_write_under_a_dirty_buffer_is_stale_with_exit_4_and_stages_nothing()
         "{stale_text}"
     );
     assert_eq!(
-        repo.ok("alice", &["log"]),
-        "#1 [staged] alice (+1 -1) config.toml - \n"
+        masked(&repo.ok("alice", &["log"])),
+        "#1 [staged] <time> alice (+1 -1) config.toml - \n"
     );
 
     let commit = repo.run("alice", &["commit"], None);
@@ -328,9 +340,9 @@ fn undo_reverts_own_latest_and_a_bare_undo_refuses_another_actors() {
         "latest staged tx#2 is by bob; pass its id to undo it\n"
     );
     assert_eq!(
-        repo.ok("alice", &["log"]),
+        masked(&repo.ok("alice", &["log"])),
         // Suspected bug: an empty intent still prints the " - " separator.
-        "#2 [staged] bob (+1 -1) b.txt - \n#1 [staged] alice (+1 -1) a.txt - \n"
+        "#2 [staged] <time> bob (+1 -1) b.txt - \n#1 [staged] <time> alice (+1 -1) a.txt - \n"
     );
 
     assert_eq!(repo.ok("bob", &["undo"]), "REVERTED tx#2\n");
@@ -516,16 +528,16 @@ fn status_log_and_agents_output_on_a_fixed_fixture() {
         )
     );
     assert_eq!(
-        repo.ok("carol", &["log"]),
-        "#2 [staged] bob (+1 -1) src/a.rs - bump\n#1 [staged] alice (+1 -1) notes.txt - upper two\n"
+        masked(&repo.ok("carol", &["log"])),
+        "#2 [staged] <time> bob (+1 -1) src/a.rs - bump\n#1 [staged] <time> alice (+1 -1) notes.txt - upper two\n"
     );
     assert_eq!(
-        repo.ok("carol", &["log", "--by", "alice"]),
-        "#1 [staged] alice (+1 -1) notes.txt - upper two\n"
+        masked(&repo.ok("carol", &["log", "--by", "alice"])),
+        "#1 [staged] <time> alice (+1 -1) notes.txt - upper two\n"
     );
     assert_eq!(
-        repo.ok("carol", &["agents"]),
-        "alice  tx:1 (staged:1)  +1 -1  files: notes.txt\nbob  tx:1 (staged:1)  +1 -1  files: src/a.rs\n"
+        masked(&repo.ok("carol", &["agents"])),
+        "alice  tx:1 (staged:1)  +1 -1  last: <time>  files: notes.txt\nbob  tx:1 (staged:1)  +1 -1  last: <time>  files: src/a.rs\n"
     );
 }
 

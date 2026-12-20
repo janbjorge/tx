@@ -70,6 +70,8 @@ fn record(id: u64, path: &str) -> TxRecord {
         files: vec![PathBuf::from(path)],
         added: 1,
         removed: 1,
+        staged_at_ms: 0,
+        done_at_ms: 0,
         diff: format!("--- a/{path}\n+++ b/{path}\n"),
         inverse_ops: vec![InverseSplice {
             path: PathBuf::from(path),

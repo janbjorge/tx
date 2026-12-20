@@ -2360,6 +2360,8 @@ mod tests {
             files: vec![file.into()],
             added: 1,
             removed: 1,
+            staged_at_ms: 0,
+            done_at_ms: 0,
             diff: format!("+{id}\n"),
         }
     }

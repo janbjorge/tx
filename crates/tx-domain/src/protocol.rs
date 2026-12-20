@@ -130,6 +130,12 @@ pub struct TxSummary {
     pub files: Vec<String>,
     pub added: usize,
     pub removed: usize,
+    /// Unix ms when the store saved the tx as staged; 0 when unknown.
+    #[serde(default)]
+    pub staged_at_ms: u64,
+    /// Unix ms when the tx was committed or reverted; 0 while staged or unknown.
+    #[serde(default)]
+    pub done_at_ms: u64,
     pub diff: String,
 }
 

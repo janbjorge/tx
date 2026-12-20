@@ -17,7 +17,7 @@ Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and s
 | T3 | Started | `tx peek FILE --block brace:N` works, but `tx peek FILE brace:N` fails with `invalid span`. `tx find` has only `--max`. It removes the indent and gives no hit count. |
 | T4 | Started | A program with 3 parse errors gets the 3 errors in one reply, each with a `help:` line. The errors of a run also come in one reply. A missing file gets a `note:` line but no `help:` line. |
 | T5 | Not started | A rejected program does not show in `tx log` or `tx agents`. `tx log` has no `--all` option. |
-| T6 | Started | A `tx log` row has the actor, the line counts, the files and the intent. It has no time, also not with `--json`. |
+| T6 | Done | 2026-12-20: the store stamps `staged_at_ms` and `done_at_ms` on each transaction. `tx log` shows the staged time in UTC, and `--json` gives both. `tx agents` gives the first and last time of each agent. Rows from before the change have 0. |
 | T7 | Done | `bench/corpus.py check` passes. `bench/run.py` runs mode A for the tx arm. The A/B runs use 20 tasks from 12 repos. Their old arm (328714e) is the 0.3.0 baseline. 2026-12-15: the corpus has 10,097 tasks from 35 repos (350b8d1), and 6 of the 20 tasks are no longer in it. `bench/replay.py` runs the saved programs of a run on the current build (4ac4590). |
 | T24 | Started | 2026-12-15: in the Haiku XL run, 14.9% of the tasks with a commit (1496/10073) had 2 or more accepted execs before the first commit. 12.1% of the tasks (1222/10097) used `undo`. `research/` has no page for the two shares yet. The decision on commit by default is open. |
 | T16 | Not started | "nothing to commit" does not list the files of other actors. `tx status` does not show the actor. |
