@@ -18,6 +18,16 @@ fn is_tool_dir(name: &OsStr) -> bool {
     name == ".git" || name == ".tx"
 }
 
+/// Whether `find` and `ls` list the file. A name that is not UTF-8 cannot
+/// be a store key or a path argument. A `tx-tmp` file is what a killed
+/// commit leaves behind.
+fn is_listable(rel: &Path) -> bool {
+    let Some(name) = rel.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    rel.to_str().is_some() && !(name.starts_with('.') && name.ends_with(".tx-tmp"))
+}
+
 /// A thread's share of a parallel walk. It joins the shared list once, when
 /// the thread ends, so the walk takes the lock once per thread, not per file.
 struct WalkBatch<'sink> {
@@ -62,7 +72,9 @@ fn walk_files(workspace: &Path, root: &Path) -> Vec<PathBuf> {
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 return WalkState::Continue;
             }
-            if let Ok(rel) = entry.path().strip_prefix(workspace) {
+            if let Ok(rel) = entry.path().strip_prefix(workspace)
+                && is_listable(rel)
+            {
                 batch.files.push(rel.to_path_buf());
             }
             WalkState::Continue
@@ -714,6 +726,40 @@ mod tests {
             .map(PathBuf::from)
             .collect();
         assert_eq!(listed, expected);
+    }
+
+    #[test]
+    fn list_files_skips_the_temp_file_of_a_killed_commit() {
+        let dir = TempDir::new("leftover-tmp");
+        fs::write(dir.path().join("a.txt"), b"x").expect("write file");
+        fs::write(dir.path().join(".a.txt.4242.0.tx-tmp"), b"half").expect("write temp");
+        fs::write(dir.path().join("notes.tx-tmp"), b"mine").expect("write visible file");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        let listed = store.list_files(&[]);
+        let expected: Vec<PathBuf> = ["a.txt", "notes.tx-tmp"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(listed, expected);
+    }
+
+    // The store keys files by a UTF-8 path. A lossy key would merge two
+    // names, and a reload could not find the file again.
+    #[test]
+    fn list_files_skips_a_name_that_is_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = TempDir::new("non-utf8");
+        fs::write(dir.path().join("a.txt"), b"x").expect("write file");
+        let odd = dir.path().join(OsStr::from_bytes(b"caf\xe9.txt"));
+        if fs::write(odd, b"y").is_err() {
+            // macOS refuses such a name, so only Linux can run this check.
+            return;
+        }
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        assert_eq!(store.list_files(&[]), vec![PathBuf::from("a.txt")]);
     }
 
     #[test]
