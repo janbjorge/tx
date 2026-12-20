@@ -48,7 +48,7 @@ A new `tx` upgrades the state of tx 0.10.
 For state from an older `tx`, read [recovery](recovery.md) before you upgrade.
 
 For a fixed version, replace `latest/download` in the URL with
-`download/v0.10.0`.
+`download/v0.11.0`.
 Use the exact version URL for a prerelease.
 A prerelease does not replace the stable URL.
 
