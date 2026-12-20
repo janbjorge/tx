@@ -15,4 +15,4 @@ install-path = "~/.local/bin"
 install-success-msg = "Run tx --help to start. See https://github.com/janbjorge/tx/blob/main/docs/getting-started.md for a demo."
 unix-archive = ".tar.gz"
 checksum = "sha256"
-include = [".agents/skills/tx/SKILL.md", ".agents/skills/tx/references", "editors/nvim"]
+include = [".agents/skills/tx/SKILL.md", ".agents/skills/tx/references"]

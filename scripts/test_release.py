@@ -69,7 +69,7 @@ def check_archive(archive: Path, installer: Path) -> None:
     with tarfile.open(archive) as package:
         paths = {str(Path(member.name).relative_to(archive.name.removesuffix(".tar.gz")))
                  for member in package.getmembers()}
-    for required in ("tx", "SKILL.md", "references/hooks.md", "nvim/plugin/tx.lua", "LICENSE"):
+    for required in ("tx", "SKILL.md", "references/hooks.md", "LICENSE"):
         assert required in paths, f"Archive lacks {required}"
 
 

@@ -13,7 +13,7 @@ It also contains static Linux binaries for ARM64 and x86-64.
 The shell installer selects the correct binary for the user's machine.
 The release includes SHA-256 checksums, GitHub build attestations, the
 source archive, and the release manifest.
-Binary archives also include the agent skill and Neovim plugin.
+Binary archives also include the agent skill.
 
 The project does not support native Windows.
 Use WSL2 on Windows.

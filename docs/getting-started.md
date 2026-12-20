@@ -29,7 +29,7 @@ You can also check it with `~/.local/bin/tx --version`.
 
 [GitHub Releases][releases] provides archives and separate SHA-256 checksum
 files.
-The archives include the agent skill and Neovim plugin.
+The archives include the agent skill.
 The shell installer installs only the binary and shell setup files.
 
 Or install from source with Rust `1.100.1`.

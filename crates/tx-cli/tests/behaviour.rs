@@ -539,15 +539,6 @@ fn diff_and_net_diff_output_on_a_fixed_fixture() {
         format!("# tx#1 alice - upper two\n{NOTES_DIFF}")
     );
     assert_eq!(repo.ok("carol", &["diff", "src/a.rs"]), RS_DIFF);
-    // The quickfix forms print the net diff per file.
-    assert_eq!(
-        repo.ok("carol", &["status", "--qf"]),
-        "notes.txt:1:1: +1 -1 (1 tx, alice)\nsrc/a.rs:1:1: +1 -1 (1 tx, bob)\n"
-    );
-    assert_eq!(
-        repo.ok("carol", &["diff", "--qf"]),
-        "notes.txt:1:1: [+1 -1] (alice) @@ -1,5 +1,5 @@\nsrc/a.rs:1:1: [+1 -1] (bob) @@ -1,3 +1,3 @@\n"
-    );
 }
 
 #[test]

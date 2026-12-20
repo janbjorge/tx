@@ -7,8 +7,7 @@ use std::path::PathBuf;
 use std::process;
 use std::sync::mpsc;
 use std::time::Duration;
-use tx_domain::protocol::{FileSummary, Request, StagedFile};
-use tx_domain::quickfix::{format_diff_quickfix, format_status_quickfix};
+use tx_domain::protocol::{Request, StagedFile};
 
 const TOP_AFTER_HELP: &str = "\
 Workflow:
@@ -101,9 +100,6 @@ enum Cmd {
     Status {
         #[arg(long)]
         json: bool,
-        /// Emit Vim/Neovim quickfix lines (path:line:col: message)
-        #[arg(long, conflicts_with = "json")]
-        qf: bool,
     },
     /// Show transaction log (optionally filtered by actor)
     Log {
@@ -126,9 +122,6 @@ enum Cmd {
         tx: Option<u64>,
         #[arg(long)]
         by: Option<String>,
-        /// Emit Vim/Neovim quickfix lines (path:line:col: message)
-        #[arg(long, conflicts_with = "tx")]
-        qf: bool,
     },
     /// Undo latest (or specified) staged transaction in RAM
     ///
@@ -326,17 +319,6 @@ fn run() -> Result<()> {
         return run_open(&root, path, editor.as_deref(), line, no_diff);
     }
 
-    if let Cmd::Status { qf: true, .. } = cli.cmd {
-        return run_quickfix(&root, QuickfixMode::Status, None, None);
-    }
-
-    if let Cmd::Diff {
-        path, by, qf: true, ..
-    } = cli.cmd
-    {
-        return run_quickfix(&root, QuickfixMode::Diff, path.as_deref(), by);
-    }
-
     let actor = resolve_actor(cli.agent);
     let req = build_request(cli.cmd, actor)?;
     let resp = tx_local::send_local(&root, req)?;
@@ -344,41 +326,6 @@ fn run() -> Result<()> {
     if resp.exit_code != 0 {
         process::exit(resp.exit_code);
     }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum QuickfixMode {
-    Status,
-    Diff,
-}
-
-fn run_quickfix(
-    root: &std::path::Path,
-    mode: QuickfixMode,
-    path_filter: Option<&str>,
-    by: Option<String>,
-) -> Result<()> {
-    let resp = tx_local::send_local(
-        root,
-        Request::NetDiff {
-            by,
-            path: path_filter.map(str::to_string),
-        },
-    )?;
-    if resp.exit_code != 0 {
-        print_reply(&resp.output);
-        process::exit(resp.exit_code);
-    }
-    let files: Vec<FileSummary> = resp
-        .data
-        .ok_or_else(|| anyhow!("net_diff returned no payload"))
-        .and_then(|val| Ok(serde_json::from_value(val)?))?;
-    let rendered = match mode {
-        QuickfixMode::Status => format_status_quickfix(&files),
-        QuickfixMode::Diff => format_diff_quickfix(&files),
-    };
-    print_reply(&rendered);
     Ok(())
 }
 

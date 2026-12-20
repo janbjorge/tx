@@ -11,7 +11,6 @@ use tx_domain::protocol::{
     ConflictInfo, Event, FileSummary, FocusInfo, Response, StagedFile, TxFileDiff, TxSummary,
     WorkspaceView,
 };
-use tx_domain::quickfix::parse_hunk_span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1435,11 +1434,20 @@ fn rebase_unwind_across_kept(
     Some(pos)
 }
 
+/// The line count of a hunk span such as `-5,3`. A span with no count has 1.
+fn hunk_len(token: &str, prefix: char) -> Option<usize> {
+    let body = token.strip_prefix(prefix)?;
+    let Some((_, len)) = body.split_once(',') else {
+        return Some(1);
+    };
+    len.parse().ok()
+}
+
 fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
     let rest = line.strip_prefix("@@ ")?;
     let mut parts = rest.split(' ');
-    let (_, old_len) = parse_hunk_span(parts.next()?, '-')?;
-    let (_, new_len) = parse_hunk_span(parts.next()?, '+')?;
+    let old_len = hunk_len(parts.next()?, '-')?;
+    let new_len = hunk_len(parts.next()?, '+')?;
     Some((old_len, new_len))
 }
 

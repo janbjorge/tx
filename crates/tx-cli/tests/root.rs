@@ -293,7 +293,6 @@ fn a_tx_workspace_writes_nothing_under_the_cache() {
         &["status"][..],
         &["log"],
         &["diff"],
-        &["status", "--qf"],
         &["commit"],
     ] {
         sandbox.ok(&root, args);

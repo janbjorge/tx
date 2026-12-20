@@ -86,10 +86,6 @@ py-test:
     uv run --script bench/test_replay.py
     uv run --script scripts/test_check_layers.py
 
-# Run the Neovim plugin tests (needs nvim; not part of check or CI).
-nvim-test:
-    nvim --headless -u NONE -l editors/nvim/tests/actor.lua
-
 # Validate the release version and packaging plan.
 release-plan tag="":
     dist plan ${1:+--tag="$1"}

@@ -96,17 +96,15 @@ Use status for the current scope, the log for intent, and a diff for content.
 Agent filters help you inspect shared work without changing the commit scope.
 
 ```text
-tx status [--json | --qf]
+tx status [--json]
 tx log [--limit N] [--by <agent>] [--json]
 tx agents [--json]
-tx diff [path] [--tx <id>] [--by <agent>] [--qf]
+tx diff [path] [--tx <id>] [--by <agent>]
 ```
 
 `log` returns 20 transactions by default.
 A commit drops all but the newest 1000 committed or reverted
 transactions from the log.
-The `--qf` option produces editor quickfix output.
-`diff --qf` cannot combine with `--tx`.
 `diff --tx` shows a committed transaction only while `.tx/state.db` keeps
 its history.
 A commit drops the oldest history, so an old committed transaction
@@ -160,7 +158,7 @@ tx open <path> [--editor <command>] [--line N] [--no-diff]
 tx hook [--enforce]
 ```
 
-The [watch and editor guide](watch.md) covers keys, previews, and quickfix.
+The [watch and editor guide](watch.md) covers keys and previews.
 The [agent guide](agents.md) explains optional hooks and shared workspaces.
 
 ## Exit codes
