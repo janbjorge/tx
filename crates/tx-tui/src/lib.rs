@@ -1,4 +1,3 @@
-pub mod editor;
 mod session;
 
 use anyhow::Result;
@@ -16,14 +15,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use session::{SessionSaver, SyncMessage, load_view, request, spawn_sync_worker};
+use session::{SessionSaver, SyncMessage, load_view, spawn_sync_worker};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
-use tx_domain::protocol::{Event, Request, StampedEvent, TxFileDiff, TxSummary};
+use tx_domain::protocol::{Event, Request, StampedEvent, TxSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -328,12 +327,6 @@ struct WatchState {
     pending: Option<Request>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct OpenTarget {
-    tx_id: u64,
-    path: String,
-}
-
 impl WatchState {
     fn sync_search_matcher(&mut self) {
         self.search_matcher = compile_search(&self.search_query);
@@ -366,17 +359,6 @@ impl WatchState {
             // The human commits what the prompt names: every staged file.
             all: true,
         });
-    }
-
-    fn selected_open_target(&self) -> Option<OpenTarget> {
-        if !self.row_is_tx() {
-            return None;
-        }
-        let tx = self.txs.get(self.selected)?;
-        tx.files.first().map(|path| OpenTarget {
-            tx_id: tx.id,
-            path: path.clone(),
-        })
     }
 
     fn clear_search(&mut self) {
@@ -951,11 +933,6 @@ impl InputReader {
             let _ = handle.join();
         }
     }
-
-    fn restart(&mut self) {
-        self.stop();
-        *self = Self::start();
-    }
 }
 
 impl Drop for InputReader {
@@ -991,7 +968,6 @@ fn spawn_input_reader(
 enum InputOutcome {
     Ignored,
     Redraw,
-    OpenEditor,
     Quit,
 }
 
@@ -1031,7 +1007,6 @@ async fn wait_for_save_deadline(deadline: Option<tokio::time::Instant>) {
 }
 
 async fn drain_pending_events(
-    terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
     root: &Path,
     state: &mut WatchState,
     sync_rx: &mut mpsc::Receiver<SyncMessage>,
@@ -1043,11 +1018,6 @@ async fn drain_pending_events(
     while let Ok(ev) = input.rx.try_recv() {
         match handle_input_event(ev, root, state).await {
             InputOutcome::Quit => return Ok(true),
-            InputOutcome::OpenEditor => {
-                open_selected_in_editor(terminal, input, root, state).await?;
-                *dirty = true;
-                break;
-            }
             InputOutcome::Redraw => *dirty = true,
             InputOutcome::Ignored => {}
         }
@@ -1081,7 +1051,6 @@ async fn watch_loop(
             dirty = false;
         }
 
-        let mut open_editor = false;
         let save_deadline = saver.next_deadline();
         tokio::select! {
             biased;
@@ -1091,7 +1060,6 @@ async fn watch_loop(
                 };
                 match handle_input_event(first, root, state).await {
                     InputOutcome::Quit => return Ok(()),
-                    InputOutcome::OpenEditor => open_editor = true,
                     InputOutcome::Redraw => dirty = true,
                     InputOutcome::Ignored => {}
                 }
@@ -1111,176 +1079,11 @@ async fn watch_loop(
             _ = tick.tick() => dirty = true,
         }
 
-        if open_editor {
-            open_selected_in_editor(terminal, input, root, state).await?;
-            dirty = true;
-            continue;
-        }
-
-        if drain_pending_events(terminal, root, state, sync_rx, input, saver, &mut dirty).await? {
+        if drain_pending_events(root, state, sync_rx, input, saver, &mut dirty).await? {
             return Ok(());
         }
         saver.mark_if_changed(&state.to_session_state());
     }
-}
-
-async fn fetch_tx_file_diff(
-    root: &Path,
-    tx_id: u64,
-    path: String,
-) -> std::result::Result<TxFileDiff, String> {
-    let resp = request(root, Request::GetTxFileDiff { tx_id, path })
-        .await
-        .map_err(|err| format!("open failed: {err}"))?;
-    if resp.exit_code != 0 {
-        return Err(resp.output.trim().to_string());
-    }
-    resp.data
-        .and_then(|val| serde_json::from_value::<TxFileDiff>(val).ok())
-        .ok_or_else(|| "open failed: invalid tx diff response".into())
-}
-
-struct PreparedEditorOpen {
-    left_path: PathBuf,
-    right_path: PathBuf,
-    temp_paths: Vec<PathBuf>,
-    label: String,
-}
-
-async fn prepare_editor_open(
-    root: &Path,
-    target: OpenTarget,
-) -> std::result::Result<PreparedEditorOpen, String> {
-    let OpenTarget { tx_id, path } = target;
-    let diff = fetch_tx_file_diff(root, tx_id, path).await?;
-    let (before_path, after_path) =
-        editor::write_tx_diff_files(&diff).map_err(|err| format!("open failed: {err}"))?;
-    Ok(PreparedEditorOpen {
-        left_path: before_path.clone(),
-        right_path: after_path.clone(),
-        temp_paths: vec![before_path, after_path],
-        label: format!("tx#{tx_id} {}", diff.path),
-    })
-}
-
-async fn open_selected_in_editor(
-    terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
-    input: &mut InputReader,
-    root: &Path,
-    state: &mut WatchState,
-) -> Result<()> {
-    let Some(target) = state.selected_open_target() else {
-        state.status_msg = "no file selected".into();
-        return Ok(());
-    };
-    let spec = match editor::EditorSpec::resolve(None) {
-        Ok(spec) => spec,
-        Err(err) => {
-            state.status_msg = err.to_string();
-            return Ok(());
-        }
-    };
-    let prepared = match prepare_editor_open(root, target).await {
-        Ok(prepared) => prepared,
-        Err(msg) => {
-            state.status_msg = msg;
-            return Ok(());
-        }
-    };
-    let opts = editor::OpenOptions {
-        diff: true,
-        line: None,
-    };
-    let invocation = match editor::build_invocation(
-        &spec,
-        &prepared.left_path,
-        &prepared.right_path,
-        true,
-        opts,
-    ) {
-        Ok(inv) => inv,
-        Err(err) => {
-            editor::cleanup_preview_files(&prepared.temp_paths);
-            state.status_msg = err.to_string();
-            return Ok(());
-        }
-    };
-    if spec.needs_terminal() {
-        run_terminal_editor(
-            terminal,
-            input,
-            &spec,
-            &invocation,
-            &prepared.temp_paths,
-            &prepared.label,
-            state,
-        )?;
-    } else {
-        let cleanup_paths = if spec.should_cleanup_temp() {
-            prepared.temp_paths.clone()
-        } else {
-            Vec::new()
-        };
-        match editor::spawn_detached_with_cleanup(&invocation, cleanup_paths) {
-            Ok(()) => {
-                state.status_msg = format!("opened {} in {}", prepared.label, spec.display_name());
-            }
-            Err(err) => {
-                editor::cleanup_preview_files(&prepared.temp_paths);
-                state.status_msg = err.to_string();
-            }
-        }
-    }
-    Ok(())
-}
-
-struct PreviewCleanupGuard<'a> {
-    paths: &'a [PathBuf],
-    enabled: bool,
-}
-
-impl Drop for PreviewCleanupGuard<'_> {
-    fn drop(&mut self) {
-        if self.enabled {
-            editor::cleanup_preview_files(self.paths);
-        }
-    }
-}
-
-fn run_terminal_editor(
-    terminal: &mut Terminal<CrosstermBackend<BufWriter<io::Stdout>>>,
-    input: &mut InputReader,
-    spec: &editor::EditorSpec,
-    invocation: &editor::EditorInvocation,
-    temp_paths: &[PathBuf],
-    label: &str,
-    state: &mut WatchState,
-) -> Result<()> {
-    let _cleanup = PreviewCleanupGuard {
-        paths: temp_paths,
-        enabled: spec.should_cleanup_temp(),
-    };
-    input.stop();
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-
-    let run_res = editor::run_blocking(invocation);
-
-    enable_raw_mode()?;
-    execute!(terminal.backend_mut(), EnterAlternateScreen)?;
-    terminal.clear()?;
-    input.restart();
-
-    match run_res {
-        Ok(()) => {
-            state.status_msg = format!("opened {label} in {}", spec.display_name());
-        }
-        Err(err) => {
-            state.status_msg = err.to_string();
-        }
-    }
-    Ok(())
 }
 
 fn advance_index(current: usize, len: usize, step: isize) -> usize {
@@ -1331,7 +1134,6 @@ async fn handle_key(
     }
     match code {
         KeyCode::Char('q') => return InputOutcome::Quit,
-        KeyCode::Char('o') => return InputOutcome::OpenEditor,
         KeyCode::Char('s') => state.toggle_script(),
         KeyCode::Char('f') => {
             state.follow = !state.follow;
@@ -2364,27 +2166,6 @@ mod tests {
         assert_eq!(
             handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, root, &mut state).await,
             InputOutcome::Quit
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn open_key_requests_editor_for_selected_tx() {
-        let mut state = sample_state(None, true);
-        let root = Path::new(".");
-        assert_eq!(state.selected_open_target(), None);
-
-        state.txs = vec![sample_tx(1, "alice", "src/stream.rs")];
-        state.rebuild_diff_buffer();
-        assert_eq!(
-            state.selected_open_target(),
-            Some(OpenTarget {
-                tx_id: 1,
-                path: "src/stream.rs".into(),
-            })
-        );
-        assert_eq!(
-            handle_key(KeyCode::Char('o'), KeyModifiers::NONE, root, &mut state).await,
-            InputOutcome::OpenEditor
         );
     }
 

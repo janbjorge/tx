@@ -767,27 +767,6 @@ impl Buffer {
             deadline,
         )
     }
-
-    /// Return sorted 1-based line numbers in `self.lines` that were added or
-    /// modified relative to `self.base_lines`.
-    pub fn changed_line_numbers(&self, deadline: Option<Instant>) -> Vec<usize> {
-        if *self.base_lines == self.lines {
-            return Vec::new();
-        }
-        let old_refs = as_str_slices(&self.base_lines);
-        let new_refs = as_str_slices(&self.lines);
-        let mut changed = Vec::new();
-        for op in line_diff_ops(&old_refs, &new_refs, deadline) {
-            for change in op.iter_changes(&old_refs, &new_refs) {
-                if change.tag() == similar::ChangeTag::Insert
-                    && let Some(new_idx) = change.new_index()
-                {
-                    changed.push(new_idx + 1);
-                }
-            }
-        }
-        changed
-    }
 }
 
 fn as_str_slices(lines: &[String]) -> Vec<&str> {
@@ -1472,22 +1451,19 @@ mod tests {
                 }
             );
 
-            let (counts, changed) = reference_changes(&before, &after);
+            let counts = reference_changes(&before, &after);
             let mut buf = Buffer::from_bytes(PathBuf::from("f"), b"").unwrap();
             buf.base_lines = Arc::new(before.clone());
             buf.lines = after.clone();
             assert_eq!(buf.diff_line_counts(diff_deadline()), counts);
-            assert_eq!(buf.changed_line_numbers(diff_deadline()), changed);
         }
     }
 
-    /// Added and removed line counts, and the 1-based new-side numbers of the
-    /// added lines, from the plain `similar` text diff.
-    fn reference_changes(before: &[String], after: &[String]) -> ((u64, u64), Vec<usize>) {
+    /// Added and removed line counts from the plain `similar` text diff.
+    fn reference_changes(before: &[String], after: &[String]) -> (u64, u64) {
         let old_refs = as_str_slices(before);
         let new_refs = as_str_slices(after);
         let mut counts = (0, 0);
-        let mut changed = Vec::new();
         for change in similar::TextDiff::configure()
             .diff_slices(&old_refs, &new_refs)
             .iter_all_changes()
@@ -1497,27 +1473,8 @@ mod tests {
                 similar::ChangeTag::Delete => counts.1 += 1,
                 similar::ChangeTag::Equal => {}
             }
-            if change.tag() == similar::ChangeTag::Insert {
-                changed.push(change.new_index().unwrap() + 1);
-            }
         }
-        (counts, changed)
-    }
-
-    #[test]
-    fn changed_line_numbers_reports_inserted_and_modified_lines() {
-        let content = "one\ntwo\nthree\nfour\n";
-        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
-        assert_eq!(
-            buf.changed_line_numbers(diff_deadline()),
-            Vec::<usize>::new()
-        );
-
-        buf.apply_splice(2, 1, vec!["TWO".into(), "two_b".into()], "alice", 1);
-        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![2, 3]);
-
-        buf.apply_splice(5, 1, Vec::new(), "alice", 2);
-        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![2, 3]);
+        counts
     }
 
     #[test]
@@ -1558,7 +1515,6 @@ mod tests {
         assert!(!buf.trailing_newline);
         buf.apply_splice(3, 0, vec!["c".into()], "alice", 1);
 
-        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![3]);
         assert_eq!(buf.diff_line_counts(diff_deadline()), (1, 0));
         let diff = buf.full_unified_diff(diff_deadline());
         assert!(diff.contains("+c\n"), "diff was:\n{diff}");
@@ -1573,10 +1529,6 @@ mod tests {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
         buf.apply_splice(2, 1, Vec::new(), "alice", 1);
 
-        assert_eq!(
-            buf.changed_line_numbers(diff_deadline()),
-            Vec::<usize>::new()
-        );
         assert_eq!(buf.diff_line_counts(diff_deadline()), (0, 1));
         let diff = buf.full_unified_diff(diff_deadline());
         assert!(diff.contains("-b\n"), "diff was:\n{diff}");
@@ -1588,7 +1540,6 @@ mod tests {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"a\nb").unwrap();
         buf.apply_splice(2, 1, vec![String::new()], "alice", 1);
 
-        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![2]);
         assert_eq!(buf.diff_line_counts(diff_deadline()), (1, 1));
         let diff = buf.full_unified_diff(diff_deadline());
         assert!(diff.contains("-b\n"), "diff was:\n{diff}");
@@ -1602,7 +1553,6 @@ mod tests {
         buf.apply_splice(1, 1, vec![String::new()], "alice", 2);
 
         assert!(buf.is_dirty());
-        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![1]);
         assert_eq!(buf.diff_line_counts(diff_deadline()), (1, 0));
         let diff = buf.full_unified_diff(diff_deadline());
         assert_ne!(diff, "");
@@ -1614,7 +1564,6 @@ mod tests {
         let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"alpha\nbeta\n").unwrap();
         buf.apply_splice(2, 1, vec!["be\rta".into()], "alice", 1);
 
-        assert_eq!(buf.changed_line_numbers(diff_deadline()), vec![2]);
         assert_eq!(buf.diff_line_counts(diff_deadline()), (1, 1));
         let diff = buf.full_unified_diff(diff_deadline());
         assert!(diff.contains("-beta\n+be\rta\n"), "diff was:\n{diff}");

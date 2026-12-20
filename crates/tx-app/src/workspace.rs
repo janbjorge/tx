@@ -8,8 +8,7 @@ use std::time::Instant;
 use tx_domain::block::{BlockKind, select_block};
 use tx_domain::buffer::{Buffer, diff_deadline, sha256_hex};
 use tx_domain::protocol::{
-    ConflictInfo, Event, FileSummary, FocusInfo, Response, StagedFile, TxFileDiff, TxSummary,
-    WorkspaceView,
+    ConflictInfo, Event, FileSummary, FocusInfo, Response, TxSummary, WorkspaceView,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -873,92 +872,6 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(out, payload)
     }
 
-    pub(crate) fn get_staged_file(&self, path: &str) -> Response {
-        let rel = match self.store.resolve_rel_path(path) {
-            Ok(resolved) => resolved,
-            Err(err) => return Response::err(3, format!("{err}\n")),
-        };
-        let Some(buf) = self.buffers.get(&rel) else {
-            return Response::err(3, format!("{} is not staged in workspace\n", rel.display()));
-        };
-        if !buf.is_dirty() {
-            return Response::err(3, format!("{} is not staged in workspace\n", rel.display()));
-        }
-        let staged = StagedFile {
-            path: rel.display().to_string(),
-            version: buf.version,
-            lines: buf.lines.clone(),
-            changed_lines: buf.changed_line_numbers(diff_deadline()),
-            trailing_newline: buf.trailing_newline,
-            crlf: buf.crlf,
-            bom: buf.bom,
-        };
-        let payload = serde_json::to_value(&staged).unwrap_or(serde_json::Value::Null);
-        let text = buf.viewport(1, buf.lines.len().max(1), 0);
-        Response::ok_with_data(text, payload)
-    }
-
-    pub(crate) fn get_tx_file_diff(&mut self, tx_id: u64, path: &str) -> Response {
-        let rel = match self.store.resolve_rel_path(path) {
-            Ok(resolved) => resolved,
-            Err(err) => return Response::err(3, format!("{err}\n")),
-        };
-        let Some(target) = self.tx_record(tx_id) else {
-            return Response::err(3, format!("tx#{tx_id} not found\n"));
-        };
-        if target.status == TxStatus::Reverted {
-            return Response::err(3, format!("tx#{tx_id} was reverted\n"));
-        }
-        if !target.files.contains(&rel) {
-            return Response::err(3, format!("tx#{tx_id} did not modify {}\n", rel.display()));
-        }
-        let Some(buf) = self.buffers.get(&rel) else {
-            return Response::err(
-                3,
-                format!(
-                    "tx#{tx_id} diff is no longer available for {} after reload\n",
-                    rel.display()
-                ),
-            );
-        };
-        if !buf.has_delta_for(tx_id) {
-            // A kept committed delta means pruning dropped the older ones; a reload keeps none.
-            let pruned = buf
-                .history
-                .first()
-                .is_some_and(|delta| delta.version <= buf.base_version);
-            let cause = if pruned {
-                "was pruned after commit"
-            } else {
-                "after reload"
-            };
-            return Response::err(
-                3,
-                format!(
-                    "tx#{tx_id} diff is no longer available for {} ({cause})\n",
-                    rel.display()
-                ),
-            );
-        }
-        let mut after_lines = buf.lines.clone();
-        for tx in self.tx_log.iter().rev() {
-            if tx.id <= tx_id || tx.status == TxStatus::Reverted {
-                continue;
-            }
-            apply_tx_inverses(&mut after_lines, tx, &rel);
-        }
-        let mut before_lines = after_lines.clone();
-        apply_tx_inverses(&mut before_lines, target, &rel);
-        let diff = TxFileDiff {
-            tx_id,
-            path: rel.display().to_string(),
-            before_lines,
-            after_lines,
-        };
-        let payload = serde_json::to_value(&diff).unwrap_or(serde_json::Value::Null);
-        Response::ok_with_data(String::new(), payload)
-    }
-
     fn check_targets_fresh(&self, targets: &[PathBuf]) -> Result<(), Response> {
         for rel in targets {
             let Some(buf) = self.buffers.get(rel) else {
@@ -1482,16 +1395,6 @@ fn count_diff_lines(diff: &str) -> (u64, u64) {
         }
     }
     (added, removed)
-}
-
-fn apply_tx_inverses(lines: &mut Vec<String>, tx: &TxRecord, rel: &Path) {
-    for inv in tx.inverse_ops.iter().rev() {
-        if inv.path == rel {
-            let idx = inv.start.saturating_sub(1).min(lines.len());
-            let end_idx = idx.saturating_add(inv.inserted_len).min(lines.len());
-            lines.splice(idx..end_idx, inv.removed_lines.iter().cloned());
-        }
-    }
 }
 
 fn json_response(payload: serde_json::Value) -> Response {

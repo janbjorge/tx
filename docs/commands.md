@@ -147,18 +147,16 @@ Without paths, it selects all loaded buffers.
 A multi-file staged transaction requires all its files in the reload request.
 Preserve needed work before reloading, as described in [recovery](recovery.md).
 
-## Watch, open, and integrate
+## Watch and integrate
 
-Use watch for a live review or open a temporary preview in your editor.
-Changes to the preview do not become staged transactions.
+Use watch for a live review.
 
 ```text
 tx watch [--follow <agent>] [--session <name>]
-tx open <path> [--editor <command>] [--line N] [--no-diff]
 tx hook [--enforce]
 ```
 
-The [watch and editor guide](watch.md) covers keys and previews.
+The [watch guide](watch.md) covers keys.
 The [agent guide](agents.md) explains optional hooks and shared workspaces.
 
 ## Exit codes

@@ -31,7 +31,6 @@ pub(crate) fn log_detail(req: &Request) -> LogDetail {
         | Request::Diff { .. }
         | Request::NetDiff { .. }
         | Request::Undo { .. }
-        | Request::GetTxFileDiff { .. }
         | Request::Snapshot { .. } => LogDetail::Full,
         _ => LogDetail::Summary,
     }
@@ -47,8 +46,6 @@ fn is_read_only(req: &Request) -> bool {
         | Request::Agents { .. }
         | Request::Diff { .. }
         | Request::NetDiff { .. }
-        | Request::GetStagedFile { .. }
-        | Request::GetTxFileDiff { .. }
         | Request::Snapshot { .. } => true,
         // Peek records focus. Find may record a read or a dropped buffer, so
         // `handle` runs it in a read transaction first.
@@ -290,9 +287,7 @@ fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>>
         | Request::Snapshot { .. }
         | Request::PutClientState { .. }
         | Request::Status { .. } => Vec::new(),
-        Request::Peek { path, .. }
-        | Request::GetStagedFile { path }
-        | Request::GetTxFileDiff { path, .. } => vec![path.clone()],
+        Request::Peek { path, .. } => vec![path.clone()],
         Request::Diff { path, .. } | Request::NetDiff { path, .. } => {
             path.iter().cloned().collect()
         }
@@ -541,11 +536,6 @@ fn apply_request<F: FileStore>(
             (resp, events, delta)
         }
         Request::Reload { paths } => apply_reload(ws, &paths),
-        Request::GetTxFileDiff { tx_id, path } => (
-            ws.get_tx_file_diff(tx_id, &path),
-            Vec::new(),
-            PersistDelta::default(),
-        ),
         other => (
             apply_read_only_request(ws, other),
             Vec::new(),
@@ -574,7 +564,6 @@ fn apply_read_only_request<F: FileStore>(ws: &Workspace<F>, req: Request) -> Res
         Request::Agents { json } => ws.agents(json),
         Request::Diff { path, tx_id, by } => ws.diff(path.as_deref(), tx_id, by.as_deref()),
         Request::NetDiff { by, path } => ws.net_diff(by.as_deref(), path.as_deref()),
-        Request::GetStagedFile { path } => ws.get_staged_file(&path),
         _ => unreachable!("apply_request routes every other request"),
     }
 }

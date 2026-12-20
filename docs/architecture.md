@@ -28,7 +28,7 @@ The remaining crates connect the core to clients, storage, and the terminal.
 | `tx-app` | Workspace use cases and the `FileStore` and `Store` ports. |
 | `tx-store-sqlite` | The SQLite adapter for the `Store` port. |
 | `tx-local` | Workspace root, `tx init`, and the in-process request path. |
-| `tx-tui` | The live `tx watch` view and editor handoff. |
+| `tx-tui` | The live `tx watch` view. |
 | `tx-cli` | Argument parsing and application assembly. |
 
 ## Dependencies point toward the domain
@@ -104,9 +104,8 @@ An accepted edit changes those buffers, not the source files on disk.
 `tx commit` writes selected dirty buffers to their source files.
 This boundary lets the human or agent choose when builds see the change.
 
-Editor handoff writes a temporary preview, and each request writes the
-state database.
-These operations do not apply staged content to its source files.
+Each request writes the state database.
+This does not apply staged content to its source files.
 The [limits guide](limits.md) explains atomic per-file commits and external
 writes.
 
@@ -169,8 +168,7 @@ rules through `FileStore`.
 The [local runner][local] finds the root and runs each request.
 The [SQLite store][store] saves the state and events.
 
-The [terminal interface][tui] contains the live review view and editor
-handoff.
+The [terminal interface][tui] contains the live review view.
 The [CLI entry point][cli] connects command-line arguments to those
 services.
 Use these boundaries when investigating behavior so a client change does

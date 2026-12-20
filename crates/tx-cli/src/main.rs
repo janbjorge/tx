@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process;
 use std::sync::mpsc;
 use std::time::Duration;
-use tx_domain::protocol::{Request, StagedFile};
+use tx_domain::protocol::Request;
 
 const TOP_AFTER_HELP: &str = "\
 Workflow:
@@ -150,20 +150,6 @@ enum Cmd {
         /// Session name used to save and restore TUI view state
         #[arg(long, default_value = "default")]
         session: String,
-    },
-    /// Open a staged file preview in Neovim, Zed, or `$TX_EDITOR`
-    Open {
-        /// File path relative to workspace root
-        path: String,
-        /// Editor command (nvim, zed, or custom command; overrides `$TX_EDITOR`/`$VISUAL`/`$EDITOR`)
-        #[arg(long)]
-        editor: Option<String>,
-        /// Jump to 1-based line number
-        #[arg(long, value_name = "N")]
-        line: Option<usize>,
-        /// Open only the staged preview instead of a diff against disk
-        #[arg(long)]
-        no_diff: bool,
     },
     /// `PreToolUse` guard that redirects existing-file edits to tx when `TX_ENFORCE=1`
     Hook {
@@ -309,16 +295,6 @@ fn run() -> Result<()> {
         return run_async(tx_tui::run_watch(root, follow, session));
     }
 
-    if let Cmd::Open {
-        path,
-        editor,
-        line,
-        no_diff,
-    } = cli.cmd
-    {
-        return run_open(&root, path, editor.as_deref(), line, no_diff);
-    }
-
     let actor = resolve_actor(cli.agent);
     let req = build_request(cli.cmd, actor)?;
     let resp = tx_local::send_local(&root, req)?;
@@ -326,56 +302,6 @@ fn run() -> Result<()> {
     if resp.exit_code != 0 {
         process::exit(resp.exit_code);
     }
-    Ok(())
-}
-
-fn run_open(
-    root: &std::path::Path,
-    path: String,
-    explicit_editor: Option<&str>,
-    line: Option<usize>,
-    no_diff: bool,
-) -> Result<()> {
-    let resp = tx_local::send_local(root, Request::GetStagedFile { path })?;
-    if resp.exit_code != 0 {
-        print_reply(&resp.output);
-        process::exit(resp.exit_code);
-    }
-    let staged: StagedFile = resp
-        .data
-        .ok_or_else(|| anyhow!("get_staged_file returned no payload"))
-        .and_then(|val| Ok(serde_json::from_value(val)?))?;
-    let spec = tx_tui::editor::EditorSpec::resolve(explicit_editor)?;
-    let preview_path = tx_tui::editor::write_preview_file(&staged)?;
-    let workspace_file = root.join(&staged.path);
-    let opts = tx_tui::editor::OpenOptions {
-        diff: !no_diff,
-        line,
-    };
-    let invocation = match tx_tui::editor::build_invocation(
-        &spec,
-        &workspace_file,
-        &preview_path,
-        workspace_file.exists(),
-        opts,
-    ) {
-        Ok(inv) => inv,
-        Err(err) => {
-            tx_tui::editor::cleanup_preview_file(&preview_path);
-            return Err(err);
-        }
-    };
-    let run_res = tx_tui::editor::run_blocking(&invocation);
-    if spec.should_cleanup_temp() {
-        tx_tui::editor::cleanup_preview_file(&preview_path);
-    }
-    run_res?;
-    print_reply(&format!(
-        "OK opened {}@v{} ({})\n",
-        staged.path,
-        staged.version,
-        spec.display_name()
-    ));
     Ok(())
 }
 
@@ -418,7 +344,7 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             all,
         }),
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
-        Cmd::Init | Cmd::Watch { .. } | Cmd::Open { .. } | Cmd::Hook { .. } => {
+        Cmd::Init | Cmd::Watch { .. } | Cmd::Hook { .. } => {
             unreachable!("handled before build_request")
         }
     }

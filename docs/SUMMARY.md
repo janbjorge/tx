@@ -10,7 +10,7 @@
 
 - [Review, test, and share changes](workflow.md)
 - [Work with coding agents](agents.md)
-- [Watch and editor tools](watch.md)
+- [Watch the live view](watch.md)
 - [Recover from conflicts](recovery.md)
 
 # Understand the boundaries

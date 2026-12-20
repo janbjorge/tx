@@ -158,7 +158,7 @@ The `expect` line is always necessary.
 Use `tx watch` to follow the task as it develops.
 To follow one agent, run `tx watch --follow worker-a`.
 Use `tx agents` for a summary across agents.
-The [watch guide](watch.md) explains the view and editor previews.
+The [watch guide](watch.md) explains the view.
 
 Decide who writes the shared files as part of the task.
 A commit refuses a file that also holds staged changes of another agent.

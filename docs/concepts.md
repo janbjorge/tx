@@ -18,8 +18,8 @@ Edits change the buffer without replacing the source file on disk.
 
 A dirty buffer contains text that differs from its disk baseline.
 `tx diff` shows the difference, and `tx status` lists dirty buffers.
-Your usual editor reads the disk file unless you open a staged preview.
-The [watch and editor guide](watch.md) explains how to see both versions.
+Your usual editor reads the disk file, not the buffer.
+Use `tx watch` to follow staged changes as they arrive.
 
 ## Why line numbers need a version
 

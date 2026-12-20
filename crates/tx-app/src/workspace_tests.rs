@@ -1135,37 +1135,6 @@ fn net_diff_aggregates_modified_files_actors_churn_and_actor_filter() {
     assert_eq!(bob_files[0].actors, vec!["bob"]);
 }
 
-#[test]
-fn get_staged_file_returns_lines_with_changed_indices_and_rejects_unstaged() {
-    let mut ws = workspace_with_files(&[("a.txt", "one\ntwo\nthree\n")]);
-
-    let missing = ws.get_staged_file("a.txt");
-    assert_eq!(missing.exit_code, 3);
-    assert!(missing.output.contains("not staged"));
-
-    let escaping = ws.get_staged_file("../outside.txt");
-    assert_eq!(escaping.exit_code, 3);
-
-    let (resp, _) = ws.exec(
-        &replace_line("a.txt", 1, 2, "two", "TWO\nEXTRA\n"),
-        "alice",
-        "expand two",
-        false,
-    );
-    assert_eq!(resp.exit_code, 0);
-
-    let staged_resp = ws.get_staged_file("a.txt");
-    assert_eq!(staged_resp.exit_code, 0);
-    let staged: StagedFile =
-        serde_json::from_value(staged_resp.data.expect("data")).expect("parse");
-    assert_eq!(staged.path, "a.txt");
-    assert_eq!(staged.version, 2);
-    assert_eq!(staged.lines, vec!["one", "TWO", "EXTRA", "three"]);
-    assert_eq!(staged.changed_lines, vec![2, 3]);
-    assert!(staged.trailing_newline);
-    assert!(!staged.crlf);
-}
-
 struct FailingWriteStore {
     inner: MemFileStore,
     fail_paths: BTreeSet<PathBuf>,
@@ -1525,104 +1494,6 @@ fn recent_conflicts_are_bounded_to_cap() {
 }
 
 #[test]
-fn get_tx_file_diff_reconstructs_staged_and_committed_txs() {
-    let mut ws = workspace_with_files(&[("demo.rs", "line 1\nline 2\nline 3\n")]);
-    let op = replace_line("demo.rs", 1, 2, "line 2", "line 2 edited\nline 2 extra");
-    let (edit_resp, _) = ws.exec(&op, "alice", "edit line 2", false);
-    assert_eq!(edit_resp.exit_code, 0);
-
-    // Staged transaction diff.
-    let staged_resp = ws.get_tx_file_diff(1, "demo.rs");
-    assert_eq!(staged_resp.exit_code, 0);
-    let staged_diff: TxFileDiff =
-        serde_json::from_value(staged_resp.data.expect("staged diff payload")).expect("decode");
-    assert_eq!(staged_diff.tx_id, 1);
-    assert_eq!(staged_diff.path, "demo.rs");
-    assert_eq!(staged_diff.before_lines, vec!["line 1", "line 2", "line 3"]);
-    assert_eq!(
-        staged_diff.after_lines,
-        vec!["line 1", "line 2 edited", "line 2 extra", "line 3"]
-    );
-
-    // Commit so disk == RAM, then verify diff still reconstructs before/after.
-    let (commit_resp, _) = ws.commit(&[], "human", true, false);
-    assert_eq!(commit_resp.exit_code, 0);
-    let committed_resp = ws.get_tx_file_diff(1, "demo.rs");
-    assert_eq!(committed_resp.exit_code, 0);
-    let committed_diff: TxFileDiff =
-        serde_json::from_value(committed_resp.data.expect("committed diff payload"))
-            .expect("decode");
-    assert_eq!(committed_diff, staged_diff);
-
-    // Rejects when buffer is no longer cached in RAM (unverified disk content).
-    ws.buffers.remove(Path::new("demo.rs"));
-    let reloaded_resp = ws.get_tx_file_diff(1, "demo.rs");
-    assert_eq!(reloaded_resp.exit_code, 3);
-    assert!(reloaded_resp.output.contains("no longer available"));
-}
-
-fn decode_tx_diff(resp: Response) -> TxFileDiff {
-    assert_eq!(resp.exit_code, 0, "unexpected error: {}", resp.output);
-    serde_json::from_value(resp.data.expect("tx diff payload")).expect("decode tx diff")
-}
-
-#[test]
-fn get_tx_file_diff_reconstructs_earlier_tx_across_later_edits() {
-    let mut ws = workspace_with_files(&[("notes.txt", "alpha\nbeta\ngamma\ndelta\n")]);
-    let tx1_op = insert_at(
-        "notes.txt",
-        "after line\n  where\n    | alpha",
-        "inserted_1\ninserted_2",
-    );
-    let tx2_op = replace_lines("notes.txt", 2, 5, 6, "gamma", "delta", "GAMMA_DELTA");
-    let tx3_op = delete_lines("notes.txt", 3, 1, 1, "alpha", "alpha");
-    assert_eq!(ws.exec(&tx1_op, "alice", "tx1", false).0.exit_code, 0);
-    assert_eq!(ws.exec(&tx2_op, "bob", "tx2", false).0.exit_code, 0);
-    assert_eq!(ws.exec(&tx3_op, "carol", "tx3", false).0.exit_code, 0);
-    // Revert tx3 so a reverted later tx is skipped during reverse-splice walk.
-    assert_eq!(ws.undo(Some(3), "human").0.exit_code, 0);
-
-    let after_tx1 = [
-        "alpha",
-        "inserted_1",
-        "inserted_2",
-        "beta",
-        "gamma",
-        "delta",
-    ];
-    let diff1 = decode_tx_diff(ws.get_tx_file_diff(1, "notes.txt"));
-    assert_eq!(diff1.before_lines, ["alpha", "beta", "gamma", "delta"]);
-    assert_eq!(diff1.after_lines, after_tx1);
-
-    let diff2 = decode_tx_diff(ws.get_tx_file_diff(2, "notes.txt"));
-    assert_eq!(diff2.before_lines, after_tx1);
-    assert_eq!(
-        diff2.after_lines,
-        ["alpha", "inserted_1", "inserted_2", "beta", "GAMMA_DELTA"]
-    );
-}
-
-#[test]
-fn get_tx_file_diff_rejects_unknown_reverted_and_unmodified_files() {
-    let mut ws = workspace_with_files(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
-    let op = replace_line("a.txt", 1, 1, "one", "ONE");
-    assert_eq!(ws.exec(&op, "alice", "edit a", false).0.exit_code, 0);
-
-    let missing = ws.get_tx_file_diff(99, "a.txt");
-    assert_eq!(missing.exit_code, 3);
-    assert!(missing.output.contains("not found"));
-
-    let wrong_file = ws.get_tx_file_diff(1, "b.txt");
-    assert_eq!(wrong_file.exit_code, 3);
-    assert!(wrong_file.output.contains("did not modify"));
-
-    assert_eq!(ws.undo(Some(1), "human").0.exit_code, 0);
-    let reverted = ws.get_tx_file_diff(1, "a.txt");
-    assert_eq!(reverted.exit_code, 3);
-    assert!(reverted.output.contains("reverted"));
-}
-
-#[test]
 fn net_diff_by_actor_isolates_diff_counts_and_churn_on_shared_file() {
     let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
     let mut ws = workspace_with_files(&[("a.txt", content)]);
@@ -1703,70 +1574,6 @@ fn net_diff_excludes_already_committed_tx_after_partial_multi_file_commit() {
         serde_json::from_value(alice_resp.data.expect("data")).expect("parse");
     assert_eq!(alice_files.len(), 1);
     assert_eq!(alice_files[0].path, "b.txt");
-}
-
-#[test]
-fn get_staged_file_rejects_clean_peeked_and_committed_buffers() {
-    let mut ws = workspace_with_files(&[("a.txt", "one\ntwo\n")]);
-
-    assert_eq!(
-        ws.peek("a.txt", Some(1), Some(2), None, "alice")
-            .0
-            .exit_code,
-        0
-    );
-    let peeked = ws.get_staged_file("a.txt");
-    assert_eq!(peeked.exit_code, 3);
-    assert!(peeked.output.contains("not staged"));
-
-    let op = replace_line("a.txt", 1, 1, "one", "ONE\n");
-    assert_eq!(ws.exec(&op, "alice", "edit a", false).0.exit_code, 0);
-    assert_eq!(ws.commit(&[], "alice", true, false).0.exit_code, 0);
-
-    let committed = ws.get_staged_file("a.txt");
-    assert_eq!(committed.exit_code, 3);
-    assert!(committed.output.contains("not staged"));
-}
-
-#[test]
-fn get_tx_file_diff_rejects_after_external_disk_overwrite_and_reload() {
-    let (store, files) = MemFileStore::with_files(&[("demo.rs", "line 1\nline 2\nline 3\n")]);
-    let mut ws = Workspace::new(store);
-    let op = replace_line("demo.rs", 1, 2, "line 2", "line 2 edited\n");
-    assert_eq!(ws.exec(&op, "alice", "edit", false).0.exit_code, 0);
-    assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
-
-    // External overwrite followed by peek replaces buffer and clears history.
-    files.lock().unwrap().insert(
-        PathBuf::from("demo.rs"),
-        b"completely\ndifferent\n".to_vec(),
-    );
-    assert_eq!(
-        ws.peek("demo.rs", Some(1), Some(2), None, "alice")
-            .0
-            .exit_code,
-        0
-    );
-    let after_peek = ws.get_tx_file_diff(1, "demo.rs");
-    assert_eq!(after_peek.exit_code, 3);
-    assert!(after_peek.output.contains("no longer available"));
-
-    // Partial commit followed by reload also clears history for the reloaded file.
-    let mut ws2 = workspace_with_files(&[("a.txt", "a1\n"), ("b.txt", "b1\n")]);
-    let op_a = replace_line("a.txt", 1, 1, "a1", "A1\n");
-    let op_b = replace_line("b.txt", 1, 1, "b1", "B1\n");
-    assert_eq!(ws2.exec(&op_a, "alice", "edit a", false).0.exit_code, 0);
-    assert_eq!(ws2.exec(&op_b, "alice", "edit b", false).0.exit_code, 0);
-    assert_eq!(
-        ws2.commit(&["a.txt".into()], "alice", true, false)
-            .0
-            .exit_code,
-        0
-    );
-    assert_eq!(ws2.reload(&["a.txt".into()]).0.exit_code, 0);
-    let after_reload = ws2.get_tx_file_diff(1, "a.txt");
-    assert_eq!(after_reload.exit_code, 3);
-    assert!(after_reload.output.contains("no longer available"));
 }
 
 #[test]
@@ -2180,46 +1987,6 @@ fn undo_with_id_reverts_tx_of_another_actor() {
     let (resp, _) = ws.undo(Some(2), "alice");
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
     assert_eq!(ws.tx_log[1].status, TxStatus::Reverted);
-}
-
-#[test]
-fn tx_file_diff_names_pruning_for_old_committed_tx() {
-    let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\n")]);
-    let mut ws = Workspace::new(store);
-    for round in 1..=Buffer::HISTORY_KEEP + 5 {
-        let version = ws
-            .buffers
-            .get(Path::new("a.txt"))
-            .map_or(1, |buf| buf.version);
-        let (old, new) = (format!("x{}", round - 1), format!("x{round}"));
-        let op = replace_line("a.txt", version, 1, &old, &new);
-        assert_eq!(ws.exec(&op, "agent", "edit", false).0.exit_code, 0);
-    }
-    assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
-
-    let resp = ws.get_tx_file_diff(1, "a.txt");
-    assert_eq!(resp.exit_code, 3);
-    assert!(
-        resp.output.contains("pruned after commit"),
-        "{}",
-        resp.output
-    );
-    assert!(!resp.output.contains("after reload"), "{}", resp.output);
-}
-
-#[test]
-fn tx_file_diff_still_names_reload_when_nothing_was_pruned() {
-    let (store, _disk) = MemFileStore::with_files(&[("a.txt", "a\n")]);
-    let mut ws = Workspace::new(store);
-    let op = replace_line("a.txt", 1, 1, "a", "A");
-    assert_eq!(ws.exec(&op, "agent", "edit", false).0.exit_code, 0);
-    assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
-    assert_eq!(ws.reload(&["a.txt".into()]).0.exit_code, 0);
-
-    let resp = ws.get_tx_file_diff(1, "a.txt");
-    assert_eq!(resp.exit_code, 3);
-    assert!(resp.output.contains("after reload"), "{}", resp.output);
-    assert!(!resp.output.contains("pruned"), "{}", resp.output);
 }
 
 #[test]

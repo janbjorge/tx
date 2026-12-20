@@ -133,7 +133,7 @@ claude plugin install tx@tx
 
 ## Documentation and development
 
-The [documentation site][site] covers live watch, editor previews,
+The [documentation site][site] covers live watch,
 conflict recovery, the full command reference, and the
 [agent benchmark](docs/benchmarks.md).
 Decision records live in [docs/adr/](docs/adr/README.md).

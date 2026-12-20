@@ -167,19 +167,6 @@ fn undo_restores_the_staged_text() {
 }
 
 #[test]
-fn tx_file_diff_returns_the_diff_of_the_file() {
-    let root = staged_root("full-tx-file-diff");
-    let resp = root.run(Request::GetTxFileDiff {
-        tx_id: 1,
-        path: "src/a.txt".into(),
-    });
-    assert_eq!(resp.exit_code, 0, "{}", resp.output);
-    let data = resp.data.expect("tx file diff payload");
-    assert_eq!(data["before_lines"][1], "beta", "got: {data}");
-    assert_eq!(data["after_lines"][1], "BETA", "got: {data}");
-}
-
-#[test]
 fn watch_snapshot_carries_the_diff_of_each_transaction() {
     let root = staged_root("full-snapshot");
     let resp = root.run(Request::Snapshot {
@@ -593,13 +580,6 @@ fn read_only_requests() -> Vec<Request> {
         Request::NetDiff {
             by: None,
             path: None,
-        },
-        Request::GetStagedFile {
-            path: "src/a.txt".into(),
-        },
-        Request::GetTxFileDiff {
-            tx_id: 1,
-            path: "src/a.txt".into(),
         },
         Request::Snapshot {
             session: None,

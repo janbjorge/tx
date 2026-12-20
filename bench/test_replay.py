@@ -96,7 +96,7 @@ class DecideTest(unittest.TestCase):
 class ParseCallTest(unittest.TestCase):
     def test_only_the_write_subcommands_are_parsed(self) -> None:
         ws = Path("/tmp/new")
-        for command in ("tx open a.txt", "tx init /tmp/x", "tx watch", "tx --agent x hook"):
+        for command in ("tx status", "tx init /tmp/x", "tx watch", "tx --agent x hook"):
             with self.subTest(command=command), self.assertRaises(replay.Unsupported):
                 replay.parse_call(command, ws)
         self.assertEqual(replay.parse_call("tx --agent x commit a.txt", ws)[0], ["tx", "commit", "a.txt"])
