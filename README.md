@@ -134,6 +134,9 @@ claude plugin marketplace add janbjorge/tx
 claude plugin install tx@tx
 ```
 
+In OpenCode, Codex, Cursor, and other agents, install the skill with
+`npx skills add janbjorge/tx`.
+
 ## Documentation and development
 
 The [documentation site][site] covers live watch,

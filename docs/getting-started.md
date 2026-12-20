@@ -70,22 +70,25 @@ The plugin does not install `tx`, so install the binary first.
 
 ### Use tx in other coding agents
 
-Codex, Cursor, Gemini CLI, GitHub Copilot CLI, OpenCode, and Pi read
-skills from `~/.agents/skills/`.
-Copy the `tx` skill into that directory:
+Install the `tx` skill with the [`skills`][skills] CLI.
+It supports OpenCode, Codex, Cursor, and many other agents.
+It needs Node.js 22.20 or later.
+Run it in your project directory:
 
 ```sh
-src=$(mktemp -d)
-git clone --depth 1 https://github.com/janbjorge/tx "$src"
-mkdir -p ~/.agents/skills
-cp -R "$src/.agents/skills/tx" ~/.agents/skills/
+npx skills add janbjorge/tx
 ```
 
+The command copies the skill to `.agents/skills/tx/` in the project.
+It also writes `skills-lock.json`, which records the installed version.
+Add `-g` to install the skill for your user instead.
+Set `DISABLE_TELEMETRY=1` to turn off the usage telemetry of `skills`.
 Start a new agent session to load the skill.
 In Gemini CLI and GitHub Copilot CLI, you can run `/skills reload`
 instead.
 To add hooks for these agents, read [enforcement hooks][hooks].
 
+[skills]: https://github.com/vercel-labs/skills
 [hooks]: https://github.com/janbjorge/tx/blob/main/.agents/skills/tx/references/hooks.md
 
 ## Create a small workspace
