@@ -316,3 +316,44 @@ fn two_agents_at_once_are_isolated() {
     assert_eq!(cache_file(&dir.0, "b", "seen"), "staged-b\n");
     assert_eq!(fs::read_to_string(dir.0.join("a.txt")).unwrap(), "A\n");
 }
+
+#[test]
+#[ignore = "run through scripts/run_e2e_linux.sh"]
+fn tmp_is_writable_in_the_view_and_gone_afterwards() {
+    let dir = repo("tmp");
+    let name = format!("tx-e2e-tmp-probe-{}", std::process::id());
+    let script = format!("echo hi > /tmp/{name} && test \"$(cat /tmp/{name})\" = hi");
+    assert_eq!(
+        sandbox(&dir.0, "a").run(&spec(&[]), &sh(&script), &[]),
+        Ok(0)
+    );
+    assert!(!Path::new("/tmp").join(name).exists());
+}
+
+/// I10 on Linux: a second cargo build with unchanged inputs compiles 0 crates.
+#[test]
+#[ignore = "run through scripts/run_e2e_linux.sh"]
+fn second_cargo_build_compiles_nothing() {
+    let dir = repo("cargo");
+    write_file(
+        &dir.0,
+        "Cargo.toml",
+        "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(&dir.0, "src/main.rs", "fn main() {}\n");
+    let build = "cargo build --offline > \"$CARGO_TARGET_DIR/out$1\" 2>&1";
+    for pass in ["1", "2"] {
+        let cmd = vec![
+            "sh".into(),
+            "-c".into(),
+            build.into(),
+            "sh".into(),
+            pass.into(),
+        ];
+        assert_eq!(sandbox(&dir.0, "a").run(&spec(&[]), &cmd, &[]), Ok(0));
+    }
+    let first = cache_file(&dir.0, "a", "out1");
+    let second = cache_file(&dir.0, "a", "out2");
+    assert!(first.contains("Compiling tiny"), "{first}");
+    assert!(!second.contains("Compiling"), "{second}");
+}

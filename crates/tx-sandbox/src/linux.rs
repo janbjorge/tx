@@ -88,7 +88,13 @@ impl Sandbox for LinuxSandbox {
         let with_proc = std::env::var_os(NO_PROC_VAR).is_none_or(|value| value != "1");
         let mut command = vec!["bwrap".to_string()];
         command.extend(bwrap_argv(
-            &self.root, &stage, &cache, &self.cwd, cmd, with_proc,
+            &self.root,
+            &stage,
+            &cache,
+            &self.cwd,
+            cmd,
+            with_proc,
+            cargo_home().as_deref(),
         ));
         let env = with_cache_env(
             env,
@@ -97,6 +103,15 @@ impl Sandbox for LinuxSandbox {
         );
         Ok(supervisor::run(&command, &self.root, &env))
     }
+}
+
+/// The cargo home that the view binds writable: CARGO_HOME, else $HOME/.cargo.
+/// None when the directory does not exist.
+fn cargo_home() -> Option<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))?;
+    home.is_dir().then_some(home)
 }
 
 /// The bubblewrap arguments for one run. The later --overlay-src is on top of
@@ -109,6 +124,7 @@ pub fn bwrap_argv(
     cwd: &Path,
     cmd: &[String],
     with_proc: bool,
+    cargo_home: Option<&Path>,
 ) -> Vec<String> {
     let mut argv = vec![
         "--die-with-parent",
@@ -125,6 +141,8 @@ pub fn bwrap_argv(
     if with_proc {
         argv.extend(["--proc".to_string(), "/proc".to_string()]);
     }
+    // rustc and cc write temp files under /tmp, which --ro-bind / / leaves read-only.
+    argv.extend(["--tmpfs".to_string(), "/tmp".to_string()]);
     let root_text = root.display().to_string();
     let cache_text = cache.display().to_string();
     for (flag, value) in [
@@ -137,6 +155,10 @@ pub fn bwrap_argv(
         argv.extend([flag.to_string(), value]);
     }
     argv.extend(["--bind".to_string(), cache_text.clone(), cache_text]);
+    if let Some(home) = cargo_home {
+        let home = home.display().to_string();
+        argv.extend(["--bind".to_string(), home.clone(), home]);
+    }
     argv.extend([
         "--chdir".to_string(),
         cwd.display().to_string(),
@@ -250,7 +272,7 @@ mod tests {
         items.iter().map(|item| (*item).to_string()).collect()
     }
 
-    fn argv(with_proc: bool) -> Vec<String> {
+    fn argv(with_proc: bool, cargo_home: Option<&Path>) -> Vec<String> {
         bwrap_argv(
             Path::new("/r"),
             Path::new("/r/.tx/run/a/stage"),
@@ -258,6 +280,7 @@ mod tests {
             Path::new("/r/sub"),
             &strings(&["cargo", "test"]),
             with_proc,
+            cargo_home,
         )
     }
 
@@ -273,6 +296,8 @@ mod tests {
             "/dev",
             "--proc",
             "/proc",
+            "--tmpfs",
+            "/tmp",
             "--overlay-src",
             "/r",
             "--overlay-src",
@@ -286,19 +311,22 @@ mod tests {
             "--bind",
             "/r/.tx/cache/a/target",
             "/r/.tx/cache/a/target",
+            "--bind",
+            "/home/u/.cargo",
+            "/home/u/.cargo",
             "--chdir",
             "/r/sub",
             "--",
             "cargo",
             "test",
         ]);
-        assert_eq!(argv(true), expected);
+        assert_eq!(argv(true, Some(Path::new("/home/u/.cargo"))), expected);
     }
 
     #[test]
     fn argv_without_proc_drops_only_the_proc_mount() {
-        let with = argv(true);
-        let without = argv(false);
+        let with = argv(true, None);
+        let without = argv(false, None);
         assert_eq!(without.len() + 2, with.len());
         assert!(!without.iter().any(|arg| arg == "--proc" || arg == "/proc"));
         assert!(without.iter().any(|arg| arg == "--dev"));
