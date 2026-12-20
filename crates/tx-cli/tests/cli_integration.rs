@@ -552,6 +552,35 @@ fn ls_lists_sorted_files_marks_staged_ones_and_exits_1_when_none() {
 }
 
 #[test]
+fn find_scans_many_files_in_order_and_stops_at_the_hit_limit() {
+    let repo = TestRepo::new("find-wide");
+    for index in 0..1300 {
+        let text = if index == 0 { "hit\nhit\n" } else { "hit\n" };
+        repo.write(&format!("f{index:04}.txt"), text);
+    }
+    let all = repo.run(&["find", "hit", "--max", "5000"], None);
+    assert_eq!(all.status.code(), Some(0));
+    let text = reply_str(&all);
+    let headers: Vec<&str> = text.lines().filter(|line| line.contains("@v")).collect();
+    assert_eq!(headers.len(), 1300);
+    assert_eq!(headers[0], "f0000.txt@v1");
+    assert_eq!(headers[1299], "f1299.txt@v1");
+    assert_eq!(text.lines().count(), 1300 + 1301);
+
+    let capped = repo.run(&["find", "hit", "--max", "3"], None);
+    assert_eq!(
+        reply_str(&capped),
+        "f0000.txt@v1\n1:hit\n2:hit\nf0001.txt@v1\n1:hit\n... (more matches truncated; pass --max to see more)\n"
+    );
+    let one = repo.run(&["find", "hit", "--max", "1"], None);
+    assert_eq!(
+        reply_str(&one),
+        "f0000.txt@v1\n1:hit\n... (more matches truncated; pass --max to see more)\n"
+    );
+    assert_eq!(repo.run(&["find", "zulu"], None).status.code(), Some(1));
+}
+
+#[test]
 fn find_exits_1_on_no_match_and_an_error_goes_to_stderr() {
     let repo = TestRepo::new("find-none");
     repo.write("a.txt", "alpha\n");

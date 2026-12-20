@@ -200,7 +200,7 @@ pub struct WriteAllError {
 }
 
 /// Port abstracting filesystem access so `Workspace` can be tested in memory.
-pub trait FileStore: Send {
+pub trait FileStore: Send + Sync {
     fn root_display(&self) -> String;
     fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String>;
     fn exists(&self, rel: &Path) -> bool;

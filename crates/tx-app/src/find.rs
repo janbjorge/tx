@@ -2,7 +2,9 @@ use crate::store::{FileStore, resolve_user_path};
 use crate::workspace::{Workspace, reloaded_buffer};
 use regex::Regex;
 use std::fmt::Write as _;
+use std::num::NonZero;
 use std::path::{Path, PathBuf};
+use std::thread;
 use tx_domain::buffer::{Buffer, sha256_hex};
 use tx_domain::protocol::{Event, Response};
 
@@ -11,6 +13,11 @@ pub(crate) const FIND_LEAD_CONTEXT: usize = 40;
 pub(crate) const FIND_CUT_MARK: &str = "...";
 const MAX_FIND_FILE_BYTES: usize = 8 * 1024 * 1024;
 const FIND_BINARY_SNIFF_BYTES: usize = 8 * 1024;
+/// Files scanned together. A wave ends early when the hit limit is reached.
+const FIND_WAVE_FILES: usize = 1024;
+/// A wave of fewer files scans on one thread: a thread costs more than it saves.
+const FIND_SERIAL_BELOW: usize = 64;
+const FIND_MAX_THREADS: usize = 8;
 
 impl<S: FileStore> Workspace<S> {
     // A failed refresh keeps the stale buffer: a later load then reloads it
@@ -101,47 +108,8 @@ impl<S: FileStore> Workspace<S> {
 
         let mut out = String::new();
         let mut remaining = max;
-        let mut truncated = false;
-        for rel in self.store.list_files(&roots) {
-            if let Some(is_dirty) = self.buffers.get(&rel).map(Buffer::is_dirty) {
-                if !is_dirty && !self.refresh_clean_buffer_for_find(&rel) {
-                    continue;
-                }
-                let buf = &self.buffers[&rel];
-                let header = format!("{}@v{}", rel.display(), buf.version);
-                let version = buf.version;
-                let (cut, hits) = scan_lines(&header, &buf.lines, &re, &mut remaining, &mut out);
-                self.note_hit(actor, &rel, version, &hits);
-                if cut {
-                    truncated = true;
-                    break;
-                }
-                continue;
-            }
-            let Ok(Some(bytes)) =
-                self.store
-                    .read_bytes_capped(&rel, MAX_FIND_FILE_BYTES, FIND_BINARY_SNIFF_BYTES)
-            else {
-                continue;
-            };
-            if bytes.contains(&0) {
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            // Buffer::from_bytes drops a leading BOM, so line 1 must match without it.
-            let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-            let header = format!("{}@v1", rel.display());
-            let (cut, hits) = scan_lines(&header, text.lines(), &re, &mut remaining, &mut out);
-            // A file that is not loaded yet loads as version 1.
-            self.note_hit(actor, &rel, 1, &hits);
-            if cut {
-                truncated = true;
-                break;
-            }
-        }
-
+        let files = self.store.list_files(&roots);
+        let mut truncated = self.find_in_files(&files, &re, &mut remaining, &mut out, actor);
         if !truncated {
             truncated = self.find_in_staged_new_files(&re, &roots, &mut remaining, &mut out, actor);
         }
@@ -157,6 +125,69 @@ impl<S: FileStore> Workspace<S> {
         (response, events)
     }
 
+    /// Scan `files` in order, a wave at a time. The files that are not
+    /// loaded as buffers scan in parallel, so a large tree finds fast. A wave
+    /// stops the scan as soon as the hit limit is reached. Return `true`
+    /// when the limit cut the scan.
+    fn find_in_files(
+        &mut self,
+        files: &[PathBuf],
+        re: &Regex,
+        remaining: &mut usize,
+        out: &mut String,
+        actor: &str,
+    ) -> bool {
+        for wave in files.chunks(FIND_WAVE_FILES) {
+            let loaded = |rel: &Path| self.buffers.contains_key(rel);
+            let scans = scan_wave(&self.store, &loaded, wave, re, *remaining);
+            for (rel, scan) in wave.iter().zip(scans) {
+                if self.find_in_file(rel, scan, re, remaining, out, actor) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Add the hits of one file. `scan` is its parallel scan, if it is not a
+    /// buffer. Return `true` when the hit limit cut the scan.
+    fn find_in_file(
+        &mut self,
+        rel: &Path,
+        scan: Option<FileScan>,
+        re: &Regex,
+        remaining: &mut usize,
+        out: &mut String,
+        actor: &str,
+    ) -> bool {
+        if let Some(is_dirty) = self.buffers.get(rel).map(Buffer::is_dirty) {
+            if !is_dirty && !self.refresh_clean_buffer_for_find(rel) {
+                return false;
+            }
+            let buf = &self.buffers[rel];
+            let header = format!("{}@v{}", rel.display(), buf.version);
+            let version = buf.version;
+            let (cut, hits) = scan_lines(&header, &buf.lines, re, remaining, out);
+            self.note_hit(actor, rel, version, &hits);
+            return cut;
+        }
+        let Some(mut scan) = scan else {
+            return false;
+        };
+        // The wave scanned with a budget from its start. Scan again with the
+        // budget that is left when this file hits more than that.
+        if scan.cut || scan.count > *remaining {
+            let Some(rescan) = scan_unloaded(&self.store, rel, re, *remaining) else {
+                return false;
+            };
+            scan = rescan;
+        }
+        out.push_str(&scan.out);
+        *remaining -= scan.count;
+        // A file that is not loaded yet loads as version 1.
+        self.note_hit(actor, rel, 1, &scan.hits);
+        scan.cut
+    }
     /// Record the event that lets a watcher see the search.
     fn record_find(
         &mut self,
@@ -176,6 +207,83 @@ impl<S: FileStore> Workspace<S> {
     }
 }
 
+/// The hits of one file that is not a buffer, as `scan_lines` made them.
+struct FileScan {
+    out: String,
+    hits: Vec<(usize, usize)>,
+    count: usize,
+    cut: bool,
+}
+
+/// Scan one file on disk with at most `budget` hits. `None` means a file that
+/// `find` skips: too big, binary, not UTF-8, or gone.
+fn scan_unloaded<S: FileStore>(
+    store: &S,
+    rel: &Path,
+    re: &Regex,
+    budget: usize,
+) -> Option<FileScan> {
+    let Ok(Some(bytes)) =
+        store.read_bytes_capped(rel, MAX_FIND_FILE_BYTES, FIND_BINARY_SNIFF_BYTES)
+    else {
+        return None;
+    };
+    if bytes.contains(&0) {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    // Buffer::from_bytes drops a leading BOM, so line 1 must match without it.
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let header = format!("{}@v1", rel.display());
+    let mut left = budget;
+    let mut out = String::new();
+    let (cut, hits) = scan_lines(&header, text.lines(), re, &mut left, &mut out);
+    Some(FileScan {
+        out,
+        hits,
+        count: budget - left,
+        cut,
+    })
+}
+
+/// Scan the files of `wave` that `loaded` does not name, on all cores. The
+/// result has one item for each file, in order.
+fn scan_wave<S: FileStore>(
+    store: &S,
+    loaded: &(impl Fn(&Path) -> bool + Sync),
+    wave: &[PathBuf],
+    re: &Regex,
+    budget: usize,
+) -> Vec<Option<FileScan>> {
+    let scan_one = |rel: &PathBuf| {
+        if loaded(rel) {
+            None
+        } else {
+            scan_unloaded(store, rel, re, budget)
+        }
+    };
+    let threads = thread::available_parallelism()
+        .map_or(1, NonZero::get)
+        .min(FIND_MAX_THREADS);
+    if threads == 1 || wave.len() < FIND_SERIAL_BELOW {
+        return wave.iter().map(scan_one).collect();
+    }
+    let scan_one = &scan_one;
+    thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for part in wave.chunks(wave.len().div_ceil(threads)) {
+            workers.push(scope.spawn(move || part.iter().map(scan_one).collect::<Vec<_>>()));
+        }
+        let mut scans = Vec::with_capacity(wave.len());
+        for worker in workers {
+            match worker.join() {
+                Ok(part) => scans.extend(part),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        scans
+    })
+}
 /// Append the hits of one file to `out` below a single `header` line.
 /// Return `true` when a hit exists beyond the `remaining` budget, and the
 /// line ranges of the hits.
