@@ -418,10 +418,7 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             all,
         }),
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
-        Cmd::Init
-        | Cmd::Watch { .. }
-        | Cmd::Open { .. }
-        | Cmd::Hook { .. } => {
+        Cmd::Init | Cmd::Watch { .. } | Cmd::Open { .. } | Cmd::Hook { .. } => {
             unreachable!("handled before build_request")
         }
     }

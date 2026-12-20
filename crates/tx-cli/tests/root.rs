@@ -289,12 +289,7 @@ fn a_tx_workspace_writes_nothing_under_the_cache() {
     sandbox.ok(&root, &["peek", "a.txt", "1..2"]);
     let staged = sandbox.tx(&root, &["exec"], Some(&replace_two("a.txt@v1")), &[]);
     assert_eq!(staged.status.code(), Some(0), "{}", both(&staged));
-    for args in [
-        &["status"][..],
-        &["log"],
-        &["diff"],
-        &["commit"],
-    ] {
+    for args in [&["status"][..], &["log"], &["diff"], &["commit"]] {
         sandbox.ok(&root, args);
     }
     for event in ["SessionStart", "Stop"] {
