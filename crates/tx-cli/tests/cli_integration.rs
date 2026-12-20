@@ -513,6 +513,45 @@ fn outline_folds_deeper_lines_and_opens_a_fold_at_a_line() {
 }
 
 #[test]
+fn ls_lists_sorted_files_marks_staged_ones_and_exits_1_when_none() {
+    let repo = TestRepo::new("ls");
+    repo.write("c.txt", "c\n");
+    repo.write("sub/b.py", "b\n");
+    repo.write("a.py", "a\n");
+    let all = repo.run(&["ls"], None);
+    assert_eq!(all.status.code(), Some(0));
+    assert_eq!(reply_str(&all), "a.py@v1\nc.txt@v1\nsub/b.py@v1\n");
+
+    let py = repo.run(&["ls", "--match", "\\.py$"], None);
+    assert_eq!(reply_str(&py), "a.py@v1\nsub/b.py@v1\n");
+    let narrowed = repo.run(&["ls", "sub"], None);
+    assert_eq!(reply_str(&narrowed), "sub/b.py@v1\n");
+    let capped = repo.run(&["ls", "--max", "1"], None);
+    assert_eq!(
+        reply_str(&capped),
+        "a.py@v1\n... 2 more files (pass --max or narrow the path)\n"
+    );
+
+    let edit = "replace\n  file\n    | a.py\n  target\n    | line\n  where\n    | a\n  with\n    | A\nend\n";
+    assert_eq!(repo.run(&["exec"], Some(edit)).status.code(), Some(0));
+    let create = "create\n  file\n    | new.txt\n  with\n    | x\nend\n";
+    assert_eq!(repo.run(&["exec"], Some(create)).status.code(), Some(0));
+    let staged = repo.run(&["ls"], None);
+    assert_eq!(
+        reply_str(&staged),
+        "a.py@v2 dirty\nc.txt@v1\nnew.txt@v2 new\nsub/b.py@v1\n"
+    );
+
+    let none = repo.run(&["ls", "--match", "zulu"], None);
+    assert_eq!(none.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&none.stdout), "0 files\n");
+    let bad = repo.run(&["ls", "--match", "("], None);
+    assert_eq!(bad.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&bad.stdout), "");
+    assert_eq!(repo.run(&["ls", ".tx"], None).status.code(), Some(2));
+}
+
+#[test]
 fn find_exits_1_on_no_match_and_an_error_goes_to_stderr() {
     let repo = TestRepo::new("find-none");
     repo.write("a.txt", "alpha\n");

@@ -23,6 +23,13 @@ pub enum Request {
         line: Option<usize>,
         actor: String,
     },
+    /// List files as `path@vN`, sorted, one per line. Exit 1 when none.
+    Ls {
+        paths: Vec<String>,
+        #[serde(default)]
+        pattern: Option<String>,
+        max: usize,
+    },
     /// Stage a notation program as one transaction. The text travels
     /// unparsed because `tx-domain` does not depend on `tx-lang`.
     Exec {

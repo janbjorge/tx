@@ -46,6 +46,7 @@ fn is_read_only(req: &Request) -> bool {
         | Request::Agents { .. }
         | Request::Diff { .. }
         | Request::NetDiff { .. }
+        | Request::Ls { .. }
         | Request::Snapshot { .. } => true,
         // Peek records focus. Find may record a read or a dropped buffer, so
         // `handle` runs it in a read transaction first.
@@ -262,7 +263,8 @@ fn load<F: FileStore, S: Store>(
     let mut open_rows = None;
     if matches!(
         req,
-        Request::Status { .. }
+        Request::Ls { .. }
+            | Request::Status { .. }
             | Request::Diff { .. }
             | Request::NetDiff { .. }
             | Request::Commit { .. }
@@ -287,6 +289,7 @@ fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>>
         | Request::Agents { .. }
         | Request::Snapshot { .. }
         | Request::PutClientState { .. }
+        | Request::Ls { .. }
         | Request::Status { .. } => Vec::new(),
         Request::Peek { path, .. } | Request::Outline { path, .. } => vec![path.clone()],
         Request::Diff { path, .. } | Request::NetDiff { path, .. } => {
@@ -563,6 +566,11 @@ fn apply_reload<F: FileStore>(
 
 fn apply_read_only_request<F: FileStore>(ws: &Workspace<F>, req: Request) -> Response {
     match req {
+        Request::Ls {
+            paths,
+            pattern,
+            max,
+        } => ws.ls(&paths, pattern.as_deref(), max),
         Request::Status { json } => ws.status(json),
         Request::Log { limit, json, by } => ws.log(limit, json, by.as_deref()),
         Request::Agents { json } => ws.agents(json),

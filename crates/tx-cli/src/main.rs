@@ -33,6 +33,7 @@ Program verbs: replace, delete, insert, move, sub, create. tx exec --help prints
 Line numbers from path@vN stay valid after edits to other lines; tx rebases them.
 Review on demand: tx diff, tx status.
 Overview of a file: tx outline path [line] (indent folds; a line opens its fold).
+List files: tx ls [path...] [--match REGEX]; one path@vN per line, exit 1 when none.
 Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>
 Exit codes: 0 ok, 2 conflict/mismatch or usage error, 3 request/I/O failure, 4 stale on disk";
 
@@ -74,6 +75,17 @@ enum Cmd {
         paths: Vec<String>,
         /// Maximum number of matches to return
         #[arg(long, default_value_t = 50)]
+        max: usize,
+    },
+    /// List files as path@vN, sorted, honoring .gitignore; exit 1 when none
+    Ls {
+        /// Optional folders or files to narrow the listing
+        paths: Vec<String>,
+        /// Keep only paths that match this regular expression
+        #[arg(long = "match")]
+        pattern: Option<String>,
+        /// Maximum number of files to list
+        #[arg(long, default_value_t = 200)]
         max: usize,
     },
     /// Read a narrow line span (40..90) or block (indent:40, brace:40, para:40)
@@ -349,6 +361,15 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
                 actor,
             })
         }
+        Cmd::Ls {
+            paths,
+            pattern,
+            max,
+        } => Ok(Request::Ls {
+            paths,
+            pattern,
+            max,
+        }),
         Cmd::Outline { path, line } => Ok(Request::Outline { path, line, actor }),
         Cmd::Exec { intent, diff } => build_exec_request(actor, intent, diff),
         Cmd::Status { json, .. } => Ok(Request::Status { json }),

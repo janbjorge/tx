@@ -3,6 +3,7 @@ mod exec;
 mod find;
 #[cfg(test)]
 mod fuzz_tests;
+mod ls;
 mod pending;
 mod persist;
 mod service;

@@ -1,17 +1,75 @@
 use crate::persist::PersistDelta;
 use crate::workspace::WorkspaceSnapshot;
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use tx_domain::protocol::{Event, Response};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 const MAX_SYMLINK_DEPTH: usize = 40;
+
+fn is_tool_dir(name: &OsStr) -> bool {
+    name == ".git" || name == ".tx"
+}
+
+/// A thread's share of a parallel walk. It joins the shared list once, when
+/// the thread ends, so the walk takes the lock once per thread, not per file.
+struct WalkBatch<'sink> {
+    files: Vec<PathBuf>,
+    sink: &'sink Mutex<Vec<PathBuf>>,
+}
+
+impl Drop for WalkBatch<'_> {
+    fn drop(&mut self) {
+        let mut sink = self.sink.lock().unwrap_or_else(PoisonError::into_inner);
+        sink.append(&mut self.files);
+    }
+}
+
+/// The files below `root`, as paths below `workspace`, in no set order. A
+/// parallel walk is much faster than a serial one on a large tree. It skips
+/// `.git` and `.tx` folders without entering them.
+fn walk_files(workspace: &Path, root: &Path) -> Vec<PathBuf> {
+    let found = Mutex::new(Vec::new());
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(false)
+        // A .gitignore counts without a .git folder, as in an exported tree.
+        .require_git(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .ignore(true)
+        .parents(true)
+        .add_custom_ignore_filename(".rgignore")
+        .add_custom_ignore_filename(".fdignore")
+        .filter_entry(|entry| entry.depth() == 0 || !is_tool_dir(entry.file_name()));
+    builder.build_parallel().run(|| {
+        let mut batch = WalkBatch {
+            files: Vec::new(),
+            sink: &found,
+        };
+        Box::new(move |entry| {
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                return WalkState::Continue;
+            }
+            if let Ok(rel) = entry.path().strip_prefix(workspace) {
+                batch.files.push(rel.to_path_buf());
+            }
+            WalkState::Continue
+        })
+    });
+    found.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
 
 enum OwnedComponent {
     Prefix(OsString),
@@ -420,32 +478,17 @@ impl FileStore for OsFileStore {
         };
         let mut out = Vec::new();
         for root in roots {
-            let mut builder = WalkBuilder::new(&root);
-            // Directory read order differs between file systems. Sort so
-            // that `find` output is deterministic.
-            builder
-                .hidden(false)
-                .git_ignore(true)
-                .git_global(true)
-                .sort_by_file_name(Ord::cmp);
-            for entry in builder.build().flatten() {
-                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                    continue;
-                }
-                let abs = entry.path();
-                let Ok(rel) = abs.strip_prefix(&self.root) else {
-                    continue;
-                };
-                // .tx/ holds tx's own state, which is not workspace text. Test the path
-                // below the root: a root inside a folder named .tx or .git must still list.
-                if rel
-                    .components()
-                    .any(|comp| comp.as_os_str() == ".git" || comp.as_os_str() == ".tx")
-                {
-                    continue;
-                }
-                out.push(rel.to_path_buf());
+            // Test the path below the workspace root: a root inside a folder
+            // named .tx or .git must still list.
+            let below = root.strip_prefix(&self.root).unwrap_or(&root);
+            if below.components().any(|comp| is_tool_dir(comp.as_os_str())) {
+                continue;
             }
+            let mut found = walk_files(&self.root, &root);
+            // Threads end in any order. Path order is the order of a serial
+            // walk that sorts each folder by name, so `find` output stays stable.
+            found.sort_unstable();
+            out.append(&mut found);
         }
         out
     }
@@ -683,6 +726,68 @@ mod tests {
         let store = OsFileStore::new(&root).expect("init store");
 
         assert_eq!(store.list_files(&[]), vec![PathBuf::from("a.txt")]);
+    }
+
+    #[test]
+    fn list_files_follows_every_common_ignore_file_without_a_git_repo() {
+        let dir = TempDir::new("ignores");
+        fs::create_dir_all(dir.path().join("sub")).expect("create folder");
+        let files = [
+            ("keep.rs", "x"),
+            ("a.log", "x"),
+            ("b.tmp", "x"),
+            ("c.bak", "x"),
+            ("d.out", "x"),
+            ("sub/e.log", "x"),
+            ("sub/keep.rs", "x"),
+            (".gitignore", "*.log\n"),
+            (".ignore", "*.tmp\n"),
+            (".rgignore", "*.bak\n"),
+            (".fdignore", "*.out\n"),
+        ];
+        for (name, text) in files {
+            fs::write(dir.path().join(name), text).expect("write file");
+        }
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        let listed = store.list_files(&[]);
+        let expected: Vec<PathBuf> = [
+            ".fdignore",
+            ".gitignore",
+            ".ignore",
+            ".rgignore",
+            "keep.rs",
+            "sub/keep.rs",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(listed, expected);
+    }
+
+    #[test]
+    fn list_files_orders_a_wide_tree_like_a_serial_walk() {
+        let dir = TempDir::new("wide");
+        let mut expected = Vec::new();
+        for folder in ["a", "a-b", "b"] {
+            fs::create_dir_all(dir.path().join(folder)).expect("create folder");
+            for index in 0..40 {
+                let rel = PathBuf::from(folder).join(format!("f{index:02}.txt"));
+                fs::write(dir.path().join(&rel), b"x").expect("write file");
+                expected.push(rel);
+            }
+        }
+        fs::create_dir_all(dir.path().join(".git/objects")).expect("create git folder");
+        fs::write(dir.path().join(".git/objects/x"), b"x").expect("write git file");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        // Path order puts a/ before a-b/, as a name-sorted folder walk does.
+        expected.sort();
+        assert_eq!(store.list_files(&[]), expected);
+        assert_eq!(
+            store.list_files(&[PathBuf::from(".git")]),
+            Vec::<PathBuf>::new()
+        );
     }
 
     #[cfg(unix)]

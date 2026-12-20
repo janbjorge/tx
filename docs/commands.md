@@ -46,6 +46,7 @@ tx find <regex> [path...] [--max N]
 tx peek <path> [N | start..end]
 tx peek <path> --block <kind>:<line>
 tx outline <path> [line]
+tx ls [path...] [--match REGEX] [--max N]
 ```
 
 `find` returns at most 50 matches by default.
@@ -60,6 +61,17 @@ Blank lines and lines of closing delimiters only, such as `}`, are left out.
 `tx outline <path> <line>` opens the fold at that line: it shows the
 indent block that starts there, one level deeper.
 Use it to find a target in a large file without reading all of it.
+`ls` prints one `path@vN` line for each file, in the order that `find`
+reads them.
+It skips the `.git/` and `.tx/` folders and every file that a `.gitignore`,
+`.ignore`, `.rgignore`, or `.fdignore` file excludes, also without a Git
+repository.
+`find` follows the same rules.
+A file with staged edits has the suffix `dirty`, and a staged new file has
+`new`.
+`--match` keeps the paths that match a regular expression.
+`ls` lists 200 files by default and prints how many it left out.
+It exits `1` when it lists no file.
 The [buffer model](concepts.md) explains how versions and blocks work.
 
 ## Edit with a program
