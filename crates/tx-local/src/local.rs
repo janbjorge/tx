@@ -25,6 +25,17 @@ impl LocalSession {
         })
     }
 
+    /// Run `cmd` on a view of the staged edits of `actor` (see `tx_app::run`).
+    pub fn run_view<B: tx_app::Sandbox>(
+        &mut self,
+        actor: &str,
+        sandbox: &B,
+        cmd: &[String],
+    ) -> Result<i32> {
+        let files = OsFileStore::new(&self.root).map_err(|err| anyhow!(err))?;
+        tx_app::run(files, &mut self.store, actor, sandbox, cmd, &[]).map_err(|err| anyhow!(err))
+    }
+
     /// Run `req` in its own transaction against the workspace.
     pub fn send(&mut self, req: Request) -> Result<Response> {
         let files = OsFileStore::new(&self.root).map_err(|err| anyhow!(err))?;

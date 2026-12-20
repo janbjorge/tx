@@ -39,6 +39,7 @@ Rules:
 - New files may be created directly or with a create statement; existing files must go through tx.
 - Never use EnterWorktree, git worktree, or Agent with isolation: \"worktree\". Parallel agents share one workspace root, the folder with .tx/ (or TX_ROOT), and set TX_AGENT=<name>.
 - Stage all planned edits across files in one tx exec program, then run tx commit before building or testing.
+- To build or test your staged edits without writing them to disk, run: tx run -- <cmd>. It sees disk plus your staged edits only, and keeps no output.
 - Run `tx exec --help` for notation (replace, delete, insert, move, sub, create). If tx rejects an edit, fix the program or report the error instead of bypassing tx.";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -782,6 +783,7 @@ mod tests {
                 assert!(context.contains("worktree"));
                 assert!(context.contains("tx peek"));
                 assert!(context.contains("REPL"));
+                assert!(context.contains("tx run -- <cmd>"));
             }
             other => panic!("expected claude session start json, got {other:?}"),
         }

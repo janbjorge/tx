@@ -22,3 +22,4 @@ tx-app = { path = "../tx-app" }
 tx-local = { path = "../tx-local" }
 tx-domain = { path = "../tx-domain" }
 tx-tui = { path = "../tx-tui" }
+tx-sandbox = { path = "../tx-sandbox" }

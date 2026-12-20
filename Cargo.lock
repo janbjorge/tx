@@ -1552,6 +1552,7 @@ dependencies = [
  "tx-app",
  "tx-domain",
  "tx-local",
+ "tx-sandbox",
  "tx-tui",
 ]
 

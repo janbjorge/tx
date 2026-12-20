@@ -1,5 +1,6 @@
 mod chain;
 mod hook;
+mod run;
 
 use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand};
@@ -175,6 +176,17 @@ enum Cmd {
         #[arg(long, default_value = "default")]
         session: String,
     },
+    /// Run a command on a view: the disk plus your staged edits, nothing written back
+    ///
+    /// The command sees the repository on disk and the files you staged.
+    /// Its writes live in memory and are lost at exit. `target/` and
+    /// `.tx/` are not in the view. The exit code is the code of the
+    /// command, or 128 plus the signal number.
+    Run {
+        /// The command and its arguments, after `--`
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
     /// `PreToolUse` guard that redirects existing-file edits to tx when `TX_ENFORCE=1`
     Hook {
         /// Enforce even when `TX_ENFORCE` is not set
@@ -327,6 +339,15 @@ fn run() -> Result<()> {
     }
 
     let actor = resolve_actor(cli.agent);
+    if let Cmd::Run { cmd } = &cli.cmd {
+        match run::run_command(&root, &actor, cmd) {
+            Ok(code) => process::exit(code),
+            Err(err) => {
+                eprintln!("tx error: {err:#}");
+                process::exit(5);
+            }
+        }
+    }
     let built = match chained_requests(&cli.cmd, &actor) {
         Some(chained) => chained,
         None => build_request(cli.cmd, actor).map(|req| vec![req]),
@@ -495,7 +516,7 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             all,
         }),
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
-        Cmd::Init | Cmd::Watch { .. } | Cmd::Hook { .. } => {
+        Cmd::Init | Cmd::Watch { .. } | Cmd::Hook { .. } | Cmd::Run { .. } => {
             unreachable!("handled before build_request")
         }
     }

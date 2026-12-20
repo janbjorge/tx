@@ -12,7 +12,7 @@ docker run --rm --init --security-opt seccomp=unconfined \
     -v "$repo":/repo:ro -v "$cache":/cache ubuntu:26.04 sh -eu -c '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
-apt-get install -y -qq bubblewrap cargo rustc procps ca-certificates gcc >/dev/null
+apt-get install -y -qq bubblewrap cargo rustc procps ca-certificates gcc git >/dev/null
 getent passwd 1000 >/dev/null || useradd -m -u 1000 dev
 user=$(id -nu 1000)
 mkdir -p /cache/home /cache/cargo /cache/target
@@ -23,5 +23,6 @@ TX_RUN_NO_PROC=${TX_RUN_NO_PROC:-1} sh -eu -c "
 cd /repo
 cargo test --target-dir /cache/target -p tx-sandbox --locked --lib linux::
 cargo test --target-dir /cache/target -p tx-sandbox --locked --test linux_e2e -- --ignored --test-threads=1
+cargo test --target-dir /cache/target -p tx-cli --locked --test run -- --ignored --test-threads=1
 "
 '

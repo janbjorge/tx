@@ -62,6 +62,9 @@ Run `tx commit` when the edits stage.
    across all target files.
 4. **Commit once.** Run `tx commit [path...]` before builds or tests,
    because builds read disk. Do not pause for unrequested approval.
+   To build or test staged edits without writing them, run
+   `tx run -- <cmd>`. The command sees disk plus your staged edits.
+   Its writes are lost at exit, and `target/` is outside the view.
 
 ## Workspace rules
 

@@ -9,6 +9,7 @@
 # Work with tx
 
 - [Review, test, and share changes](workflow.md)
+- [Build on staged edits](run.md)
 - [Work with coding agents](agents.md)
 - [Watch the live view](watch.md)
 - [Recover from conflicts](recovery.md)

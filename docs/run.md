@@ -1,0 +1,66 @@
+# Build on staged edits with tx run
+
+A build reads the disk, but your edits are still in memory. `tx run` runs
+a build or a test on your staged edits, without a commit and without
+touching other agents.
+
+```sh
+tx run -- cargo test
+```
+
+## How it works
+
+The command sees one view. The view is the repository on disk plus the
+files that you staged. The command writes into memory, and the writes are
+gone when it exits. Nothing returns to disk.
+
+```
+repository on disk (read only) ─┐
+staged edits of agent A ────────┼─> view (memory) ─> cargo test
+writes of the command ──────────┘   gone at exit
+```
+
+On Linux, `tx` starts the command in a bubblewrap sandbox. The sandbox
+puts a memory overlay over the repository and puts your staged files on
+top of it. The kernel frees the overlay when the last process ends, even
+after a crash.
+
+On macOS, `tx` runs a small NFS server inside the `tx` process. It
+mounts the server on a path under `.tx/run/` and starts the command
+there. When the `tx` process ends, the server stops, and macOS unmounts
+the view.
+
+Each agent builds into its own cache, `.tx/cache/<agent>/target`, which
+`tx` sets as `CARGO_TARGET_DIR`. A second run with the same inputs
+compiles no crates again. `tx run` reads your staged edits once, before the
+command starts. Edits that you stage later do not change a running view.
+
+## Why not a git worktree
+
+A worktree gives each agent a full copy of the repository. That copy
+hides the staged edits of the other agents behind branches and merges.
+The table compares the two ways.
+
+| Question | Worktree or clone | `tx run` |
+|---|---|---|
+| Start | Full checkout and a cold `target/`. A clone took 8 s. (a) | 0.04 to 0.27 s. The mount took 0.06 s. (b) |
+| Disk | 180 MB at start, then 0.2 to 1 GB after a build. (a) | Only the changed files. |
+| Cleanup | `rm -rf` of a clone took about 50 s. Leftovers stay. | Nothing. The view is gone at exit, also after SIGKILL. |
+| Sharing | Staged edits of others sit behind branches. | One shared set of staged buffers (ADR-0003). |
+| Rebuild | A cold `target/` for each copy. | A cache for each agent. A rerun compiles 0 crates. (b) |
+
+(a) Clone probe of 2026-12-18, `research/tx-run/README.md`.
+(b) Spike 9 of 2026-12-20, `research/tx-run/plan-2026-12-20.md`.
+
+## Limits
+
+`tx run` keeps no output. `target/` and `.tx/` are not in the view, so
+run a normal build after `tx commit` when you need the build result. If
+a staged edit deletes a file, the file still shows in the view, because
+the view carries no deletions.
+
+After a crash, macOS needs about 8 s to drop the mount. A command that
+uses the mount in that time gets an I/O error.
+
+Linux needs bubblewrap 0.11 or later. Staged files lose the executable bit
+on Linux. `/tmp` in the Linux view is a fresh tmpfs.
