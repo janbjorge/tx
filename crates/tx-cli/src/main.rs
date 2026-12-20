@@ -1,3 +1,4 @@
+mod chain;
 mod hook;
 
 use anyhow::{Result, anyhow};
@@ -34,6 +35,8 @@ Line numbers from path@vN stay valid after edits to other lines; tx rebases them
 Review on demand: tx diff, tx status.
 Overview of a file: tx outline path [line] (indent folds; a line opens its fold).
 List files: tx ls [path...] [--match REGEX]; one path@vN per line, exit 1 when none.
+Chain: tx find PATTERN | tx peek -   tx ls | tx find PATTERN -   tx ls | tx outline -
+A path of - reads the path@vN and LINE:TEXT lines that tx find and tx ls print.
 Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>
 Exit codes: 0 ok, 2 conflict/mismatch or usage error, 3 request/I/O failure, 4 stale on disk";
 
@@ -208,14 +211,14 @@ fn parse_opt_span(span: Option<String>) -> Result<(Option<usize>, Option<usize>)
 
 fn build_exec_request(actor: String, intent: String, diff: bool) -> Result<Request> {
     Ok(Request::Exec {
-        program: read_stdin_string()?,
+        program: read_stdin_string("program", "pass it as a heredoc: tx exec <<'TX' ... TX")?,
         actor,
         intent,
         diff,
     })
 }
 
-fn read_stdin_string() -> Result<String> {
+fn read_stdin_string(what: &str, hint: &str) -> Result<String> {
     let secs = std::env::var("TX_EXEC_STDIN_TIMEOUT")
         .ok()
         .and_then(|raw| raw.parse().ok())
@@ -234,8 +237,7 @@ fn read_stdin_string() -> Result<String> {
     match got {
         Some(read) => Ok(read?),
         None => Err(anyhow!(
-            "no program on stdin after {secs}s; pass it as a heredoc: tx exec <<'TX' ... TX \
-             (TX_EXEC_STDIN_TIMEOUT=0 waits forever)"
+            "no {what} on stdin after {secs}s; {hint} (TX_EXEC_STDIN_TIMEOUT=0 waits forever)"
         )),
     }
 }
@@ -324,21 +326,114 @@ fn run() -> Result<()> {
     }
 
     let actor = resolve_actor(cli.agent);
-    let req = match build_request(cli.cmd, actor) {
-        Ok(req) => req,
+    let built = match chained_requests(&cli.cmd, &actor) {
+        Some(chained) => chained,
+        None => build_request(cli.cmd, actor).map(|req| vec![req]),
+    };
+    let requests = match built {
+        Ok(requests) => requests,
         Err(err) => {
             eprintln!("tx error: {err}");
             process::exit(2);
         }
     };
-    let resp = tx_local::send_local(&root, req)?;
-    print_reply(&resp.output, resp.exit_code);
-    if resp.exit_code != 0 {
-        process::exit(resp.exit_code);
+    if requests.is_empty() {
+        print_reply("0 addresses\n", 1);
+        process::exit(1);
+    }
+    let mut code = 0;
+    for req in requests {
+        let resp = tx_local::send_local(&root, req)?;
+        print_reply(&resp.output, resp.exit_code);
+        code = code.max(resp.exit_code);
+    }
+    if code != 0 {
+        process::exit(code);
     }
     Ok(())
 }
 
+/// A command whose path is `-` reads addresses from stdin: the lines that
+/// `tx find` and `tx ls` print. No requests means no addresses.
+fn chained_requests(cmd: &Cmd, actor: &str) -> Option<Result<Vec<Request>>> {
+    match cmd {
+        Cmd::Find {
+            pattern,
+            paths,
+            max,
+        } if *paths == ["-"] => Some(chain_find(pattern, *max, actor)),
+        Cmd::Peek { path, span, block } if path == "-" => {
+            Some(chain_peek(span.is_some() || block.is_some(), actor))
+        }
+        Cmd::Outline { path, line } if path == "-" => Some(chain_outline(line.is_some(), actor)),
+        _ => None,
+    }
+}
+
+fn read_addresses() -> Result<Vec<chain::Address>> {
+    let text = read_stdin_string("addresses", "pipe tx find or tx ls into this command")?;
+    Ok(chain::parse_addresses(&text))
+}
+
+fn chain_find(pattern: &str, max: usize, actor: &str) -> Result<Vec<Request>> {
+    let paths: Vec<String> = read_addresses()?
+        .into_iter()
+        .map(|address| address.path)
+        .collect();
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Request::Find {
+        pattern: pattern.to_string(),
+        paths,
+        max,
+        actor: actor.to_string(),
+    }])
+}
+
+fn chain_peek(narrowed: bool, actor: &str) -> Result<Vec<Request>> {
+    if narrowed {
+        return Err(anyhow!(
+            "peek - takes its lines from stdin: pass no span or --block"
+        ));
+    }
+    let addresses = read_addresses()?;
+    let mut requests = Vec::new();
+    for address in &addresses {
+        for (start, end) in chain::peek_windows(&address.lines) {
+            requests.push(Request::Peek {
+                path: address.path.clone(),
+                start: Some(start),
+                end: Some(end),
+                block: None,
+                actor: actor.to_string(),
+            });
+        }
+    }
+    if requests.is_empty() && !addresses.is_empty() {
+        return Err(anyhow!(
+            "peek - needs hit lines on stdin: pipe tx find into it"
+        ));
+    }
+    Ok(requests)
+}
+
+fn chain_outline(narrowed: bool, actor: &str) -> Result<Vec<Request>> {
+    if narrowed {
+        return Err(anyhow!(
+            "outline - takes its files from stdin: pass no line"
+        ));
+    }
+    let mut requests = Vec::new();
+    for address in read_addresses()? {
+        requests.push(Request::Outline {
+            path: address.path,
+            line: None,
+            actor: actor.to_string(),
+        });
+    }
+    Ok(requests)
+}
 fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
     match cmd {
         Cmd::Find {

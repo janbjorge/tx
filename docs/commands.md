@@ -72,6 +72,12 @@ A file with staged edits has the suffix `dirty`, and a staged new file has
 `--match` keeps the paths that match a regular expression.
 `ls` lists 200 files by default and prints how many it left out.
 It exits `1` when it lists no file.
+Chain the read commands with a path of `-`.
+It reads the `path@vN` and `LINE:TEXT` lines that `find` and `ls` print.
+`tx find <regex> | tx peek -` shows each hit with 3 lines of context.
+`tx ls --match <regex> | tx find <regex> -` searches only those files.
+`tx ls | tx outline -` outlines every listed file.
+With no address on stdin, the command prints `0 addresses` and exits `1`.
 The [buffer model](concepts.md) explains how versions and blocks work.
 
 ## Edit with a program

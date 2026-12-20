@@ -581,6 +581,44 @@ fn find_scans_many_files_in_order_and_stops_at_the_hit_limit() {
 }
 
 #[test]
+fn a_dash_path_reads_the_addresses_that_find_and_ls_print() {
+    let repo = TestRepo::new("chain");
+    let lines: Vec<String> = (1..=20).map(|number| format!("line {number}\n")).collect();
+    let body = lines.concat();
+    repo.write("a.txt", &body);
+    repo.write("b.txt", "other\nline b\n");
+    repo.write("c.txt", "nothing\n");
+
+    let found = repo.run(&["find", "line (5|7|18)"], None);
+    let peeked = repo.run(&["peek", "-"], Some(&reply_str(&found)));
+    assert_eq!(peeked.status.code(), Some(0), "{}", reply_str(&peeked));
+    let text = reply_str(&peeked);
+    assert!(text.starts_with("a.txt@v1  2..10 "), "{text}");
+    assert!(text.contains("a.txt@v1  15..20 "), "{text}");
+    assert_eq!(text.matches("a.txt@v1").count(), 2, "{text}");
+
+    let listed = repo.run(&["ls", "--match", "[ab]"], None);
+    let narrowed = repo.run(&["find", "line b", "-"], Some(&reply_str(&listed)));
+    assert_eq!(reply_str(&narrowed), "b.txt@v1\n2:line b\n");
+    let outlined = repo.run(&["outline", "-"], Some(&reply_str(&listed)));
+    assert_eq!(outlined.status.code(), Some(0));
+    assert!(
+        reply_str(&outlined).contains("b.txt@v1  outline"),
+        "{}",
+        reply_str(&outlined)
+    );
+
+    let none = repo.run(&["find", "zulu"], None);
+    let empty = repo.run(&["peek", "-"], Some(&reply_str(&none)));
+    assert_eq!(empty.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&empty.stdout), "0 addresses\n");
+    let wrong = repo.run(&["peek", "-"], Some(&reply_str(&listed)));
+    assert_eq!(wrong.status.code(), Some(2));
+    let spanned = repo.run(&["peek", "-", "1..2"], Some(""));
+    assert_eq!(spanned.status.code(), Some(2));
+}
+
+#[test]
 fn find_exits_1_on_no_match_and_an_error_goes_to_stderr() {
     let repo = TestRepo::new("find-none");
     repo.write("a.txt", "alpha\n");
