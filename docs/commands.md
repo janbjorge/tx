@@ -35,6 +35,8 @@ tx init
 
 `tx init` creates `.tx/state.db` and a `.tx/.gitignore` file that ignores
 the whole folder.
+It gives `.tx/` mode `0700`, so other users cannot read the staged text.
+Run `chmod 700 .tx` once in a workspace that an older `tx` made.
 
 ## Find and read
 

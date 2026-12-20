@@ -4,6 +4,7 @@
 use anyhow::{Context, Result, anyhow};
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use tx_domain::protocol::Response;
 use tx_store_sqlite::SqliteStore;
@@ -57,7 +58,7 @@ pub fn init_workspace(dir: &Path) -> Result<Response> {
     let root =
         fs::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
     let state_dir = root.join(STATE_DIR);
-    match fs::create_dir(&state_dir) {
+    match fs::DirBuilder::new().mode(0o700).create(&state_dir) {
         Ok(()) => {}
         Err(err) if err.kind() == ErrorKind::AlreadyExists => {
             return Ok(Response::err(
@@ -88,4 +89,43 @@ fn fill_state_dir(root: &Path, state_dir: &Path) -> Result<String> {
     let output = format!("initialized tx workspace {}\n", root.display());
     SqliteStore::open(&db_path)?;
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tx-root-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create dir");
+        dir
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+    }
+
+    // The state database holds the text of every file that tx read.
+    // Other users must not reach it, whatever the mode of the file was.
+    #[test]
+    fn init_makes_a_state_folder_that_only_the_owner_can_enter() {
+        let dir = temp_dir("private");
+        let reply = init_workspace(&dir).expect("init");
+        assert_eq!(reply.exit_code, 0, "{}", reply.output);
+        let state = dir.join(STATE_DIR);
+        assert_eq!(mode_of(&state), 0o700);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_refuses_a_second_time_and_keeps_the_folder() {
+        let dir = temp_dir("twice");
+        init_workspace(&dir).expect("first init");
+        let again = init_workspace(&dir).expect("second init");
+        assert_eq!(again.exit_code, 2);
+        assert!(dir.join(STATE_DIR).join("state.db").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

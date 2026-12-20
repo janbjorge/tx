@@ -26,8 +26,9 @@ starts from the canonical path, so a symlink or a wrong-case path gives
 the same root. Outside a workspace, a command fails with exit code 2.
 
 `tx init` creates `.tx/`, a `.gitignore` that ignores the folder, and
-`state.db`. It refuses a folder that already has `.tx/`. `tx` never
-creates `.tx/` by itself.
+`state.db`. It gives `.tx/` mode `0700`, because `state.db` holds the text
+of every file that `tx` read. It refuses a folder that already has `.tx/`.
+`tx` never creates `.tx/` by itself.
 
 The state stays in one SQLite file in WAL mode. A request that can write
 starts with `BEGIN IMMEDIATE` and waits up to 30 s for the lock. A
