@@ -65,7 +65,7 @@ saved line numbers to match.
 When two edits overlap the same lines, `tx` rejects the second edit
 instead of overwriting the first.
 
-## What you gain
+## Transactions and review
 
 One `tx exec` program can edit several files in a single round trip.
 All statements succeed together, or none apply.

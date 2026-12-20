@@ -1,12 +1,9 @@
 # How we evaluate tx
 
-A file editor for agents is only useful if agents can use it.
-So we test `tx` the way an agent meets it: we hand an agent a real code
-change and see whether it can make that change with `tx` alone.
-This page follows one evaluation from the tasks to the result, so you can
-judge the numbers and run the same test yourself.
+We test `tx` the way an agent meets it. We hand an agent a real code
+change and check whether it can make that change with `tx` alone.
 
-## The tasks are real commits
+## Where the tasks come from
 
 A fair test needs tasks that nobody wrote for `tx`.
 `bench/corpus.py` takes them from the history of open source projects with
@@ -21,7 +18,7 @@ before and after the commit.
 The corpus is in `bench/corpus/tasks/`, and `bench/corpus.py check`
 validates it offline.
 
-## The files decide the score
+## How a task is scored
 
 `bench/run.py` copies the "before" files into a fresh workspace and gives
 the agent the diff of the commit.
@@ -31,12 +28,10 @@ The runner then compares the workspace with the "after" files.
 It does not read what the agent says, so a task passes only when every
 file is right.
 
-This gives two numbers.
+The run reports two numbers.
 The final pass rate counts every task that ends right.
 The first-try rate counts the tasks where the first edit program was
-accepted, so it shows how often the notation works without a retry.
-This second number is the one that tells us whether the notation is
-easy to write.
+accepted. It shows how often the notation works without a retry.
 
 ## What we measured
 
@@ -54,8 +49,8 @@ A change ships only when the broken count is 0.
 
 ## What the numbers do not show
 
-A pass shows that the files match the real commit, so the change can
-still be poor.
+A pass shows only that the files match the real commit.
+It does not judge the quality of the change.
 The agent gets the diff, so the test measures the edit language and not
 how well an agent finds the change.
 A model may have seen the commits in training, so newer commits are a

@@ -18,7 +18,7 @@
 - [How staged edits work](concepts.md)
 - [Limits and guarantees](limits.md)
 
-# Look deeper
+# Reference and design
 
 - [Edit programs](exec.md)
 - [Command reference](commands.md)

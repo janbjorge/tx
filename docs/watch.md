@@ -12,7 +12,7 @@ Run this command from the workspace:
 tx watch
 ```
 
-The timeline on the left shows each agent's work as it happens, newest
+The timeline on the left shows the work of each agent, newest
 first: reads (`peek`, `find`), refused programs (`✗`), staged
 transactions, commits (`✓`), and undos (`↶`).
 Each row shows how long ago it happened.
