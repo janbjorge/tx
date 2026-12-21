@@ -106,6 +106,8 @@ Brace, bracket, and paren blocks skip text after `//`.
 They also skip text after `#` when the `#` starts a line.
 They skip it too when a space follows the `#`.
 A `#` in a color such as `#fff` is not a comment.
+They skip text from `/*` to the next `*/`, across lines.
+A `/*` inside a quoted string or after `//` does not start a comment.
 
 For disk files, search skips content larger than 8 MiB and invalid UTF-8.
 It also skips content with NUL bytes.

@@ -187,6 +187,7 @@ fn select_delim_block(
 ) -> Result<(usize, usize), String> {
     let mut depth: usize = 0;
     let mut found_open = false;
+    let mut in_block_comment = false;
     let mut in_double = false;
 
     for (line_idx, line) in lines.iter().enumerate().skip(start_idx) {
@@ -194,6 +195,14 @@ fn select_delim_block(
         let mut pos = 0;
         while pos < chars.len() {
             let ch = chars[pos];
+            if in_block_comment {
+                if ch == '*' && chars.get(pos + 1) == Some(&'/') {
+                    in_block_comment = false;
+                    pos += 1;
+                }
+                pos += 1;
+                continue;
+            }
             if in_double {
                 if ch == '\\' {
                     pos += 2;
@@ -207,6 +216,11 @@ fn select_delim_block(
             }
             if ch == '/' && chars.get(pos + 1) == Some(&'/') {
                 break;
+            }
+            if ch == '/' && chars.get(pos + 1) == Some(&'*') {
+                in_block_comment = true;
+                pos += 2;
+                continue;
             }
             if ch == '#' && is_hash_comment(&chars, pos) {
                 break;
@@ -428,6 +442,39 @@ mod tests {
         .map(String::from)
         .collect();
         assert_eq!(select_block(&lines, 1, BlockKind::Brace).unwrap(), (1, 5));
+    }
+
+    #[test]
+    fn brace_block_ignores_block_comments() {
+        let to_lines =
+            |rows: &[&str]| -> Vec<String> { rows.iter().map(ToString::to_string).collect() };
+        let one = to_lines(&[
+            "fn f() {",
+            "    /* closes } here */",
+            "    x();",
+            "}",
+            "fn g() {}",
+        ]);
+        assert_eq!(select_block(&one, 1, BlockKind::Brace).unwrap(), (1, 4));
+        let many = to_lines(&["fn f() {", "    /* a } \\", "       b } */ x();", "}"]);
+        assert_eq!(select_block(&many, 1, BlockKind::Brace).unwrap(), (1, 4));
+        let inline = to_lines(&["fn f() { /* } */ g(); }", "fn h() {}"]);
+        assert_eq!(select_block(&inline, 1, BlockKind::Brace).unwrap(), (1, 1));
+        let in_string = to_lines(&["fn f() {", "    let s = \"/*\";", "}", "fn g() {}"]);
+        assert_eq!(
+            select_block(&in_string, 1, BlockKind::Brace).unwrap(),
+            (1, 3)
+        );
+        let after_line = to_lines(&["fn f() {", "    x(); // /*", "}", "fn g() {}"]);
+        assert_eq!(
+            select_block(&after_line, 1, BlockKind::Brace).unwrap(),
+            (1, 3)
+        );
+        let after_hash = to_lines(&["x = {", "    # /*", "}", "y = {}"]);
+        assert_eq!(
+            select_block(&after_hash, 1, BlockKind::Brace).unwrap(),
+            (1, 3)
+        );
     }
 
     #[test]
