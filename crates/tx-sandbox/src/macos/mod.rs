@@ -129,7 +129,7 @@ impl Sandbox for MacosSandbox {
         let overlay =
             Overlay::new(&root, spec).map_err(|error| format!("cannot build the view: {error}"))?;
         let session = Session::start(Arc::new(overlay), &view)?;
-        let inherited = std::env::var_os("CARGO_TARGET_DIR").is_some();
+        let inherited = std::env::var_os("CARGO_TARGET_DIR");
         let code = supervisor::run(cmd, &view_cwd, &target_env(env, &cache, inherited));
         drop(session);
         Ok(code)

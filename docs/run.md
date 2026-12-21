@@ -31,9 +31,11 @@ there. When the `tx` process ends, the server stops, and macOS unmounts
 the view.
 
 Each agent builds into its own cache, `.tx/cache/<agent>/target`, which
-`tx` sets as `CARGO_TARGET_DIR`. A second run with the same inputs
-compiles no crates again. `tx run` reads your staged edits once, before the
-command starts. Edits that you stage later do not change a running view.
+`tx` sets as `CARGO_TARGET_DIR`. If you set `CARGO_TARGET_DIR` yourself,
+`tx` keeps your folder, and the Linux view makes it writable. A second
+run with the same inputs compiles no crates again. `tx run` reads your
+staged edits once, before the command starts. Edits that you stage later
+do not change a running view.
 
 ## Why not a git worktree
 

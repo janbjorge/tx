@@ -1,8 +1,9 @@
 //! Setup that both backends share: the agent name, the lock of one run per
 //! agent, and the build cache.
 
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The agent name becomes a path part, so it must stay one.
 pub(crate) fn check_agent(agent: &str) -> Result<(), String> {
@@ -36,16 +37,29 @@ pub(crate) fn acquire_lock(path: &Path, agent: &str) -> Result<File, String> {
     }
 }
 
+/// The build cache dir that the caller chose: the last `CARGO_TARGET_DIR`
+/// in the given env, as the command sees it, else the `inherited` one.
+pub(crate) fn chosen_target(
+    env: &[(String, String)],
+    inherited: Option<OsString>,
+) -> Option<PathBuf> {
+    for (key, value) in env.iter().rev() {
+        if key == "CARGO_TARGET_DIR" {
+            return Some(PathBuf::from(value));
+        }
+    }
+    inherited.map(PathBuf::from)
+}
+
 /// ADR-0014 D4: the build cache is on disk, per agent, unless the caller chose
 /// one in the given env or in the process env (`inherited`).
 pub(crate) fn target_env(
     env: &[(String, String)],
     cache: &Path,
-    inherited: bool,
+    inherited: Option<OsString>,
 ) -> Vec<(String, String)> {
     let mut full = env.to_vec();
-    let chosen = inherited || env.iter().any(|(key, _)| key == "CARGO_TARGET_DIR");
-    if !chosen {
+    if chosen_target(env, inherited).is_none() {
         full.push(("CARGO_TARGET_DIR".into(), cache.display().to_string()));
     }
     full
@@ -78,15 +92,27 @@ mod tests {
             "CARGO_TARGET_DIR".to_string(),
             "/repo/.tx/cache/w4/target".to_string(),
         );
-        assert_eq!(target_env(&[], cache, false), std::slice::from_ref(&want));
+        assert_eq!(target_env(&[], cache, None), std::slice::from_ref(&want));
         let own = ("CARGO_TARGET_DIR".to_string(), "/mine".to_string());
-        assert_eq!(target_env(std::slice::from_ref(&own), cache, false), [own]);
-        assert_eq!(target_env(&[], cache, true), Vec::<(String, String)>::new());
+        assert_eq!(target_env(std::slice::from_ref(&own), cache, None), [own]);
+        let inherited = Some(OsString::from("/x"));
+        let none: Vec<(String, String)> = Vec::new();
+        assert_eq!(target_env(&[], cache, inherited), none);
         let other = ("A".to_string(), "b".to_string());
         assert_eq!(
-            target_env(std::slice::from_ref(&other), cache, false),
+            target_env(std::slice::from_ref(&other), cache, None),
             [other, want]
         );
+    }
+
+    #[test]
+    fn the_chosen_target_is_the_last_one_in_the_env_else_the_inherited_one() {
+        let pair = |value: &str| ("CARGO_TARGET_DIR".to_string(), value.to_string());
+        let inherited = || Some(OsString::from("/c"));
+        let both = [pair("/a"), pair("/b")];
+        assert_eq!(chosen_target(&both, inherited()), Some(PathBuf::from("/b")));
+        assert_eq!(chosen_target(&[], inherited()), Some(PathBuf::from("/c")));
+        assert_eq!(chosen_target(&[], None), None);
     }
 
     #[test]

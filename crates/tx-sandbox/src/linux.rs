@@ -14,7 +14,7 @@ use std::process::Command;
 use tx_app::Sandbox;
 use tx_domain::view::ViewSpec;
 
-use crate::run_common::{acquire_lock, check_agent, target_env};
+use crate::run_common::{acquire_lock, check_agent, chosen_target, target_env};
 use crate::supervisor;
 
 /// Oldest bubblewrap with --overlay-src and --tmp-overlay (D6).
@@ -82,22 +82,26 @@ impl Sandbox for LinuxSandbox {
         let _guard = StageGuard(stage.clone());
         write_stage(&self.root, &stage, spec.files())?;
         let cache = self.root.join(".tx/cache").join(agent).join("target");
-        fs::create_dir_all(&cache)
-            .map_err(|error| format!("cannot create {}: {error}", cache.display()))?;
+        let inherited = std::env::var_os("CARGO_TARGET_DIR");
+        // Outside the repository the view is read-only, so the cache dir is bound writable.
+        let target = chosen_target(env, inherited.clone())
+            .map_or_else(|| cache.clone(), |dir| self.cwd.join(dir));
+        fs::create_dir_all(&target)
+            .map_err(|error| format!("cannot create {}: {error}", target.display()))?;
 
         let with_proc = std::env::var_os(NO_PROC_VAR).is_none_or(|value| value != "1");
         let mut command = vec!["bwrap".to_string()];
         command.extend(bwrap_argv(
             &self.root,
             &stage,
-            &cache,
+            &target,
             &self.cwd,
             spec.hidden(),
             with_proc,
             cargo_home().as_deref(),
         ));
         command.extend(cmd.iter().cloned());
-        let env = target_env(env, &cache, std::env::var_os("CARGO_TARGET_DIR").is_some());
+        let env = target_env(env, &cache, inherited);
         Ok(supervisor::run(&command, &self.root, &env))
     }
 }
