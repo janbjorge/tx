@@ -698,7 +698,7 @@ impl<S: FileStore> Workspace<S> {
         buf: &Buffer,
         post_base_tx_ids: &BTreeSet<u64>,
         unwind: impl Fn(&TxRecord) -> bool,
-    ) -> Option<Unwound> {
+    ) -> Option<Vec<String>> {
         let mut lines = buf.lines.clone();
         let mut kept_deltas: Vec<KeptDelta> = Vec::new();
         for tx in self.tx_log.iter().rev() {
@@ -732,18 +732,7 @@ impl<S: FileStore> Workspace<S> {
                 lines.splice(idx..end_idx, inverse.removed_lines.iter().cloned());
             }
         }
-        Some(Unwound { lines })
-    }
-
-    fn without_actor_lines(
-        &self,
-        rel: &Path,
-        buf: &Buffer,
-        post_base_tx_ids: &BTreeSet<u64>,
-        actor: &str,
-    ) -> Option<Vec<String>> {
-        let unwound = self.unwound_lines(rel, buf, post_base_tx_ids, |tx| tx.actor == actor)?;
-        Some(unwound.lines)
+        Some(lines)
     }
 
     fn summarize_dirty_file(
@@ -788,7 +777,7 @@ impl<S: FileStore> Workspace<S> {
             && all_actors.len() > 1
         {
             if let Some(without_actor) =
-                self.without_actor_lines(rel, buf, &post_base_tx_ids, actor)
+                self.unwound_lines(rel, buf, &post_base_tx_ids, |tx| tx.actor == actor)
             {
                 let mut view = buf.clone();
                 view.base_lines = std::sync::Arc::new(without_actor);
@@ -1359,11 +1348,6 @@ fn reload_message(reloaded: usize, removed: usize) -> String {
     } else {
         format!("RELOADED {reloaded} buffers from disk (removed {removed} deleted)\n")
     }
-}
-
-/// Buffer lines after an unwind.
-pub(crate) struct Unwound {
-    pub(crate) lines: Vec<String>,
 }
 
 struct KeptDelta {
