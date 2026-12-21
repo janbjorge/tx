@@ -211,10 +211,6 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn io_err(_: &io::Error) -> Error {
-    Error::Io
-}
-
 fn attr_from(meta: &fs::Metadata) -> Attr {
     let file_type = meta.file_type();
     let kind = if file_type.is_dir() {
@@ -506,13 +502,12 @@ impl Overlay {
         if !meta.is_file() {
             return Err(Error::Invalid);
         }
-        let mut file = fs::File::open(self.lower.join(path)).map_err(|err| io_err(&err))?;
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|err| io_err(&err))?;
+        let mut file = fs::File::open(self.lower.join(path)).map_err(|_| Error::Io)?;
+        file.seek(SeekFrom::Start(offset)).map_err(|_| Error::Io)?;
         let mut buf = Vec::new();
         file.take(count as u64)
             .read_to_end(&mut buf)
-            .map_err(|err| io_err(&err))?;
+            .map_err(|_| Error::Io)?;
         let eof = offset + buf.len() as u64 >= meta.len();
         Ok((buf, eof))
     }
@@ -528,7 +523,7 @@ impl Overlay {
                 if !meta.file_type().is_symlink() {
                     return Err(Error::Invalid);
                 }
-                let target = fs::read_link(self.lower.join(path)).map_err(|err| io_err(&err))?;
+                let target = fs::read_link(self.lower.join(path)).map_err(|_| Error::Io)?;
                 Ok(target.into_os_string().into_vec())
             }
         }
@@ -551,7 +546,7 @@ impl Overlay {
                     opaque: false,
                 }
             } else if meta.file_type().is_symlink() {
-                let target = fs::read_link(&lower_path).map_err(|err| io_err(&err))?;
+                let target = fs::read_link(&lower_path).map_err(|_| Error::Io)?;
                 Upper::Symlink {
                     target: target.into_os_string().into_vec(),
                     attr,
@@ -561,7 +556,7 @@ impl Overlay {
                     return Err(Error::TooBig);
                 }
                 drop(state);
-                let data = fs::read(&lower_path).map_err(|err| io_err(&err))?;
+                let data = fs::read(&lower_path).map_err(|_| Error::Io)?;
                 state = self.lock();
                 attr.size = data.len() as u64;
                 Upper::File { data, attr }
