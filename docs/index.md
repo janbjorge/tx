@@ -1,99 +1,50 @@
 # tx
 
-`tx` is a local transactional text editor for people and coding agents.
-It stages file edits so you can review or undo them before `tx commit`
-writes them to disk.
-
-An agent often changes several files before you see the first result.
-With direct writes, unfinished edits land on disk while you review them.
-With `tx`, the agent stages an entire task as one atomic program:
-
-```sh
-tx exec --intent "move parse_kv_pairs to parsers.py" <<'TX'
-move
-  file
-    | pipeline.py
-  target
-    | block indent
-  where
-    | def parse_kv_pairs(
-  to
-    | parsers.py
-  place
-    | after last line
-
-sub
-  file
-    | pipeline.py
-  target
-    | all lines
-  find
-    | ^(from parsers import .*)$
-  with
-    | $1, parse_kv_pairs
-  expect
-    | 1
-end
-TX
-```
-
-```text
-OK tx#1 line 1: move 4 lines pipeline.py@v2 -> parsers.py@v2 18..21
-OK tx#1 line 11: sub 1 substitution in pipeline.py@v2
-```
-
-Both files update together in the staged state, or neither changes.
-Your working files on disk stay untouched until you run `tx commit`.
+Coding agents edit your files directly. By the time you look, several
+files have changed, and backing out means picking through Git. `tx`
+puts a staging area between the agent and your disk. Edits land in
+memory first. You review and test them, then decide what reaches disk.
 
 ![Disk stays untouched until tx commit](images/overview.svg)
 
-*Agents stage edits in the `.tx/` directory of the workspace. You inspect
-diffs or watch live activity, then commit selected files to disk.*
+## The loop
 
-## What it is good for
+An agent, or you, stages a change with `tx exec`. Nothing on disk
+changes yet. You review it like any other patch:
 
-`tx` suits any task where one or more agents edit local text files.
-It works on source code, configuration, and documentation without
-language-specific parsers.
-You inspect the whole change with `tx diff` or `tx watch` before builds
-or editors see it.
+```sh
+tx diff                  # a patch that git apply accepts
+tx watch                 # or follow the agent live
+tx run -- cargo test     # test the staged edits, disk stays as it is
+```
 
-It also suits parallel agents working in the same repository.
-Each buffer carries a version such as `src/main.rs@v3`.
-When another agent inserts lines above your target, `tx` shifts your
-saved line numbers to match.
-When two edits overlap the same lines, `tx` rejects the second edit
-instead of overwriting the first.
+If you like it, write it. If not, drop it:
 
-## Transactions and review
+```sh
+tx commit                # write the staged files to disk
+tx undo                  # or revert the latest transaction
+```
 
-One `tx exec` program can edit several files in a single round trip.
-All statements succeed together, or none apply.
-One `tx undo` reverts the entire transaction.
+After the commit, your compiler, tests, and Git see normal files.
 
-Every transaction records an actor name and a short `--intent`.
-You can filter diffs by file, actor, or transaction ID.
-The output of `tx diff` is a unified patch that `git apply` accepts.
+## Why stage at all
 
-`tx` fits into your existing tools.
-After `tx commit`, run your normal compiler, test suite, and Git
-commands.
-People and agents use the same CLI without an MCP server.
+Each `tx exec` is one transaction: all its edits stage, or none do. An
+edit names the text it expects at its target. If that text is not
+there, `tx` refuses the edit instead of writing in the wrong place.
 
-## What it is not
+Several agents can share one repository. Each file has a version, such
+as `src/main.rs@v3`. When another agent adds lines above your target,
+`tx` shifts your line numbers. It refuses edits that overlap.
 
-`tx` is not an IDE, a language server, or a replacement for Git.
-It checks edit placement and expected match counts, not code
-correctness.
-Builds and tests read disk, so you must commit required files before
-running them.
+The agent writes the edit programs, so you rarely type one. To see the
+notation, read [edit programs](exec.md).
 
-A `tx commit` writes files atomically one at a time, not atomically
-across a set of files.
-`tx` edits UTF-8 text files on macOS and Linux (or WSL2 on Windows).
-Read [limits and guarantees](limits.md) before relying on these
-boundaries.
+## What tx is not
 
-Next: [install and try tx](getting-started.md) walks through a complete
-first edit in two minutes.
-Then read [edit programs](exec.md) to see all six verbs in action.
+`tx` is not an IDE and does not replace Git. It checks where an edit
+lands, not whether the code is correct. A commit writes each file
+atomically, but not all files as one unit; see
+[limits](limits.md#what-a-transaction-does-not-guarantee).
+
+Next: [install and try tx](getting-started.md).
