@@ -76,5 +76,5 @@ Do not use `tx run` on a Mac that you share with users you do not trust.
 After a crash, macOS needs about 8 s to drop the mount. A command that
 uses the mount in that time gets an I/O error.
 
-Linux needs bubblewrap 0.11 or later. Staged files lose the executable bit
-on Linux. `/tmp` in the Linux view is a fresh tmpfs.
+Linux needs bubblewrap 0.11 or later. `/tmp` in the Linux view is a fresh
+tmpfs.
