@@ -123,13 +123,20 @@ impl Sandbox for LinuxSandbox {
     }
 }
 
-/// The cargo home that the view binds writable: `CARGO_HOME`, else `$HOME/.cargo`.
+/// The cargo home whose `registry` and `git` the view binds writable: `CARGO_HOME`,
+/// else `$HOME/.cargo`. Creates those two dirs, because bwrap fails on a missing source.
 /// None when the directory does not exist.
 fn cargo_home() -> Option<PathBuf> {
     let home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))?;
-    home.is_dir().then_some(home)
+    if !home.is_dir() {
+        return None;
+    }
+    for name in CARGO_HOME_WRITABLE {
+        fs::create_dir_all(home.join(name)).ok()?;
+    }
+    Some(home)
 }
 
 /// The cache dir is bound writable over the view. A dir that holds the
@@ -148,15 +155,10 @@ fn check_target(root: &Path, cwd: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Paths in the cargo home that stay read-only: a command must not plant a
-/// binary or change the config of the user.
-const CARGO_HOME_READ_ONLY: [&str; 5] = [
-    "bin",
-    "config",
-    "config.toml",
-    "credentials",
-    "credentials.toml",
-];
+/// The only paths in the cargo home that the view binds writable. The rest
+/// (`bin`, `env`, `config.toml`, ...) stays read-only: a command must not plant a
+/// binary or change the config of the user, even in a file that does not exist yet.
+const CARGO_HOME_WRITABLE: [&str; 2] = ["registry", "git"];
 
 /// The bubblewrap arguments for one run, up to the `--` before the command.
 /// The later --overlay-src is on top of the earlier one, so staged files
@@ -203,10 +205,9 @@ pub fn bwrap_argv(
     argv.extend(["--bind".to_string(), cache_text.clone(), cache_text]);
     if let Some(home) = cargo_home {
         let home = home.display().to_string();
-        argv.extend(["--bind".to_string(), home.clone(), home.clone()]);
-        for name in CARGO_HOME_READ_ONLY {
+        for name in CARGO_HOME_WRITABLE {
             let path = format!("{home}/{name}");
-            argv.extend(["--ro-bind-try".to_string(), path.clone(), path]);
+            argv.extend(["--bind".to_string(), path.clone(), path]);
         }
     }
     argv.extend([
@@ -340,23 +341,11 @@ mod tests {
             "/r/.tx/cache/a/target",
             "/r/.tx/cache/a/target",
             "--bind",
-            "/home/u/.cargo",
-            "/home/u/.cargo",
-            "--ro-bind-try",
-            "/home/u/.cargo/bin",
-            "/home/u/.cargo/bin",
-            "--ro-bind-try",
-            "/home/u/.cargo/config",
-            "/home/u/.cargo/config",
-            "--ro-bind-try",
-            "/home/u/.cargo/config.toml",
-            "/home/u/.cargo/config.toml",
-            "--ro-bind-try",
-            "/home/u/.cargo/credentials",
-            "/home/u/.cargo/credentials",
-            "--ro-bind-try",
-            "/home/u/.cargo/credentials.toml",
-            "/home/u/.cargo/credentials.toml",
+            "/home/u/.cargo/registry",
+            "/home/u/.cargo/registry",
+            "--bind",
+            "/home/u/.cargo/git",
+            "/home/u/.cargo/git",
             "--chdir",
             "/r/sub",
             "--",
