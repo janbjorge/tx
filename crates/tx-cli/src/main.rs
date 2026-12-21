@@ -12,6 +12,30 @@ use std::time::Duration;
 use tx_domain::protocol::Request;
 
 const TOP_AFTER_HELP: &str = "\
+Commands:
+  Read
+    find      Search files by regex
+    ls        List files
+    peek      Read a span or block of lines
+    outline   Show a file as closed folds
+  Edit
+    exec      Stage a program as one transaction
+    diff      Show staged edits
+    undo      Undo a staged transaction
+    commit    Write staged edits to disk
+    reload    Reload buffers from disk
+  Verify
+    run       Run a command on the disk plus your staged edits
+  Inspect
+    status    Show dirty buffers and the staged count
+    log       Show the transaction log
+    agents    List actors and their changes
+    watch     Show agent edits live in a TUI
+  Setup
+    init      Make a directory a workspace
+    hook      Redirect edits of existing files to tx
+  help        Show help for a command
+
 Workflow:
   1. tx find 'pattern'                 # path@vN header, then LINE:TEXT hits
   2. tx peek path 40..80               # narrow span as LINE|TEXT
@@ -53,7 +77,8 @@ Examples:
     name = "tx",
     version,
     about = "File-agnostic transactional editor for agents & humans (memory-first, verified spans, live watch)",
-    after_help = TOP_AFTER_HELP
+    after_help = TOP_AFTER_HELP,
+    help_template = "{about}\n\n{usage-heading} {usage}\n\nOptions:\n{options}\n{after-help}"
 )]
 struct Cli {
     /// Workspace root, a directory with .tx/ (default: the nearest one at or above the current dir)
@@ -530,6 +555,26 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
         Cmd::Init | Cmd::Watch { .. } | Cmd::Hook { .. } | Cmd::Run { .. } => {
             unreachable!("handled before build_request")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cli, TOP_AFTER_HELP};
+    use clap::CommandFactory;
+
+    /// The top help lists commands by hand, so a new command must be added there.
+    #[test]
+    fn top_help_lists_every_command() {
+        for sub in Cli::command().get_subcommands() {
+            let line = format!("    {:<9} ", sub.get_name());
+            let help_line = format!("  {:<11} ", sub.get_name());
+            assert!(
+                TOP_AFTER_HELP.contains(&line) || TOP_AFTER_HELP.contains(&help_line),
+                "{} is missing from TOP_AFTER_HELP",
+                sub.get_name()
+            );
         }
     }
 }
