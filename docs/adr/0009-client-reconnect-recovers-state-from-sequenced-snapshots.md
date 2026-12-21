@@ -1,6 +1,6 @@
 # ADR-0009: Client reconnect recovers state from sequenced snapshots
 
-Status: Accepted 2026-12-09; revised 2026-12-20
+Status: Accepted 2026-12-09; revised 2026-12-21
 
 ## Context
 
@@ -27,9 +27,11 @@ snapshots.
 2. A request saves its events with their sequence numbers through
    `Store::append_events`, in the write transaction of its state change.
    `tx-store-sqlite` keeps the newest 1000 events (`EVENT_LIMIT`).
-3. `Store::events_after(seq)` returns the stored events after `seq`,
-   oldest first. A missing number means that the cap dropped events the
-   reader has not seen. The store then reports a gap.
+3. `SqliteStore::stamped_events_after(seq)` returns the stored events
+   after `seq`, oldest first. Each event has its save time. A missing
+   number means that the cap dropped events the reader has not seen.
+   The store then reports a gap. `tx watch` reads it through
+   `tx-local`, so the `Store` port has no such method.
 4. `Request::Snapshot` returns a `WorkspaceView` with `state_seq` and
    the newest transactions. A session key can select optional opaque
    `client_state` JSON. Focus and conflicts reach a client only as

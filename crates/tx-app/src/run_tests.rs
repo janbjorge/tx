@@ -1,6 +1,5 @@
 use super::*;
 use crate::persist::PersistDelta;
-use crate::store::EventsAfter;
 use crate::test_support::setup;
 use crate::workspace::WorkspaceSnapshot;
 use std::cell::RefCell;
@@ -57,9 +56,6 @@ impl Store for FakeStore {
     fn append_events(&mut self, _events: &[(u64, Event)]) -> Result<(), String> {
         self.calls.borrow_mut().push("write");
         Ok(())
-    }
-    fn events_after(&self, _seq: u64) -> Result<EventsAfter, String> {
-        Ok(EventsAfter::Gap)
     }
 }
 

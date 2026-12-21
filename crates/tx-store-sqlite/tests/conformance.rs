@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-use tx_app::{EventsAfter, InverseSplice, LogDetail, PersistDelta, Store, TxRecord, TxStatus};
+use tx_app::{InverseSplice, LogDetail, PersistDelta, Store, TxRecord, TxStatus};
 use tx_domain::buffer::Buffer;
-use tx_domain::protocol::Event;
+use tx_domain::protocol::{Event, StampedEvent};
 use tx_store_sqlite::{EVENT_LIMIT, SqliteStore};
 
 type Open<S> = fn(&Path) -> S;
@@ -122,17 +122,17 @@ fn append<S: Store>(store: &mut S, seqs: std::ops::RangeInclusive<u64>) {
     store.commit().expect("commit");
 }
 
-fn event_seqs(after: EventsAfter) -> Vec<u64> {
-    let EventsAfter::Events(events) = after else {
+fn event_seqs(after: Option<Vec<StampedEvent>>) -> Vec<u64> {
+    let Some(events) = after else {
         panic!("expected events, got a gap");
     };
     let mut seqs = Vec::new();
-    for (seq, event) in events {
-        let Event::TxReverted { tx_id, .. } = event else {
+    for stamped in events {
+        let Event::TxReverted { tx_id, .. } = stamped.event else {
             panic!("event changed on the way through the store");
         };
-        assert_eq!(seq, tx_id);
-        seqs.push(seq);
+        assert_eq!(stamped.seq, tx_id);
+        seqs.push(stamped.seq);
     }
     seqs
 }
@@ -155,7 +155,7 @@ fn rolled_back_delta_leaves_nothing<S: Store>(open: Open<S>) {
     assert!(snapshot.tx_log.is_empty());
 }
 
-fn writes_without_begin_are_refused<S: Store>(open: Open<S>) {
+fn writes_without_begin_are_refused(open: Open<SqliteStore>) {
     let db = TempDb::new("no-begin");
     let mut store = open(&db.path());
 
@@ -168,10 +168,12 @@ fn writes_without_begin_are_refused<S: Store>(open: Open<S>) {
             .expect("load")
             .is_none()
     );
-    assert!(matches!(
-        store.events_after(0).expect("events"),
-        EventsAfter::Events(events) if events.is_empty()
-    ));
+    assert!(
+        store
+            .stamped_events_after(0)
+            .expect("events")
+            .is_some_and(|events| events.is_empty())
+    );
 }
 
 fn racing_writers_both_commit_in_order<S: Store + 'static>(open: Open<S>) {
@@ -282,56 +284,50 @@ fn killed_writer_leaves_the_last_commit<S: Store>(open: Open<S>, child_test: &st
     assert_eq!(ids, vec![4]);
 }
 
-fn events_after_returns_exactly_the_later_events<S: Store>(open: Open<S>) {
+fn events_after_returns_exactly_the_later_events(open: Open<SqliteStore>) {
     let db = TempDb::new("events");
     let mut store = open(&db.path());
     append(&mut store, 1..=3);
     append(&mut store, 4..=6);
 
     assert_eq!(
-        event_seqs(store.events_after(0).expect("all")),
+        event_seqs(store.stamped_events_after(0).expect("all")),
         vec![1, 2, 3, 4, 5, 6]
     );
-    assert_eq!(event_seqs(store.events_after(4).expect("tail")), vec![5, 6]);
     assert_eq!(
-        event_seqs(store.events_after(6).expect("none")),
+        event_seqs(store.stamped_events_after(4).expect("tail")),
+        vec![5, 6]
+    );
+    assert_eq!(
+        event_seqs(store.stamped_events_after(6).expect("none")),
         Vec::<u64>::new()
     );
     assert_eq!(
-        event_seqs(store.events_after(9).expect("ahead")),
+        event_seqs(store.stamped_events_after(9).expect("ahead")),
         Vec::<u64>::new()
     );
 }
 
-fn missing_events_report_a_gap<S: Store>(open: Open<S>) {
+fn missing_events_report_a_gap(open: Open<SqliteStore>) {
     let db = TempDb::new("gap");
     let mut store = open(&db.path());
     append(&mut store, 5..=7);
 
-    assert!(matches!(
-        store.events_after(0).expect("old"),
-        EventsAfter::Gap
-    ));
-    assert!(matches!(
-        store.events_after(3).expect("old"),
-        EventsAfter::Gap
-    ));
+    assert!(store.stamped_events_after(0).expect("old").is_none());
+    assert!(store.stamped_events_after(3).expect("old").is_none());
     assert_eq!(
-        event_seqs(store.events_after(4).expect("fresh")),
+        event_seqs(store.stamped_events_after(4).expect("fresh")),
         vec![5, 6, 7]
     );
 }
 
-fn cursor_older_than_the_cap_reports_a_gap<S: Store>(open: Open<S>, cap: u64) {
+fn cursor_older_than_the_cap_reports_a_gap(open: Open<SqliteStore>, cap: u64) {
     let db = TempDb::new("cap");
     let mut store = open(&db.path());
     append(&mut store, 1..=cap + 5);
 
-    assert!(matches!(
-        store.events_after(4).expect("dropped"),
-        EventsAfter::Gap
-    ));
-    let kept = event_seqs(store.events_after(5).expect("kept"));
+    assert!(store.stamped_events_after(4).expect("dropped").is_none());
+    let kept = event_seqs(store.stamped_events_after(5).expect("kept"));
     assert_eq!(kept.len(), usize::try_from(cap).expect("cap fits"));
     assert_eq!(kept.first(), Some(&6));
     assert_eq!(kept.last(), Some(&(cap + 5)));

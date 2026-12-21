@@ -17,7 +17,7 @@ mod workspace;
 pub use persist::{MAX_CLIENT_SESSIONS, OrderedSessions, PersistDelta};
 pub use run::{HIDDEN_NAMES, Sandbox, run};
 pub use service::{Handled, handle};
-pub use store::{EventsAfter, FileStore, LogDetail, OsFileStore, Store};
+pub use store::{FileStore, LogDetail, OsFileStore, Store};
 pub use tx_lang::reference as exec_reference;
 pub use workspace::{
     FINISHED_TX_LIMIT, InverseSplice, MAX_LOAD_BYTES, TxRecord, TxStatus, WorkspaceSnapshot,

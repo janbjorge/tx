@@ -1,15 +1,17 @@
 //! SQLite adapter for the `Store` port of `tx-app`.
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, TransactionBehavior, params};
+#[cfg(test)]
+use rusqlite::TransactionBehavior;
+use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tx_app::{
-    EventsAfter, InverseSplice, LogDetail, MAX_CLIENT_SESSIONS, OrderedSessions, PersistDelta,
-    Store, TxRecord, TxStatus, WorkspaceSnapshot,
+    InverseSplice, LogDetail, MAX_CLIENT_SESSIONS, OrderedSessions, PersistDelta, Store, TxRecord,
+    TxStatus, WorkspaceSnapshot,
 };
 use tx_domain::buffer::{Buffer, LineDelta};
 use tx_domain::protocol::{Event, StampedEvent};
@@ -158,6 +160,7 @@ impl SqliteStore {
     }
 
     /// Write one delta in its own write transaction.
+    #[cfg(test)]
     pub fn apply_delta(&mut self, delta: &PersistDelta) -> Result<()> {
         if delta.is_empty() {
             return Ok(());
@@ -193,18 +196,6 @@ impl SqliteStore {
             params![limit],
         )?;
         Ok(())
-    }
-
-    fn events_after(&self, seq: u64) -> Result<EventsAfter> {
-        Ok(match self.stamped_events_after(seq)? {
-            Some(events) => EventsAfter::Events(
-                events
-                    .into_iter()
-                    .map(|stamped| (stamped.seq, stamped.event))
-                    .collect(),
-            ),
-            None => EventsAfter::Gap,
-        })
     }
 
     /// The events after `seq` with the time each was saved, oldest first.
@@ -301,10 +292,6 @@ impl Store for SqliteStore {
 
     fn append_events(&mut self, events: &[(u64, Event)]) -> Result<(), String> {
         SqliteStore::append_events(self, events).map_err(|err| format!("{err:#}"))
-    }
-
-    fn events_after(&self, seq: u64) -> Result<EventsAfter, String> {
-        SqliteStore::events_after(self, seq).map_err(|err| format!("{err:#}"))
     }
 }
 

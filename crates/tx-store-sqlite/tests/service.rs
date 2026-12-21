@@ -11,8 +11,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tx_app::{
-    EventsAfter, FileStore, Handled, LogDetail, MAX_CLIENT_SESSIONS, OsFileStore, PersistDelta,
-    Store, WorkspaceSnapshot, handle,
+    FileStore, Handled, LogDetail, MAX_CLIENT_SESSIONS, OsFileStore, PersistDelta, Store,
+    WorkspaceSnapshot, handle,
 };
 use tx_domain::protocol::{Event, Request, Response};
 use tx_store_sqlite::SqliteStore;
@@ -224,11 +224,12 @@ fn each_event_is_stored_with_the_next_sequence_number() {
         .map(|(seq, _)| *seq)
         .collect();
     assert_eq!(seqs, [1, 2]);
-    let EventsAfter::Events(stored) = Store::events_after(&root.store(), 0).expect("events") else {
+    let Some(stored) = root.store().stamped_events_after(0).expect("events") else {
         panic!("unexpected gap");
     };
     assert_eq!(stored.len(), 2);
-    assert!(matches!(stored[1], (2, Event::Focus { .. })));
+    assert_eq!(stored[1].seq, 2);
+    assert!(matches!(stored[1].event, Event::Focus { .. }));
 }
 
 /// A refused request has no state change to record, so it leaves an
@@ -327,9 +328,6 @@ impl Store for CrashAtCommit {
     fn append_events(&mut self, events: &[(u64, Event)]) -> Result<(), String> {
         Store::append_events(&mut self.0, events)
     }
-    fn events_after(&self, seq: u64) -> Result<EventsAfter, String> {
-        Store::events_after(&self.0, seq)
-    }
 }
 
 #[test]
@@ -377,7 +375,7 @@ fn a_failed_request_rolls_back_every_store_write() {
         actor: ACTOR.into(),
     };
     let _ = root.run_on(&mut CrashAtCommit(root.store()), peek);
-    let EventsAfter::Events(stored) = Store::events_after(&root.store(), 0).expect("events") else {
+    let Some(stored) = root.store().stamped_events_after(0).expect("events") else {
         panic!("unexpected gap");
     };
     assert!(
@@ -615,9 +613,6 @@ impl Store for Recording {
     fn append_events(&mut self, events: &[(u64, Event)]) -> Result<(), String> {
         self.wrote |= !events.is_empty();
         Store::append_events(&mut self.inner, events)
-    }
-    fn events_after(&self, seq: u64) -> Result<EventsAfter, String> {
-        Store::events_after(&self.inner, seq)
     }
 }
 

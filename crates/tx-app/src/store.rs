@@ -262,16 +262,6 @@ pub enum LogDetail {
     Full,
 }
 
-/// The events after a cursor.
-#[derive(Debug)]
-pub enum EventsAfter {
-    /// Each event after the cursor with its sequence number, oldest first.
-    Events(Vec<(u64, Event)>),
-    /// The store no longer holds some events after the cursor. The reader
-    /// must load a full snapshot.
-    Gap,
-}
-
 /// Port for the durable workspace state, so a use case does not depend on
 /// a database. A request runs `begin`, its loads and writes, then `commit`.
 /// A request that never writes runs `begin_read`, its loads, then `commit`.
@@ -305,7 +295,6 @@ pub trait Store {
     /// Append events with their sequence numbers. It needs an open write
     /// transaction. The store keeps only the newest events.
     fn append_events(&mut self, events: &[(u64, Event)]) -> Result<(), String>;
-    fn events_after(&self, seq: u64) -> Result<EventsAfter, String>;
 }
 
 pub struct OsFileStore {
