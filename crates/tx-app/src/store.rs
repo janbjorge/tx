@@ -315,13 +315,11 @@ impl OsFileStore {
     /// `finish` or delete it.
     fn write_temp(&self, rel: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         let abs = self.root.join(rel);
-        let base_name = abs
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("file");
         let pid = std::process::id();
         let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!(".{base_name}.{pid}.{seq}.tx-tmp");
+        // The name has no part of the target name, so a long target name
+        // cannot push the temp name over the limit of the file system.
+        let tmp_name = format!(".tx-{pid}-{seq}.tx-tmp");
         let tmp_path = abs.with_file_name(tmp_name);
         // Create the temp file private, so a 0600 file never has a wider copy.
         let mode = fs::metadata(&abs).map_or(0o666, |meta| meta.permissions().mode());
@@ -540,6 +538,17 @@ mod tests {
             fs::read(dir.path().join("a/b/new.txt")).expect("read"),
             b"one\n"
         );
+    }
+
+    #[test]
+    fn write_all_atomic_accepts_a_file_name_near_the_limit() {
+        let dir = TempDir::new("long-name");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        let name = format!("{}.txt", "n".repeat(246));
+        assert_eq!(name.len(), 250);
+        let files = vec![(PathBuf::from(&name), b"one\n".to_vec())];
+        assert!(store.write_all_atomic(&files).is_ok());
+        assert_eq!(fs::read(dir.path().join(&name)).expect("read"), b"one\n");
     }
 
     #[test]
@@ -922,7 +931,7 @@ mod tests {
         let pid = std::process::id();
         let first = TMP_COUNTER.load(Ordering::Relaxed);
         for seq in first..first + 200 {
-            let link = dir.path().join(format!(".target.txt.{pid}.{seq}.tx-tmp"));
+            let link = dir.path().join(format!(".tx-{pid}-{seq}.tx-tmp"));
             symlink(&victim, link).expect("plant symlink");
         }
 

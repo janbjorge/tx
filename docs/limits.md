@@ -112,7 +112,7 @@ disk-read limits.
 A missing search result therefore does not prove that the text is absent.
 
 `find` and `ls` skip a file whose name is not valid UTF-8.
-They also skip a `.NAME.PID.N.tx-tmp` file, which a killed commit leaves.
+They also skip a `.tx-PID-N.tx-tmp` file, which a killed commit leaves.
 
 `tx peek`, `tx exec`, and `tx reload` load files up to 32 MiB.
 They refuse a larger file with exit code 3, and they stage nothing.
