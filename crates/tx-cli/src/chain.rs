@@ -15,18 +15,24 @@ pub(crate) struct Address {
 /// noise, such as `0 matches` or a truncation notice.
 pub(crate) fn parse_addresses(text: &str) -> Vec<Address> {
     let mut found: Vec<Address> = Vec::new();
+    let mut current: Option<usize> = None;
     for line in text.lines() {
         if let Some(number) = hit_line(line) {
-            if let Some(last) = found.last_mut() {
-                last.lines.push(number);
+            if let Some(index) = current {
+                found[index].lines.push(number);
             }
-        } else if let Some(path) = header_path(line)
-            && !found.iter().any(|seen| seen.path == path)
-        {
-            found.push(Address {
-                path: path.to_string(),
-                lines: Vec::new(),
-            });
+        } else if let Some(path) = header_path(line) {
+            let index = found.iter().position(|seen| seen.path == path);
+            let index = if let Some(index) = index {
+                index
+            } else {
+                found.push(Address {
+                    path: path.to_string(),
+                    lines: Vec::new(),
+                });
+                found.len() - 1
+            };
+            current = Some(index);
         }
     }
     for address in &mut found {
@@ -100,6 +106,15 @@ mod tests {
             .map(|address| address.path)
             .collect();
         assert_eq!(paths, ["a.py", "b.py", "c.py"]);
+    }
+
+    #[test]
+    fn a_repeated_header_takes_the_hits_below_it() {
+        let text = "a.rs@v1\n3:x\nb.rs@v1\n5:y\na.rs@v1\n9:z";
+        let found = parse_addresses(text);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].lines, [3, 9]);
+        assert_eq!(found[1].lines, [5]);
     }
 
     #[test]
