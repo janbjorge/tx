@@ -460,6 +460,20 @@ fn failed_exec_after_external_write_keeps_the_reloaded_version() {
 }
 
 #[test]
+fn reload_by_another_actor_keeps_a_stale_read_of_a_clean_buffer() {
+    let repo = Repo::new("reload-keeps-reads");
+    repo.write("f.txt", "x\nx\nx\nx\nx\n");
+    repo.ok("bot-a", &["peek", "f.txt", "1..5"]);
+    repo.write("f.txt", "y\ny\ny\nx\nx\ny\ny\n");
+    repo.ok("bot-b", &["reload", "f.txt"]);
+
+    // Bot-a still holds v1 of the old text, so its edit must not apply.
+    let out = repo.exec("bot-a", &replace_line("f.txt@v1", 4, "x", &["z"]));
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out));
+    assert_eq!(repo.read("f.txt"), "y\ny\ny\nx\nx\ny\ny\n");
+}
+
+#[test]
 fn tx_dropped_by_the_log_cap_does_not_stay_staged() {
     let repo = Repo::new("log-cap");
     repo.write("a.txt", "start\n");
