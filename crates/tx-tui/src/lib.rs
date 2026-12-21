@@ -422,7 +422,7 @@ impl WatchState {
         self.txs.insert(0, tx);
         self.txs.truncate(MAX_WATCH_TXS);
         self.diff_buffer = DiffBuffer::from_txs(&self.txs, self.script_view);
-        if self.follow || was_empty {
+        if was_empty {
             self.selected = 0;
             self.scroll = 0;
         } else {
@@ -509,11 +509,12 @@ impl WatchState {
     fn push_row(&mut self, row: Row) {
         self.rows.insert(0, row);
         self.rows.truncate(MAX_ROWS);
-        self.row_sel = if self.follow {
-            self.first_visible_row()
+        if self.follow {
+            let first = self.first_visible_row();
+            self.select_row(first);
         } else {
-            (self.row_sel + 1).min(self.rows.len() - 1)
-        };
+            self.row_sel = (self.row_sel + 1).min(self.rows.len() - 1);
+        }
     }
 
     fn toggle_edits_only(&mut self) {
@@ -1895,6 +1896,19 @@ mod tests {
     }
 
     #[test]
+fn follow_with_agent_filter_keeps_that_agents_tx_selected() {
+    let mut state = sample_state(None, true);
+    apply(&mut state, Event::TxApplied { tx: sample_tx(1, "alice", "a.rs") });
+    state.pick_agent(1);
+    assert_eq!(state.view_actor.as_deref(), Some("alice"));
+
+    apply(&mut state, Event::TxApplied { tx: sample_tx(2, "bob", "b.rs") });
+
+    assert_eq!(state.txs[state.selected].id, 1, "bob's tx must not take the diff pane");
+    assert_eq!(state.rows[state.row_sel].actor, "alice");
+}
+
+#[test]
     fn apply_event_follow_filter_requires_exact_actor_match() {
         let mut state = sample_state(Some("alice".into()), true);
 
