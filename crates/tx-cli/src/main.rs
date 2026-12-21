@@ -395,7 +395,9 @@ fn chained_requests(cmd: &Cmd, actor: &str) -> Option<Result<Vec<Request>>> {
 }
 
 fn read_addresses() -> Result<Vec<chain::Address>> {
-    let text = read_stdin_string("addresses", "pipe tx find or tx ls into this command")?;
+    // No timeout: a pipe from a slow command is not a forgotten heredoc.
+    let mut text = String::new();
+    io::stdin().read_to_string(&mut text)?;
     Ok(chain::parse_addresses(&text))
 }
 

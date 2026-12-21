@@ -1474,6 +1474,30 @@ fn help_texts_list_every_exit_code() {
 }
 
 #[test]
+fn chained_read_waits_for_stdin_past_the_exec_timeout() {
+    let repo = TestRepo::new("chain-slow-stdin");
+    repo.write("a.txt", "one\ntwo\n");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tx"))
+        .arg("--root")
+        .arg(&repo.dir)
+        .args(["outline", "-"])
+        .env_remove("TX_AGENT")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env("TX_EXEC_STDIN_TIMEOUT", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn tx binary");
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    stdin.write_all(b"a.txt@v1\n").expect("write addresses");
+    drop(stdin);
+    let out = child.wait_with_output().expect("wait for tx");
+    assert_eq!(out.status.code(), Some(0), "{}", reply_str(&out));
+}
+
+#[test]
 fn removed_single_edit_subcommands_fail_as_unknown() {
     let repo = TestRepo::new("removed-cmds");
     repo.write("a.txt", "one\n");
