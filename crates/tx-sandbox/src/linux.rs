@@ -123,8 +123,8 @@ impl Sandbox for LinuxSandbox {
     }
 }
 
-/// The cargo home whose `registry` and `git` the view binds writable: `CARGO_HOME`,
-/// else `$HOME/.cargo`. Creates those two dirs, because bwrap fails on a missing source.
+/// The cargo home whose `registry`, `git` and lock file the view binds writable: `CARGO_HOME`,
+/// else `$HOME/.cargo`. Creates those three, because bwrap fails on a missing source.
 /// None when the directory does not exist.
 fn cargo_home() -> Option<PathBuf> {
     let home = std::env::var_os("CARGO_HOME")
@@ -133,9 +133,7 @@ fn cargo_home() -> Option<PathBuf> {
     if !home.is_dir() {
         return None;
     }
-    for name in CARGO_HOME_WRITABLE {
-        fs::create_dir_all(home.join(name)).ok()?;
-    }
+    prepare_cargo_home(&home)?;
     Some(home)
 }
 
@@ -155,10 +153,28 @@ fn check_target(root: &Path, cwd: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The only paths in the cargo home that the view binds writable. The rest
-/// (`bin`, `env`, `config.toml`, ...) stays read-only: a command must not plant a
-/// binary or change the config of the user, even in a file that does not exist yet.
-const CARGO_HOME_WRITABLE: [&str; 2] = ["registry", "git"];
+/// The only paths in the cargo home that the view binds writable: the dirs below and
+/// the lock file. The rest (`bin`, `env`, `config.toml`, ...) stays read-only: a
+/// command must not plant a binary or change the config of the user, even in a file
+/// that does not exist yet.
+const CARGO_HOME_DIRS: [&str; 2] = ["registry", "git"];
+
+/// Cargo takes an exclusive lock on this file when it downloads crates. It is bound
+/// as a file, so it must exist as one.
+const CARGO_HOME_LOCK: &str = ".package-cache";
+
+/// Creates the dirs as dirs and the lock as an empty file, when missing. Keeps content.
+fn prepare_cargo_home(home: &Path) -> Option<()> {
+    for name in CARGO_HOME_DIRS {
+        fs::create_dir_all(home.join(name)).ok()?;
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join(CARGO_HOME_LOCK))
+        .ok()?;
+    Some(())
+}
 
 /// The bubblewrap arguments for one run, up to the `--` before the command.
 /// The later --overlay-src is on top of the earlier one, so staged files
@@ -205,7 +221,7 @@ pub fn bwrap_argv(
     argv.extend(["--bind".to_string(), cache_text.clone(), cache_text]);
     if let Some(home) = cargo_home {
         let home = home.display().to_string();
-        for name in CARGO_HOME_WRITABLE {
+        for name in CARGO_HOME_DIRS.into_iter().chain([CARGO_HOME_LOCK]) {
             let path = format!("{home}/{name}");
             argv.extend(["--bind".to_string(), path.clone(), path]);
         }
@@ -346,6 +362,9 @@ mod tests {
             "--bind",
             "/home/u/.cargo/git",
             "/home/u/.cargo/git",
+            "--bind",
+            "/home/u/.cargo/.package-cache",
+            "/home/u/.cargo/.package-cache",
             "--chdir",
             "/r/sub",
             "--",
@@ -353,6 +372,20 @@ mod tests {
             "test",
         ]);
         assert_eq!(argv(true, Some(Path::new("/home/u/.cargo"))), expected);
+    }
+
+    #[test]
+    fn cargo_home_gets_its_dirs_and_an_empty_lock_file() {
+        let dir = TempDir::new("cargo-home");
+        assert!(prepare_cargo_home(&dir.0).is_some());
+        assert!(dir.0.join("registry").is_dir());
+        assert!(dir.0.join("git").is_dir());
+        assert!(dir.0.join(".package-cache").is_file());
+        // A second call keeps what the first one made, lock content included.
+        fs::write(dir.0.join(".package-cache"), "kept").unwrap();
+        assert!(prepare_cargo_home(&dir.0).is_some());
+        assert_eq!(fs::read(dir.0.join(".package-cache")).unwrap(), b"kept");
+        assert!(!dir.0.join("bin").exists() && !dir.0.join("config.toml").exists());
     }
 
     #[test]
