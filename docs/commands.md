@@ -52,7 +52,8 @@ tx ls [path...] [--match REGEX] [--max N]
 ```
 
 `find` returns at most 50 matches by default.
-It keeps the indentation of a match, trims trailing space, and clips long
+`--max` takes a whole number of 1 or more; `--max 0` is a usage error.
+`find` keeps the indentation of a match, trims trailing space, and clips long
 text, so do not copy that output as file content.
 Ranges use one-based line numbers and include both endpoints.
 Block kinds are `indent`, `brace`, `bracket`, `paren`, and `para`.
@@ -100,6 +101,7 @@ tx exec [--intent TEXT] [--diff] < program
 Quote the heredoc delimiter, as in `tx exec <<'TX'`.
 If stdin stays open with no program for 5 seconds, `exec` fails with exit 2.
 Set `TX_EXEC_STDIN_TIMEOUT` to change the seconds; `0` waits forever.
+A command with a path of `-` has no timeout: it waits for the end of stdin.
 `--intent` explains why the change is necessary.
 `--diff` adds the full diff after the report lines.
 `tx exec --help` prints the notation.
@@ -185,6 +187,8 @@ A rename error can leave earlier files written, and the error lists them.
 
 Reload discards staged content for the selected files.
 Without paths, it selects all loaded buffers.
+A bare reload drops a clean buffer whose file no longer loads.
+A dirty buffer or a named path keeps the load error.
 A multi-file staged transaction requires all its files in the reload request.
 Preserve needed work before you reload.
 The [recovery](recovery.md) guide explains how.
