@@ -12,11 +12,11 @@ tx run -- cargo test
 
 The command sees one view: the repository on disk plus your staged files.
 Its writes live in memory and vanish at exit. Nothing returns to disk.
-`tx run` reads your staged edits once, before the command starts, so
-later edits do not change a running view.
+`tx run` reads your staged edits once, before the command starts.
+Later edits do not change a running view.
 
 - **Linux:** a bubblewrap sandbox (0.11 or later) puts a memory overlay
-  over the repository, with your staged files on top.
+  over the repository. Your staged files go on top.
 - **macOS:** `tx` mounts a small NFS server under `.tx/run/` and starts
   the command there. macOS unmounts the view when `tx` ends.
 
@@ -26,7 +26,7 @@ no crates. If you set `CARGO_TARGET_DIR` yourself, `tx` keeps it.
 
 ## Why not a git worktree
 
-A worktree gives each agent a full copy of the repository, and the staged
+A worktree gives each agent a full copy of the repository. The staged
 edits of other agents sit behind branches and merges. `tx run` shares
 one set of staged buffers (ADR-0003).
 
@@ -41,8 +41,8 @@ one set of staged buffers (ADR-0003).
 
 ## Limits
 
-- `tx run` keeps no output. `target/` and `.tx/` are not in the view, so
-  run a normal build after `tx commit` when you need the build result.
+- `tx run` keeps no output. `target/` and `.tx/` are not in the view.
+  Run a normal build after `tx commit` when you need the build result.
 - A file that a staged edit deletes still shows in the view.
 - On macOS, the NFS server listens on loopback, so every local user can
   connect while a run is active. Do not use `tx run` on a Mac that you

@@ -14,7 +14,8 @@ Run `tx <command> --help` for the flags of your version.
 
 Without `--root`, `tx` searches upward for the nearest `.tx/`.
 Outside a workspace, every command except `tx init` exits `2`.
-Paths are relative to the workspace root, and paths inside `.tx/` are refused.
+Paths are relative to the workspace root.
+`tx` refuses paths inside `.tx/`.
 A nested `.tx/` starts a separate workspace.
 
 Without an actor name, a Claude Code session uses `session-` and the first 8
@@ -27,7 +28,7 @@ Otherwise the actor is `agent`.
 tx init
 ```
 
-This creates `.tx/state.db` and a `.tx/.gitignore` that ignores the folder.
+This creates `.tx/state.db` and a `.tx/.gitignore` that ignores the directory.
 It sets `.tx/` to mode `0700` so other users cannot read staged text.
 For a workspace from an older `tx`, run `chmod 700 .tx` once.
 
@@ -45,7 +46,7 @@ tx ls [path...] [--match REGEX] [--max N]
 ```
 
 `find` returns 50 matches by default.
-Its output is trimmed, so do not copy it as file content.
+`find` trims its output, so do not copy it as file content.
 Ranges are one-based and include both ends.
 The [buffer model](concepts.md#how-blocks-select-a-larger-piece-of-text) lists
 the block kinds.
@@ -72,7 +73,8 @@ It stages changes in buffers and leaves disk files alone.
 tx exec [--intent TEXT] [--diff] < program
 ```
 
-`--intent` records why, and `--diff` adds the full diff to the report.
+`--intent` records the reason.
+`--diff` adds the full diff to the report.
 The [edit program guide](exec.md#run-a-program) covers quoting, versions, and
 errors.
 
@@ -115,11 +117,12 @@ It writes whole files, so it refuses a file with another actor's staged edits
 and writes nothing.
 The error names those transactions.
 `--all` writes such a file with every actor's edits.
+
 Without paths, commit selects the dirty files where you staged edits.
 Each file is atomic, but several files are not: see
 [limits](limits.md#what-a-transaction-does-not-guarantee).
 
-**Reload** discards staged content for the selected files, or all loaded
+**Reload** discards staged text for the selected files, or all loaded
 buffers.
 Preserve needed work first: see
 [recovery](recovery.md#a-file-changed-on-disk).

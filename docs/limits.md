@@ -1,8 +1,8 @@
 # Limits and guarantees
 
 `tx` lets you review a change before it touches disk.
-It does not prove the code is correct. An `OK` means `tx` accepted the edit,
-and a passing test before commit does not validate it.
+It does not prove the code is correct. An `OK` means `tx` accepted the edit.
+A passing test before commit does not validate it.
 The agent must still test.
 
 ## What tx guarantees
@@ -24,15 +24,15 @@ A commit is atomic per file, not across the whole selection.
 A temporary file error writes nothing.
 A rename error can leave earlier files on disk and the rest staged.
 The error lists the files that reached disk.
-Check `tx status` and the disk before you retry, and never report the whole
-change as committed.
+Check `tx status` and the disk before you retry.
+Never report the whole change as committed.
 
-If later edits cancel earlier ones, no file is written, but the
+If later edits cancel earlier ones, `tx` writes no file, but the
 transactions still count as committed.
 `tx undo` refuses a transaction after a commit wrote one of its files.
 See [finish or recover](commands.md#finish-or-recover).
-Disk checks do not lock out external editors, so avoid writes during a
-commit.
+Disk checks do not block external editors, so do not write the files
+during a commit.
 
 ## Persistence has a crash window
 
@@ -55,8 +55,9 @@ An older `tx` refuses a newer database, so upgrade `tx`.
 ## Idle state expires
 
 After 30 days without a save, `tx` drops a file's state and read records.
-The file then loads as `@v1`, and an edit that names an old version fails
-with `STALE` if the file changed. Read the file again.
+The file then loads as `@v1`.
+An edit that names an old version fails with `STALE` if the file changed.
+Read the file again.
 A file with staged edits never expires.
 
 ## Text files and size limits
@@ -64,8 +65,8 @@ A file with staged edits never expires.
 `tx` edits UTF-8 text lines and has no syntax tree.
 A substitution also changes the same text in a comment.
 
-- A file that mixes CRLF and LF is refused. Convert it to one style, then
-  run `tx reload`.
+- `tx` refuses a file that mixes CRLF and LF. Convert it to one style,
+  then run `tx reload`.
 - A UTF-8 byte order mark stays at byte 0, outside line 1.
 - Blocks skip `//`, `/* */`, and `#` comments. `#fff` is not a comment.
 - On disk, search skips content over 8 MiB, invalid UTF-8, and NUL bytes.
@@ -88,10 +89,10 @@ See [Edit programs](exec.md).
 Commit the file's staged edits first.
 Then use `git rm`, `git mv`, `rm`, or `mv`.
 
-A gone file with staged edits stops `tx commit` with exit code 4 and
+A missing file with staged edits stops `tx commit` with exit code 4 and
 `STALE`.
-Run `tx reload <path>` to drop those edits, then stage them again at the
-new path.
+Run `tx reload <path>` to drop those edits.
+Then stage them again at the new path.
 
 ## A commit replaces the file
 
@@ -114,11 +115,11 @@ Otherwise,
 - On macOS, a crash leaves the mount for about 8 s, with I/O errors.
 - On Linux, the view binds only `registry`, `git`, and `.package-cache` of
   the cargo home as writable.
-- On Linux, `tx run` refuses a `CARGO_TARGET_DIR` folder that holds the
-  repository or the start folder.
+- On Linux, `tx run` refuses a `CARGO_TARGET_DIR` directory that holds the
+  repository or the start directory.
 
 ## Platform and scope
 
 `tx` uses Unix file APIs.
-Use Linux or macOS; native Windows is not supported.
-`tx` coordinates one local workspace and does not sync between machines.
+Use Linux or macOS. `tx` does not support native Windows.
+`tx` manages one local workspace and does not sync between machines.

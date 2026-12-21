@@ -1,7 +1,7 @@
 # How we evaluate tx
 
-We hand an agent a real code change and check that it can make it with
-`tx` alone.
+We give an agent a real code change and check that it can make the
+change with `tx` alone.
 
 ## How a task is scored
 
@@ -14,8 +14,8 @@ one to three text files. Each commit becomes a task.
 file tool. The runner compares the workspace with the "after" files. A
 task passes only when every file matches.
 
-The run reports two rates. Final pass counts tasks that end right. First
-try counts tasks accepted without a retry.
+The run reports two rates. Final pass counts tasks that end with the
+correct files. First try counts tasks that pass without a retry.
 
 ## What we measured
 
@@ -28,10 +28,10 @@ change ships only when it breaks 0 tasks.
 
 ## What the numbers do not show
 
-A pass shows only that the files match the real commit. The agent gets the
-diff, so the test measures the edit language, not how well an agent finds
-the change. The large run used one model, and it may have seen older
-commits.
+A pass shows only that the files match the real commit. The agent gets
+the diff, so the test measures the edit language. It does not measure
+how well an agent finds the change. The large run used one model. That
+model may have seen older commits.
 
 ## Run it yourself
 

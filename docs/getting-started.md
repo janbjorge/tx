@@ -43,7 +43,7 @@ more control.
 - Script an install: set `TX_CLI_INSTALL_DIR` or
   `TX_CLI_NO_MODIFY_PATH=1` on `sh`, not on `curl`.
 - Add the skill without Node.js: copy `.agents/skills/tx/` from this
-  repository or a release archive into your agent's skills folder.
+  repository or a release archive into your agent's skills directory.
 
 For enforcement hooks in Claude Code, install the plugin instead of the
 `skills` command. It adds the same skill plus the hooks:
@@ -67,8 +67,9 @@ printf 'Hello, world.\nKeep this line.\n' > greeting.txt
 export TX_AGENT=demo
 ```
 
-`tx init` creates `.tx/` for the staged text. `TX_AGENT` names
-your edits in the log. See [global options](commands.md#global-options).
+`tx init` creates `.tx/` for the staged text. `TX_AGENT` sets the actor
+name that the log records for your edits. See
+[global options](commands.md#global-options).
 
 ## Find and read the target
 
@@ -77,8 +78,8 @@ tx find 'Hello' greeting.txt
 tx peek greeting.txt 1..2
 ```
 
-`tx` reports `greeting.txt@v1`. The [version][version] `v1` goes with the
-line numbers into your edit.
+`tx` reports `greeting.txt@v1`. Use the [version][version] `v1` with the
+line numbers in your edit.
 
 ## Stage a verified edit
 

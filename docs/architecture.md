@@ -22,8 +22,8 @@ and programs in memory.
 The core defines behavior and ports, the external operations it needs.
 Adapters supply them (hexagonal design).
 `tx-domain` and `tx-lang` use no filesystem, network, or Tokio code.
-`tx-app` reaches files only through its `FileStore` port, so tests can
-simulate a disk failure with an in-memory store.
+`tx-app` reaches files only through its `FileStore` port.
+Tests can therefore simulate a disk failure with an in-memory store.
 `just layers` checks these rules in CI.
 
 ![Crates depend inward toward tx-domain and tx-lang.][dependencies]
@@ -38,7 +38,7 @@ An agent reads part of a file and gets text, line numbers, and a version:
 tx peek src/main.rs 1..40
 ```
 
-The agent sends that version back with `tx exec`. Then:
+The agent sends that version back with `tx exec`. Then `tx` does these steps:
 
 1. `tx-cli` builds the request. `tx-local` runs it in the same process.
 2. `tx-app` parses the program with `tx-lang` before it selects any line.
@@ -70,14 +70,15 @@ A review terminal needs the full state, not only later events.
 Every 100 ms it reads the events after that number and applies them in order.
 
 The database keeps the newest 1000 events.
-A gap in the numbers means missed events, so the client loads a new snapshot.
+A gap in the numbers means missed events. The client then loads a new
+snapshot.
 Named sessions also restore saved view state.
 Other clients can use the same snapshot and session contract.
 
 ## Explore the source
 
-Source: [domain][domain], [use cases][app], [local runner][local], [SQLite
-store][store], [TUI][tui], [CLI][cli].
+Read the source here: [domain][domain], [use cases][app], [local
+runner][local], [SQLite store][store], [TUI][tui], [CLI][cli].
 
 [dependencies]: images/dependency-direction.svg
 [domain]: https://github.com/janbjorge/tx/tree/main/crates/tx-domain/src

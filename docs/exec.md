@@ -23,8 +23,8 @@ tx exec [--intent <INTENT>] [--root <ROOT>] [--agent <AGENT>] [--diff] < program
 - `--diff` prints the full unified diff, not the compact boundary view.
 - `tx exec --help` prints the full notation.
 
-If no program arrives within 5 seconds, `tx exec` exits 2, so a forgotten
-heredoc does not hang.
+If no program arrives within 5 seconds, `tx exec` exits 2. A forgotten
+heredoc then does not hang.
 
 ## The six verbs
 
@@ -54,8 +54,8 @@ replace
 end
 ```
 
-`tx` writes `with` exactly as written, in every verb. It never reindents:
-give each new line its file indent.
+`tx` writes `with` exactly as written, in every verb. It never reindents.
+Give each new line its file indent.
 
 ### delete
 
@@ -107,7 +107,7 @@ or `after last line`, with no `where`.
 ### move
 
 `move` cuts a target and inserts it at a place in the same file or another
-file. The program never repeats the moved text, which saves tokens and
+file. The program never repeats the moved text. This saves tokens and
 avoids typos.
 
 ![move transfers a target block to another place or file](images/verb-move.svg)
@@ -129,7 +129,7 @@ end
 
 Fields before `to` describe the source. `to` names the destination file, even
 in a move inside one file, and the place after it says where. `move` takes
-exactly one source file. To bring decorators or doc comments along, move the
+exactly one source file. To keep decorators or doc comments, move the
 `lines N..N` span.
 
 ### sub
@@ -155,7 +155,7 @@ sub
 end
 ```
 
-- `expect` is required. It counts across all listed files together. A
+- `sub` needs `expect`. `expect` counts across all listed files together. A
   different count rejects the program.
 - `find` is a regex that matches line by line, like `tx find`. Escape
   `. ( ) [ ] { } * + ? ^ $ | \` with a backslash for literal text.
@@ -173,7 +173,7 @@ line that `find` matches. `tx` refuses if `find` matches several lines.
 
 `create` makes a new file from `with`. Give one path, with no version. No
 file can have the path, on disk or in an earlier staged `create`. `tx commit`
-makes missing folders.
+makes missing directories.
 
 ```text
 create
@@ -201,8 +201,8 @@ Four targets select lines in `replace`, `delete`, `move`, and scoped `sub`:
 | `region` | `from`, `until` | From the `from` line down to the line above the next `until` line. |
 
 Zero or several matches fail. If several lines contain the `where` text,
-`tx` takes the one line whose whole text, apart from edge spaces, equals
-it, and adds a `note:`. The `from` field follows the same rule.
+`tx` takes the one line whose whole text equals it, apart from edge spaces.
+`tx` also adds a `note:`. The `from` field follows the same rule.
 
 ### Versions and conflicts
 
@@ -218,7 +218,7 @@ valid. An edit that names the pre-edit version still lands correctly.
 Text targets (`line`, `block`, `region`) run against the current buffer.
 They check for edits by other actors since your version, or since your last
 read. For a `block` or `region`, a deletion right below the lines also
-conflicts, because it may have cut the block's last lines.
+conflicts, because it can cut the last lines of the block.
 
 ### Several files in one statement
 
@@ -229,11 +229,11 @@ statements.
 
 ## Plan for one request
 
-Each agent call costs a round trip. Read every target first, then send one
-program for the whole task.
+Each agent call costs a round trip. Read every target first. Then send
+one program for the whole task.
 
 Every statement sees the files as they were before the program. So no
-statement shifts another's line numbers, and order does not matter. Two
+statement shifts the line numbers of another. Order does not matter. Two
 statements on the same line, or two inserts at one place, reject the
 program.
 
@@ -242,7 +242,7 @@ Split the work only when a later edit depends on text you must read first.
 ## The rules
 
 The notation has one spelling for each meaning. `tx` infers and repairs
-nothing: a wrong form is an error that says what to write. A path is
+nothing. A wrong form is an error that says what to write. A path is
 `src/a.py`, or `src/a.py@v3` for a span.
 
 | Of | Rule |
@@ -255,8 +255,8 @@ nothing: a wrong form is an error that says what to write. A path is
 | Empty value | An empty `with` is one empty line, and in `sub` an empty replacement. An empty `first` or `last` checks that the line has no text. An empty `where`, `from`, `until`, or `find` is an error. |
 | Order | Fields follow the synopsis order and appear once. In `move`, `where` may appear on both sides of `to`. |
 | Counts | `with` has one or more lines, but exactly one in `sub`. `file` has one or more paths, but exactly one in `move` and `create`. |
-| Words | Verbs, field names, target and place words, and `@v` are lowercase. No comments. Use `--intent` for the reason. |
-| Line ends | LF only. A CR is an error. |
+| Words | Verbs, field names, target and place words, and `@v` are lowercase. The notation has no comments. Use `--intent` for the reason. |
+| Line ends | Use LF only. A CR is an error. |
 
 ## Results, errors, and exit codes
 

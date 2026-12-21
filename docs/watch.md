@@ -49,8 +49,8 @@ view. See [finish or recover](commands.md#finish-or-recover).
 
 ## Close and reopen
 
-Closing the view keeps staged changes. Reopen the same session to restore
-your selection, search, and filters. See the
+When you close the view, tx keeps staged changes. Reopen the same
+session to restore your selection, search, and filters. See the
 [client recovery protocol](architecture.md#recover-a-live-client).
 
 ## Help a human review your work

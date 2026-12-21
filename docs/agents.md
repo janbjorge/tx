@@ -1,7 +1,7 @@
 # Work with coding agents
 
 An agent can prepare edits while your files on disk stay untouched.
-You review the whole task, then decide what reaches disk; see
+You review the whole task and then decide what reaches disk. See
 [why your editor still shows the old text](concepts.md#why-your-editor-still-shows-the-old-text).
 
 ## Give the agent a clear task
@@ -12,10 +12,10 @@ Say what result you want and how to deliver it:
 > Keep the changes staged so I can review them before commit.
 > Explain what changed and which checks still need to run.
 
-For a complete fix, ask the agent to test with `tx run` and then commit
-only the files that pass; see
+For a complete fix, ask the agent to test with `tx run`.
+Then ask it to commit only the files that pass; see
 [test staged edits, then commit what passes](workflow.md#test-staged-edits-then-commit-what-passes).
-A passing check does not prove the change is correct; see
+A passing check does not prove that the change is correct. See
 [limits](limits.md).
 
 Give the agent the [bundled skill][skill] or [agent index][index].
@@ -44,9 +44,11 @@ A name labels transactions; it does not reserve a file.
 ## Let agents handle coordinates
 
 You do not track line numbers.
-The agent finds with `tx find`, reads with `tx peek`, keeps the returned
-`path@vN`, and writes a `tx exec` program with text anchors and a short
-`--intent` that gives the reason, such as "use the configured timeout".
+The agent finds text with `tx find` and reads it with `tx peek`.
+It keeps the returned `path@vN`.
+It writes a `tx exec` program with text anchors.
+The program has a short `--intent` that gives the reason, such as
+"use the configured timeout".
 The `OK` reply confirms the edit and gives the new version.
 
 When another agent edits the same file, `tx` shifts the saved
@@ -71,8 +73,9 @@ A `sub` statement can update several files; see [`sub`](exec.md#sub).
 
 ## Review shared work and choose the commit step
 
-Run `tx watch` to follow the task live, `tx watch --follow worker-a` for
-one agent, and `tx agents` for a summary; see the
+Run `tx watch` to follow the task live.
+Use `tx watch --follow worker-a` for one agent and `tx agents` for a
+summary. See the
 [watch guide](watch.md#open-the-live-view).
 
 A commit refuses a file that also holds another agent's staged changes.
@@ -89,8 +92,8 @@ It lists the checks it ran and the checks it could not run.
 Optional [enforcement hooks][hooks] redirect supported existing-file edit
 tools to `tx` when `TX_ENFORCE=1`.
 Configure the hook for your host before you enable it.
-They do not block every disk write: new files and shell commands stay
-allowed.
+The hooks do not block every disk write: new files and shell commands
+stay allowed.
 A separately configured stop hook asks the agent to commit before
 finishing.
 Use edit hooks alone when the handoff must leave changes staged.

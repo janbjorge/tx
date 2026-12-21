@@ -1,21 +1,21 @@
 # Recover from conflicts
 
 A rejected edit usually means someone else changed the text first. `tx`
-stops the edit so nothing is lost. Read the error, fix the cause, then
+stops the edit and keeps all text. Read the error, fix the cause, then
 retry.
 
 ## An edit overlaps another change
 
 Two agents read the same function and both replace it. The second edit
 returns `CONFLICT` (exit `4`). The reply names the other transaction and
-shows the current lines and version. Find out who changed it and why:
+shows the current lines and version. Find who changed it and why:
 
 ```sh
 tx log src/main.rs
 ```
 
-If your change is still needed,
-submit a new program with the current version. Never retry the stale edit.
+If your change is still needed, submit a new program with the current
+version. Never retry the stale edit.
 If the two changes do not clearly combine, ask the human. A newer version
 number does not settle that. See the [buffer model](concepts.md).
 
@@ -24,7 +24,7 @@ number does not settle that. See the [buffer model](concepts.md).
 A `where` field must locate exactly one line. One bad match rejects the
 whole program. The reply has one error per failed statement and names the
 program line. It shows the lines as they read now. Pick text that
-identifies your target, then resubmit with the current version. The rules
+identifies your target. Then resubmit with the current version. The rules
 are in [targets and places](exec.md#targets-and-places).
 
 ## A substitution fails
@@ -38,7 +38,7 @@ number only after you confirm which substitutions you want.
 ## A file changed on disk
 
 `STALE` (exit `4`) means a disk file differs from its stored baseline at
-commit time. An editor may have saved it while an agent held staged edits.
+commit time. An editor may save it while an agent holds staged edits.
 `tx` refuses to overwrite the outside change. Save what you need before
 you reload:
 
@@ -59,15 +59,15 @@ tx reload src/main.rs src/config.rs
 
 A transaction that touched several files needs all of them in the request.
 `tx` rejects a partial reload. Without paths, `tx reload` drops every open
-buffer. After a reload or an outside change, older versions are stale. Read
-again, then reapply the edit on the new versions.
+buffer. After a reload or an outside change, older versions are stale.
+Read again. Then reapply the edit on the new versions.
 
 ## A commit fails during a disk write
 
-A rename error can leave earlier files written and later files staged, and
-`tx undo` refuses that transaction. Run `tx status` to find the dirty
-buffers left. Compare the
-disk files with your intent, fix the I/O problem, and commit the rest. See
+A rename error can leave earlier files written and later files staged.
+Then `tx undo` refuses that transaction. Run `tx status` to find the
+dirty buffers that remain. Compare the disk files with your intent. Fix
+the I/O problem, then commit the rest. See
 [what a transaction does not guarantee](limits.md#what-a-transaction-does-not-guarantee).
 
 ## The watch client stops or a command crashes
@@ -79,7 +79,7 @@ Staged content lives in `.tx/state.db`, not in your terminal. Closing
 tx watch --session review
 ```
 
-A failed save exits `5` and keeps no changes: check disk space and
+A failed save exits `5` and keeps no changes. Check disk space and
 permissions on `.tx/`. After a crash, see the
 [persistence limits](limits.md#persistence-has-a-crash-window).
 

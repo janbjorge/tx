@@ -8,14 +8,14 @@ undo, and commit to disk when ready.**
 [![License: MIT][license-badge]](LICENSE)
 
 Coding agents usually write straight to disk, one file at a time.
-Half-finished edits break your working tree before you can review them.
+Unfinished edits break your working tree before you can review them.
 When two agents edit the same file, shifted line numbers cause silent
 overwrites or wasted retries.
 
 `tx` puts a local staging area in front of your files.
 An agent stages an entire multi-file change as one atomic program.
-Parallel edits rebase automatically when unrelated lines move, and
-overlapping edits fail loudly instead of clobbering each other.
+Parallel edits rebase automatically when unrelated lines move.
+Overlapping edits fail and do not overwrite each other.
 Your working files on disk stay untouched until you run `tx commit`.
 
 ![Disk stays untouched until tx commit](docs/images/overview.svg)
@@ -69,30 +69,30 @@ tx commit            # write selected files to disk atomically per file
 
 ## What problems tx solves
 
-- **Unfinished agent edits on disk**: keep changes staged until
-  you review them with `tx diff` or follow them live in `tx watch`.
+- **Unfinished agent edits on disk**: `tx` keeps changes staged.
+  Review them with `tx diff` or follow them live in `tx watch`.
 - **Multi-file refactors without partial state**: group edits across
   several files into one `tx exec` program. All statements succeed
   together, or none apply.
 - **Parallel agents colliding on one file**: `tx` tracks buffer versions
-  (`src/main.rs@v3`) and rebases line numbers past earlier edits above
-  your target. Overlapping edits return a conflict instead of overwriting
+  (`src/main.rs@v3`). It rebases line numbers past earlier edits above
+  your target. Overlapping edits return a conflict and do not overwrite
   work.
 - **Noisy tool round trips**: six verbs (`replace`, `delete`, `insert`,
   `move`, `sub`, `create`) let an agent target lines, blocks, or regions
-  in one request without an MCP server or language-specific AST parsers.
+  in one request. The agent needs no MCP server or language-specific AST
+  parsers.
 - **Safe handoff**: `tx diff` prints staged work as a unified patch that
   `git apply` accepts, without touching the working tree.
 
 `tx` checks edit placement and expected match counts, not code
 correctness.
 Builds and tests read disk files.
-To build on your staged edits without a commit, run `tx run -- <cmd>`
+To use your staged edits without a commit, run `tx run -- <cmd>`
 (see the [run guide](docs/run.md)).
-Otherwise, commit the required files before you
-run them.
-A `tx commit` writes files atomically one at a time, and does not create
-a Git commit.
+Otherwise, commit the files that the build or test needs.
+A `tx commit` writes files to disk atomically per file and does not
+create a Git commit.
 See [limits and guarantees](docs/limits.md) for the exact boundaries.
 
 ## Install
@@ -108,17 +108,19 @@ npx skills add janbjorge/tx -g
 ```
 
 This works on macOS and Linux (or WSL2 on Windows) without Rust or
-administrator access. To build from source, add the skill by hand, or
-install the Claude Code plugin with hooks, read
-[install by hand](docs/getting-started.md#install-by-hand).
+administrator access.
+Read [install by hand](docs/getting-started.md#install-by-hand) for a
+source build, a manual skill install, or the Claude Code plugin with
+hooks.
 
 ## Start using tx
 
 Follow [install and try tx](docs/getting-started.md) to run a complete
 first edit in two minutes.
 Read [edit programs](docs/exec.md) to see all six verbs with visual
-examples, and [review, test, and share changes](docs/workflow.md) for the
-daily workflow.
+examples.
+Read [review, test, and share changes](docs/workflow.md) for the daily
+workflow.
 
 To use `tx` with a coding agent, read
 [work with coding agents](docs/agents.md). Agents can also read the

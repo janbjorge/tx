@@ -1,7 +1,7 @@
 # tx
 
 Coding agents edit your files directly. By the time you look, several
-files have changed, and backing out means picking through Git. `tx`
+files have changed. To back out, you must pick through Git. `tx`
 puts a staging area between the agent and your disk. Edits land in
 memory first. You review and test them, then decide what reaches disk.
 
@@ -47,4 +47,4 @@ lands, not whether the code is correct. A commit writes each file
 atomically, but not all files as one unit; see
 [limits](limits.md#what-a-transaction-does-not-guarantee).
 
-Next: [install and try tx](getting-started.md).
+Next, read [install and try tx](getting-started.md).

@@ -2,13 +2,14 @@
 
 Review answers two questions: does the change match the task, and is it
 ready to test? `tx` keeps that decision separate from writing files.
-To start from an empty directory, see [install and try tx](getting-started.md).
+To start from an empty directory, see
+[install and try tx](getting-started.md).
 
 ## Understand what changed
 
 `tx status` lists files with staged edits. `tx log --limit 10` lists
-transactions and their intent. `tx diff` shows what a commit would write.
-Staged text differs from disk until you commit; see
+transactions and their intent. `tx diff` shows what a commit writes.
+Staged text differs from disk until you commit. See
 [why your editor shows the old text](concepts.md#why-your-editor-still-shows-the-old-text).
 
 Narrow a large review with a file, an actor, or a transaction ID.
@@ -34,15 +35,15 @@ tx undo 12
 Undo reverses only the latest staged transaction. Pass its ID when another
 actor staged it. The rules are in
 [finish or recover](commands.md#finish-or-recover). Undo gives the file a
-new version, so run `tx peek` before your next edit.
+new version. Run `tx peek` before your next edit.
 
 ## Test staged edits, then commit what passes
 
 ![Stage, test with tx run, then commit the files that pass](images/test-then-commit.svg)
 
 A build cannot read staged text in `.tx/`. `tx run` shows it disk plus your
-staged edits, and no other agent sees them. See the [run guide](run.md).
-If a test fails, stage a fix and run it again. Then commit the files that
+staged edits. No other agent sees them. See the [run guide](run.md).
+If a test fails, stage a fix and run the test again. Then commit the files
 pass.
 
 ```sh
@@ -51,7 +52,8 @@ tx commit src/main.rs src/lib.rs
 ```
 
 Commit earlier only when a tool needs the real disk, such as Git.
-`tx commit` does not create a Git commit, so do that after your checks pass.
+`tx commit` does not create a Git commit. Make the Git commit after your
+checks pass.
 Commit rules for shared files are in
 [finish or recover](commands.md#finish-or-recover). After a `STALE` or I/O
 error, see [recovery](recovery.md) and [limits](limits.md).
