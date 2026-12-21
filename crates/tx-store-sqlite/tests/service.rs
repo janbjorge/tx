@@ -985,6 +985,29 @@ fn a_find_runs_again_when_the_state_moved_after_its_probe() {
     }
 }
 
+/// A reload that drops a clean row reverts no staged tx, so it records no
+/// event. It must still make the find run again: the row restarts at v1
+/// and the saved read would name a version of the old row.
+#[test]
+fn a_find_runs_again_when_a_reload_drops_a_clean_row_after_its_probe() {
+    let root = staged_root("find-race-clean");
+    assert_eq!(root.run(commit_all()).exit_code, 0);
+    let mut store = Recording::new(root.store());
+    let dir = root.dir.clone();
+    store.before_begin = Some(Box::new(move || {
+        fs::remove_file(dir.join("src/a.txt")).expect("delete fixture");
+        let mut other = SqliteStore::open(&dir.join("state.db")).expect("open");
+        let files = OsFileStore::new(&dir).expect("open file store");
+        let reload = Request::Reload { paths: Vec::new() };
+        handle(files, &mut other, reload).expect("reload");
+    }));
+    root.run_on(&mut store, find_for("reader", "alpha"))
+        .expect("find");
+    assert_eq!(store.begins, ["begin_read", "begin", "begin"]);
+    let reads = root.snapshot().reads;
+    assert!(reads.is_empty(), "a read outlived its row: {reads:?}");
+}
+
 /// A file store that tries to take the write lock on a second connection
 /// while the request walks the tree.
 struct WalkSpy {

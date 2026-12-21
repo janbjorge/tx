@@ -186,6 +186,7 @@ fn run<F: FileStore, S: Store>(
         }
         other => apply_request(&mut ws, other),
     };
+    record_dropped_rows(&mut ws, acted.as_ref(), &delta, &mut events);
     record_refusal(&mut ws, acted, &response, &mut events);
     record_state_seq(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
@@ -223,6 +224,32 @@ fn run<F: FileStore, S: Store>(
         response,
         events: numbered,
     }))
+}
+
+/// A reload that drops a buffer row also drops its reads, and the file
+/// then restarts at v1. A reload that reverts no staged tx records no
+/// event, so a find probe that read the old row would not see that the
+/// state moved. Record an `Action` event, so that it moves.
+fn record_dropped_rows<F: FileStore>(
+    ws: &mut Workspace<F>,
+    acted: Option<&(String, &'static str, String)>,
+    delta: &PersistDelta,
+    events: &mut Vec<Event>,
+) {
+    let Some((actor, verb, target)) = acted else {
+        return;
+    };
+    if *verb != "reload" || delta.delete_buffers.is_empty() || !events.is_empty() {
+        return;
+    }
+    events.push(Event::Action {
+        actor: actor.clone(),
+        verb: (*verb).into(),
+        target: target.clone(),
+        exit_code: 0,
+        detail: format!("dropped {} buffers", delta.delete_buffers.len()),
+    });
+    ws.record_events(events);
 }
 
 /// A refusal changes no state, so no use case records it. Record an

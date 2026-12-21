@@ -189,6 +189,8 @@ Reload discards staged content for the selected files.
 Without paths, it selects all loaded buffers.
 A bare reload drops a clean buffer whose file no longer loads.
 A dirty buffer or a named path keeps the load error.
+A reload that drops a buffer records an event, also when it reverts no
+staged transaction.
 A multi-file staged transaction requires all its files in the reload request.
 Preserve needed work before you reload.
 The [recovery](recovery.md) guide explains how.

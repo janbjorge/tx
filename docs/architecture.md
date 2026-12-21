@@ -77,6 +77,9 @@ transaction. It does not wait for the write lock.
 `find` also starts in a read transaction. It takes the write lock only
 when it has a read to save. If another request saved state after the
 read, `find` runs again in the write transaction.
+A reload that drops a buffer saves an `Action` event.
+The event moves the state, so a `find` that read the old buffer runs
+again.
 `tx-app` loads the required buffers through `FileStore`.
 `tx-domain` rebases the target coordinates and verifies the intended text.
 An overlapping later edit causes a conflict instead of an overwrite.
