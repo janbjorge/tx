@@ -488,12 +488,13 @@ impl FileStore for OsFileStore {
             if below.components().any(|comp| is_tool_dir(comp.as_os_str())) {
                 continue;
             }
-            let mut found = walk_files(&self.root, &root);
-            // Threads end in any order. Path order is the order of a serial
-            // walk that sorts each folder by name, so `find` output stays stable.
-            found.sort_unstable();
-            out.append(&mut found);
+            out.append(&mut walk_files(&self.root, &root));
         }
+        // Threads end in any order. Path order is the order of a serial
+        // walk that sorts each folder by name, so `find` output stays stable.
+        // Roots can overlap, so one file can come from several walks.
+        out.sort_unstable();
+        out.dedup();
         out
     }
 }
@@ -718,6 +719,26 @@ mod tests {
             .map(PathBuf::from)
             .collect();
         assert_eq!(listed, expected);
+    }
+
+    #[test]
+    fn list_files_lists_each_file_once_when_roots_overlap() {
+        let dir = TempDir::new("overlap");
+        fs::create_dir_all(dir.path().join("sub")).expect("create sub dir");
+        for name in ["a.py", "sub/y.txt", "sub/z.txt"] {
+            fs::write(dir.path().join(name), b"x").expect("write file");
+        }
+        let store = OsFileStore::new(dir.path()).expect("init store");
+
+        let roots: Vec<PathBuf> = ["sub", "sub/y.txt", "a.py"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let expected: Vec<PathBuf> = ["a.py", "sub/y.txt", "sub/z.txt"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(store.list_files(&roots), expected);
     }
 
     #[test]
