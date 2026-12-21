@@ -290,6 +290,9 @@ pub trait Store {
     fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String>;
     /// The newest client sessions, oldest first.
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String>;
+    /// The number of the newest saved event, or 0 before the first save. A
+    /// save needs only this counter, so it loads no snapshot.
+    fn state_seq(&self) -> Result<u64, String>;
     /// Write one delta. It needs an open write transaction.
     fn apply(&mut self, delta: &PersistDelta) -> Result<(), String>;
     /// Append events with their sequence numbers. It needs an open write

@@ -319,6 +319,9 @@ impl Store for CrashAtCommit {
     fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String> {
         Store::dirty_candidates(&self.0)
     }
+    fn state_seq(&self) -> Result<u64, String> {
+        Store::state_seq(&self.0)
+    }
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
         Store::load_client_sessions(&self.0)
     }
@@ -547,6 +550,21 @@ fn a_find_saves_its_read_without_a_rerun() {
     assert_eq!(store.begins, ["begin_read", "begin"]);
 }
 
+/// The save of a probe needs only the event counter. It must not parse
+/// the transaction log again under the write lock.
+#[test]
+fn saving_a_probe_loads_no_second_snapshot() {
+    let root = TempRoot::new("find-counter");
+    let mut store = Recording::new(root.store());
+    let found = root
+        .run_on(&mut store, find_for(ACTOR, "beta"))
+        .expect("find")
+        .response;
+    assert_eq!(found.exit_code, 0, "{}", found.output);
+    assert_eq!(store.begins, ["begin_read", "begin"]);
+    assert_eq!(store.snapshot_loads.get(), 1, "the save loaded the log");
+}
+
 /// Records the transaction kind that each request opens, the snapshot
 /// loads, and whether the request saved anything.
 struct Recording {
@@ -602,6 +620,9 @@ impl Store for Recording {
     }
     fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String> {
         Store::dirty_candidates(&self.inner)
+    }
+    fn state_seq(&self) -> Result<u64, String> {
+        Store::state_seq(&self.inner)
     }
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
         Store::load_client_sessions(&self.inner)

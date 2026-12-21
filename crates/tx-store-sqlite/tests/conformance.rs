@@ -308,6 +308,25 @@ fn events_after_returns_exactly_the_later_events(open: Open<SqliteStore>) {
     );
 }
 
+fn state_seq_reads_the_counter_of_the_open_transaction<S: Store>(open: Open<S>) {
+    let seq_delta = |seq| PersistDelta {
+        state_seq: Some(seq),
+        ..PersistDelta::default()
+    };
+    let db = TempDb::new("state-seq");
+    let mut store = open(&db.path());
+    assert_eq!(store.state_seq().expect("fresh"), 0);
+
+    write(&mut store, &seq_delta(7));
+    assert_eq!(store.state_seq().expect("committed"), 7);
+
+    store.begin().expect("begin");
+    store.apply(&seq_delta(9)).expect("apply");
+    assert_eq!(store.state_seq().expect("in transaction"), 9);
+    store.rollback().expect("rollback");
+    assert_eq!(store.state_seq().expect("rolled back"), 7);
+}
+
 fn missing_events_report_a_gap(open: Open<SqliteStore>) {
     let db = TempDb::new("gap");
     let mut store = open(&db.path());
@@ -503,6 +522,11 @@ fn sqlite_killed_writer_child() {
 #[test]
 fn sqlite_events_after_returns_exactly_the_later_events() {
     events_after_returns_exactly_the_later_events(sqlite);
+}
+
+#[test]
+fn sqlite_state_seq_reads_the_counter_of_the_open_transaction() {
+    state_seq_reads_the_counter_of_the_open_transaction(sqlite);
 }
 
 #[test]

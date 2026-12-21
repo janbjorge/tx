@@ -274,9 +274,7 @@ pub(crate) fn save_probe<S: Store>(
         store.apply(delta)?;
         return Ok(Vec::new());
     }
-    let start_seq = store
-        .load_snapshot_of(LogDetail::Summary, &[])?
-        .map_or(0, |snapshot| snapshot.state_seq);
+    let start_seq = store.state_seq()?;
     let count = u64::try_from(events.len()).unwrap_or(u64::MAX);
     delta.state_seq = Some(start_seq.saturating_add(count));
     save(store, start_seq, events, delta)

@@ -284,6 +284,11 @@ impl Store for SqliteStore {
         SqliteStore::load_client_sessions(self).map_err(|err| format!("{err:#}"))
     }
 
+    fn state_seq(&self) -> Result<u64, String> {
+        let (_, state_seq) = load_counters(&self.conn).map_err(|err| format!("{err:#}"))?;
+        Ok(state_seq)
+    }
+
     fn apply(&mut self, delta: &PersistDelta) -> Result<(), String> {
         self.require_write_transaction()
             .and_then(|()| write_delta(&self.conn, delta))

@@ -49,6 +49,9 @@ impl Store for FakeStore {
     fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
         Ok(Vec::new())
     }
+    fn state_seq(&self) -> Result<u64, String> {
+        Ok(self.snapshot.state_seq)
+    }
     fn apply(&mut self, _delta: &PersistDelta) -> Result<(), String> {
         self.calls.borrow_mut().push("write");
         Ok(())
