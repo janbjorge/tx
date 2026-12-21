@@ -20,6 +20,11 @@ pub const ROOT_ID: u64 = 1;
 /// past it fails with `TooBig` instead of aborting `tx` on allocation.
 const MAX_FILE: u64 = 1 << 30;
 
+/// Largest total of file bytes in the upper layer. Past it a write fails
+/// with `NoSpace`, as on a full disk, before `tx` drives the machine into swap.
+// shortcut: one fixed budget for every run, make it configurable when a repository needs more.
+const MAX_TOTAL: u64 = if cfg!(test) { 1 << 20 } else { 4 << 30 };
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     NotFound,
@@ -34,6 +39,8 @@ pub enum Error {
     Io,
     /// A file would grow past `MAX_FILE`.
     TooBig,
+    /// The upper layer would hold more than `MAX_TOTAL` bytes.
+    NoSpace,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -116,6 +123,8 @@ struct State {
     by_path: BTreeMap<String, u64>,
     by_id: HashMap<u64, String>,
     next_id: u64,
+    /// File bytes held in `upper`.
+    bytes: u64,
 }
 
 impl State {
@@ -151,6 +160,20 @@ impl State {
                 self.by_id.remove(&id);
             }
         }
+    }
+
+    /// Counts `more` file bytes, or refuses them past `MAX_TOTAL`.
+    fn charge(&mut self, more: u64) -> Result<()> {
+        let total = self.bytes.saturating_add(more);
+        if total > MAX_TOTAL {
+            return Err(Error::NoSpace);
+        }
+        self.bytes = total;
+        Ok(())
+    }
+
+    fn release(&mut self, freed: u64) {
+        self.bytes = self.bytes.saturating_sub(freed);
     }
 }
 
@@ -237,12 +260,24 @@ fn keys_below<V>(map: &BTreeMap<String, V>, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Sets path, dropping whatever the upper layer had below it.
-fn put(upper: &mut Map, path: &str, entry: Upper) {
-    for key in keys_below(upper, path) {
-        upper.remove(&key);
+fn file_size(entry: &Upper) -> u64 {
+    match entry {
+        Upper::File { data, .. } => data.len() as u64,
+        _ => 0,
     }
-    upper.insert(path.to_string(), entry);
+}
+
+/// Sets path, dropping whatever the upper layer had below it. Returns the
+/// file bytes that left the layer.
+fn put(upper: &mut Map, path: &str, entry: Upper) -> u64 {
+    let mut freed = 0;
+    for key in keys_below(upper, path) {
+        freed += upper.remove(&key).map_or(0, |old| file_size(&old));
+    }
+    if let Some(old) = upper.insert(path.to_string(), entry) {
+        freed += file_size(&old);
+    }
+    freed
 }
 
 fn is_dir(attr: &Attr) -> bool {
@@ -274,7 +309,7 @@ impl Overlay {
                 let rel = path
                     .to_str()
                     .ok_or_else(|| io::Error::other("view path is not UTF-8"))?;
-                overlay.stage(&mut state.upper, rel, data)?;
+                overlay.stage(&mut state, rel, data)?;
             }
         }
         Ok(overlay)
@@ -284,12 +319,12 @@ impl Overlay {
         self.state.lock().expect("overlay lock poisoned")
     }
 
-    fn stage(&self, upper: &mut Map, rel: &str, data: &[u8]) -> io::Result<()> {
+    fn stage(&self, state: &mut State, rel: &str, data: &[u8]) -> io::Result<()> {
         let mut dir = String::new();
         let parts: Vec<&str> = rel.split('/').collect();
         for part in &parts[..parts.len() - 1] {
             dir = join(&dir, part);
-            match self.attr_of(upper, &dir) {
+            match self.attr_of(&state.upper, &dir) {
                 Ok(attr) if is_dir(&attr) => {}
                 Ok(_) => {
                     return Err(io::Error::other(format!(
@@ -298,19 +333,17 @@ impl Overlay {
                 }
                 Err(_) => {
                     let attr = self.new_attr(Kind::Dir, 0o755, 0);
-                    put(
-                        upper,
-                        &dir,
-                        Upper::Dir {
-                            attr,
-                            opaque: false,
-                        },
-                    );
+                    let entry = Upper::Dir {
+                        attr,
+                        opaque: false,
+                    };
+                    let freed = put(&mut state.upper, &dir, entry);
+                    state.release(freed);
                 }
             }
         }
         let mut attr = self.new_attr(Kind::File, 0o644, data.len() as u64);
-        match self.attr_of(upper, rel) {
+        match self.attr_of(&state.upper, rel) {
             Ok(old) if old.kind == Kind::File => attr.mode = old.mode,
             Ok(_) => {
                 return Err(io::Error::other(format!(
@@ -319,14 +352,15 @@ impl Overlay {
             }
             Err(_) => {}
         }
-        put(
-            upper,
-            rel,
-            Upper::File {
-                data: data.to_vec(),
-                attr,
-            },
-        );
+        state
+            .charge(data.len() as u64)
+            .map_err(|_| io::Error::other("the staged files are larger than a view holds"))?;
+        let entry = Upper::File {
+            data: data.to_vec(),
+            attr,
+        };
+        let freed = put(&mut state.upper, rel, entry);
+        state.release(freed);
         Ok(())
     }
 
@@ -513,10 +547,16 @@ impl Overlay {
     }
 
     /// Makes sure path lives in the upper layer, copying a lower entry up whole.
-    fn copy_up<'a>(&self, upper: &'a mut Map, path: &str) -> Result<&'a mut Upper> {
-        if !upper.contains_key(path) {
-            let meta = self.lower_meta(upper, path).ok_or(Error::NotFound)?;
-            let (lower_path, attr) = (self.lower.join(path), attr_from(&meta));
+    /// A lower file is read without the lock: one big copy must not stall
+    /// every other call.
+    fn copy_up<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        path: &str,
+    ) -> Result<MutexGuard<'a, State>> {
+        if !state.upper.contains_key(path) {
+            let meta = self.lower_meta(&state.upper, path).ok_or(Error::NotFound)?;
+            let (lower_path, mut attr) = (self.lower.join(path), attr_from(&meta));
             let entry = if meta.is_dir() {
                 Upper::Dir {
                     attr,
@@ -532,37 +572,55 @@ impl Overlay {
                 if meta.len() > MAX_FILE {
                     return Err(Error::TooBig);
                 }
-                Upper::File {
-                    data: fs::read(&lower_path).map_err(|err| io_err(&err))?,
-                    attr,
-                }
+                drop(state);
+                let data = fs::read(&lower_path).map_err(|err| io_err(&err))?;
+                state = self.lock();
+                attr.size = data.len() as u64;
+                Upper::File { data, attr }
             } else {
                 return Err(Error::NotSupported);
             };
-            upper.insert(path.to_string(), entry);
+            // Another call can copy up or remove path while the lock is free.
+            if !state.upper.contains_key(path) && self.lower_meta(&state.upper, path).is_some() {
+                state.charge(file_size(&entry))?;
+                state.upper.insert(path.to_string(), entry);
+            }
         }
-        match upper.get_mut(path) {
+        match state.upper.get(path) {
             Some(Upper::Whiteout) | None => Err(Error::NotFound),
-            Some(entry) => Ok(entry),
+            Some(_) => Ok(state),
         }
     }
 
-    fn apply(entry: &mut Upper, set: &SetAttr) -> Result<Attr> {
+    /// Sets the attributes of the upper entry at path. A size change charges
+    /// or releases the bytes that it adds or drops.
+    fn apply(state: &mut State, path: &str, set: &SetAttr) -> Result<Attr> {
         let now = Ts::now();
         if let Some(size) = set.size {
             if size > MAX_FILE {
                 return Err(Error::TooBig);
             }
-            match entry {
-                Upper::File { data, attr } => {
-                    data.resize(usize::try_from(size).map_err(|_| Error::Invalid)?, 0);
-                    (attr.size, attr.mtime) = (size, now);
-                }
-                Upper::Dir { .. } => return Err(Error::IsDir),
+            let len = usize::try_from(size).map_err(|_| Error::Invalid)?;
+            let old = match state.upper.get(path) {
+                Some(Upper::File { data, .. }) => data.len() as u64,
+                Some(Upper::Dir { .. }) => return Err(Error::IsDir),
                 _ => return Err(Error::Invalid),
+            };
+            if size > old {
+                state.charge(size - old)?;
+            } else {
+                state.release(old - size);
+            }
+            if let Some(Upper::File { data, attr }) = state.upper.get_mut(path) {
+                data.resize(len, 0);
+                (attr.size, attr.mtime) = (size, now);
             }
         }
-        let attr = entry.attr_mut().ok_or(Error::NotFound)?;
+        let attr = state
+            .upper
+            .get_mut(path)
+            .and_then(Upper::attr_mut)
+            .ok_or(Error::NotFound)?;
         if let Some(mode) = set.mode {
             attr.mode = mode & 0o7777;
         }
@@ -583,29 +641,36 @@ impl Overlay {
     }
 
     pub fn setattr(&self, path: &str, set: &SetAttr) -> Result<Attr> {
-        let mut state = self.lock();
-        let mut attr = Self::apply(self.copy_up(&mut state.upper, path)?, set)?;
+        let mut state = self.copy_up(self.lock(), path)?;
+        let mut attr = Self::apply(&mut state, path, set)?;
         attr.id = state.id(path);
         Ok(attr)
     }
 
     pub fn write(&self, path: &str, offset: u64, buf: &[u8]) -> Result<Attr> {
-        let mut state = self.lock();
-        let entry = self.copy_up(&mut state.upper, path)?;
-        let Upper::File { data, attr } = entry else {
-            return Err(if matches!(entry, Upper::Dir { .. }) {
-                Error::IsDir
-            } else {
-                Error::Invalid
-            });
+        let mut state = self.copy_up(self.lock(), path)?;
+        let old = match state.upper.get(path) {
+            Some(Upper::File { data, .. }) => data.len(),
+            Some(Upper::Dir { .. }) => return Err(Error::IsDir),
+            _ => return Err(Error::Invalid),
         };
         // A zero-length write changes nothing (POSIX does not extend the file for it).
-        if !buf.is_empty() {
+        let span = if buf.is_empty() {
+            None
+        } else {
             let start = usize::try_from(offset).map_err(|_| Error::Invalid)?;
             let end = start.checked_add(buf.len()).ok_or(Error::Invalid)?;
             if end as u64 > MAX_FILE {
                 return Err(Error::TooBig);
             }
+            state.charge(end.saturating_sub(old) as u64)?;
+            Some((start, end))
+        };
+        let id = state.id(path);
+        let Some(Upper::File { data, attr }) = state.upper.get_mut(path) else {
+            return Err(Error::Invalid);
+        };
+        if let Some((start, end)) = span {
             if end > data.len() {
                 data.resize(end, 0);
             }
@@ -614,13 +679,24 @@ impl Overlay {
             (attr.size, attr.mtime, attr.ctime) = (data.len() as u64, now, now);
         }
         let mut attr = attr.clone();
-        attr.id = state.id(path);
+        attr.id = id;
         Ok(attr)
     }
 
     /// Namespace change in dir: bump its mtime so clients drop cached listings.
-    fn touch(&self, upper: &mut Map, dir: &str) {
-        if let Ok(Upper::Dir { attr, .. }) = self.copy_up(upper, dir) {
+    fn touch(&self, state: &mut State, dir: &str) {
+        if !state.upper.contains_key(dir)
+            && let Some(meta) = self.lower_meta(&state.upper, dir)
+            && meta.is_dir()
+        {
+            let attr = attr_from(&meta);
+            let entry = Upper::Dir {
+                attr,
+                opaque: false,
+            };
+            state.upper.insert(dir.to_string(), entry);
+        }
+        if let Some(Upper::Dir { attr, .. }) = state.upper.get_mut(dir) {
             let now = Ts::now();
             (attr.mtime, attr.ctime) = (now, now);
         }
@@ -651,8 +727,9 @@ impl Overlay {
             return Err(Error::Exists);
         }
         let mut attr = entry.attr_mut().ok_or(Error::Invalid)?.clone();
-        put(&mut state.upper, path, entry);
-        self.touch(&mut state.upper, parent(path));
+        let freed = put(&mut state.upper, path, entry);
+        state.release(freed);
+        self.touch(&mut state, parent(path));
         attr.id = state.id(path);
         Ok(attr)
     }
@@ -688,14 +765,16 @@ impl Overlay {
 
     /// Removes path and everything below it from the view; whiteouts a lower entry.
     fn drop_entry(&self, state: &mut State, path: &str) {
+        let mut freed = 0;
         for key in keys_below(&state.upper, path) {
-            state.upper.remove(&key);
+            freed += state.upper.remove(&key).map_or(0, |old| file_size(&old));
         }
-        state.upper.remove(path);
+        freed += state.upper.remove(path).map_or(0, |old| file_size(&old));
+        state.release(freed);
         if self.lower_meta(&state.upper, path).is_some() {
             state.upper.insert(path.to_string(), Upper::Whiteout);
         }
-        self.touch(&mut state.upper, parent(path));
+        self.touch(state, parent(path));
         state.forget(path);
     }
 
@@ -726,7 +805,12 @@ impl Overlay {
         }
         check_name(to.rsplit('/').next().unwrap_or(to))?;
         let mut state = self.lock();
-        let source = self.attr_of(&state.upper, from)?;
+        let mut source = self.attr_of(&state.upper, from)?;
+        if !is_dir(&source) {
+            // The copy frees the lock, so the checks below run after it.
+            state = self.copy_up(state, from)?;
+            source = self.attr_of(&state.upper, from)?;
+        }
         self.require_dir(&state.upper, parent(to))?;
         if from == to {
             return Ok(());
@@ -763,8 +847,7 @@ impl Overlay {
             }
             taken
         } else {
-            let entry = self.copy_up(&mut state.upper, from)?.clone();
-            state.upper.remove(from);
+            let entry = state.upper.remove(from).ok_or(Error::NotFound)?;
             vec![(from.to_string(), entry)]
         };
         let rest = moved.split_off(1);
@@ -775,7 +858,8 @@ impl Overlay {
         if let Some(attr) = entry.attr_mut() {
             attr.ctime = Ts::now();
         }
-        put(&mut state.upper, to, entry);
+        let freed = put(&mut state.upper, to, entry);
+        state.release(freed);
         state.upper.extend(
             rest.into_iter()
                 .map(|(key, sub)| (format!("{to}{}", &key[from.len()..]), sub)),
@@ -783,8 +867,8 @@ impl Overlay {
         if self.lower_meta(&state.upper, from).is_some() {
             state.upper.insert(from.to_string(), Upper::Whiteout);
         }
-        self.touch(&mut state.upper, parent(from));
-        self.touch(&mut state.upper, parent(to));
+        self.touch(&mut state, parent(from));
+        self.touch(&mut state, parent(to));
         state.forget(to);
         state.move_ids(from, to);
         Ok(())

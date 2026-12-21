@@ -44,6 +44,7 @@ pub(super) fn status(error: Error) -> nfsstat3 {
         Error::NotSupported => nfsstat3::NFS3ERR_NOTSUPP,
         Error::Io => nfsstat3::NFS3ERR_IO,
         Error::TooBig => nfsstat3::NFS3ERR_FBIG,
+        Error::NoSpace => nfsstat3::NFS3ERR_NOSPC,
     }
 }
 
@@ -532,6 +533,7 @@ mod tests {
             (Error::NotSupported, nfsstat3::NFS3ERR_NOTSUPP),
             (Error::Io, nfsstat3::NFS3ERR_IO),
             (Error::TooBig, nfsstat3::NFS3ERR_FBIG),
+            (Error::NoSpace, nfsstat3::NFS3ERR_NOSPC),
         ];
         for (error, expected) in table {
             assert_eq!(status(error), expected, "{error:?}");

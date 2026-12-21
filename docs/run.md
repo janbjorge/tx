@@ -63,6 +63,10 @@ When `tx run` is the foreground job of a terminal, the command gets the
 terminal while it runs. Ctrl-Z then stops the command, and `tx` waits
 until the command continues.
 
+The macOS view keeps the files that the command writes in the memory of
+`tx`, up to 4 GiB in total. Past that limit, a write fails with "No space
+left on device".
+
 The macOS NFS server listens on loopback, so every local user can connect
 to it while a run is active. The server cannot prove who the caller is.
 Do not use `tx run` on a Mac that you share with users you do not trust.

@@ -190,6 +190,25 @@ fn a_write_or_truncate_past_the_cap_is_refused() {
 }
 
 #[test]
+fn writes_past_the_total_budget_are_refused_until_a_remove_frees_space() {
+    let lower = tmp();
+    let overlay = open(&lower.0, &[]);
+    let chunk = vec![7; 600 << 10];
+    for name in ["a", "b"] {
+        overlay.create(name, 0o644).unwrap();
+    }
+    overlay.write("a", 0, &chunk).unwrap();
+    assert_eq!(overlay.write("b", 0, &chunk).unwrap_err(), Error::NoSpace);
+    let grow = SetAttr {
+        size: Some(600 << 10),
+        ..SetAttr::default()
+    };
+    assert_eq!(overlay.setattr("b", &grow).unwrap_err(), Error::NoSpace);
+    overlay.remove("a").unwrap();
+    overlay.write("b", 0, &chunk).unwrap();
+}
+
+#[test]
 fn a_subtree_operation_leaves_a_sibling_with_the_same_prefix_alone() {
     let lower = tmp();
     let overlay = open(&lower.0, &[]);
