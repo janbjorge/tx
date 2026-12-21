@@ -259,7 +259,10 @@ fn second_run_of_the_same_agent_is_refused() {
     let refused = sandbox(&dir.0, "dup")
         .run(&spec(&[]), &sh("exit 0"), &[])
         .unwrap_err();
-    assert!(refused.contains("already has a run in progress"), "{refused}");
+    assert!(
+        refused.contains("already has a run in progress"),
+        "{refused}"
+    );
     signal(&runner, "TERM");
     assert_eq!(runner.wait().expect("wait").code(), Some(143));
     assert_eq!(

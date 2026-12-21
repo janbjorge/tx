@@ -123,7 +123,7 @@ impl Sandbox for LinuxSandbox {
     }
 }
 
-/// The cargo home that the view binds writable: CARGO_HOME, else $HOME/.cargo.
+/// The cargo home that the view binds writable: `CARGO_HOME`, else `$HOME/.cargo`.
 /// None when the directory does not exist.
 fn cargo_home() -> Option<PathBuf> {
     let home = std::env::var_os("CARGO_HOME")
