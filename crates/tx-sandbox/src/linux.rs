@@ -5,6 +5,7 @@
 //! files. The kernel frees the overlay when the last process in the sandbox
 //! ends.
 
+use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -52,7 +53,22 @@ impl Drop for StageGuard {
 pub fn stage_dir(root: &Path, agent: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     root.hash(&mut hasher);
-    std::env::temp_dir().join(format!("tx-run-{agent}-{:016x}", hasher.finish()))
+    let base = stage_base(std::env::var_os("XDG_RUNTIME_DIR"));
+    base.join(format!("tx-run-{agent}-{:016x}", hasher.finish()))
+}
+
+/// The private runtime dir of the user when it is set, else the temp dir.
+/// In a shared temp dir another user can take the stage name first and
+/// block every run.
+fn stage_base(runtime: Option<OsString>) -> PathBuf {
+    let Some(dir) = runtime.map(PathBuf::from) else {
+        return std::env::temp_dir();
+    };
+    if dir.is_absolute() {
+        dir
+    } else {
+        std::env::temp_dir()
+    }
 }
 
 impl Sandbox for LinuxSandbox {
@@ -404,5 +420,14 @@ mod tests {
         }
         assert!(check_target(&root, &cwd, &root.join("target")).is_ok());
         assert!(check_target(&root, &cwd, &dir.0.join("elsewhere")).is_ok());
+    }
+
+    #[test]
+    fn the_stage_is_in_the_runtime_dir_of_the_user_when_it_is_set() {
+        let runtime = Some(OsString::from("/run/user/1000"));
+        assert_eq!(stage_base(runtime), PathBuf::from("/run/user/1000"));
+        for unusable in [None, Some(OsString::new()), Some(OsString::from("run"))] {
+            assert_eq!(stage_base(unusable), std::env::temp_dir());
+        }
     }
 }
