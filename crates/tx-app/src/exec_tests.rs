@@ -1338,6 +1338,27 @@ fn create_refuses_a_file_on_disk_or_in_a_staged_create() {
 }
 
 #[test]
+fn create_refuses_a_path_that_differs_only_by_case() {
+    let upper = "create\n  file\n    | src/N.txt\n  with\n    | upper\nend\n";
+    let lower = "create\n  file\n    | src/n.txt\n  with\n    | lower\nend\n";
+    // Across actors: the staged create is shared, so bob is refused too.
+    let (mut workspace, _) = setup(&[]);
+    run_ok(&mut workspace, upper);
+    let (response, _) = workspace.exec(lower, "bob", "case twin", false);
+    assert_eq!(response.exit_code, 3, "{}", response.output);
+    assert!(
+        response.output.contains("src/n.txt exists"),
+        "{}",
+        response.output
+    );
+    assert!(!workspace.buffers.contains_key(Path::new("src/n.txt")));
+    // Within one program.
+    let (mut workspace, _) = setup(&[]);
+    let output = assert_rejected(&mut workspace, &program(&[upper, lower]), 3);
+    assert!(output.contains("src/n.txt exists"), "{output}");
+}
+
+#[test]
 fn a_program_that_creates_a_file_does_not_also_edit_it() {
     let (mut workspace, _) = setup(&[]);
     let edit = "insert\n  file\n    | src/new.txt\n  place\n    | after last line\n  with\n    | three\nend\n";
