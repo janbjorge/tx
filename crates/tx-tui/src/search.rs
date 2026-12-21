@@ -4,14 +4,12 @@ use super::{Color, Modifier, Regex, RegexBuilder, Span, Style};
 
 pub(super) enum SearchMatcher {
     Regex(Regex),
-    Literal(String),
 }
 
 impl SearchMatcher {
     pub(super) fn is_match(&self, text: &str) -> bool {
         match self {
             Self::Regex(re) => re.is_match(text),
-            Self::Literal(needle) => text.to_lowercase().contains(needle),
         }
     }
 
@@ -26,7 +24,6 @@ impl SearchMatcher {
                 }
                 ranges
             }
-            Self::Literal(_) => Vec::new(),
         }
     }
 }
@@ -49,7 +46,7 @@ pub(super) fn compile_search(query: &str) -> Option<SearchMatcher> {
     {
         return Some(SearchMatcher::Regex(re));
     }
-    Some(SearchMatcher::Literal(query.to_lowercase()))
+    None
 }
 
 pub(super) fn search_match_style() -> Style {
