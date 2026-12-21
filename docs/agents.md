@@ -1,191 +1,99 @@
 # Work with coding agents
 
-An agent should help you reach a result that you can understand and check.
-With `tx`, it can prepare edits while you keep the original files on disk.
-You can review the whole task before those files change.
-The agent can also commit and test the work when that fits your request.
-
-Start with one agent and your normal workflow.
-Add parallel agents when the task benefits from separate areas of work.
-`tx` coordinates edits.
-You still choose the tasks and resolve design questions.
+An agent can prepare edits while your files on disk stay untouched.
+You review the whole task, then decide what reaches disk; see
+[why your editor still shows the old text](concepts.md#why-your-editor-still-shows-the-old-text).
 
 ## Give the agent a clear task
 
-Describe the result you need and how you want the work delivered.
-If you want a review before disk writes, say that explicitly.
-For example, you can give an agent this instruction:
+Say what result you want and how to deliver it:
 
 > Update the timeout setting and its documentation through `tx`.
 > Keep the changes staged so I can review them before commit.
 > Explain what changed and which checks still need to run.
 
-For a complete fix, you can instead ask the agent to test the work and then
-commit the required files.
-The agent should follow that request without adding an unnecessary approval
-step.
-It tests staged edits with `tx run`, so other agents never see unfinished
-work, and it commits only the files whose checks pass.
-A passing check does not prove that the change is correct.
+For a complete fix, ask the agent to test with `tx run` and then commit
+only the files that pass; see
+[test staged edits, then commit what passes](workflow.md#test-staged-edits-then-commit-what-passes).
+A passing check does not prove the change is correct; see
+[limits](limits.md).
 
 Give the agent the [bundled skill][skill] or [agent index][index].
-These describe editing, verification, and recovery.
-The agent uses the CLI directly and does not need an MCP server.
-To install the skill in Claude Code, Codex, Cursor, and other agents,
-read [use tx in Claude Code](getting-started.md#use-tx-in-claude-code).
+The agent uses the CLI directly and needs no MCP server.
+To install the skill, read
+[use tx in Claude Code](getting-started.md#use-tx-in-claude-code).
 
 ## Share the same workspace
 
-All participants need the same workspace root to see the same staged work.
-A workspace root is a directory that contains a `.tx/` directory.
-Run `tx init` once in the project directory to make it a workspace root.
+Agents see the same staged work only inside one workspace root.
+Run `tx init` once in the project directory.
+It refuses a directory that already has `.tx/`.
+Other agents find the root as described in
+[global options](commands.md#global-options).
+
+Name each agent so you can tie changes to tasks:
 
 ```sh
-cd /absolute/path/to/project
-tx init
+export TX_AGENT=worker-a   # in the second shell: worker-b
 ```
 
-Each `tx` command uses the nearest `.tx/` directory at or above its
-current directory, as Git does with `.git`.
-Thus all shells in the project and its subdirectories share one workspace.
-A nested `.tx/` directory starts a separate workspace.
-Outside a workspace, a `tx` command fails with exit code 2.
-
-To use a root from a different directory, set `TX_ROOT` or pass `--root`.
-Replace this example path with your project directory.
-
-```sh
-export TX_ROOT=/absolute/path/to/project
-```
-
-`tx init` refuses a directory that already has a `.tx/` directory.
-
-Give each agent a name so you can connect its changes to its task.
-In the first agent's shell, set its identity.
-
-```sh
-export TX_AGENT=worker-a
-```
-
-In the second agent's shell, use a different name.
-
-```sh
-export TX_AGENT=worker-b
-```
-
-The `--agent <name>` option also sets the actor for a command.
-Without a name, each Claude Code session gets `session-` and the first 8
-characters of its session id.
-Subagents share the session of their parent, so give each one a name.
-An agent name labels transactions; it does not reserve a file.
-A bare `tx undo` refuses to revert another agent's transaction.
+`--agent <name>` sets the actor for one command.
+Subagents share their parent's session, so name each one.
+A name labels transactions; it does not reserve a file.
 
 ## Let agents handle coordinates
 
-You should not need to track line numbers for the agent.
-The agent locates the target with `tx find` and reads it with `tx peek`.
-It keeps the returned `path@vN` together with those line numbers.
-The agent writes a `tx exec` program with text anchors and a short
-`--intent`.
+You do not track line numbers.
+The agent finds with `tx find`, reads with `tx peek`, keeps the returned
+`path@vN`, and writes a `tx exec` program with text anchors and a short
+`--intent` that gives the reason, such as "use the configured timeout".
+The `OK` reply confirms the edit and gives the new version.
 
-For example, an intent such as "use the configured timeout" explains the
-reason for a change.
-An intent such as "edit lines" does not help you review it.
-The `OK` response confirms acceptance and reports the new version.
-The agent does not need another read only to confirm that success.
-
-If another edit moves the target, `tx` adjusts the saved coordinates.
-If a later change overlaps the versioned target, `tx` rejects the edit.
-The agent should read the returned lines and check the other transaction's
-intent before preparing a new edit.
-A text anchor has no version.
-For a text anchor, `tx` checks from the last read of that agent.
-A `tx peek` or a `tx find` match counts as a read.
-If a read leaves out a line that another agent changed, `tx` keeps the
-earlier read.
-If another agent changed the target after that read, `tx` rejects the
-edit with exit code `4`.
-The edits of the agent itself do not cause this conflict.
-Without a read, `tx` checks from the version that it loaded from disk.
-The agent should ask you only when the intended result remains unclear.
-The [buffer model](concepts.md) explains the checks behind this behavior.
+When another agent edits the same file, `tx` shifts the saved
+coordinates. If the edits overlap, `tx` rejects the program with exit code
+`4`. The agent then reads the lines again and checks the other
+transaction's intent.
+[Versions](concepts.md#why-line-numbers-need-a-version) and
+[conflicts](exec.md#versions-and-conflicts) explain the checks.
 
 `tx` edits existing files.
-For a new file, the agent stages a `create` statement in `tx exec`.
-The [file limits](limits.md#new-files-use-a-create-statement) explain
-this.
+A new file needs a `create` statement; see the
+[file limits](limits.md#new-files-use-a-create-statement).
 
 ## Keep related changes together
 
 A configuration change and its documentation often belong in one review.
-The agent writes one `tx exec` program with a statement for each change.
-All statements succeed together in staged buffers, or none apply.
-This does not make the later disk commit atomic across files.
-
-Plan the edit to save round trips.
-The agent reads all targets first.
-Then it sends one program for the change instead of one request for each
-edit.
-The [edit program guide](exec.md#plan-for-one-request) explains how.
-
-For a repeated text change, a `sub` statement can update several files.
-This example requires four substitutions across the two named files.
-
-```sh
-tx exec --intent "use the new name" <<'TX'
-sub
-  file
-    | src/main.rs
-    | src/lib.rs
-  target
-    | all lines
-  find
-    | old_name
-  with
-    | new_name
-  expect
-    | 4
-end
-TX
-```
-
-A wrong count in either file rejects the program.
-The substitution is textual; it does not resolve programming-language
-symbols.
-The `expect` line is always necessary.
+The agent reads all targets first, then sends one `tx exec` program with
+one statement per change.
+All statements apply together or not at all; see the
+[edit program guide](exec.md#plan-for-one-request).
+A `sub` statement can update several files; see [`sub`](exec.md#sub).
 
 ## Review shared work and choose the commit step
 
-Use `tx watch` to follow the task as it develops.
-To follow one agent, run `tx watch --follow worker-a`.
-Use `tx agents` for a summary across agents.
-The [watch guide](watch.md) explains the view.
+Run `tx watch` to follow the task live, `tx watch --follow worker-a` for
+one agent, and `tx agents` for a summary; see the
+[watch guide](watch.md#open-the-live-view).
 
-Decide who writes the shared files as part of the task.
-A commit refuses a file that also holds staged changes of another agent.
-`tx commit --all <path>` writes the changes of every agent in that file.
-Before a commit, check that the selected files contain the work you intend
-to test.
+A commit refuses a file that also holds another agent's staged changes.
+`tx commit --all <path>` writes them all; see
+[finish or recover](commands.md#finish-or-recover).
+Decide who writes shared files.
 
-At handoff, the agent should explain the result and the reason for the
-change.
-It should state whether the work remains staged, reached disk, or became
-a patch.
-It should report the checks it ran and any checks it could not run.
+At handoff, the agent states the result and the reason for it.
+It says whether the work is staged, on disk, or a patch.
+It lists the checks it ran and the checks it could not run.
 
 ## Add enforcement only if you need it
 
-Instructions may be enough for your agent host.
 Optional [enforcement hooks][hooks] redirect supported existing-file edit
 tools to `tx` when `TX_ENFORCE=1`.
-Configure the hook for your host before enabling it.
-
-These hooks do not block every possible disk write.
-New-file creation remains allowed, and shell commands can still write files.
-Keep the workflow instructions: the hooks only support them.
-A separately configured stop hook asks the agent to commit before finishing.
-Use edit hooks alone when the handoff must leave changes staged for review.
-Run `tx <command> --help` for the flags supported by your installed version.
+Configure the hook for your host before you enable it.
+They do not block every disk write: new files and shell commands stay
+allowed.
+A separately configured stop hook asks the agent to commit before
+finishing.
+Use edit hooks alone when the handoff must leave changes staged.
 
 [skill]: https://github.com/janbjorge/tx/blob/main/.agents/skills/tx/SKILL.md
 [index]: https://github.com/janbjorge/tx/blob/main/llms.txt

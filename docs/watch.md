@@ -1,90 +1,60 @@
 # Watch the live view
 
-An agent can make many small edits while you review one change.
-`tx watch` shows that work as it happens, without repeated status commands.
-You can inspect each transaction as it arrives.
+An agent can make many small edits while you review.
+`tx watch` shows that work live, so you do not rerun status commands.
 
 ## Open the live view
-
-Run this command from the workspace:
 
 ```sh
 tx watch
 ```
 
-The timeline on the left shows the work of each agent, newest
-first: reads (`peek`, `find`), refused programs (`✗`), staged
-transactions, commits (`✓`), and undos (`↶`).
-Each row shows how long ago it happened.
-A pause of a minute or more shows as a gap line.
-The header shows the staged count and the refused count.
-With one agent it also shows how long that agent has been idle.
-With more agents, a strip under the header has one line per agent: its
-idle time, staged and refused counts, and newest event.
-Its refused count turns red while the agent has refusals since its
-last edit.
-The right pane follows the selected row: the diff of a transaction, or
-the whole reply that a refused program got.
+The left pane is a timeline, newest first: reads, refused programs (`✗`),
+staged transactions, commits (`✓`), and undos (`↶`). The right pane shows
+the diff of the selected transaction, or the reply to a refused program.
+Several agents get one line each in a strip.
 
-Follow an agent named `worker-a` with a named review session:
+Follow one agent in a named session:
 
 ```sh
 tx watch --follow worker-a --session review
 ```
 
-`--follow` filters activity by the exact actor name.
-Use different session names when separate terminal panes need independent
-view state.
-The default session name is `default`.
+`--follow` matches the exact actor name. Give each pane its own
+`--session` name.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, up / down | Move the selection or scroll the active pane. |
-| `h` / `l`, left / right, `Tab` | Change the active pane. |
-| `d` / `u`, `PageDown` / `PageUp`, `Ctrl-d` / `Ctrl-u` | Scroll the content pane a page. |
-| `g` / `G`, `Home` / `End` | Go to the start or end of the active pane. |
+| `j` / `k`, `h` / `l`, `Tab` | Move the selection or change pane. |
+| `d` / `u`, `PageDown` / `PageUp` | Scroll the content pane a page. |
+| `g` / `G`, `Home` / `End` | Go to the start or end of the pane. |
 | `f` | Toggle follow mode. |
-| `e` | Show only transactions, or every event again. |
-| `1`-`5`, `0` | Show only the agent on that line of the strip, or every agent with `0`. |
-| `s` | Show or hide the script that made each transaction. |
-| `/` | Enter a search query. Press `Enter` to search. |
-| `Esc` | Clear the search. |
-| `n` / `N` | Move to the next or previous match. |
-| `U` | Ask to undo the newest staged transaction in the list. Press `y` to confirm. |
-| `c` | Ask to commit all staged buffers to disk. Press `y` to confirm. |
+| `e` | Show only transactions, or every event. |
+| `1`-`5`, `0` | Show one agent from the strip, or all with `0`. |
+| `s` | Show or hide the script behind each transaction. |
+| `/`, `n` / `N` | Search (`Enter` runs it, `Esc` clears it), then jump between matches. |
+| `U` | Undo the newest staged transaction. Press `y` to confirm. |
+| `c` | Commit all staged buffers. Press `y` to confirm. |
 | `q`, `Ctrl-c` | Close the view. |
 
-The prompt for `U` names the newest staged transaction.
-It skips committed and reverted transactions.
-With an agent filter, `U` only shows a message.
-The filter can hide the newest staged transaction, and undo targets that one.
-Any key other than `y` cancels the prompt.
-If an agent adds a newer transaction before you press `y`, the undo
-fails and the status line shows the reason.
-The status line also shows each request error.
-The agent filter does not limit `c`.
-`c` commits the staged buffers of every agent.
-Use `tx commit src/main.rs` outside the view when you want to commit only
-that file.
-`tx commit src/main.rs` refuses a file that holds another actor's edits.
-Add `--all` to write every actor's staged changes in that file.
+## Undo and commit from the view
 
-Closing the view does not discard staged changes.
-The state database saves the selection, scroll position, search, follow
-state, and the `e` filter.
-Events saved before tx kept times show `-` as their age.
-Reopen the same session to restore its saved view.
-The view reads new events every 100 ms.
-After a failed read or missed events, it restores the current workspace
-view from a sequenced snapshot.
-The [client recovery protocol](architecture.md#recover-a-live-client)
-explains how this avoids missed updates.
+With an agent filter, `U` only shows a message, because the filter can
+hide the newest transaction. If an agent stages a newer one first, the
+undo fails and the status line shows why.
+
+The agent filter does not limit `c`. It commits the staged buffers of
+every agent. To commit one file, run `tx commit src/main.rs` outside the
+view. See [finish or recover](commands.md#finish-or-recover).
+
+## Close and reopen
+
+Closing the view keeps staged changes. Reopen the same session to restore
+your selection, search, and filters. See the
+[client recovery protocol](architecture.md#recover-a-live-client).
 
 ## Help a human review your work
 
-Use `--agent worker-a` or `TX_AGENT=worker-a` to keep a stable actor name.
-Record a short reason with `--intent` when you submit an edit.
-These details let the human follow your work and understand each
-transaction.
-When you hand off a change, identify the affected files and whether the
-change remains staged.
+Keep a stable actor name and add `--intent` to each edit. When you hand
+off, name the affected files and say whether the change is still staged.
+See [share the same workspace](agents.md#share-the-same-workspace).
