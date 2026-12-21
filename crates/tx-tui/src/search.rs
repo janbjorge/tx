@@ -35,10 +35,15 @@ pub(super) fn compile_search(query: &str) -> Option<SearchMatcher> {
     if query.is_empty() {
         return None;
     }
-    if let Ok(re) = RegexBuilder::new(query).case_insensitive(true).build() {
+    if let Ok(re) = RegexBuilder::new(query)
+        .case_insensitive(true)
+        .multi_line(true)
+        .build()
+    {
         return Some(SearchMatcher::Regex(re));
     }
     if let Ok(re) = RegexBuilder::new(&regex::escape(query))
+        .multi_line(true)
         .case_insensitive(true)
         .build()
     {

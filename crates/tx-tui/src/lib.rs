@@ -1909,6 +1909,18 @@ fn follow_with_agent_filter_keeps_that_agents_tx_selected() {
 }
 
 #[test]
+    fn anchored_search_finds_a_tx_by_any_diff_line() {
+        let mut state = sample_state(None, false);
+        let mut tx = sample_tx(1, "alice", "a.rs");
+        tx.diff = "-old\n+fn new() {}\n".into();
+        state.txs.push(tx);
+        state.search_query = "^\\+fn ".into();
+        state.sync_search_matcher();
+
+        assert_eq!(state.tx_match_indices(), vec![0]);
+    }
+
+    #[test]
     fn apply_event_follow_filter_requires_exact_actor_match() {
         let mut state = sample_state(Some("alice".into()), true);
 
