@@ -151,11 +151,11 @@ The next request that loads such a buffer fails with `STALE`.
 It does not write the staged text again.
 Run `tx reload` on the file to drop the buffer.
 
-A running watch client reads new events every 100 ms.
-After a failed read or missed events, it loads a complete state snapshot.
-A kill during `tx commit` can also leave a `.NAME.PID.N.tx-tmp` file next
+A kill during `tx commit` can also leave a `.tx-PID-N.tx-tmp` file next
 to the target. `tx` does not list it. Delete it by hand.
 
+A running watch client reads new events every 100 ms.
+After a failed read or missed events, it loads a complete state snapshot.
 Reopen a closed view with the same `--session` name to restore its saved
 view state:
 
