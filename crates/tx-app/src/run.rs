@@ -12,7 +12,10 @@ pub const HIDDEN_NAMES: [&str; 2] = ["target", ".tx"];
 
 /// Port: run a command on a view of the repository and return its exit
 /// code. An implementation shows `spec.files()` over the repository, hides
-/// `spec.hidden()`, and discards every write of the command at exit.
+/// `spec.hidden()`, and discards at exit every write that the command makes
+/// through the view. A write to a path outside the view is not blocked: the
+/// Linux view keeps the cargo home writable, and the macOS command is not
+/// confined.
 pub trait Sandbox {
     fn run(&self, spec: &ViewSpec, cmd: &[String], env: &[(String, String)])
     -> Result<i32, String>;
