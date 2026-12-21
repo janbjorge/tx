@@ -63,6 +63,10 @@ When `tx run` is the foreground job of a terminal, the command gets the
 terminal while it runs. Ctrl-Z then stops the command, and `tx` waits
 until the command continues.
 
+The macOS NFS server listens on loopback, so every local user can connect
+to it while a run is active. The server cannot prove who the caller is.
+Do not use `tx run` on a Mac that you share with users you do not trust.
+
 After a crash, macOS needs about 8 s to drop the mount. A command that
 uses the mount in that time gets an I/O error.
 

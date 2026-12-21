@@ -239,8 +239,10 @@ impl NfsReadFileSystem for Nfs {
         ROOT_ID.into()
     }
 
-    /// Only the user who runs `tx` (and root) may use the view: the server
-    /// listens on loopback, where every local user can connect.
+    /// Only calls that claim the uid of the user who runs `tx` (or root) may
+    /// use the view. The client chooses that uid, so a crafted client of
+    /// another local user passes. See the limits in docs/run.md.
+    // shortcut: no proof of the caller, require the privileged source port of the kernel client when nfs3_server exposes the peer.
     fn authorize(&self, auth: Option<&auth_unix>) -> bool {
         auth.is_some_and(|auth| auth.uid == Uid::current().as_raw() || auth.uid == 0)
     }
