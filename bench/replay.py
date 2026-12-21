@@ -174,7 +174,7 @@ class Unsupported(Exception):
     """A recorded command that is not a plain tx call. It is never run."""
 
 
-HEREDOC = re.compile(r"(?P<head>[^\n]*?)<<-?[ \t]*(?P<quote>['\"]?)(?P<tag>\w+)(?P=quote)[ \t]*\n(?P<body>.*?\n)?(?P=tag)",
+HEREDOC = re.compile(r"(?P<head>[^\n]*?)<<(?P<dash>-?)[ \t]*(?P<quote>['\"]?)(?P<tag>\w+)(?P=quote)[ \t]*\n(?P<body>.*?\n)?(?P=tag)",
                      re.DOTALL)
 CD = re.compile(r"\s*cd\s+(\S+)\s*(?:&&|;)\s*")
 OPERATOR_CHARS = frozenset("();<>|&")
@@ -188,6 +188,8 @@ def parse_call(command: str, ws: Path) -> tuple[list[str], str | None]:
     command, stdin = command.strip(), None
     if heredoc := HEREDOC.fullmatch(command):
         command, stdin = heredoc["head"], heredoc["body"] or ""
+        if heredoc["dash"]:  # bash strips the leading tabs of each body line for <<-
+            stdin = re.sub(r"(?m)^\t+", "", stdin)
         # Text after an early closing line would be a second shell command.
         if re.search(rf"^{heredoc['tag']}[ \t]*$", stdin, re.MULTILINE):
             raise Unsupported("text after the heredoc")

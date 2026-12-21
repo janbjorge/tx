@@ -101,6 +101,13 @@ class ParseCallTest(unittest.TestCase):
                 replay.parse_call(command, ws)
         self.assertEqual(replay.parse_call("tx --agent x commit a.txt", ws)[0], ["tx", "commit", "a.txt"])
 
+    def test_dash_heredoc_strips_leading_tabs_like_bash(self) -> None:
+        ws = Path("/tmp/new")
+        command = "tx exec <<-'TX'\n\treplace\n\t\t  file\n  keep\nTX"
+        self.assertEqual(replay.parse_call(command, ws)[1], "replace\n  file\n  keep\n")
+        plain = "tx exec <<'TX'\n\treplace\nTX"
+        self.assertEqual(replay.parse_call(plain, ws)[1], "\treplace\n")
+
 
 class SummarizeTest(unittest.TestCase):
     def summary(self, third: replay.Outcome) -> str:
