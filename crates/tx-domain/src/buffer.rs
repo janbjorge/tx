@@ -430,7 +430,7 @@ impl Buffer {
             let old_len = isize::try_from(delta.old_len).unwrap_or(isize::MAX);
             let new_len = isize::try_from(delta.new_len).unwrap_or(isize::MAX);
             let shift = new_len.saturating_sub(old_len);
-            let owner = Some((delta.tx_id, delta.actor.clone()));
+            let owner = || Some((delta.tx_id, delta.actor.clone()));
 
             if delta.old_len == 0 {
                 if d_start <= cur_start {
@@ -444,7 +444,7 @@ impl Buffer {
                         format!(
                             "concurrent insertion at line {d_start} overlaps {cur_start}..{cur_end}"
                         ),
-                        owner,
+                        owner(),
                         view_start,
                         view_end,
                     ));
@@ -462,7 +462,7 @@ impl Buffer {
                         format!(
                             "overlapping edit at {d_start}..{d_old_end} conflicts with {cur_start}..{cur_end}"
                         ),
-                        owner,
+                        owner(),
                         view_start,
                         view_end,
                     ));

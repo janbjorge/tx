@@ -261,6 +261,34 @@ fn insert_adjacent_to_replaced_range_is_valid_in_every_order() {
     }
 }
 
+/// Best of three runs of a program that inserts above line 1 and has a
+/// `sub` that changes each of `pairs` separate lines.
+fn run_top_insert_with_sub(pairs: usize) -> std::time::Duration {
+    let body = "word\nother\n".repeat(pairs);
+    let source = program(&[
+        &insert_line("before", "first", "top"),
+        &sub_all("f.txt", "word", "changed", pairs),
+    ]);
+    let mut best = std::time::Duration::MAX;
+    for _ in 0..3 {
+        let (mut workspace, _) = setup(&[("f.txt", &format!("first\nother\n{body}"))]);
+        let started = std::time::Instant::now();
+        run_ok(&mut workspace, &source);
+        best = best.min(started.elapsed());
+        let lines = text(&workspace, "f.txt");
+        assert!(lines.starts_with("top\nfirst\nother\nchanged\nother\n"));
+    }
+    best
+}
+
+#[test]
+fn top_insert_with_a_large_sub_takes_linear_time() {
+    let small = run_top_insert_with_sub(2000);
+    let large = run_top_insert_with_sub(16000);
+    let ratio = large.as_secs_f64() / small.as_secs_f64();
+    assert!(ratio < 12.0, "8x the lines took {ratio:.1}x the time");
+}
+
 #[test]
 fn inserts_at_file_edges_next_to_edited_edge_lines() {
     let (mut workspace, _) = setup(&[("f.txt", WORDS)]);

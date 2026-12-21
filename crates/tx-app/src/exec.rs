@@ -1390,16 +1390,31 @@ impl<S: FileStore> Workspace<S> {
         Ok(edits)
     }
 
+    /// Ops go bottom-up in one order for the whole file, so the first
+    /// touched line only falls and rebasing skips the earlier deltas. A
+    /// gap goes before a range that starts at the same line: the range
+    /// then moves down over the gap.
     fn build_ops(&self, plan: &Plan) -> Vec<EditOp> {
         let mut ops = Vec::new();
-        for gap in plan.gaps.iter().rev() {
-            if let Some(op) = self.gap_op(gap, &plan.gaps) {
-                ops.push(op);
-            }
-        }
-        for range in plan.ranges.iter().rev() {
-            if !range.claim_only {
-                ops.push(self.range_op(range));
+        let mut gaps = plan.gaps.iter().rev().peekable();
+        let mut ranges = plan.ranges.iter().rev().peekable();
+        loop {
+            let gap_next = match (gaps.peek(), ranges.peek()) {
+                (None, None) => break,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (Some(gap), Some(range)) => {
+                    (&gap.origin.rel, gap.at) >= (&range.origin.rel, range.start)
+                }
+            };
+            if gap_next {
+                let Some(gap) = gaps.next() else { break };
+                ops.extend(self.gap_op(gap, &plan.gaps));
+            } else {
+                let Some(range) = ranges.next() else { break };
+                if !range.claim_only {
+                    ops.push(self.range_op(range));
+                }
             }
         }
         ops
