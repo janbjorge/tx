@@ -1,6 +1,6 @@
 # ADR-0014: tx run builds on staged edits in a memory view
 
-Status: Accepted 2026-12-20
+Status: Accepted 2026-12-20; revised 2026-12-21
 
 ## Context
 
@@ -30,8 +30,10 @@ repository. The exit code, stdout and stderr are the result.
   the command starts. Edits staged later do not change a running view.
 - D4. `target/` and `.tx/` at the root are not in the view. `tx run` sets
   `CARGO_TARGET_DIR=<root>/.tx/cache/<agent>/target` unless the caller set
-  it. This cache is on disk and survives runs, so incremental builds stay
-  fast.
+  it to a value that is not empty. This cache is on disk and survives
+  runs, so incremental builds stay fast. On Linux, `tx run` refuses a
+  cache dir that holds the repository or the start dir. A writable bind
+  of that dir would put the writes of the command on disk.
 - D5. Each agent has one run at a time. A second run of the same agent
   fails at once with a clear message. The lock file is
   `<root>/.tx/run/<agent>.lock`.

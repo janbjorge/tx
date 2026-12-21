@@ -6,8 +6,8 @@
 //! ends.
 
 use std::fs::{self, Permissions};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -88,6 +88,7 @@ impl Sandbox for LinuxSandbox {
             .map_or_else(|| cache.clone(), |dir| self.cwd.join(dir));
         fs::create_dir_all(&target)
             .map_err(|error| format!("cannot create {}: {error}", target.display()))?;
+        check_target(&self.root, &self.cwd, &target)?;
 
         let with_proc = std::env::var_os(NO_PROC_VAR).is_none_or(|value| value != "1");
         let mut command = vec!["bwrap".to_string()];
@@ -113,6 +114,22 @@ fn cargo_home() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))?;
     home.is_dir().then_some(home)
+}
+
+/// The cache dir is bound writable over the view. A dir that holds the
+/// repository or the start dir would put every write of the command on disk.
+fn check_target(root: &Path, cwd: &Path, target: &Path) -> Result<(), String> {
+    let canonical = |path: &Path| {
+        fs::canonicalize(path).map_err(|error| format!("cannot open {}: {error}", path.display()))
+    };
+    let target_dir = canonical(target)?;
+    if canonical(root)?.starts_with(&target_dir) || canonical(cwd)?.starts_with(&target_dir) {
+        return Err(format!(
+            "CARGO_TARGET_DIR {} holds the repository or the start dir, so the command would write to disk",
+            target.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The bubblewrap arguments for one run, up to the `--` before the command.
@@ -215,8 +232,8 @@ fn write_stage(root: &Path, stage: &Path, files: &[(PathBuf, Vec<u8>)]) -> Resul
         }
         fs::write(&dest, bytes)
             .map_err(|error| format!("cannot write {}: {error}", dest.display()))?;
-        let mode = fs::metadata(root.join(path))
-            .map_or(0o644, |meta| meta.permissions().mode() & 0o777);
+        let mode =
+            fs::metadata(root.join(path)).map_or(0o644, |meta| meta.permissions().mode() & 0o777);
         fs::set_permissions(&dest, Permissions::from_mode(mode))
             .map_err(|error| format!("cannot set the mode of {}: {error}", dest.display()))?;
     }
@@ -371,5 +388,21 @@ mod tests {
         fs::create_dir(&stage).unwrap();
         let refused = write_stage(&dir.0, &stage, &[]).unwrap_err();
         assert!(refused.contains("cannot create"), "{refused}");
+    }
+
+    #[test]
+    fn a_cache_dir_that_holds_the_repository_or_the_start_dir_is_refused() {
+        let dir = TempDir::new("target");
+        let root = dir.0.join("repo");
+        let cwd = root.join("sub");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::create_dir_all(dir.0.join("elsewhere")).unwrap();
+        for bad in [dir.0.clone(), root.clone(), cwd.clone(), cwd.join("..")] {
+            let refused = check_target(&root, &cwd, &bad).unwrap_err();
+            assert!(refused.contains("holds the repository"), "{refused}");
+        }
+        assert!(check_target(&root, &cwd, &root.join("target")).is_ok());
+        assert!(check_target(&root, &cwd, &dir.0.join("elsewhere")).is_ok());
     }
 }

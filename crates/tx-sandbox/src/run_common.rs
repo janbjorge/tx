@@ -7,10 +7,8 @@ use std::path::{Path, PathBuf};
 
 /// The agent name becomes a path part, so it must stay one.
 pub(crate) fn check_agent(agent: &str) -> Result<(), String> {
-    let plain = !agent.is_empty()
-        && agent != "."
-        && agent != ".."
-        && !agent.contains(['/', '\\', '\0']);
+    let plain =
+        !agent.is_empty() && agent != "." && agent != ".." && !agent.contains(['/', '\\', '\0']);
     if plain {
         Ok(())
     } else {
@@ -38,17 +36,19 @@ pub(crate) fn acquire_lock(path: &Path, agent: &str) -> Result<File, String> {
 }
 
 /// The build cache dir that the caller chose: the last `CARGO_TARGET_DIR`
-/// in the given env, as the command sees it, else the `inherited` one.
+/// in the given env, as the command sees it, else the `inherited` one. An
+/// empty value chooses no dir.
 pub(crate) fn chosen_target(
     env: &[(String, String)],
     inherited: Option<OsString>,
 ) -> Option<PathBuf> {
-    for (key, value) in env.iter().rev() {
+    let mut chosen = inherited;
+    for (key, value) in env {
         if key == "CARGO_TARGET_DIR" {
-            return Some(PathBuf::from(value));
+            chosen = Some(OsString::from(value));
         }
     }
-    inherited.map(PathBuf::from)
+    chosen.filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 /// ADR-0014 D4: the build cache is on disk, per agent, unless the caller chose
@@ -98,6 +98,11 @@ mod tests {
         let inherited = Some(OsString::from("/x"));
         let none: Vec<(String, String)> = Vec::new();
         assert_eq!(target_env(&[], cache, inherited), none);
+        let empty = ("CARGO_TARGET_DIR".to_string(), String::new());
+        assert_eq!(
+            target_env(std::slice::from_ref(&empty), cache, None),
+            [empty, want.clone()]
+        );
         let other = ("A".to_string(), "b".to_string());
         assert_eq!(
             target_env(std::slice::from_ref(&other), cache, None),
@@ -113,6 +118,8 @@ mod tests {
         assert_eq!(chosen_target(&both, inherited()), Some(PathBuf::from("/b")));
         assert_eq!(chosen_target(&[], inherited()), Some(PathBuf::from("/c")));
         assert_eq!(chosen_target(&[], None), None);
+        assert_eq!(chosen_target(&[pair("")], inherited()), None);
+        assert_eq!(chosen_target(&[], Some(OsString::new())), None);
     }
 
     #[test]
