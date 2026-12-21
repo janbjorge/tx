@@ -1474,6 +1474,16 @@ fn help_texts_list_every_exit_code() {
 }
 
 #[test]
+fn find_refuses_max_zero_as_a_usage_error() {
+    let repo = TestRepo::new("find-max-zero");
+    repo.write("a.txt", "fn one\n");
+    let out = repo.run(&["find", "--max", "0", "fn", "a.txt"], None);
+    assert_eq!(out.status.code(), Some(2), "{}", reply_str(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--max"), "{stderr}");
+}
+
+#[test]
 fn chained_read_waits_for_stdin_past_the_exec_timeout() {
     let repo = TestRepo::new("chain-slow-stdin");
     repo.write("a.txt", "one\ntwo\n");

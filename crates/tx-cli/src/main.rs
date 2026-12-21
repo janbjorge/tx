@@ -79,7 +79,7 @@ enum Cmd {
         /// Optional file or directory paths to narrow search
         paths: Vec<String>,
         /// Maximum number of matches to return
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 50, value_parser = nonzero)]
         max: usize,
     },
     /// List files as path@vN, sorted, honoring .gitignore; exit 1 when none
@@ -391,6 +391,15 @@ fn chained_requests(cmd: &Cmd, actor: &str) -> Option<Result<Vec<Request>>> {
         }
         Cmd::Outline { path, line } if path == "-" => Some(chain_outline(line.is_some(), actor)),
         _ => None,
+    }
+}
+
+/// A hit limit of 0 would hide matches that exist, so refuse it.
+fn nonzero(raw: &str) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_string()),
+        Ok(number) => Ok(number),
+        Err(err) => Err(err.to_string()),
     }
 }
 
