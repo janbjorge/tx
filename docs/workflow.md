@@ -32,7 +32,7 @@ tx undo
 tx undo 12
 ```
 
-Undo reverses only the latest staged transaction. Pass its ID when another
+Undo affects only the latest staged transaction. Pass its ID when another
 actor staged it. The rules are in
 [finish or recover](commands.md#finish-or-recover). Undo gives the file a
 new version. Run `tx peek` before your next edit.

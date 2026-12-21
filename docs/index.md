@@ -22,7 +22,7 @@ If you like it, write it. If not, drop it:
 
 ```sh
 tx commit                # write the staged files to disk
-tx undo                  # or revert the latest transaction
+tx undo                  # or undo the latest transaction
 ```
 
 After the commit, your compiler, tests, and Git see normal files.
@@ -33,7 +33,7 @@ Each `tx exec` is one transaction: all its edits stage, or none do. An
 edit names the text it expects at its target. If that text is not
 there, `tx` refuses the edit instead of writing in the wrong place.
 
-Several agents can share one repository. Each file has a version, such
+Several agents can share one workspace. Each file has a version, such
 as `src/main.rs@v3`. When another agent adds lines above your target,
 `tx` shifts your line numbers. It refuses edits that overlap.
 

@@ -15,7 +15,7 @@ const TOP_AFTER_HELP: &str = "\
 Workflow:
   1. tx find 'pattern'                 # path@vN header, then LINE:TEXT hits
   2. tx peek path 40..80               # narrow span as LINE|TEXT
-  3. tx exec <<'TX'                    # stage a program in RAM as one transaction
+  3. tx exec <<'TX'                    # stage a program in memory as one transaction
      sub
        file
          | a.rs
@@ -52,11 +52,11 @@ Examples:
 #[command(
     name = "tx",
     version,
-    about = "File-agnostic transactional editor for agents & humans (RAM-first, verified spans, live watch)",
+    about = "File-agnostic transactional editor for agents & humans (memory-first, verified spans, live watch)",
     after_help = TOP_AFTER_HELP
 )]
 struct Cli {
-    /// Workspace root, a folder with .tx/ (default: the nearest one at or above the current dir)
+    /// Workspace root, a directory with .tx/ (default: the nearest one at or above the current dir)
     #[arg(long, global = true, env = "TX_ROOT")]
     root: Option<PathBuf>,
 
@@ -70,7 +70,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Make the current folder (or --root) a workspace: create .tx/ for its state
+    /// Make the current directory (or --root) a workspace: create .tx/ for its state
     Init,
     /// Search files by regex; prints path@vN, then LINE:TEXT hits
     Find {
@@ -84,7 +84,7 @@ enum Cmd {
     },
     /// List files as path@vN, sorted, honoring .gitignore; exit 1 when none
     Ls {
-        /// Optional folders or files to narrow the listing
+        /// Optional directories or files to narrow the listing
         paths: Vec<String>,
         /// Keep only paths that match this regular expression
         #[arg(long = "match")]
@@ -121,7 +121,7 @@ enum Cmd {
         #[arg(long)]
         diff: bool,
     },
-    /// Show dirty buffers and staged tx count
+    /// Show dirty buffers and staged transaction count
     Status {
         #[arg(long)]
         json: bool,
@@ -149,9 +149,9 @@ enum Cmd {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Undo latest (or specified) staged transaction in RAM
+    /// Undo latest (or specified) staged transaction in memory
     ///
-    /// A bare undo refuses when another agent staged the latest transaction.
+    /// A bare undo refuses when another actor staged the latest transaction.
     /// Pass its id to undo it.
     Undo { tx_id: Option<u64> },
     /// Write staged buffers to disk, each file atomically
@@ -160,10 +160,10 @@ enum Cmd {
     /// another agent's staged edits is refused; --all writes it anyway.
     Commit {
         paths: Vec<String>,
-        /// Also write other agents' staged edits in these files
+        /// Also write other actors' staged edits in these files
         #[arg(long)]
         all: bool,
-        /// Emit structured JSON summary (files modified, line counts, tx IDs)
+        /// Emit structured JSON summary (files modified, line counts, transaction IDs)
         #[arg(long)]
         json: bool,
     },

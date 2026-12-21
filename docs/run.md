@@ -1,7 +1,7 @@
 # Build on staged edits with tx run
 
 A build reads the disk, but your edits are still staged in memory.
-`tx run` runs a build or a test on the repository plus your staged
+`tx run` runs a build or a test on the workspace plus your staged
 files. It needs no commit and does not touch other agents.
 
 ```sh
@@ -10,13 +10,13 @@ tx run -- cargo test
 
 ## How it works
 
-The command sees one view: the repository on disk plus your staged files.
+The command sees one view: the workspace on disk plus your staged files.
 Its writes live in memory and vanish at exit. Nothing returns to disk.
 `tx run` reads your staged edits once, before the command starts.
 Later edits do not change a running view.
 
 - **Linux:** a bubblewrap sandbox (0.11 or later) puts a memory overlay
-  over the repository. Your staged files go on top.
+  over the workspace. Your staged files go on top.
 - **macOS:** `tx` mounts a small NFS server under `.tx/run/` and starts
   the command there. macOS unmounts the view when `tx` ends.
 

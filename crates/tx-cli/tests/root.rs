@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// A temp folder that holds a fake HOME and the workspaces of one test.
+/// A temp directory that holds a fake HOME and the workspaces of one test.
 struct Sandbox {
     dir: PathBuf,
 }
@@ -29,10 +29,10 @@ impl Sandbox {
         self.dir.join("home")
     }
 
-    /// Create the folder `rel` and return its path.
+    /// Create the directory `rel` and return its path.
     fn mkdir(&self, rel: &str) -> PathBuf {
         let path = self.dir.join(rel);
-        fs::create_dir_all(&path).expect("create folder");
+        fs::create_dir_all(&path).expect("create directory");
         path
     }
 
@@ -124,7 +124,7 @@ fn replace_two(file: &str) -> String {
 }
 
 #[test]
-fn init_creates_the_state_folder_and_a_second_init_refuses() {
+fn init_creates_the_state_directory_and_a_second_init_refuses() {
     let sandbox = Sandbox::new("init");
     let root = sandbox.mkdir("ws");
     let out = sandbox.tx(&root, &["init"], None, &[]);
@@ -156,7 +156,7 @@ fn a_subdirectory_finds_the_parent_root() {
 }
 
 #[test]
-fn the_nearest_tx_folder_wins() {
+fn the_nearest_tx_directory_wins() {
     let sandbox = Sandbox::new("nested");
     let outer = sandbox.mkdir("ws");
     let inner = sandbox.mkdir("ws/inner");
@@ -277,7 +277,7 @@ fn a_tx_workspace_writes_nothing_under_the_cache() {
 }
 
 #[test]
-fn find_skips_the_state_folder() {
+fn find_skips_the_state_directory() {
     let sandbox = Sandbox::new("find");
     let root = sandbox.mkdir("ws");
     sandbox.init(&root);

@@ -135,7 +135,7 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
 
     let undo_out = repo.run(&["--agent", "alice", "undo"], None);
     assert_eq!(undo_out.status.code(), Some(0));
-    assert!(reply_str(&undo_out).contains("REVERTED tx#1"));
+    assert!(reply_str(&undo_out).contains("UNDONE tx#1"));
 
     let second_replace = repo.run(
         &["--agent", "alice", "exec"],
@@ -1884,7 +1884,7 @@ fn cli_commands_run_in_process() {
 }
 
 #[test]
-fn commands_refuse_paths_inside_the_state_folder() {
+fn commands_refuse_paths_inside_the_state_directory() {
     let repo = TestRepo::new("state-dir");
     let program = "insert\n  file\n    | .tx/.gitignore\n  place\n    | after last line\n  with\n    | x\nend\n";
     let runs: [(&[&str], Option<&str>); 4] = [
@@ -1938,7 +1938,7 @@ fn a_closed_stdout_pipe_ends_quietly_without_a_panic() {
 #[test]
 fn session_start_hook_is_silent_outside_a_workspace() {
     let bare = std::env::temp_dir().join(format!("tx-cli-no-ws-{}", std::process::id()));
-    fs::create_dir_all(&bare).expect("create bare folder");
+    fs::create_dir_all(&bare).expect("create bare directory");
     let payload = serde_json::json!({
         "hook_event_name": "SessionStart",
         "cwd": bare.display().to_string(),

@@ -26,7 +26,7 @@ To install it, run `npx skills add janbjorge/tx -g`; see
 ## Share the same workspace
 
 Agents see the same staged work only inside one workspace root.
-Run `tx init` once in the project directory.
+Run `tx init` once in the workspace directory.
 It refuses a directory that already has `.tx/`.
 Other agents find the root as described in
 [global options](commands.md#global-options).

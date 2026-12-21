@@ -31,7 +31,7 @@ tx watch --follow worker-a --session review
 | `f` | Toggle follow mode. |
 | `e` | Show only transactions, or every event. |
 | `1`-`5`, `0` | Show one agent from the strip, or all with `0`. |
-| `s` | Show or hide the script behind each transaction. |
+| `s` | Show or hide the program behind each transaction. |
 | `/`, `n` / `N` | Search (`Enter` runs it, `Esc` clears it), then jump between matches. |
 | `U` | Undo the newest staged transaction. Press `y` to confirm. |
 | `c` | Commit all staged buffers. Press `y` to confirm. |

@@ -186,7 +186,7 @@ pub(super) fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
                 }),
             ),
             Span::raw(
-                "  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [e] edits  [1-5/0] agent  [s] script  [U] undo  [c] commit  [q] quit",
+                "  [Tab/h/l] pane  [j/k/C-d/C-u] scroll  [/] search  [n/N] match  [f] follow  [e] edits  [1-5/0] agent  [s] program  [U] undo  [c] commit  [q] quit",
             ),
         ])
     };

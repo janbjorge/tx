@@ -1,4 +1,4 @@
-//! The workspace root: the folder with a `.tx/` folder, found as Git finds
+//! The workspace root: the directory with a `.tx/` directory, found as Git finds
 //! `.git`, and `tx init`, which makes one.
 
 use anyhow::{Context, Result, anyhow};
@@ -9,14 +9,14 @@ use std::path::{Path, PathBuf};
 use tx_domain::protocol::Response;
 use tx_store_sqlite::SqliteStore;
 
-/// The folder that marks a workspace root and holds its state.
+/// The directory that marks a workspace root and holds its state.
 pub const STATE_DIR: &str = ".tx";
 
 const NO_WORKSPACE_HINT: &str =
-    "run `tx init` in the workspace root, or set TX_ROOT to a folder that has .tx/";
+    "run `tx init` in the workspace root, or set TX_ROOT to a directory that has .tx/";
 
 /// The workspace root. `explicit` comes from `--root` or `TX_ROOT` and must
-/// have `.tx/`. Else the root is the nearest folder at or above `start`
+/// have `.tx/`. Else the root is the nearest directory at or above `start`
 /// that has `.tx/`. The search starts from the canonical path, so a
 /// symlink or a wrong-case path gives the same root.
 pub fn resolve_root(explicit: Option<&Path>, start: &Path) -> Result<PathBuf> {
@@ -76,14 +76,14 @@ pub fn init_workspace(dir: &Path) -> Result<Response> {
     }
     let filled = fill_state_dir(&root, &state_dir);
     if filled.is_err() {
-        // A half-made folder would make the next init refuse.
+        // A half-made directory would make the next init refuse.
         let _ = fs::remove_dir_all(&state_dir);
     }
     Ok(Response::ok(filled?))
 }
 
 fn fill_state_dir(root: &Path, state_dir: &Path) -> Result<String> {
-    // The state belongs to this machine, so Git ignores the whole folder.
+    // The state belongs to this machine, so Git ignores the whole directory.
     fs::write(state_dir.join(".gitignore"), "*\n")?;
     let db_path = state_db_path(root);
     let output = format!("initialized tx workspace {}\n", root.display());
@@ -110,7 +110,7 @@ mod tests {
     // The state database holds the text of every file that tx read.
     // Other users must not reach it, whatever the mode of the file was.
     #[test]
-    fn init_makes_a_state_folder_that_only_the_owner_can_enter() {
+    fn init_makes_a_state_directory_that_only_the_owner_can_enter() {
         let dir = temp_dir("private");
         let reply = init_workspace(&dir).expect("init");
         assert_eq!(reply.exit_code, 0, "{}", reply.output);
@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn init_refuses_a_second_time_and_keeps_the_folder() {
+    fn init_refuses_a_second_time_and_keeps_the_directory() {
         let dir = temp_dir("twice");
         init_workspace(&dir).expect("first init");
         let again = init_workspace(&dir).expect("second init");

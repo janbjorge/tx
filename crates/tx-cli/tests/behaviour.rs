@@ -345,8 +345,8 @@ fn undo_reverts_own_latest_and_a_bare_undo_refuses_another_actors() {
         "#2 [staged] <time> bob (+1 -1) b.txt - \n#1 [staged] <time> alice (+1 -1) a.txt - \n"
     );
 
-    assert_eq!(repo.ok("bob", &["undo"]), "REVERTED tx#2\n");
-    assert_eq!(repo.ok("alice", &["undo"]), "REVERTED tx#1\n");
+    assert_eq!(repo.ok("bob", &["undo"]), "UNDONE tx#2\n");
+    assert_eq!(repo.ok("alice", &["undo"]), "UNDONE tx#1\n");
     assert_eq!(repo.ok("alice", &["diff"]), "");
     assert_eq!(
         repo.ok("alice", &["peek", "a.txt", "1..1"]),
@@ -361,7 +361,7 @@ fn undo_by_id_reverts_another_actors_transaction() {
     let staged = repo.exec("bob", &replace_line("a.txt@v1", 1, "alpha", &["ALPHA"]));
     assert_eq!(staged.status.code(), Some(0), "{}", text(&staged));
 
-    assert_eq!(repo.ok("alice", &["undo", "1"]), "REVERTED tx#1\n");
+    assert_eq!(repo.ok("alice", &["undo", "1"]), "UNDONE tx#1\n");
     assert_eq!(repo.ok("alice", &["diff"]), "");
 }
 

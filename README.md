@@ -63,7 +63,7 @@ Inspect the staged diff, undo the whole transaction, or write it to disk:
 
 ```sh
 tx diff              # review staged changes; disk is still untouched
-tx undo              # revert both files in one step if needed
+tx undo              # undo both files in one step if needed
 tx commit            # write selected files to disk atomically per file
 ```
 

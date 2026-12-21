@@ -326,23 +326,23 @@ fn splices_of(files: &[File], stmt: &Stmt) -> Result<Vec<Splice>, Expect> {
     }
 }
 
-enum Clash {
+enum Conflict {
     None,
     Rejected,
     Unspecified,
 }
 
-fn clash(first: &Splice, second: &Splice) -> Clash {
+fn conflict(first: &Splice, second: &Splice) -> Conflict {
     if first.file != second.file {
-        return Clash::None;
+        return Conflict::None;
     }
     let (one, two) = (&first.range, &second.range);
     match (one.is_empty(), two.is_empty()) {
-        (false, false) if one.start < two.end && two.start < one.end => Clash::Rejected,
-        (true, true) if one.start == two.start && first.slot == second.slot => Clash::Rejected,
-        (true, false) if two.start < one.start && one.start < two.end => Clash::Unspecified,
-        (false, true) if one.start < two.start && two.start < one.end => Clash::Unspecified,
-        _ => Clash::None,
+        (false, false) if one.start < two.end && two.start < one.end => Conflict::Rejected,
+        (true, true) if one.start == two.start && first.slot == second.slot => Conflict::Rejected,
+        (true, false) if two.start < one.start && one.start < two.end => Conflict::Unspecified,
+        (false, true) if one.start < two.start && two.start < one.end => Conflict::Unspecified,
+        _ => Conflict::None,
     }
 }
 
@@ -362,10 +362,10 @@ fn expect(files: &[File], stmts: &[Stmt]) -> Expect {
     let mut unspecified = false;
     for (index, first) in splices.iter().enumerate() {
         for second in &splices[index + 1..] {
-            match clash(first, second) {
-                Clash::Rejected => return Expect::Rejected,
-                Clash::Unspecified => unspecified = true,
-                Clash::None => {}
+            match conflict(first, second) {
+                Conflict::Rejected => return Expect::Rejected,
+                Conflict::Unspecified => unspecified = true,
+                Conflict::None => {}
             }
         }
     }

@@ -92,6 +92,11 @@ A transaction groups accepted staged changes.
 Staged text exists in a buffer but not yet on disk.
 Commit means writing selected dirty buffers to disk.
 An actor is the agent name recorded on a transaction.
+`--agent` and `TX_AGENT` set the actor.
+A program is the `tx exec` input. Do not call it a script.
+Use "undo" for `tx undo`, not "revert" or "reverse".
+Use "directory", not "folder". Use "memory", not "RAM".
+Use "repository" only for Git. The root of a workspace is not one.
 
 Use "Git commit" for a Git history entry.
 Use "atomic per file" when describing disk commits.

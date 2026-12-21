@@ -4,7 +4,7 @@
 stdin. `tx` stages all of it as one transaction, or none of it. Files on
 disk stay unchanged until `tx commit`, as
 [Concepts](concepts.md#why-your-editor-still-shows-the-old-text) explains.
-One `tx undo` reverts the whole program.
+One `tx undo` undoes the whole program.
 
 Six verbs cover every edit: `replace`, `delete`, `insert`, `move`, `sub`,
 and `create`. Text can locate most targets, so you often skip a separate

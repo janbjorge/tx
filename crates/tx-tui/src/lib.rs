@@ -414,7 +414,7 @@ impl WatchState {
             ScriptView::Shown => ScriptView::Hidden,
         };
         self.rebuild_diff_buffer();
-        self.status_msg = format!("script {:?}", self.script_view);
+        self.status_msg = format!("program {:?}", self.script_view);
     }
 
     fn prepend_tx(&mut self, tx: TxSummary) {

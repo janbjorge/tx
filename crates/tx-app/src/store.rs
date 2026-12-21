@@ -44,13 +44,13 @@ impl Drop for WalkBatch<'_> {
 
 /// The files below `root`, as paths below `workspace`, in no set order. A
 /// parallel walk is much faster than a serial one on a large tree. It skips
-/// `.git` and `.tx` folders without entering them.
+/// `.git` and `.tx` directories without entering them.
 fn walk_files(workspace: &Path, root: &Path) -> Vec<PathBuf> {
     let found = Mutex::new(Vec::new());
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
-        // A .gitignore counts without a .git folder, as in an exported tree.
+        // A .gitignore counts without a .git directory, as in an exported tree.
         .require_git(false)
         .git_ignore(true)
         .git_global(true)
@@ -197,7 +197,7 @@ pub(crate) fn resolve_user_path(store: &impl FileStore, raw: &str) -> Result<Pat
     Ok(rel)
 }
 
-/// Why `rel` is off limits when it is inside `.tx/`: that folder holds
+/// Why `rel` is off limits when it is inside `.tx/`: that directory holds
 /// tx's own state, not workspace text.
 pub(crate) fn state_dir_refusal(rel: &Path, raw: &str) -> Option<String> {
     rel.starts_with(".tx")
@@ -325,7 +325,7 @@ impl OsFileStore {
         let mode = fs::metadata(&abs).map_or(0o666, |meta| meta.permissions().mode());
         let write_err =
             |err: std::io::Error| format!("failed writing temp file for {}: {err}", rel.display());
-        // The file of a `create` can be in a folder that does not exist yet.
+        // The file of a `create` can be in a directory that does not exist yet.
         if let Some(dir) = tmp_path.parent() {
             fs::create_dir_all(dir).map_err(write_err)?;
         }
@@ -485,7 +485,7 @@ impl FileStore for OsFileStore {
         };
         let mut out = Vec::new();
         for root in roots {
-            // Test the path below the workspace root: a root inside a folder
+            // Test the path below the workspace root: a root inside a directory
             // named .tx or .git must still list.
             let below = root.strip_prefix(&self.root).unwrap_or(&root);
             if below.components().any(|comp| is_tool_dir(comp.as_os_str())) {
@@ -494,7 +494,7 @@ impl FileStore for OsFileStore {
             out.append(&mut walk_files(&self.root, &root));
         }
         // Threads end in any order. Path order is the order of a serial
-        // walk that sorts each folder by name, so `find` output stays stable.
+        // walk that sorts each directory by name, so `find` output stays stable.
         // Roots can overlap, so one file can come from several walks.
         out.sort_unstable();
         out.dedup();
@@ -534,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn write_all_atomic_creates_missing_parent_folders() {
+    fn write_all_atomic_creates_missing_parent_directories() {
         let dir = TempDir::new("new-parents");
         let store = OsFileStore::new(dir.path()).expect("init store");
         let files = vec![(PathBuf::from("a/b/new.txt"), b"one\n".to_vec())];
@@ -790,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn list_files_works_when_the_root_sits_below_a_dot_tx_folder() {
+    fn list_files_works_when_the_root_sits_below_a_dot_tx_directory() {
         let dir = TempDir::new("dot-tx-root");
         let root = dir.path().join(".tx").join("work");
         fs::create_dir_all(root.join(".git")).expect("create root");
@@ -804,7 +804,7 @@ mod tests {
     #[test]
     fn list_files_follows_every_common_ignore_file_without_a_git_repo() {
         let dir = TempDir::new("ignores");
-        fs::create_dir_all(dir.path().join("sub")).expect("create folder");
+        fs::create_dir_all(dir.path().join("sub")).expect("create directory");
         let files = [
             ("keep.rs", "x"),
             ("a.log", "x"),
@@ -842,19 +842,19 @@ mod tests {
     fn list_files_orders_a_wide_tree_like_a_serial_walk() {
         let dir = TempDir::new("wide");
         let mut expected = Vec::new();
-        for folder in ["a", "a-b", "b"] {
-            fs::create_dir_all(dir.path().join(folder)).expect("create folder");
+        for directory in ["a", "a-b", "b"] {
+            fs::create_dir_all(dir.path().join(directory)).expect("create directory");
             for index in 0..40 {
-                let rel = PathBuf::from(folder).join(format!("f{index:02}.txt"));
+                let rel = PathBuf::from(directory).join(format!("f{index:02}.txt"));
                 fs::write(dir.path().join(&rel), b"x").expect("write file");
                 expected.push(rel);
             }
         }
-        fs::create_dir_all(dir.path().join(".git/objects")).expect("create git folder");
+        fs::create_dir_all(dir.path().join(".git/objects")).expect("create git directory");
         fs::write(dir.path().join(".git/objects/x"), b"x").expect("write git file");
         let store = OsFileStore::new(dir.path()).expect("init store");
 
-        // Path order puts a/ before a-b/, as a name-sorted folder walk does.
+        // Path order puts a/ before a-b/, as a name-sorted directory walk does.
         expected.sort();
         assert_eq!(store.list_files(&[]), expected);
         assert_eq!(

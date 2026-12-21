@@ -474,7 +474,7 @@ impl<S: FileStore> Workspace<S> {
             return (
                 Response::err(
                     3,
-                    "v0 undo reverts the latest staged tx first; undo newer staged txs before older ones\n",
+                    "v0 undo takes the latest staged tx first; undo newer staged txs before older ones\n",
                 ),
                 vec![],
             );
@@ -505,7 +505,7 @@ impl<S: FileStore> Workspace<S> {
             actor: actor.to_string(),
         }];
         self.record_events(&events);
-        (Response::ok(format!("REVERTED tx#{target_id}\n")), events)
+        (Response::ok(format!("UNDONE tx#{target_id}\n")), events)
     }
 
     pub(crate) fn status(&self, json: bool) -> Response {

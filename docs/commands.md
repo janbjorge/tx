@@ -105,7 +105,7 @@ tx commit [path...] [--all] [--json]
 tx reload [path...]
 ```
 
-**Undo** reverses only the latest staged transaction, even with an ID.
+**Undo** affects only the latest staged transaction, even with an ID.
 A bare `tx undo` refuses when another actor staged it; pass its ID.
 It also refuses when a commit already wrote one of its files.
 The file gets a new version; see

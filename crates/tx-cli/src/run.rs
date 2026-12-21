@@ -11,7 +11,7 @@ pub(crate) fn run_command(root: &Path, actor: &str, cmd: &[String]) -> Result<i3
     let cwd = std::fs::canonicalize(std::env::current_dir()?)?;
     if !cwd.starts_with(&root) {
         return Err(anyhow!(
-            "tx run starts the command inside the workspace root {}; the current folder is outside it",
+            "tx run starts the command inside the workspace root {}; the current directory is outside it",
             root.display()
         ));
     }

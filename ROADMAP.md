@@ -39,7 +39,7 @@ D2 on 2026-12-15: the Haiku XL run gave 83.3% first-try (8408/10097) on tx 0.6.0
 
 Work outside the plan:
 
-- The daemon is gone. Each `tx` command runs in its own process, and the state is in the `.tx/` folder ([ADR-0012](docs/adr/0012-workspace-state-lives-in-a-tx-folder-behind-the-store-port.md)). `tx init` creates a workspace.
+- The daemon is gone. Each `tx` command runs in its own process, and the state is in the `.tx/` directory ([ADR-0012](docs/adr/0012-workspace-state-lives-in-a-tx-folder-behind-the-store-port.md)). `tx init` creates a workspace.
 - `tx export` is gone (328714e).
 - [The SQLite study](research/sqlite/2026-12-11-study.md) has the findings F1 to F10. Two commits change how tx uses the write lock (9038d03, 2294a66).
 - The tag v0.4.0 marks the release of tx 0.4.0.
