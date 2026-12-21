@@ -574,6 +574,8 @@ struct Recording {
     full_loads: Cell<usize>,
     loaded: RefCell<Vec<PathBuf>>,
     wrote: bool,
+    /// Runs once, just before the first write transaction opens.
+    before_begin: Option<Box<dyn FnOnce()>>,
 }
 
 impl Recording {
@@ -585,12 +587,16 @@ impl Recording {
             full_loads: Cell::new(0),
             loaded: RefCell::new(Vec::new()),
             wrote: false,
+            before_begin: None,
         }
     }
 }
 
 impl Store for Recording {
     fn begin(&mut self) -> Result<(), String> {
+        if let Some(hook) = self.before_begin.take() {
+            hook();
+        }
         self.begins.push("begin");
         self.inner.begin()
     }
@@ -912,6 +918,34 @@ fn a_find_that_has_a_read_to_save_runs_again_as_a_write() {
         reads.iter().any(|(actor, _, _)| actor == "reader"),
         "{reads:?}"
     );
+}
+
+/// Another process runs `tx reload` between the probe of a find and the
+/// write transaction that saves its reads. The reads name versions that
+/// the reload replaced, so the find must run again.
+#[test]
+fn a_find_runs_again_when_the_state_moved_after_its_probe() {
+    let root = staged_root("find-race");
+    let mut store = Recording::new(root.store());
+    let dir = root.dir.clone();
+    store.before_begin = Some(Box::new(move || {
+        let mut other = SqliteStore::open(&dir.join("state.db")).expect("open");
+        let files = OsFileStore::new(&dir).expect("open file store");
+        let reload = Request::Reload { paths: Vec::new() };
+        handle(files, &mut other, reload).expect("reload");
+    }));
+    let resp = root
+        .run_on(&mut store, find_for("reader", "alpha"))
+        .expect("find")
+        .response;
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(store.begins, ["begin_read", "begin", "begin"]);
+    let snapshot = root.snapshot();
+    for (actor, rel, version) in &snapshot.reads {
+        let buffer = snapshot.buffers.iter().find(|buf| &buf.rel_path == rel);
+        let current = buffer.map_or(1, |buf| buf.version);
+        assert_eq!(*version, current, "{actor} kept a read of an old {rel:?}");
+    }
 }
 
 /// A file store that tries to take the write lock on a second connection

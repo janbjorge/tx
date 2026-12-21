@@ -75,7 +75,8 @@ A long request, such as `commit`, delays all other writers.
 A request that never writes, such as `status` or `log`, starts a read
 transaction. It does not wait for the write lock.
 `find` also starts in a read transaction. It takes the write lock only
-when it has a read to save.
+when it has a read to save. If another request saved state after the
+read, `find` runs again in the write transaction.
 `tx-app` loads the required buffers through `FileStore`.
 `tx-domain` rebases the target coordinates and verifies the intended text.
 An overlapping later edit causes a conflict instead of an overwrite.

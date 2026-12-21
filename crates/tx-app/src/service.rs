@@ -84,9 +84,12 @@ enum Mode {
 enum Ran<F> {
     Done(Handled),
     /// The reply of a probe whose only changes are new reads and find
-    /// events. A read row stays true whatever happens after it, so no rerun
-    /// is needed. The events get their numbers when they are saved.
-    SaveReads(Handled, Box<PersistDelta>, Vec<Event>),
+    /// events, with the `state_seq` that the probe saw and the file store.
+    /// The reads stay true only while no other request saved state since
+    /// the probe, because a reload can replace the buffer that a read
+    /// names. If the state moved, the request runs again as a write. The
+    /// events get their numbers when they are saved.
+    SaveReads(Handled, Box<PersistDelta>, Vec<Event>, u64, F),
     NeedsWrite(F),
 }
 
@@ -118,14 +121,20 @@ pub fn handle<F: FileStore, S: Store>(
         store.begin_read()?;
         match run(files, store, req.clone(), Mode::Probe) {
             Ok(Ran::Done(handled)) => return finish(store, Ok(handled)),
-            Ok(Ran::SaveReads(mut handled, mut delta, events)) => {
+            Ok(Ran::SaveReads(mut handled, mut delta, events, probe_seq, returned)) => {
                 store.rollback()?;
                 store.begin()?;
-                let saved = save_probe(store, &mut delta, events).map(|numbered| {
-                    handled.events = numbered;
-                    handled
-                });
-                return finish(store, saved);
+                match save_if_unmoved(store, probe_seq, &mut delta, events) {
+                    Ok(Some(numbered)) => {
+                        handled.events = numbered;
+                        return finish(store, Ok(handled));
+                    }
+                    Ok(None) => {
+                        files = returned;
+                        store.rollback()?;
+                    }
+                    Err(err) => return finish(store, Err(err)),
+                }
             }
             Ok(Ran::NeedsWrite(returned)) => {
                 files = returned;
@@ -177,20 +186,7 @@ fn run<F: FileStore, S: Store>(
         }
         other => apply_request(&mut ws, other),
     };
-    if let Some((actor, verb, target)) = acted
-        && events.is_empty()
-        && response.exit_code != 0
-    {
-        // A refusal changes no state, so no use case records it.
-        events.push(Event::Action {
-            actor,
-            verb: verb.into(),
-            target,
-            exit_code: response.exit_code,
-            detail: response.output.lines().next().unwrap_or_default().into(),
-        });
-        ws.record_events(&events);
-    }
+    record_refusal(&mut ws, acted, &response, &mut events);
     record_state_seq(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
     record_reloaded_buffers(&ws, &versions_before, &mut delta);
@@ -206,7 +202,13 @@ fn run<F: FileStore, S: Store>(
                 response,
                 events: Vec::new(),
             };
-            return Ok(Ran::SaveReads(handled, Box::new(delta), events));
+            return Ok(Ran::SaveReads(
+                handled,
+                Box::new(delta),
+                events,
+                start_seq,
+                ws.into_store(),
+            ));
         }
         delta.state_seq = state_seq;
     }
@@ -221,6 +223,30 @@ fn run<F: FileStore, S: Store>(
         response,
         events: numbered,
     }))
+}
+
+/// A refusal changes no state, so no use case records it. Record an
+/// `Action` event, so that watch can show it.
+fn record_refusal<F: FileStore>(
+    ws: &mut Workspace<F>,
+    acted: Option<(String, &'static str, String)>,
+    response: &Response,
+    events: &mut Vec<Event>,
+) {
+    let Some((actor, verb, target)) = acted else {
+        return;
+    };
+    if !events.is_empty() || response.exit_code == 0 {
+        return;
+    }
+    events.push(Event::Action {
+        actor,
+        verb: verb.into(),
+        target,
+        exit_code: response.exit_code,
+        detail: response.output.lines().next().unwrap_or_default().into(),
+    });
+    ws.record_events(events);
 }
 
 /// The actor, verb and target of a request that names an actor, for its
@@ -260,6 +286,20 @@ fn save<S: Store>(
         store.append_events(&numbered)?;
     }
     Ok(numbered)
+}
+
+/// As `save_probe`, but `None` when another request saved state after the
+/// probe read `state_seq`. The caller then runs the request again.
+fn save_if_unmoved<S: Store>(
+    store: &mut S,
+    probe_seq: u64,
+    delta: &mut PersistDelta,
+    events: Vec<Event>,
+) -> Result<Option<Vec<(u64, Event)>>, String> {
+    if store.state_seq()? != probe_seq {
+        return Ok(None);
+    }
+    save_probe(store, delta, events).map(Some)
 }
 
 /// Save what a probe found in a write transaction. Another request may
