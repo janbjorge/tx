@@ -16,6 +16,10 @@ use tx_domain::view::ViewSpec;
 
 pub const ROOT_ID: u64 = 1;
 
+/// Largest file the in-memory upper layer holds. A write, truncate or copy-up
+/// past it fails with `TooBig` instead of aborting `tx` on allocation.
+const MAX_FILE: u64 = 1 << 30;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     NotFound,
@@ -28,6 +32,8 @@ pub enum Error {
     XDev,
     NotSupported,
     Io,
+    /// A file would grow past `MAX_FILE`.
+    TooBig,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -107,7 +113,7 @@ type Map = BTreeMap<String, Upper>;
 #[derive(Default)]
 struct State {
     upper: Map,
-    by_path: HashMap<String, u64>,
+    by_path: BTreeMap<String, u64>,
     by_id: HashMap<u64, String>,
     next_id: u64,
 }
@@ -126,27 +132,20 @@ impl State {
 
     /// Ids follow their entries when a subtree moves from `from` to `to`.
     fn move_ids(&mut self, from: &str, to: &str) {
-        let old: Vec<(String, u64)> = self
-            .by_path
-            .iter()
-            .filter(|(key, _)| *key == from || under(key, from))
-            .map(|(key, &id)| (key.clone(), id))
-            .collect();
-        for (key, id) in old {
-            self.by_path.remove(&key);
-            let renamed = format!("{to}{}", &key[from.len()..]);
-            self.by_path.insert(renamed.clone(), id);
-            self.by_id.insert(id, renamed);
+        let mut old = keys_below(&self.by_path, from);
+        old.extend(self.by_path.contains_key(from).then(|| from.to_string()));
+        for key in old {
+            if let Some(id) = self.by_path.remove(&key) {
+                let renamed = format!("{to}{}", &key[from.len()..]);
+                self.by_path.insert(renamed.clone(), id);
+                self.by_id.insert(id, renamed);
+            }
         }
     }
 
     fn forget(&mut self, path: &str) {
-        let gone: Vec<String> = self
-            .by_path
-            .keys()
-            .filter(|key| *key == path || under(key, path))
-            .cloned()
-            .collect();
+        let mut gone = keys_below(&self.by_path, path);
+        gone.extend(self.by_path.contains_key(path).then(|| path.to_string()));
         for key in gone {
             if let Some(id) = self.by_path.remove(&key) {
                 self.by_id.remove(&id);
@@ -227,9 +226,22 @@ fn attr_from(meta: &fs::Metadata) -> Attr {
     }
 }
 
+/// Keys strictly below `path`, found by range instead of a scan of the map.
+fn keys_below<V>(map: &BTreeMap<String, V>, path: &str) -> Vec<String> {
+    if path.is_empty() {
+        return map.keys().filter(|key| !key.is_empty()).cloned().collect();
+    }
+    // '0' is the byte after '/': the range holds exactly the keys that start with "path/".
+    map.range(format!("{path}/")..format!("{path}0"))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
 /// Sets path, dropping whatever the upper layer had below it.
 fn put(upper: &mut Map, path: &str, entry: Upper) {
-    upper.retain(|key, _| !under(key, path));
+    for key in keys_below(upper, path) {
+        upper.remove(&key);
+    }
     upper.insert(path.to_string(), entry);
 }
 
@@ -359,13 +371,13 @@ impl Overlay {
         }
     }
 
-    /// Merged listing, sorted by name.
-    fn children(&self, upper: &Map, dir: &str) -> Result<Vec<(String, Attr)>> {
+    /// Names in `dir` from both layers, before any is checked to exist.
+    fn raw_names(&self, upper: &Map, dir: &str) -> Result<BTreeSet<String>> {
         self.require_dir(upper, dir)?;
-        let mut names: BTreeSet<String> = upper
-            .keys()
-            .filter(|key| !key.is_empty() && parent(key) == dir)
-            .map(|key| key.rsplit('/').next().unwrap_or(key).to_string())
+        let mut names: BTreeSet<String> = keys_below(upper, dir)
+            .into_iter()
+            .filter(|key| parent(key) == dir)
+            .map(|key| key.rsplit('/').next().unwrap_or(&key).to_string())
             .collect();
         let opaque = matches!(upper.get(dir), Some(Upper::Dir { opaque: true, .. }));
         if !opaque
@@ -378,7 +390,13 @@ impl Overlay {
                     .filter_map(|entry| entry.file_name().into_string().ok()),
             );
         }
-        Ok(names
+        Ok(names)
+    }
+
+    /// Merged listing, sorted by name.
+    fn children(&self, upper: &Map, dir: &str) -> Result<Vec<(String, Attr)>> {
+        Ok(self
+            .raw_names(upper, dir)?
             .into_iter()
             .filter_map(|name| {
                 self.attr_of(upper, &join(dir, &name))
@@ -386,6 +404,14 @@ impl Overlay {
                     .map(|attr| (name, attr))
             })
             .collect())
+    }
+
+    /// The names in `dir`, sorted, without a check that each one exists: a
+    /// hidden or removed name fails `getattr`. A caller that pages through a
+    /// listing reads the attributes of one page, not of the whole directory.
+    pub fn names(&self, dir: &str) -> Result<Vec<String>> {
+        let state = self.lock();
+        Ok(self.raw_names(&state.upper, dir)?.into_iter().collect())
     }
 
     /// The id of path, stable for the process lifetime until the entry is removed.
@@ -435,36 +461,38 @@ impl Overlay {
     /// Returns (bytes, eof). Lower files are read straight from disk.
     pub fn read(&self, path: &str, offset: u64, count: usize) -> Result<(Vec<u8>, bool)> {
         let state = self.lock();
-        match state.upper.get(path) {
-            Some(Upper::File { data, .. }) => {
-                let start = usize::try_from(offset)
-                    .unwrap_or(usize::MAX)
-                    .min(data.len());
-                let end = start.saturating_add(count).min(data.len());
-                Ok((data[start..end].to_vec(), end == data.len()))
-            }
-            Some(Upper::Dir { .. }) => Err(Error::IsDir),
-            Some(Upper::Symlink { .. }) => Err(Error::Invalid),
-            Some(Upper::Whiteout) => Err(Error::NotFound),
-            None => {
-                let meta = self.lower_meta(&state.upper, path).ok_or(Error::NotFound)?;
-                if meta.is_dir() {
-                    return Err(Error::IsDir);
+        if let Some(entry) = state.upper.get(path) {
+            return match entry {
+                Upper::File { data, .. } => {
+                    let start = usize::try_from(offset)
+                        .unwrap_or(usize::MAX)
+                        .min(data.len());
+                    let end = start.saturating_add(count).min(data.len());
+                    Ok((data[start..end].to_vec(), end == data.len()))
                 }
-                if !meta.is_file() {
-                    return Err(Error::Invalid);
-                }
-                let mut file = fs::File::open(self.lower.join(path)).map_err(|err| io_err(&err))?;
-                file.seek(SeekFrom::Start(offset))
-                    .map_err(|err| io_err(&err))?;
-                let mut buf = Vec::new();
-                file.take(count as u64)
-                    .read_to_end(&mut buf)
-                    .map_err(|err| io_err(&err))?;
-                let eof = offset + buf.len() as u64 >= meta.len();
-                Ok((buf, eof))
-            }
+                Upper::Dir { .. } => Err(Error::IsDir),
+                Upper::Symlink { .. } => Err(Error::Invalid),
+                Upper::Whiteout => Err(Error::NotFound),
+            };
         }
+        let meta = self.lower_meta(&state.upper, path).ok_or(Error::NotFound)?;
+        // The disk read holds no lock: one cold read must not stall every other call.
+        drop(state);
+        if meta.is_dir() {
+            return Err(Error::IsDir);
+        }
+        if !meta.is_file() {
+            return Err(Error::Invalid);
+        }
+        let mut file = fs::File::open(self.lower.join(path)).map_err(|err| io_err(&err))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|err| io_err(&err))?;
+        let mut buf = Vec::new();
+        file.take(count as u64)
+            .read_to_end(&mut buf)
+            .map_err(|err| io_err(&err))?;
+        let eof = offset + buf.len() as u64 >= meta.len();
+        Ok((buf, eof))
     }
 
     pub fn readlink(&self, path: &str) -> Result<Vec<u8>> {
@@ -501,6 +529,9 @@ impl Overlay {
                     attr,
                 }
             } else if meta.is_file() {
+                if meta.len() > MAX_FILE {
+                    return Err(Error::TooBig);
+                }
                 Upper::File {
                     data: fs::read(&lower_path).map_err(|err| io_err(&err))?,
                     attr,
@@ -519,6 +550,9 @@ impl Overlay {
     fn apply(entry: &mut Upper, set: &SetAttr) -> Result<Attr> {
         let now = Ts::now();
         if let Some(size) = set.size {
+            if size > MAX_FILE {
+                return Err(Error::TooBig);
+            }
             match entry {
                 Upper::File { data, attr } => {
                     data.resize(usize::try_from(size).map_err(|_| Error::Invalid)?, 0);
@@ -569,6 +603,9 @@ impl Overlay {
         if !buf.is_empty() {
             let start = usize::try_from(offset).map_err(|_| Error::Invalid)?;
             let end = start.checked_add(buf.len()).ok_or(Error::Invalid)?;
+            if end as u64 > MAX_FILE {
+                return Err(Error::TooBig);
+            }
             if end > data.len() {
                 data.resize(end, 0);
             }
@@ -651,9 +688,10 @@ impl Overlay {
 
     /// Removes path and everything below it from the view; whiteouts a lower entry.
     fn drop_entry(&self, state: &mut State, path: &str) {
-        state
-            .upper
-            .retain(|key, _| key != path && !under(key, path));
+        for key in keys_below(&state.upper, path) {
+            state.upper.remove(&key);
+        }
+        state.upper.remove(path);
         if self.lower_meta(&state.upper, path).is_some() {
             state.upper.insert(path.to_string(), Upper::Whiteout);
         }
@@ -714,12 +752,10 @@ impl Overlay {
             if !opaque && self.lower_meta(&state.upper, from).is_some() {
                 return Err(Error::XDev);
             }
-            let keys: Vec<String> = state
-                .upper
-                .keys()
-                .filter(|key| *key == from || under(key, from))
-                .cloned()
-                .collect();
+            let mut keys = keys_below(&state.upper, from);
+            if state.upper.contains_key(from) {
+                keys.insert(0, from.to_string());
+            }
             let mut taken = Vec::new();
             for key in keys {
                 let entry = state.upper.remove(&key).expect("listed");

@@ -8,7 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-nix = { version = "0.31", default-features = false, features = ["signal"] }
+nix = { version = "0.31", default-features = false, features = ["signal", "user"] }
 signal-hook = "0.3"
 tx-app = { path = "../tx-app" }
 tx-domain = { path = "../tx-domain" }

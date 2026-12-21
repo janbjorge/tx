@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use nfs3_server::nfs3_types::rpc::auth_unix;
 use nfs3_server::nfs3_types::nfs3::{
     createverf3, fattr3, filename3, ftype3, nfspath3, nfsstat3, nfstime3, sattr3, set_atime,
     set_gid3, set_mode3, set_mtime, set_size3, set_uid3, specdata3, stable_how,
@@ -18,6 +19,7 @@ use nfs3_server::tcp::{Builder, NFSTcp};
 use nfs3_server::vfs::{
     DirEntryPlus, FileHandleU64, NextResult, NfsFileSystem, NfsReadFileSystem, ReadDirPlusIterator,
 };
+use nix::unistd::Uid;
 use tokio::runtime::Runtime;
 
 use crate::overlay::{Attr, Error, Kind, Overlay, ROOT_ID, SetAttr, Ts, join};
@@ -40,6 +42,7 @@ pub(super) fn status(error: Error) -> nfsstat3 {
         Error::XDev => nfsstat3::NFS3ERR_XDEV,
         Error::NotSupported => nfsstat3::NFS3ERR_NOTSUPP,
         Error::Io => nfsstat3::NFS3ERR_IO,
+        Error::TooBig => nfsstat3::NFS3ERR_FBIG,
     }
 }
 
@@ -176,11 +179,33 @@ impl Nfs {
     }
 }
 
-struct Entries(std::vec::IntoIter<DirEntryPlus<Handle>>);
+/// The entries of one directory listing. The attributes of an entry are read
+/// when the server asks for it, so a page costs one page of reads.
+struct Entries {
+    overlay: Arc<Overlay>,
+    dir: String,
+    names: Vec<String>,
+    index: usize,
+}
 
 impl ReadDirPlusIterator<Handle> for Entries {
     async fn next(&mut self) -> NextResult<DirEntryPlus<Handle>> {
-        self.0.next().map_or(NextResult::Eof, NextResult::Ok)
+        while let Some(name) = self.names.get(self.index) {
+            self.index += 1;
+            // A name that is hidden or removed has no attributes: skip it.
+            let Ok(attr) = self.overlay.getattr(&join(&self.dir, name)) else {
+                continue;
+            };
+            return NextResult::Ok(DirEntryPlus {
+                fileid: attr.id,
+                name: name.clone().into_bytes().into(),
+                // The cookie is the 1-based index into the sorted name list.
+                cookie: u64::try_from(self.index).unwrap_or(u64::MAX),
+                name_handle: Some(attr.id.into()),
+                name_attributes: Some(fattr(&attr)),
+            });
+        }
+        NextResult::Eof
     }
 }
 
@@ -189,6 +214,12 @@ impl NfsReadFileSystem for Nfs {
 
     fn root_dir(&self) -> Handle {
         ROOT_ID.into()
+    }
+
+    /// Only the user who runs `tx` (and root) may use the view: the server
+    /// listens on loopback, where every local user can connect.
+    fn authorize(&self, auth: Option<&auth_unix>) -> bool {
+        auth.is_some_and(|auth| auth.uid == Uid::current().as_raw() || auth.uid == 0)
     }
 
     async fn lookup(&self, dirid: &Handle, filename: &filename3<'_>) -> Reply<Handle> {
@@ -222,21 +253,21 @@ impl NfsReadFileSystem for Nfs {
         dirid: &Handle,
         cookie: u64,
     ) -> Reply<impl ReadDirPlusIterator<Handle>> {
-        let list = self.overlay.readdir(&self.path(dirid)?).map_err(status)?;
-        // The cookie is the 1-based index into the listing, which is sorted.
-        let skip = usize::try_from(cookie).map_err(|_| nfsstat3::NFS3ERR_INVAL)?;
-        let mut entries = Vec::new();
-        let visible = list.into_iter().filter(|(name, _)| !is_apple_double(name));
-        for (index, (name, attr)) in visible.enumerate().skip(skip) {
-            entries.push(DirEntryPlus {
-                fileid: attr.id,
-                name: name.into_bytes().into(),
-                cookie: u64::try_from(index).map_err(|_| nfsstat3::NFS3ERR_IO)? + 1,
-                name_handle: Some(attr.id.into()),
-                name_attributes: Some(fattr(&attr)),
-            });
-        }
-        Ok(Entries(entries.into_iter()))
+        let dir = self.path(dirid)?;
+        let index = usize::try_from(cookie).map_err(|_| nfsstat3::NFS3ERR_INVAL)?;
+        let names = self
+            .overlay
+            .names(&dir)
+            .map_err(status)?
+            .into_iter()
+            .filter(|name| !is_apple_double(name))
+            .collect();
+        Ok(Entries {
+            overlay: Arc::clone(&self.overlay),
+            dir,
+            names,
+            index,
+        })
     }
 
     async fn readlink(&self, id: &Handle) -> Reply<nfspath3<'_>> {
@@ -482,6 +513,7 @@ mod tests {
             (Error::XDev, nfsstat3::NFS3ERR_XDEV),
             (Error::NotSupported, nfsstat3::NFS3ERR_NOTSUPP),
             (Error::Io, nfsstat3::NFS3ERR_IO),
+            (Error::TooBig, nfsstat3::NFS3ERR_FBIG),
         ];
         for (error, expected) in table {
             assert_eq!(status(error), expected, "{error:?}");

@@ -175,6 +175,39 @@ fn renaming_a_dir_with_lower_content_is_xdev() {
 }
 
 #[test]
+fn a_write_or_truncate_past_the_cap_is_refused() {
+    let lower = tmp();
+    let overlay = open(&lower.0, &[]);
+    overlay.create("big", 0o644).unwrap();
+    let past = overlay.write("big", 1 << 40, b"x");
+    assert_eq!(past.unwrap_err(), Error::TooBig);
+    let set = SetAttr {
+        size: Some(1 << 40),
+        ..SetAttr::default()
+    };
+    assert_eq!(overlay.setattr("big", &set).unwrap_err(), Error::TooBig);
+    assert_eq!(overlay.getattr("big").unwrap().size, 0);
+}
+
+#[test]
+fn a_subtree_operation_leaves_a_sibling_with_the_same_prefix_alone() {
+    let lower = tmp();
+    let overlay = open(&lower.0, &[]);
+    for dir in ["a", "ab"] {
+        overlay.mkdir(dir, 0o755).unwrap();
+        overlay.create(&join(dir, "x"), 0o644).unwrap();
+    }
+    let id = overlay.getattr("ab/x").unwrap().id;
+    overlay.rename("a", "c").unwrap();
+    assert_eq!(names(&overlay, "c"), ["x"]);
+    assert_eq!(overlay.getattr("ab/x").unwrap().id, id);
+    overlay.remove("c/x").unwrap();
+    overlay.rmdir("c").unwrap();
+    assert_eq!(overlay.getattr("ab/x").unwrap().id, id);
+    assert_eq!(overlay.names("").unwrap(), ["ab"]);
+}
+
+#[test]
 fn a_staged_file_shadows_the_lower_one_and_creates_parents() {
     let lower = tmp();
     small_lower(&lower.0);
