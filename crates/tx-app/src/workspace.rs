@@ -1276,6 +1276,11 @@ impl<S: FileStore> Workspace<S> {
         Ok(target_set)
     }
 
+    fn reload_buffer(&self, rel: &Path) -> Result<Buffer, String> {
+        let bytes = read_loadable(&self.store, rel)?;
+        reloaded_buffer(rel, &bytes, self.buffers.get(rel))
+    }
+
     pub(crate) fn reload(&mut self, paths: &[String]) -> (Response, Vec<Event>) {
         let target_set = match self.resolve_reload_targets(paths) {
             Ok(targets) => targets,
@@ -1303,12 +1308,17 @@ impl<S: FileStore> Workspace<S> {
                     vec![],
                 );
             }
-            let bytes = match read_loadable(&self.store, &rel) {
-                Ok(bytes) => bytes,
-                Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
-            };
-            let buf = match reloaded_buffer(&rel, &bytes, self.buffers.get(&rel)) {
+            // A bare reload drops a clean buffer that no longer loads, as it
+            // does for a deleted file. A dirty buffer keeps the error.
+            let droppable =
+                paths.is_empty() && self.buffers.get(&rel).is_some_and(|old| !old.is_dirty());
+            let buf = match self.reload_buffer(&rel) {
                 Ok(buf) => buf,
+                Err(_) if droppable => {
+                    affected_set.insert(rel.clone());
+                    removed.push(rel);
+                    continue;
+                }
                 Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
             };
             affected_set.insert(rel.clone());
@@ -1339,12 +1349,16 @@ impl<S: FileStore> Workspace<S> {
         }
         self.drop_old_finished_txs();
         self.record_events(&events);
-        let message = if removed_count == 0 {
-            format!("RELOADED {reloaded} buffers from disk\n")
-        } else {
-            format!("RELOADED {reloaded} buffers from disk (removed {removed_count} deleted)\n")
-        };
+        let message = reload_message(reloaded, removed_count);
         (Response::ok(message), events)
+    }
+}
+
+fn reload_message(reloaded: usize, removed: usize) -> String {
+    if removed == 0 {
+        format!("RELOADED {reloaded} buffers from disk\n")
+    } else {
+        format!("RELOADED {reloaded} buffers from disk (removed {removed} deleted)\n")
     }
 }
 

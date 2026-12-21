@@ -508,6 +508,55 @@ fn reload_all_evicts_deleted_dirty_file_and_reloads_remaining() {
 }
 
 #[test]
+fn bare_reload_drops_a_clean_buffer_whose_file_no_longer_loads() {
+    let (store, disk) = MemFileStore::with_files(&[("gen.json", "x\n"), ("b.txt", "two\n")]);
+    let mut ws = Workspace::new(store);
+    for path in ["gen.json", "b.txt"] {
+        assert_eq!(ws.peek(path, None, None, None, "agent-a").0.exit_code, 0);
+    }
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("gen.json"), b"a\r\nb\nc\n".to_vec());
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("b.txt"), b"fresh\n".to_vec());
+
+    let (named, _) = ws.reload(&["gen.json".into()]);
+    assert_eq!(named.exit_code, 3);
+    assert!(ws.buffers.contains_key(Path::new("gen.json")));
+
+    let (resp, _) = ws.reload(&[]);
+    assert_eq!(resp.exit_code, 0, "{:?}", resp.output);
+    assert_eq!(
+        resp.output,
+        "RELOADED 1 buffers from disk (removed 1 deleted)\n"
+    );
+    assert!(!ws.buffers.contains_key(Path::new("gen.json")));
+    assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["fresh"]);
+}
+
+#[test]
+fn bare_reload_keeps_the_error_for_a_dirty_buffer_whose_file_no_longer_loads() {
+    let (store, disk) = MemFileStore::with_files(&[("a.txt", "one\n")]);
+    let mut ws = Workspace::new(store);
+    let edit = replace_line("a.txt", 1, 1, "one", "ONE");
+    assert_eq!(ws.exec(&edit, "agent-a", "edit", false).0.exit_code, 0);
+    disk.lock()
+        .unwrap()
+        .insert(PathBuf::from("a.txt"), b"a\r\nb\nc\n".to_vec());
+
+    let (resp, events) = ws.reload(&[]);
+    assert_eq!(resp.exit_code, 3);
+    assert!(
+        resp.output.contains("mixed line endings"),
+        "{:?}",
+        resp.output
+    );
+    assert!(events.is_empty());
+    assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["ONE"]);
+}
+
+#[test]
 fn reload_invalid_utf8_file_returns_exit_three_without_mutating_state() {
     let (store, disk) = MemFileStore::with_files(&[("app.txt", "hello\n")]);
     let mut ws = Workspace::new(store);
