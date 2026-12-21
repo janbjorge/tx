@@ -55,8 +55,9 @@ pub struct PersistDelta {
     pub delete_tx_ids: BTreeSet<u64>,
     pub upsert_client_sessions: OrderedSessions,
     pub delete_client_sessions: BTreeSet<String>,
-    /// The version at which an actor last read a file, by (actor, file).
-    pub upsert_reads: BTreeMap<(String, PathBuf), u64>,
+    /// The version at which an actor last read a file, and the disk hash of
+    /// the text it showed, by (actor, file).
+    pub upsert_reads: BTreeMap<(String, PathBuf), (u64, String)>,
 }
 
 impl PersistDelta {

@@ -1,4 +1,4 @@
--- The state schema, version 13. Times are Unix milliseconds.
+-- The state schema, version 14. Times are Unix milliseconds.
 
 -- The ids that tx hands out. They only grow, so no id comes back after
 -- its rows are pruned.
@@ -27,12 +27,15 @@ CREATE TABLE buffers (
 );
 CREATE INDEX buffers_at_ms ON buffers (at_ms);
 
--- The version of each file that each actor last read. The key starts
--- with the path, as each request looks reads up by path.
+-- The version of each file that each actor last read, and the disk hash
+-- of the text it showed. An empty hash means that the read has none to
+-- compare. The key starts with the path, as each request looks reads up
+-- by path.
 CREATE TABLE reads (
     rel_path TEXT NOT NULL,
     actor TEXT NOT NULL,
     version INTEGER NOT NULL,
+    disk_hash TEXT NOT NULL DEFAULT '',
     at_ms INTEGER NOT NULL,
     PRIMARY KEY (rel_path, actor)
 );

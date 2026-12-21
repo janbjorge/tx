@@ -503,6 +503,17 @@ fn version_of(output: &str) -> u64 {
     digits.parse().expect("a version number")
 }
 
+fn insert_after_line_three_at(version: u64) -> Request {
+    Request::Exec {
+        program: format!(
+            "insert\n  file\n    | src/a.txt@v{version}\n  place\n    | after lines 3..3\n  with\n    | INSERTED\nend\n"
+        ),
+        actor: ACTOR.into(),
+        intent: "insert at a version".into(),
+        diff: false,
+    }
+}
+
 fn replace_span_at(version: u64) -> Request {
     Request::Exec {
         program: format!(
@@ -512,6 +523,32 @@ fn replace_span_at(version: u64) -> Request {
         intent: "span at a version".into(),
         diff: false,
     }
+}
+
+#[test]
+fn a_file_read_before_a_disk_change_refuses_a_line_place_at_that_version() {
+    let root = TempRoot::new("read-then-disk");
+    let read = root.run(peek_all(ACTOR));
+    assert_eq!(read.exit_code, 0, "{}", read.output);
+    let version = version_of(&read.output);
+    fs::write(
+        root.dir.join("src/a.txt"),
+        "new1\nnew2\nalpha\nbeta\ngamma\n",
+    )
+    .expect("change disk");
+
+    let resp = root.run(insert_after_line_three_at(version));
+    assert_eq!(resp.exit_code, 4, "{}", resp.output);
+    assert!(root.snapshot().tx_log.is_empty(), "the edit was staged");
+}
+
+#[test]
+fn a_file_read_and_not_changed_accepts_a_line_place_at_that_version() {
+    let root = TempRoot::new("read-then-same");
+    let version = version_of(&root.run(peek_all(ACTOR)).output);
+
+    let resp = root.run(insert_after_line_three_at(version));
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
 }
 
 #[test]
@@ -915,7 +952,7 @@ fn a_find_that_has_a_read_to_save_runs_again_as_a_write() {
     assert_eq!(store.begins, ["begin_read", "begin"]);
     let reads = root.snapshot().reads;
     assert!(
-        reads.iter().any(|(actor, _, _)| actor == "reader"),
+        reads.iter().any(|(actor, _, _, _)| actor == "reader"),
         "{reads:?}"
     );
 }
@@ -941,7 +978,7 @@ fn a_find_runs_again_when_the_state_moved_after_its_probe() {
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
     assert_eq!(store.begins, ["begin_read", "begin", "begin"]);
     let snapshot = root.snapshot();
-    for (actor, rel, version) in &snapshot.reads {
+    for (actor, rel, version, _) in &snapshot.reads {
         let buffer = snapshot.buffers.iter().find(|buf| &buf.rel_path == rel);
         let current = buffer.map_or(1, |buf| buf.version);
         assert_eq!(*version, current, "{actor} kept a read of an old {rel:?}");

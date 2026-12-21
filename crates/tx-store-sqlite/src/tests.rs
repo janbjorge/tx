@@ -408,6 +408,7 @@ fn seed_v12(path: &Path) {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one upgrade check for every table")]
 fn a_version_12_database_keeps_its_rows_after_the_upgrade() {
     let path = temp_db_path("upgrade_v12");
     seed_v12(&path);
@@ -436,7 +437,12 @@ fn a_version_12_database_keeps_its_rows_after_the_upgrade() {
     );
     assert_eq!(
         loaded.reads,
-        [("agent-1".to_string(), PathBuf::from("src/staged.rs"), 2)]
+        [(
+            "agent-1".to_string(),
+            PathBuf::from("src/staged.rs"),
+            2,
+            String::new()
+        )]
     );
     assert_eq!(loaded.tx_log.len(), 2);
     assert_eq!(loaded.tx_log[0].diff, "d1");
@@ -748,13 +754,16 @@ fn reads_roundtrip_and_go_with_their_buffer() {
     );
     delta
         .upsert_reads
-        .insert(("agent-1".into(), rel.clone()), 3);
+        .insert(("agent-1".into(), rel.clone()), (3, "hash".into()));
     store.apply_delta(&delta).expect("write read");
     let loaded = store
         .load_snapshot(LogDetail::Summary)
         .expect("load")
         .expect("snapshot exists");
-    assert_eq!(loaded.reads, [("agent-1".to_string(), rel.clone(), 3)]);
+    assert_eq!(
+        loaded.reads,
+        [("agent-1".to_string(), rel.clone(), 3, "hash".to_string())]
+    );
 
     let mut drop_buffer = PersistDelta::default();
     drop_buffer.delete_buffers.insert(rel);
@@ -764,6 +773,43 @@ fn reads_roundtrip_and_go_with_their_buffer() {
         .expect("load")
         .map_or_default(|snapshot| snapshot.reads);
     assert!(reads.is_empty(), "reads outlived their buffer: {reads:?}");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The first tx that stored a read disk hash. A read of an older database
+/// has an empty hash, which means that it has none to compare.
+#[test]
+fn a_version_13_database_keeps_its_reads_with_an_empty_hash() {
+    let path = temp_db_path("upgrade_v13");
+    let conn = Connection::open(&path).expect("open raw");
+    conn.execute_batch(include_str!("../tests/fixtures/v13_schema.sql"))
+        .expect("build v13");
+    conn.execute_batch(
+        "PRAGMA user_version = 13;
+        INSERT INTO reads (actor, rel_path, version, at_ms)
+            VALUES ('agent-1', 'src/a.rs', 2, 5);",
+    )
+    .expect("seed v13 rows");
+    drop(conn);
+
+    let store = SqliteStore::open(&path).expect("upgrade");
+    assert_eq!(
+        schema_version(&store.conn).expect("version"),
+        SCHEMA_VERSION
+    );
+    let loaded = store
+        .load_snapshot(LogDetail::Summary)
+        .expect("load")
+        .expect("snapshot exists");
+    assert_eq!(
+        loaded.reads,
+        [(
+            "agent-1".to_string(),
+            PathBuf::from("src/a.rs"),
+            2,
+            String::new()
+        )]
+    );
     let _ = std::fs::remove_file(&path);
 }
 
@@ -782,10 +828,12 @@ fn an_idle_clean_buffer_and_its_reads_are_dropped_but_staged_edits_stay() {
     let mut delta = PersistDelta::default();
     delta.upsert_buffers.insert(clean.clone(), committed);
     delta.upsert_buffers.insert(staged.clone(), edited);
-    delta.upsert_reads.insert(("agent-1".into(), clean), 3);
     delta
         .upsert_reads
-        .insert(("agent-1".into(), staged.clone()), 3);
+        .insert(("agent-1".into(), clean), (3, String::new()));
+    delta
+        .upsert_reads
+        .insert(("agent-1".into(), staged.clone()), (3, String::new()));
     store.apply_delta(&delta).expect("save");
     store
         .conn
@@ -824,9 +872,10 @@ fn an_idle_read_without_a_buffer_is_dropped() {
     let path = temp_db_path("idle_reads");
     let mut store = SqliteStore::open(&path).expect("open");
     let mut delta = PersistDelta::default();
-    delta
-        .upsert_reads
-        .insert(("agent-1".into(), PathBuf::from("a.rs")), 1);
+    delta.upsert_reads.insert(
+        ("agent-1".into(), PathBuf::from("a.rs")),
+        (1, String::new()),
+    );
     store.apply_delta(&delta).expect("save");
     store
         .conn
@@ -834,8 +883,10 @@ fn an_idle_read_without_a_buffer_is_dropped() {
         .expect("age the read");
 
     let mut next = PersistDelta::default();
-    next.upsert_reads
-        .insert(("agent-2".into(), PathBuf::from("b.rs")), 1);
+    next.upsert_reads.insert(
+        ("agent-2".into(), PathBuf::from("b.rs")),
+        (1, String::new()),
+    );
     store.apply_delta(&next).expect("save fresh");
 
     let loaded = store
@@ -844,7 +895,12 @@ fn an_idle_read_without_a_buffer_is_dropped() {
         .expect("snapshot exists");
     assert_eq!(
         loaded.reads,
-        [("agent-2".to_string(), PathBuf::from("b.rs"), 1)]
+        [(
+            "agent-2".to_string(),
+            PathBuf::from("b.rs"),
+            1,
+            String::new()
+        )]
     );
     let _ = std::fs::remove_file(&path);
 }

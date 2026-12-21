@@ -57,8 +57,9 @@ pub struct WorkspaceSnapshot {
     pub state_seq: u64,
     pub buffers: Vec<Buffer>,
     pub tx_log: Vec<TxRecord>,
-    /// The version at which each actor last read each file.
-    pub reads: Vec<(String, PathBuf, u64)>,
+    /// The version at which each actor last read each file, and the disk hash
+    /// of the text it showed.
+    pub reads: Vec<(String, PathBuf, u64, String)>,
 }
 
 impl TxRecord {
@@ -94,8 +95,9 @@ pub(crate) struct Workspace<S: FileStore> {
     pub(crate) next_tx_id: u64,
     state_seq: u64,
     /// The version of each file that each actor last read with `peek` or
-    /// `find`, keyed by actor and path.
-    pub(crate) reads: HashMap<(String, PathBuf), u64>,
+    /// `find`, and the disk hash of the text it showed, keyed by actor and
+    /// path.
+    pub(crate) reads: HashMap<(String, PathBuf), (u64, String)>,
     /// The number of stored buffer rows, when a request loaded only some.
     pub(crate) open_rows: Option<usize>,
 }
@@ -139,8 +141,8 @@ impl<S: FileStore> Workspace<S> {
         }
         self.tx_log = snapshot.tx_log;
         self.reads.clear();
-        for (actor, rel, version) in snapshot.reads {
-            self.reads.insert((actor, rel), version);
+        for (actor, rel, version, disk_hash) in snapshot.reads {
+            self.reads.insert((actor, rel), (version, disk_hash));
         }
     }
 
@@ -189,9 +191,27 @@ impl<S: FileStore> Workspace<S> {
         }
 
         let bytes = read_loadable(&self.store, rel).map_err(|err| (3, format!("{err}\n")))?;
-        let buf = Buffer::from_bytes(rel.to_path_buf(), &bytes).map_err(|err| (3, err))?;
+        let mut buf = Buffer::from_bytes(rel.to_path_buf(), &bytes).map_err(|err| (3, err))?;
+        self.jump_past_stale_reads(&mut buf);
         self.buffers.insert(rel.to_path_buf(), buf);
         Ok(self.buffers.get_mut(rel).expect("just inserted"))
+    }
+
+    /// A file with no stored buffer loads as v1. A saved read of other disk
+    /// text names a version whose lines are gone, so the buffer jumps past
+    /// it, as a reload does. Then a client that holds that version gets
+    /// `STALE` and reads the file again.
+    fn jump_past_stale_reads(&self, buf: &mut Buffer) {
+        let mut newest = None;
+        for ((_, rel), (version, disk_hash)) in &self.reads {
+            if *rel == buf.rel_path && !disk_hash.is_empty() && *disk_hash != buf.disk_hash {
+                newest = newest.max(Some(*version));
+            }
+        }
+        if let Some(version) = newest {
+            buf.version = version.saturating_add(2);
+            buf.base_version = buf.version;
+        }
     }
 
     /// Note that `actor` read the `shown` line ranges of `rel` at `version`.
@@ -219,15 +239,19 @@ impl<S: FileStore> Workspace<S> {
                 return;
             }
         }
+        let disk_hash = self
+            .buffers
+            .get(rel)
+            .map_or_else(String::new, |buf| buf.disk_hash.clone());
         self.reads
-            .insert((actor.to_string(), rel.to_path_buf()), version);
+            .insert((actor.to_string(), rel.to_path_buf()), (version, disk_hash));
     }
 
-    /// Each (actor, file, version) read, sorted.
-    pub(crate) fn read_entries(&self) -> Vec<(String, PathBuf, u64)> {
+    /// Each (actor, file, version, disk hash) read, sorted.
+    pub(crate) fn read_entries(&self) -> Vec<(String, PathBuf, u64, String)> {
         let mut entries = Vec::with_capacity(self.reads.len());
-        for ((actor, rel), version) in &self.reads {
-            entries.push((actor.clone(), rel.clone(), *version));
+        for ((actor, rel), (version, disk_hash)) in &self.reads {
+            entries.push((actor.clone(), rel.clone(), *version, disk_hash.clone()));
         }
         entries.sort();
         entries
@@ -237,7 +261,7 @@ impl<S: FileStore> Workspace<S> {
     pub(crate) fn last_read(&self, actor: &str, rel: &Path) -> Option<u64> {
         self.reads
             .get(&(actor.to_string(), rel.to_path_buf()))
-            .copied()
+            .map(|(version, _)| *version)
     }
 
     /// The transaction with id `tx_id`, found by binary search. The log stays

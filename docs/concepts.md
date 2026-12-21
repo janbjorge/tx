@@ -53,6 +53,13 @@ without a version.
 If an edit did move or change them, `tx` refuses and asks for the
 version from your read.
 
+A disk change also makes a version old.
+If the file changed on disk after your read, `tx` gives it a newer
+version.
+An edit that names your version then fails, also when the target is
+one line.
+Read the file again, then retry.
+
 Internally, each applied change records a `LineDelta`.
 It stores the position, old length, new length, actor, and transaction ID.
 Those records let `tx` follow the target through later changes.

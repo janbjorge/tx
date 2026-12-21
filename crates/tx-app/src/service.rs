@@ -726,15 +726,17 @@ fn put_client_state(
 /// The store drops a read that no request saves for a long time.
 fn record_new_reads<F: FileStore>(
     ws: &Workspace<F>,
-    before: &[(String, PathBuf, u64)],
+    before: &[(String, PathBuf, u64, String)],
     delta: &mut PersistDelta,
 ) {
     for entry in ws.read_entries() {
         if before.binary_search(&entry).is_ok() {
             continue;
         }
-        let (actor, rel, version) = entry;
-        delta.upsert_reads.insert((actor, rel), version);
+        let (actor, rel, version, disk_hash) = entry;
+        delta
+            .upsert_reads
+            .insert((actor, rel), (version, disk_hash));
     }
 }
 

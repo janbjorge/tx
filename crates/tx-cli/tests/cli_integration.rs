@@ -228,6 +228,51 @@ fn external_disk_modification_returns_stale_exit_code_4() {
     assert!(text.contains("^^^"), "{text}");
 }
 
+fn insert_after_line_program(file: &str, line: usize, text: &str) -> String {
+    format!(
+        "insert\n  file\n    | {file}\n  place\n    | after lines {line}..{line}\n  with\n    | {text}\nend\n"
+    )
+}
+
+#[test]
+fn a_file_changed_on_disk_after_a_read_refuses_a_line_place_at_that_version() {
+    let repo = TestRepo::new("read-then-disk");
+    repo.write("x.txt", "l1\nl2\nl3\nl4\nl5\n");
+    let read = repo.run(&["peek", "x.txt", "1..5"], None);
+    assert!(
+        reply_str(&read).contains("x.txt@v1"),
+        "{}",
+        reply_str(&read)
+    );
+    repo.write("x.txt", "NEW1\nNEW2\nl1\nl2\nl3\nl4\nl5\n");
+
+    let stale = repo.run(
+        &["exec"],
+        Some(&insert_after_line_program("x.txt@v1", 3, "INSERTED")),
+    );
+    assert_eq!(stale.status.code(), Some(4), "{}", reply_str(&stale));
+    let none = repo.run(&["commit", "--all"], None);
+    assert!(
+        reply_str(&none).contains("nothing to commit"),
+        "{}",
+        reply_str(&none)
+    );
+
+    let again = repo.run(&["peek", "x.txt", "1..7"], None);
+    let text = reply_str(&again);
+    let (_, after) = text.split_once("x.txt@v").expect("a version header");
+    let version: String = after.chars().take_while(char::is_ascii_digit).collect();
+    let placed = repo.run(
+        &["exec"],
+        Some(&insert_after_line_program(
+            &format!("x.txt@v{version}"),
+            5,
+            "INSERTED",
+        )),
+    );
+    assert_eq!(placed.status.code(), Some(0), "{}", reply_str(&placed));
+}
+
 #[test]
 fn insert_delete_move_and_env_vars() {
     let repo = TestRepo::new("ops");

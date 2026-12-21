@@ -76,6 +76,11 @@ This keeps version numbers such as `@v5` valid.
 `tx` drops that state when no request saves the file for 30 days.
 It also drops each read record that no request saves for 30 days.
 The file then loads again as `@v1`.
+Each read record also holds a hash of the text that the read showed.
+If the file changed on disk after that read, the file loads with a
+newer version than the read.
+An edit that names the old version then fails with `STALE`.
+You must read the file again.
 A file with staged edits never expires.
 
 Read a file again before you edit it with a version from long ago.

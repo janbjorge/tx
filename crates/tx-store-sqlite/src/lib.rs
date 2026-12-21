@@ -27,13 +27,17 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 const IDLE_ROW_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// The schema version that `schema.sql` creates.
-const SCHEMA_VERSION: u32 = 13;
+const SCHEMA_VERSION: u32 = 14;
 
 const SCHEMA: &str = include_str!("../migrations/schema.sql");
 
 const V11_TX_TIME: &str = include_str!("../migrations/v11_tx_time.sql");
 const V12_RENAME: &str = include_str!("../migrations/v12_rename.sql");
 const V12_COPY: &str = include_str!("../migrations/v12_copy.sql");
+const V14_READ_HASH: &str = include_str!("../migrations/v14_read_hash.sql");
+
+/// A saved read: actor, file, version, and the disk hash it showed.
+type ReadRow = (String, PathBuf, u64, String);
 
 pub struct SqliteStore {
     conn: Connection,
@@ -410,6 +414,7 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             // new schema, and copy their rows across.
             11 => &[V11_TX_TIME, V12_RENAME, SCHEMA, V12_COPY],
             12 => &[V12_RENAME, SCHEMA, V12_COPY],
+            13 => &[V14_READ_HASH],
             current if current > SCHEMA_VERSION => bail!(
                 "sqlite state has schema version {current}, but this tx knows version {SCHEMA_VERSION}; upgrade tx"
             ),
@@ -611,11 +616,11 @@ fn delete_buffers(conn: &Connection, paths: &BTreeSet<PathBuf>) -> Result<()> {
 }
 
 /// Every read, or only the reads of `paths`.
-fn load_reads(conn: &Connection, paths: Option<&[PathBuf]>) -> Result<Vec<(String, PathBuf, u64)>> {
+fn load_reads(conn: &Connection, paths: Option<&[PathBuf]>) -> Result<Vec<ReadRow>> {
     let mut reads = Vec::new();
     let Some(paths) = paths else {
         let mut stmt = conn.prepare_cached(
-            "SELECT actor, rel_path, version FROM reads ORDER BY actor, rel_path",
+            "SELECT actor, rel_path, version, disk_hash FROM reads ORDER BY actor, rel_path",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -623,8 +628,9 @@ fn load_reads(conn: &Connection, paths: Option<&[PathBuf]>) -> Result<Vec<(Strin
         }
         return Ok(reads);
     };
-    let mut stmt =
-        conn.prepare_cached("SELECT actor, rel_path, version FROM reads WHERE rel_path = ?1")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT actor, rel_path, version, disk_hash FROM reads WHERE rel_path = ?1",
+    )?;
     for path in paths {
         let mut rows = stmt.query(params![path.to_string_lossy()])?;
         while let Some(row) = rows.next()? {
@@ -635,14 +641,16 @@ fn load_reads(conn: &Connection, paths: Option<&[PathBuf]>) -> Result<Vec<(Strin
     Ok(reads)
 }
 
-fn read_from_row(row: &rusqlite::Row<'_>) -> Result<(String, PathBuf, u64)> {
+fn read_from_row(row: &rusqlite::Row<'_>) -> Result<ReadRow> {
     let actor: String = row.get(0)?;
     let rel_path: String = row.get(1)?;
     let version: i64 = row.get(2)?;
+    let disk_hash: String = row.get(3)?;
     Ok((
         actor,
         PathBuf::from(rel_path),
         u64::try_from(version).unwrap_or(0),
+        disk_hash,
     ))
 }
 
@@ -662,16 +670,26 @@ fn drop_idle_rows(conn: &Connection, cutoff_ms: i64) -> Result<()> {
     Ok(())
 }
 
-fn upsert_reads(conn: &Connection, reads: &BTreeMap<(String, PathBuf), u64>) -> Result<()> {
+fn upsert_reads(
+    conn: &Connection,
+    reads: &BTreeMap<(String, PathBuf), (u64, String)>,
+) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO reads (actor, rel_path, version, at_ms) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO reads (actor, rel_path, version, disk_hash, at_ms) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(actor, rel_path) DO UPDATE SET
-            version = excluded.version, at_ms = excluded.at_ms",
+            version = excluded.version, disk_hash = excluded.disk_hash,
+           at_ms = excluded.at_ms",
     )?;
     let at_ms = now_ms();
-    for ((actor, rel), version) in reads {
+    for ((actor, rel), (version, disk_hash)) in reads {
         let version = i64::try_from(*version).unwrap_or(i64::MAX);
-        stmt.execute(params![actor, rel.to_string_lossy(), version, at_ms])?;
+        stmt.execute(params![
+            actor,
+            rel.to_string_lossy(),
+            version,
+            disk_hash,
+            at_ms
+        ])?;
     }
     Ok(())
 }
