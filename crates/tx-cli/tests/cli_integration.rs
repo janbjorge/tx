@@ -1042,14 +1042,10 @@ fn hook_from_subdirectory_finds_the_workspace() {
 }
 
 #[test]
-fn top_help_says_usage_errors_exit_two() {
-    let repo = TestRepo::new("help-exit-codes");
-    let help = repo.run(&["--help"], None);
-    let text = reply_str(&help);
-    assert!(
-        text.contains("2 conflict/mismatch or usage error"),
-        "{text}"
-    );
+fn top_help_has_no_stale_exit_wording() {
+    let repo = TestRepo::new("help-stale-wording");
+    let text = reply_str(&repo.run(&["--help"], None));
+    assert!(!text.contains("conflict/mismatch"), "{text}");
     assert!(!text.contains("bad args"), "{text}");
 }
 
@@ -1464,6 +1460,17 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
         !top.contains("A program is one or more statements"),
         "{top}"
     );
+}
+
+#[test]
+fn help_texts_list_every_exit_code() {
+    let repo = TestRepo::new("help-exit-codes");
+    let top = reply_str(&repo.run(&["--help"], None));
+    let exec = reply_str(&repo.run(&["exec", "--help"], None));
+    let top_line = "Exit codes: 0 ok, 1 no match, 2 usage error, 3 program failed, 4 conflict or stale, 5 I/O failure";
+    assert!(top.contains(top_line), "{top}");
+    let exec_line = "Exit codes: 0 staged, 2 usage error, 3 program failed, 4 conflict or stale,\n5 I/O failure.\n";
+    assert!(exec.contains(exec_line), "{exec}");
 }
 
 #[test]

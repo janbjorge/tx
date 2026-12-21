@@ -40,7 +40,7 @@ List files: tx ls [path...] [--match REGEX]; one path@vN per line, exit 1 when n
 Chain: tx find PATTERN | tx peek -   tx ls | tx find PATTERN -   tx ls | tx outline -
 A path of - reads the path@vN and LINE:TEXT lines that tx find and tx ls print.
 Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>
-Exit codes: 0 ok, 2 conflict/mismatch or usage error, 3 request/I/O failure, 4 stale on disk";
+Exit codes: 0 ok, 1 no match, 2 usage error, 3 program failed, 4 conflict or stale, 5 I/O failure";
 
 const PEEK_AFTER_HELP: &str = "\
 Examples:
