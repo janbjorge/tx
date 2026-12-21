@@ -1223,7 +1223,6 @@ fn apply_event(state: &mut WatchState, ev: Event, at_ms: u64) {
                     item.status = "reverted".into();
                 }
             }
-            state.rebuild_diff_buffer();
         }
         Event::Committed { tx_ids, .. } => {
             for item in &mut state.txs {
@@ -1231,7 +1230,6 @@ fn apply_event(state: &mut WatchState, ev: Event, at_ms: u64) {
                     item.status = "committed".into();
                 }
             }
-            state.rebuild_diff_buffer();
         }
         Event::Focus { .. }
         | Event::Find { .. }
