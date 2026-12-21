@@ -1,99 +1,65 @@
 # tx: a transactional staging area for coding agents and humans
 
-**Stage multi-file edits before they reach your files. Review, rebase,
-undo, and commit to disk when ready.**
+**Your coding agent stops editing your files until you say so.**
 
 [![CI][ci-badge]][ci]
 [![Docs][docs-badge]][site]
 [![License: MIT][license-badge]](LICENSE)
 
-Coding agents usually write straight to disk, one file at a time.
-Unfinished edits break your working tree before you can review them.
-When two agents edit the same file, shifted line numbers cause silent
-overwrites or wasted retries.
+Coding agents write straight to your disk. By the time you look,
+several files have changed, and some are half done. To back out, you
+must pick through Git.
 
-`tx` puts a local staging area in front of your files.
-An agent stages an entire multi-file change as one atomic program.
-Parallel edits rebase automatically when unrelated lines move.
-Overlapping edits fail and do not overwrite each other.
-Your working files on disk stay untouched until you run `tx commit`.
+`tx` puts a staging area between the agent and your files. The agent's
+edits stay in memory. You review them, test them, and then decide what
+reaches disk.
 
 ![Disk stays untouched until tx commit](docs/images/overview.svg)
 
-## What it looks like
+## The loop
 
-Move a function to another file and update its import in one atomic
-request, without repeating the function body:
-
-```sh
-tx exec --intent "move parse_kv_pairs to parsers.py" <<'TX'
-move
-  file
-    | pipeline.py
-  target
-    | block indent
-  where
-    | def parse_kv_pairs(
-  to
-    | parsers.py
-  place
-    | after last line
-
-sub
-  file
-    | pipeline.py
-  target
-    | all lines
-  find
-    | ^(from parsers import .*)$
-  with
-    | $1, parse_kv_pairs
-  expect
-    | 1
-end
-TX
-```
-
-```text
-OK tx#1 line 1: move 4 lines pipeline.py@v2 -> parsers.py@v2 18..21
-OK tx#1 line 11: sub 1 substitution in pipeline.py@v2
-```
-
-Inspect the staged diff, undo the whole transaction, or write it to disk:
+The agent stages a change. Nothing on disk changes yet. You review it
+like any other patch:
 
 ```sh
-tx diff              # review staged changes; disk is still untouched
-tx undo              # undo both files in one step if needed
-tx commit            # write selected files to disk atomically per file
+tx diff                  # a patch that git apply accepts
+tx watch                 # or follow the agent live
+tx run -- cargo test     # test the staged edits, disk stays as it is
 ```
 
-## What problems tx solves
+If you like it, write it. If not, drop it:
 
-- **Unfinished agent edits on disk**: `tx` keeps changes staged.
-  Review them with `tx diff` or follow them live in `tx watch`.
-- **Multi-file refactors without partial state**: group edits across
-  several files into one `tx exec` program. All statements succeed
-  together, or none apply.
-- **Parallel agents colliding on one file**: `tx` tracks buffer versions
-  (`src/main.rs@v3`). It rebases line numbers past earlier edits above
-  your target. Overlapping edits return a conflict and do not overwrite
-  work.
-- **Noisy tool round trips**: six verbs (`replace`, `delete`, `insert`,
-  `move`, `sub`, `create`) let an agent target lines, blocks, or regions
-  in one request. The agent needs no MCP server or language-specific AST
-  parsers.
-- **Safe handoff**: `tx diff` prints staged work as a unified patch that
-  `git apply` accepts, without touching the working tree.
+```sh
+tx commit                # write the staged files to disk
+tx undo                  # or undo the latest transaction
+```
 
-`tx` checks edit placement and expected match counts, not code
-correctness.
-Builds and tests read disk files.
-To use your staged edits without a commit, run `tx run -- <cmd>`
-(see the [run guide](docs/run.md)).
-Otherwise, commit the files that the build or test needs.
-A `tx commit` writes files to disk atomically per file and does not
-create a Git commit.
-See [limits and guarantees](docs/limits.md) for the exact boundaries.
+After the commit, your compiler, tests, and Git see normal files.
+
+## Why not just use Git?
+
+Git records a change after it is on your disk. With an agent, the
+damage is already there: a broken build, and a tree that no other tool
+can trust. `tx` holds the edits back until you accept them.
+
+`tx` also helps when several agents work in one directory. Each file
+has a version, such as `src/main.rs@v3`. When another agent adds lines
+above your target, `tx` shifts your line numbers. It refuses edits that
+overlap, so no agent overwrites another.
+
+Each `tx exec` is one transaction: all its edits stage, or none do. An
+edit names the text it expects. If that text is not there, `tx` refuses
+the edit instead of writing in the wrong place.
+
+The agent writes the edit programs, so you rarely type one. To see the
+notation, read [edit programs](docs/exec.md).
+
+## What tx is not
+
+`tx` is not an IDE and does not replace Git. A `tx commit` writes files
+to disk and does not create a Git commit. `tx` checks where an edit
+lands, not whether the code is correct. See
+[limits and guarantees](docs/limits.md) for the exact boundaries.
 
 ## Install
 
