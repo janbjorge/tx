@@ -127,7 +127,7 @@ impl Failure {
     }
 
     /// Mark the value of a field, in its one-line form or its block form.
-    fn marked_field(self, _name: &str, text: impl Into<String>) -> Self {
+    fn marked_field(self, text: impl Into<String>) -> Self {
         self.marked("| ", text)
     }
 
@@ -386,7 +386,7 @@ impl Site<'_> {
             .note_lines(list_lines(&self.buf.lines, &hits))
             .help("write text that only one of these lines contains"),
         };
-        Err(self.reject(diagnostic).marked_field(name, where_text))
+        Err(self.reject(diagnostic).marked_field(where_text))
     }
 
     /// The one of several `hits` that has exactly the `where` text, apart from the
@@ -476,8 +476,7 @@ impl Site<'_> {
             .note_lines(list_lines(&self.buf.lines, &above))
         };
         let help = format!("write text that a line below line {start} contains");
-        self.reject(diagnostic.help(help))
-            .marked_field("until", until)
+        self.reject(diagnostic.help(help)).marked_field(until)
     }
 
     fn span(
@@ -588,7 +587,7 @@ impl Site<'_> {
             .note("the checked lines read now")
             .note_lines(rows)
             .help("write text from these lines, or correct the line numbers");
-        self.reject(diagnostic).marked_field(head.name, head.text)
+        self.reject(diagnostic).marked_field(head.text)
     }
 
     /// `head` is the program line of the head of the target.
@@ -1560,7 +1559,7 @@ fn undefined_group(job: &SubJob<'_>, reference: &str) -> Failure {
     )
     .label(format!("no group `{reference}`"))
     .help("define the group in the pattern, or write `$$` for a literal dollar sign");
-    Failure::new(3, None, diagnostic).marked_field("with", job.with)
+    Failure::new(3, None, diagnostic).marked_field(job.with)
 }
 
 fn invalid_pattern(job: &SubJob<'_>, err: &regex::Error) -> Failure {
@@ -1578,7 +1577,7 @@ fn invalid_pattern(job: &SubJob<'_>, err: &regex::Error) -> Failure {
             .help("for literal text write")
             .help_lines(field_example("find", &escaped));
     }
-    Failure::new(3, None, diagnostic).marked_field("find", job.find)
+    Failure::new(3, None, diagnostic).marked_field(job.find)
 }
 
 /// The pattern has no match in any file.
@@ -1610,7 +1609,7 @@ fn zero_match_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) ->
                     .chain(field_example("expect", &literal.to_string())),
             )
     };
-    Failure::new(3, Some(path), diagnostic).marked_field("find", job.find)
+    Failure::new(3, Some(path), diagnostic).marked_field(job.find)
 }
 
 /// The pattern has a count of matches that `expect` does not name.
@@ -1642,7 +1641,7 @@ fn mismatch_failure(
         "write this if {wanted} intended, or narrow the scope or the pattern"
     ))
     .help_lines(field_example("expect", &total.to_string()));
-    Failure::new(3, Some(path), diagnostic).marked_field("expect", job.expect.to_string())
+    Failure::new(3, Some(path), diagnostic).marked_field(job.expect.to_string())
 }
 
 /// `target | line` with no `where`: `find` takes the indent of the line
@@ -1656,7 +1655,7 @@ fn dedent_failure(job: &SubJob<'_>, found: &FileCount<'_>, number: usize) -> Fai
     .note("the line now")
     .note_lines([format!("{number}|{}", found.lines[number - 1])])
     .help("start `with` with the same indent, or start `find` after the indent, or add a `where` if you mean to drop it");
-    Failure::new(3, Some(found.path), diagnostic).marked_field("with", job.with)
+    Failure::new(3, Some(found.path), diagnostic).marked_field(job.with)
 }
 
 /// `target | line` with no `where`, and `find` matches several lines of a file.
@@ -1677,7 +1676,7 @@ fn several_lines_failure(
     .note("the lines with a match")
     .note_lines(list_matches(counts))
     .help("write `where` with text of the one line, or a `find` that matches one line");
-    Failure::new(3, Some(found.path), diagnostic).marked_field("find", job.find)
+    Failure::new(3, Some(found.path), diagnostic).marked_field(job.find)
 }
 
 /// The pattern has no match in one file of several.
@@ -1710,7 +1709,7 @@ fn unchanged_failure(job: &SubJob<'_>, counts: &[FileCount<'_>], path: &str) -> 
     .label("every match is replaced by the same text")
     .note("`find` and `with` give the same text")
     .help("write a `with` text that differs from the match, or remove this statement");
-    Failure::new(3, Some(path), diagnostic).marked_field("find", job.find)
+    Failure::new(3, Some(path), diagnostic).marked_field(job.find)
 }
 
 fn check_sub_counts(
