@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -338,6 +338,11 @@ impl OsFileStore {
         if let Err(err) = tmp.write_all(bytes).and_then(|()| tmp.sync_all()) {
             let _ = fs::remove_file(&tmp_path);
             return Err(write_err(err));
+        }
+        // Best effort: only root can give a file to another owner. Do it before the
+        // mode copy, because a chown clears the setuid bits.
+        if let Ok(meta) = fs::metadata(&abs) {
+            let _ = std::os::unix::fs::chown(&tmp_path, Some(meta.uid()), Some(meta.gid()));
         }
         if let Ok(meta) = fs::metadata(&abs)
             && let Err(err) = fs::set_permissions(&tmp_path, meta.permissions())
@@ -913,6 +918,29 @@ mod tests {
             })
             .count();
         assert_eq!(leftovers, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_splits_a_hard_link_and_keeps_owner() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = TempDir::new("hard-link");
+        let rel = Path::new("a.txt");
+        let abs = dir.path().join(rel);
+        let other = dir.path().join("b.txt");
+        fs::write(&abs, b"old\n").expect("write initial file");
+        fs::hard_link(&abs, &other).expect("hard link");
+        let before = fs::metadata(&abs).expect("metadata");
+
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        store.write_atomic(rel, b"new\n").expect("atomic write");
+
+        let after = fs::metadata(&abs).expect("metadata");
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        assert_eq!(fs::read(&abs).expect("read"), b"new\n");
+        // Documented in docs/limits.md: the rename gives the target a new inode.
+        assert_eq!(fs::read(&other).expect("read"), b"old\n");
     }
 
     #[cfg(unix)]

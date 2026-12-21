@@ -147,6 +147,14 @@ code 4 and the message `STALE`.
 Run `tx reload <path>` to drop those staged edits.
 Then stage them again at the new path.
 
+## A commit replaces the file
+
+`tx commit` writes a new file and renames it over the target.
+It keeps the mode and tries to keep the owner and group.
+It does not keep extended attributes.
+A hard link to the file does not see the new text.
+Edit such a file by hand when you need those to stay.
+
 ## Builds and tests use disk
 
 Compilers and ordinary test runners do not read staged buffers.
