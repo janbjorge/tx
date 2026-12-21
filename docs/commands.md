@@ -135,6 +135,8 @@ tx run -- <cmd>...
 
 `run` runs a command on the disk files plus your staged edits, for example
 `tx run -- cargo test`.
+The view holds the files that your actor staged.
+`tx run` names the actor on stderr.
 The exit code is the command's, or 128 plus the signal number.
 If `tx` cannot set up the view, it exits `5`.
 See the [run guide](run.md#how-it-works).

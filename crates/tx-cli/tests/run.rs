@@ -183,3 +183,29 @@ fn each_agent_sees_only_its_own_staged_edit() {
     interrupt(&mut first);
     assert_eq!(repo.run_stdout("a", &["cat", "f.txt"]), "from-a\n");
 }
+
+#[test]
+fn run_names_its_actor_and_staged_count_on_stderr() {
+    let repo = Repo::new("actor-line");
+    repo.write("a.txt", "one\n");
+    let none = repo.tx("alice", &["run", "--", "true"], None);
+    let stderr = String::from_utf8_lossy(&none.stderr);
+    assert!(
+        stderr.contains("tx run: actor=alice, staged=0"),
+        "{}",
+        both(&none)
+    );
+    repo.stage("alice", "a.txt", "one", "two");
+    let one = repo.tx("alice", &["run", "--", "true"], None);
+    let stderr = String::from_utf8_lossy(&one.stderr);
+    assert!(
+        stderr.contains("tx run: actor=alice, staged=1"),
+        "{}",
+        both(&one)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&one.stdout),
+        "",
+        "stdout stays the command's"
+    );
+}

@@ -15,6 +15,13 @@ Its writes live in memory and vanish at exit. Nothing returns to disk.
 `tx run` reads your staged edits once, before the command starts.
 Later edits do not change a running view.
 
+The view holds the staged files of one actor. The actor is `--agent`, then
+`TX_AGENT`, then the name of your Claude Code session. Agents that share a
+session id must set `TX_AGENT`, or they share one view. `tx run` prints one
+line on stderr that names the actor and the staged file count, for
+example `tx run: actor=alice, staged=2`. A count of 0 means the build
+sees the disk only.
+
 - **Linux:** a bubblewrap sandbox (0.11 or later) puts a memory overlay
   over the workspace. Your staged files go on top.
 - **macOS:** `tx` mounts a small NFS server under `.tx/run/` and starts

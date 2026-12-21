@@ -48,11 +48,12 @@ pub fn run<F: FileStore, S: Store, B: Sandbox>(
     if let Some(snapshot) = loaded? {
         ws.restore_snapshot(snapshot);
     }
-    let staged = ws
+    let staged: Vec<_> = ws
         .view_files(actor)
         .into_iter()
         .filter(|(path, _)| !is_hidden(path))
         .collect();
+    eprintln!("tx run: actor={actor}, staged={}", staged.len());
     let hidden = HIDDEN_NAMES
         .iter()
         .map(|name| (*name).to_string())

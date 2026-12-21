@@ -204,10 +204,12 @@ enum Cmd {
     },
     /// Run a command on a view: the disk plus your staged edits, nothing written back
     ///
-    /// The command sees the repository on disk and the files you staged.
-    /// Its writes live in memory and are lost at exit. `target/` and
-    /// `.tx/` are not in the view. The exit code is the code of the
-    /// command, or 128 plus the signal number.
+    /// The command sees the workspace on disk and the files that your actor
+    /// staged. The actor is --agent, then `TX_AGENT`, then the Claude Code
+    /// session, then `agent`. Its writes live in memory and are lost at
+    /// exit. `target/` and `.tx/` are not in the view. The exit code is the
+    /// code of the command, or 128 plus the signal number. One line on
+    /// stderr names the actor and the number of staged files.
     Run {
         /// The command and its arguments, after `--`
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
