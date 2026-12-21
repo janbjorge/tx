@@ -59,6 +59,10 @@ run a normal build after `tx commit` when you need the build result. If
 a staged edit deletes a file, the file still shows in the view, because
 the view carries no deletions.
 
+When `tx run` is the foreground job of a terminal, the command gets the
+terminal while it runs. Ctrl-Z then stops the command, and `tx` waits
+until the command continues.
+
 After a crash, macOS needs about 8 s to drop the mount. A command that
 uses the mount in that time gets an I/O error.
 

@@ -5,8 +5,8 @@ use std::path::Path;
 use std::process::Command;
 use std::thread;
 
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
+use nix::sys::signal::{SigSet, Signal, killpg};
+use nix::unistd::{Pid, getpgrp, tcgetpgrp, tcsetpgrp};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
@@ -50,7 +50,18 @@ pub fn run(cmd: &[String], cwd: &Path, env: &[(String, String)]) -> i32 {
             let _ = killpg(group, signal);
         }
     });
+    // A background group stops when it reads the terminal (SIGTTIN), so a
+    // foreground `tx` hands the terminal to the command while it runs.
+    let foreground = tcgetpgrp(std::io::stdin()).is_ok_and(|owner| owner == getpgrp());
+    if foreground && let Some(group) = group {
+        hand_terminal(group);
+        // The command can stop on SIGTTIN before the handover.
+        let _ = killpg(group, Signal::SIGCONT);
+    }
     let status = child.wait();
+    if foreground {
+        hand_terminal(getpgrp());
+    }
     if let Some(group) = group {
         // Linux ends them with the pid namespace; macOS has none.
         let _ = killpg(group, Signal::SIGTERM);
@@ -67,4 +78,16 @@ pub fn run(cmd: &[String], cwd: &Path, env: &[(String, String)]) -> i32 {
             SPAWN_FAILED
         }
     }
+}
+
+/// Makes `group` the foreground group of the terminal on stdin. SIGTTOU is
+/// blocked, because the call from a background group stops `tx` otherwise.
+// shortcut: Ctrl-Z stops the command and `tx` waits until it continues, report the stop when someone needs job control.
+fn hand_terminal(group: Pid) {
+    let mut ttou = SigSet::empty();
+    ttou.add(Signal::SIGTTOU);
+    let _ = ttou.thread_block();
+    // A closed terminal leaves the command without it; nothing else to do.
+    let _ = tcsetpgrp(std::io::stdin(), group);
+    let _ = ttou.thread_unblock();
 }
