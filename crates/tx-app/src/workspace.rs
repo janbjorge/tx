@@ -763,9 +763,8 @@ impl<S: FileStore> Workspace<S> {
                 continue;
             }
             let Some(tx) = self
-                .tx_log
-                .iter()
-                .find(|entry| entry.id == delta.tx_id && entry.status == TxStatus::Staged)
+                .tx_record(delta.tx_id)
+                .filter(|entry| entry.status == TxStatus::Staged)
             else {
                 continue;
             };
