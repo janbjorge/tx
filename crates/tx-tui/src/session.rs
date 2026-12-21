@@ -322,7 +322,11 @@ impl WatchState {
         self.focus = saved.focus;
         self.follow = saved.follow;
         self.edits_only = saved.edits_only;
-        self.view_actor.clone_from(&saved.view_actor);
+        // An agent with no rows left would hide the whole timeline.
+        self.view_actor = saved
+            .view_actor
+            .clone()
+            .filter(|actor| self.agents().iter().any(|(name, _)| name == actor));
         self.search_query.clone_from(&saved.search_query);
         self.sync_search_matcher();
 
@@ -424,6 +428,30 @@ mod tests {
         fallback.apply_snapshot(bad_snapshot, &[], true);
         assert_eq!(fallback.focus, FocusPane::Transactions);
         assert_eq!(fallback.selected, 0);
+    }
+
+    #[test]
+    fn restore_drops_a_saved_agent_view_with_no_rows() {
+        let mut state = sample_state_for_tests();
+        let saved = TuiSessionState {
+            focus: FocusPane::Transactions,
+            follow: false,
+            selected_tx_id: None,
+            scroll: 0,
+            search_query: String::new(),
+            edits_only: false,
+            view_actor: Some("ghost".into()),
+        };
+        let snapshot = WorkspaceView {
+            state_seq: 1,
+            txs: vec![sample_tx(1, "alice")],
+            client_state: Some(serde_json::to_value(&saved).expect("encode saved")),
+        };
+
+        state.apply_snapshot(snapshot, &[], true);
+
+        assert!(state.view_actor.is_none(), "ghost has no rows");
+        assert!(state.row_visible(0));
     }
 
     fn uppercase_line2_exec() -> Request {
