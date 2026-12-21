@@ -97,22 +97,20 @@ See [limits and guarantees](docs/limits.md) for the exact boundaries.
 
 ## Install
 
-Install on macOS or Linux (or WSL2 on Windows) without Rust or
-administrator access:
+Install the binary, then add the `tx` skill to your coding agents with
+the [`skills`](https://github.com/vercel-labs/skills) CLI:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf \
   https://github.com/janbjorge/tx/releases/latest/download/tx-cli-installer.sh \
   | sh
-export PATH="$HOME/.local/bin:$PATH"
-tx --version
+npx skills add janbjorge/tx -g
 ```
 
-Or install from source with Rust `1.100.1`:
-
-```sh
-cargo install --locked --git https://github.com/janbjorge/tx tx-cli
-```
+This works on macOS and Linux (or WSL2 on Windows) without Rust or
+administrator access. To build from source, add the skill by hand, or
+install the Claude Code plugin with hooks, read
+[install by hand](docs/getting-started.md#install-by-hand).
 
 ## Start using tx
 
@@ -123,19 +121,8 @@ examples, and [review, test, and share changes](docs/workflow.md) for the
 daily workflow.
 
 To use `tx` with a coding agent, read
-[work with coding agents](docs/agents.md) and give your agent the
-[bundled skill](.agents/skills/tx/SKILL.md) or [agent index](llms.txt).
-Optional [enforcement hooks](.agents/skills/tx/references/hooks.md) can
-redirect supported edit tools to `tx`.
-In Claude Code, install the skill and hooks as a plugin:
-
-```sh
-claude plugin marketplace add janbjorge/tx
-claude plugin install tx@tx
-```
-
-In OpenCode, Codex, Cursor, and other agents, install the skill with
-`npx skills add janbjorge/tx`.
+[work with coding agents](docs/agents.md). Agents can also read the
+[agent index](llms.txt).
 
 ## Documentation and development
 

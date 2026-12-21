@@ -5,54 +5,55 @@ it. You need no coding agent and no Git repository.
 
 ## Install
 
-Prebuilt binaries support macOS and Linux on ARM64 and x86-64. On Windows,
-use WSL2. You need no Rust and no administrator access.
+Two commands set up `tx` for you and your coding agents. The first
+installs the binary. The second uses the [`skills`][skills] CLI to add
+the `tx` skill to the agents you pick, such as Claude Code, Codex,
+Cursor, or OpenCode.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf \
   https://github.com/janbjorge/tx/releases/latest/download/tx-cli-installer.sh \
   | sh
-export PATH="$HOME/.local/bin:$PATH"
-tx --version
+npx skills add janbjorge/tx -g
 ```
 
-If your shell cannot find `tx`, run the `export` line or open a new
-terminal. To build from source, use Rust `1.100.1`:
+Prebuilt binaries cover macOS and Linux on ARM64 and x86-64. On Windows,
+use WSL2. You need no Rust and no administrator access. The `skills` CLI
+needs Node.js 22.20 or later.
 
-```sh
-cargo install --locked --git https://github.com/janbjorge/tx tx-cli
-```
+Open a new terminal, or run `export PATH="$HOME/.local/bin:$PATH"`,
+then check with `tx --version`. Start a new agent session to load the
+skill. Leave out `-g` to add the skill to the current project only.
 
-### Upgrade or pin a version
+### Upgrade
 
-To upgrade, run the installer again and restart `tx watch`. To pin a
-version, replace `latest/download` in the URL with `download/v0.12.0`.
-For state from an older `tx`, read [recovery](recovery.md) first.
-For automated installs, set `TX_CLI_INSTALL_DIR` or
-`TX_CLI_NO_MODIFY_PATH=1` on `sh`, not on `curl`.
+Run the installer again, then `npx skills update`. Restart `tx watch`
+if it runs. For state from an older `tx`, read [recovery](recovery.md)
+first.
 
-### Use tx in Claude Code
+### Install by hand
 
-Install the binary first. The plugin adds the `tx` skill and hooks.
+Use these steps when you cannot run the commands above, or when you want
+more control.
+
+- Build from source with Rust `1.100.1`:
+  `cargo install --locked --git https://github.com/janbjorge/tx tx-cli`.
+- Pin a version: replace `latest/download` in the installer URL with
+  `download/v0.12.0`.
+- Script an install: set `TX_CLI_INSTALL_DIR` or
+  `TX_CLI_NO_MODIFY_PATH=1` on `sh`, not on `curl`.
+- Add the skill without Node.js: copy `.agents/skills/tx/` from this
+  repository or a release archive into your agent's skills folder.
+
+For enforcement hooks in Claude Code, install the plugin instead of the
+`skills` command. It adds the same skill plus the hooks:
 
 ```sh
 claude plugin marketplace add janbjorge/tx
 claude plugin install tx@tx
 ```
 
-Restart Claude Code to load the plugin.
-
-### Use tx in other coding agents
-
-The [`skills`][skills] CLI supports OpenCode, Codex, Cursor, and others:
-
-```sh
-npx skills add janbjorge/tx
-```
-
-This copies the skill to `.agents/skills/tx/`. Add `-g` to install for your
-user. Start a new agent session to load it. For hooks, read
-[enforcement hooks][hooks].
+For hooks in other agents, read [enforcement hooks][hooks].
 
 ## Create a small workspace
 

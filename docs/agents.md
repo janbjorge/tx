@@ -20,8 +20,8 @@ A passing check does not prove the change is correct; see
 
 Give the agent the [bundled skill][skill] or [agent index][index].
 The agent uses the CLI directly and needs no MCP server.
-To install the skill, read
-[use tx in Claude Code](getting-started.md#use-tx-in-claude-code).
+To install it, run `npx skills add janbjorge/tx -g`; see
+[install](getting-started.md#install).
 
 ## Share the same workspace
 
