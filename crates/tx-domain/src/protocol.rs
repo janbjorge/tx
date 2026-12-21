@@ -196,6 +196,15 @@ pub enum Event {
         path: String,
         reason: String,
     },
+    /// A request that failed with no other event, or a `tx run`.
+    /// `target` is what it named and `detail` the first line of its reply.
+    Action {
+        actor: String,
+        verb: String,
+        target: String,
+        exit_code: i32,
+        detail: String,
+    },
 }
 
 /// A stored event with its sequence number and the Unix time in

@@ -2,8 +2,11 @@
 //! agent, then hand it to the `Sandbox` port. The port owns every process,
 //! mount and file of the run (ADR-0014).
 
+use crate::persist::PersistDelta;
+use crate::service::save_probe;
 use crate::store::{FileStore, LogDetail, Store};
 use crate::workspace::Workspace;
+use tx_domain::protocol::Event;
 use tx_domain::view::ViewSpec;
 
 /// Top-level names that no view holds. `tx run` keeps build output and the
@@ -23,7 +26,7 @@ pub trait Sandbox {
 
 /// Read the staged files of `actor` in one read transaction, end that
 /// transaction, then run `cmd` through `sandbox`. Later edits do not change
-/// the view. The store is never written.
+/// the view. It writes one `Action` event after the command ends.
 pub fn run<F: FileStore, S: Store, B: Sandbox>(
     files: F,
     store: &mut S,
@@ -54,7 +57,30 @@ pub fn run<F: FileStore, S: Store, B: Sandbox>(
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    sandbox.run(&ViewSpec::new(staged, hidden)?, cmd, env)
+    let code = sandbox.run(&ViewSpec::new(staged, hidden)?, cmd, env)?;
+    record_run(store, actor, cmd, code);
+    Ok(code)
+}
+
+/// Record the run as an `Action` event, so watch shows it. The command has
+/// already run, so a store failure here must not hide its exit code.
+fn record_run<S: Store>(store: &mut S, actor: &str, cmd: &[String], code: i32) {
+    let event = Event::Action {
+        actor: actor.into(),
+        verb: "run".into(),
+        target: cmd.join(" "),
+        exit_code: code,
+        detail: String::new(),
+    };
+    if store.begin().is_err() {
+        return;
+    }
+    let saved = save_probe(store, &mut PersistDelta::default(), vec![event]);
+    let _ = if saved.is_ok() {
+        store.commit()
+    } else {
+        store.rollback()
+    };
 }
 
 fn load_dirty<S: Store>(store: &S) -> Result<Option<crate::workspace::WorkspaceSnapshot>, String> {

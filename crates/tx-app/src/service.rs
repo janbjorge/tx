@@ -163,7 +163,8 @@ fn run<F: FileStore, S: Store>(
     let start_seq = ws.state_seq();
     let reads_before = ws.read_entries();
     let versions_before = buffer_versions(&ws);
-    let (response, events, mut delta) = match req {
+    let acted = describe(&req);
+    let (response, mut events, mut delta) = match req {
         Request::Snapshot { session, limit, by } => {
             let sessions = store.load_client_sessions()?;
             let resp = snapshot_reply(&ws, &sessions, session.as_deref(), limit, by.as_deref());
@@ -176,6 +177,20 @@ fn run<F: FileStore, S: Store>(
         }
         other => apply_request(&mut ws, other),
     };
+    if let Some((actor, verb, target)) = acted
+        && events.is_empty()
+        && response.exit_code != 0
+    {
+        // A refusal changes no state, so no use case records it.
+        events.push(Event::Action {
+            actor,
+            verb: verb.into(),
+            target,
+            exit_code: response.exit_code,
+            detail: response.output.lines().next().unwrap_or_default().into(),
+        });
+        ws.record_events(&events);
+    }
     record_state_seq(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
     record_reloaded_buffers(&ws, &versions_before, &mut delta);
@@ -208,6 +223,26 @@ fn run<F: FileStore, S: Store>(
     }))
 }
 
+/// The actor, verb and target of a request that names an actor, for its
+/// `Action` event when it fails.
+fn describe(req: &Request) -> Option<(String, &'static str, String)> {
+    let (actor, verb, target) = match req {
+        Request::Find { actor, pattern, .. } => (actor.as_str(), "find", pattern.clone()),
+        Request::Peek { actor, path, .. } => (actor.as_str(), "peek", path.clone()),
+        Request::Outline { actor, path, .. } => (actor.as_str(), "outline", path.clone()),
+        Request::Exec { actor, intent, .. } => (actor.as_str(), "exec", intent.clone()),
+        Request::Undo { actor, tx_id } => (
+            actor.as_str(),
+            "undo",
+            tx_id.map_or_else(String::new, |id| format!("tx#{id}")),
+        ),
+        Request::Commit { actor, paths, .. } => (actor.as_str(), "commit", paths.join(" ")),
+        Request::Reload { paths } => ("reload", "reload", paths.join(" ")),
+        _ => return None,
+    };
+    Some((actor.into(), verb, target))
+}
+
 /// Persist `delta` and `events`. The events get numbers after `start_seq`.
 fn save<S: Store>(
     store: &mut S,
@@ -230,7 +265,7 @@ fn save<S: Store>(
 /// Save what a probe found in a write transaction. Another request may
 /// have saved events since the probe read `state_seq`, so the events get
 /// numbers after the stored one.
-fn save_probe<S: Store>(
+pub(crate) fn save_probe<S: Store>(
     store: &mut S,
     delta: &mut PersistDelta,
     events: Vec<Event>,

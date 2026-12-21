@@ -190,9 +190,20 @@ fn view_leaves_out_a_staged_file_under_a_hidden_name() {
 }
 
 #[test]
-fn run_ends_the_read_transaction_before_the_sandbox_and_never_writes() {
+fn run_ends_the_read_transaction_before_the_sandbox_then_records_the_run() {
     let (_files, calls, code) = run_as("alice", &[]);
     assert_eq!(code, 7);
     let calls = calls.borrow();
-    assert_eq!(*calls, ["begin_read", "commit", "sandbox"]);
+    assert_eq!(
+        *calls,
+        [
+            "begin_read",
+            "commit",
+            "sandbox",
+            "begin",
+            "write",
+            "write",
+            "commit"
+        ]
+    );
 }

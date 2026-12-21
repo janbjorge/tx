@@ -36,7 +36,7 @@ fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
     let refused = state
         .rows
         .iter()
-        .filter(|row| matches!(row.kind, RowKind::Refused { .. }))
+        .filter(|row| row.kind.is_refusal())
         .count();
     spans.push(Span::styled(format!("   {staged} staged · "), dim));
     spans.push(Span::styled(
@@ -81,7 +81,7 @@ fn render_agents(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
         let refused = state
             .rows
             .iter()
-            .filter(|row| row.actor == actor && matches!(row.kind, RowKind::Refused { .. }))
+            .filter(|row| row.actor == actor && row.kind.is_refusal())
             .count();
         let climbing = state.refusal_streak(newest) > 0;
         let mut spans = vec![
@@ -273,6 +273,25 @@ fn row_body(state: &WatchState, row: &Row, matcher: Option<&SearchMatcher>) -> V
             };
             spans.push(Span::styled(text, Style::default().fg(Color::Red)));
         }
+        RowKind::Action {
+            verb,
+            target,
+            exit_code,
+            detail,
+        } => {
+            let (mark, color) = if *exit_code == 0 {
+                ("▸", Color::Gray)
+            } else {
+                ("✗", Color::Red)
+            };
+            let text = if verb == "run" {
+                format!("{mark} run {target} (exit {exit_code})")
+            } else {
+                let detail = detail.strip_prefix("error: ").unwrap_or(detail);
+                format!("{mark} {verb} {target}: {detail}")
+            };
+            spans.push(Span::styled(text, Style::default().fg(color)));
+        }
         RowKind::Committed { files } => spans.push(Span::styled(
             format!("✓ commit {} files", files.len()),
             Style::default().fg(Color::Green),
@@ -443,6 +462,7 @@ fn refusal_lines(state: &WatchState, path: &str, reason: &str) -> Vec<Line<'stat
 
 // shortcut: the detail pane does not scroll, so a refusal longer than the
 // pane is cut at its bottom; add a scroll offset if that shows up in use.
+#[allow(clippy::too_many_lines)] // one arm for each kind of row
 fn render_detail_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
     let Some(row) = state.rows.get(state.row_sel) else {
         return;
@@ -482,6 +502,17 @@ fn render_detail_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState
         RowKind::Refused { path, reason } => {
             lines = refusal_lines(state, path, reason);
             "refused"
+        }
+        RowKind::Action {
+            verb,
+            target,
+            exit_code,
+            detail,
+        } => {
+            lines.push(Line::from(format!("{verb} {target}")));
+            lines.push(Line::from(format!("exit {exit_code}")));
+            lines.extend(detail.lines().map(|line| Line::from(line.to_string())));
+            "action"
         }
         RowKind::Committed { files } => {
             lines.push(Line::from(format!("wrote {} files to disk", files.len())));

@@ -231,6 +231,63 @@ fn each_event_is_stored_with_the_next_sequence_number() {
     assert!(matches!(stored[1], (2, Event::Focus { .. })));
 }
 
+/// A refused request has no state change to record, so it leaves an
+/// `Action` event that watch can show.
+#[test]
+fn a_failed_request_leaves_an_action_event() {
+    let root = TempRoot::new("failed");
+    let bad_exec = Request::Exec {
+        program: "garbage\n".into(),
+        actor: ACTOR.into(),
+        intent: "bad".into(),
+        diff: false,
+    };
+    let bad_peek = Request::Peek {
+        path: "src/missing.txt".into(),
+        start: Some(1),
+        end: Some(2),
+        block: None,
+        actor: ACTOR.into(),
+    };
+    let bad_undo = Request::Undo {
+        tx_id: Some(99),
+        actor: ACTOR.into(),
+    };
+    // Another actor's staged edit in the file refuses this commit.
+    assert_eq!(root.run(exec_upper_beta()).exit_code, 0);
+    let bad_commit = Request::Commit {
+        paths: vec!["src/a.txt".into()],
+        actor: "bot-b".into(),
+        json: false,
+        all: false,
+    };
+    for (req, who, expected) in [
+        (bad_exec, ACTOR, "exec"),
+        (bad_peek, ACTOR, "peek"),
+        (bad_undo, ACTOR, "undo"),
+        (bad_commit, "bot-b", "commit"),
+    ] {
+        let handled = root.run_on(&mut root.store(), req).expect("handle");
+        assert_ne!(handled.response.exit_code, 0, "{expected}");
+        let [
+            (
+                _,
+                Event::Action {
+                    actor,
+                    verb,
+                    exit_code,
+                    ..
+                },
+            ),
+        ] = &handled.events[..]
+        else {
+            panic!("{expected}: want one Action, got {:?}", handled.events);
+        };
+        assert_eq!((actor.as_str(), verb.as_str()), (who, expected));
+        assert_eq!(*exit_code, handled.response.exit_code);
+    }
+}
+
 /// A store that fails at commit, as a process killed between the source
 /// file writes and the SQLite commit.
 struct CrashAtCommit(SqliteStore);

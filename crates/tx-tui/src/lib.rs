@@ -159,9 +159,26 @@ enum RowKind {
     Committed {
         files: Vec<String>,
     },
+    Action {
+        verb: String,
+        target: String,
+        exit_code: i32,
+        detail: String,
+    },
     Reverted {
         tx_id: u64,
     },
+}
+
+impl RowKind {
+    /// A row that shows something the store refused.
+    fn is_refusal(&self) -> bool {
+        match self {
+            Self::Refused { .. } => true,
+            Self::Action { exit_code, .. } => *exit_code != 0,
+            _ => false,
+        }
+    }
 }
 
 /// One timeline line: an event, its actor, and the Unix time in ms when
@@ -175,6 +192,7 @@ struct Row {
 
 impl Row {
     /// The row for `ev`, or `None` when the filter hides its actor.
+    #[allow(clippy::too_many_lines)] // one arm for each kind of event
     fn of(ev: &Event, at_ms: u64, filter: Option<&str>) -> Option<Self> {
         let (actor, kind) = match ev {
             Event::Focus {
@@ -228,6 +246,21 @@ impl Row {
                     },
                 });
             }
+            Event::Action {
+                actor,
+                verb,
+                target,
+                exit_code,
+                detail,
+            } => (
+                actor,
+                RowKind::Action {
+                    verb: verb.clone(),
+                    target: target.clone(),
+                    exit_code: *exit_code,
+                    detail: detail.clone(),
+                },
+            ),
             Event::TxReverted { tx_id, actor } => {
                 return Some(Self {
                     at_ms,
@@ -543,8 +576,8 @@ impl WatchState {
         };
         let mut count = 0;
         for row in self.rows[idx..].iter().filter(|row| row.actor == actor) {
-            match row.kind {
-                RowKind::Refused { .. } => count += 1,
+            match &row.kind {
+                kind if kind.is_refusal() => count += 1,
                 RowKind::Tx(_) => break,
                 _ => {}
             }
@@ -1199,7 +1232,10 @@ fn apply_event(state: &mut WatchState, ev: Event, at_ms: u64) {
             }
             state.rebuild_diff_buffer();
         }
-        Event::Focus { .. } | Event::Find { .. } | Event::Conflict { .. } => {}
+        Event::Focus { .. }
+        | Event::Find { .. }
+        | Event::Conflict { .. }
+        | Event::Action { .. } => {}
     }
     if let Some(row) = row {
         state.push_row(row);
