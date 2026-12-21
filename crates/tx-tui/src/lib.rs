@@ -1896,19 +1896,32 @@ mod tests {
     }
 
     #[test]
-fn follow_with_agent_filter_keeps_that_agents_tx_selected() {
-    let mut state = sample_state(None, true);
-    apply(&mut state, Event::TxApplied { tx: sample_tx(1, "alice", "a.rs") });
-    state.pick_agent(1);
-    assert_eq!(state.view_actor.as_deref(), Some("alice"));
+    fn follow_with_agent_filter_keeps_that_agents_tx_selected() {
+        let mut state = sample_state(None, true);
+        apply(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(1, "alice", "a.rs"),
+            },
+        );
+        state.pick_agent(1);
+        assert_eq!(state.view_actor.as_deref(), Some("alice"));
 
-    apply(&mut state, Event::TxApplied { tx: sample_tx(2, "bob", "b.rs") });
+        apply(
+            &mut state,
+            Event::TxApplied {
+                tx: sample_tx(2, "bob", "b.rs"),
+            },
+        );
 
-    assert_eq!(state.txs[state.selected].id, 1, "bob's tx must not take the diff pane");
-    assert_eq!(state.rows[state.row_sel].actor, "alice");
-}
+        assert_eq!(
+            state.txs[state.selected].id, 1,
+            "bob's tx must not take the diff pane"
+        );
+        assert_eq!(state.rows[state.row_sel].actor, "alice");
+    }
 
-#[test]
+    #[test]
     fn anchored_search_finds_a_tx_by_any_diff_line() {
         let mut state = sample_state(None, false);
         let mut tx = sample_tx(1, "alice", "a.rs");
