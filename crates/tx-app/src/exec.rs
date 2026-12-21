@@ -707,6 +707,17 @@ pub(crate) fn program_paths(source: &str) -> Option<Vec<String>> {
     Some(paths)
 }
 
+/// Whether the program has a `create`, which must see every staged new file.
+pub(crate) fn program_creates(source: &str) -> bool {
+    let Ok(program) = tx_lang::parse(source) else {
+        return false;
+    };
+    program
+        .statements
+        .iter()
+        .any(|statement| matches!(statement.verb, Verb::Create { .. }))
+}
+
 /// Each file of a statement, with the program line that names it.
 fn files_of<'a>(statement: &'a Statement, layout: &Layout) -> Vec<(&'a FileRef, usize)> {
     let line = statement.line;

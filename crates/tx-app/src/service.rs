@@ -3,7 +3,7 @@
 //! commits. A request that never writes opens a read transaction, which
 //! does not wait for the write lock. Every `tx` process calls `handle`.
 
-use crate::exec::program_paths;
+use crate::exec::{program_creates, program_paths};
 use crate::persist::{MAX_CLIENT_SESSIONS, PersistDelta};
 use crate::store::{FileStore, LogDetail, Store};
 use crate::workspace::{TxStatus, Workspace, WorkspaceSnapshot};
@@ -376,6 +376,13 @@ fn load<F: FileStore, S: Store>(
         paths.sort();
         paths.dedup();
         open_rows = Some(rows);
+    }
+    if matches!(req, Request::Exec { program, .. } if program_creates(program)) {
+        // A create must see every staged new file to refuse a case twin.
+        let (dirty, _) = store.dirty_candidates()?;
+        paths.extend(dirty);
+        paths.sort();
+        paths.dedup();
     }
     Ok((store.load_snapshot_of(log, &paths)?, open_rows))
 }

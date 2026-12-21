@@ -595,3 +595,20 @@ fn eight_processes_exec_on_separate_spans_of_one_file_and_all_apply() {
     );
     assert_eq!(repo.read("notes.txt"), expected);
 }
+
+#[test]
+fn a_create_in_a_later_process_is_refused_for_a_case_twin_of_a_staged_create() {
+    let repo = Repo::new("case-twin");
+    let first = "create\n  file\n    | Foo.txt\n  with\n    | first\nend\n";
+    let second = "create\n  file\n    | foo.txt\n  with\n    | second\nend\n";
+    let out = repo.exec("bot", first);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    // A separate process: it loads only the buffers its program names.
+    let out = repo.exec("bot", second);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert!(text(&out).contains("foo.txt exists"), "{}", text(&out));
+    assert_eq!(
+        repo.ok("bot", &["commit", "--all"]),
+        "COMMITTED 1 files: Foo.txt\n"
+    );
+}
