@@ -530,6 +530,76 @@ mod tests {
         remove_root(&root);
     }
 
+    fn replace_of(path: &str, from: &str, to: &str, actor: &str) -> Request {
+        Request::Exec {
+            program: format!(
+                "replace\n  file\n    | {path}\n  target\n    | line\n  where\n    | {from}\n  with\n    | {to}\nend\n"
+            ),
+            actor: actor.into(),
+            intent: format!("{from} to {to}"),
+            diff: false,
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn live_events_leave_watch_with_the_txs_of_a_fresh_snapshot() {
+        let root = temp_root("converge");
+        fs::write(root.join("b.txt"), "b1\nb2\n").expect("write b.txt");
+        let start = load_snapshot(&root, "default", None)
+            .await
+            .expect("snapshot");
+        let mut state = sample_state_for_tests();
+        let cursor = start.state_seq;
+        state.apply_snapshot(start, &[], true);
+        let mut sync_rx = spawn_sync_worker(root.clone(), "default".into(), None, cursor);
+
+        let steps = [
+            replace_of("app.rs", "line1", "L1", "alice"),
+            replace_of("b.txt", "b1", "B1", "bob"),
+            replace_of("app.rs", "line2", "L2", "alice"),
+            Request::Undo {
+                tx_id: Some(3),
+                actor: "alice".into(),
+            },
+            Request::Reload {
+                paths: vec!["b.txt".into()],
+            },
+            replace_of("b.txt", "b2", "B2", "bob"),
+            replace_of("app.rs", "nomatch", "X", "alice"),
+            Request::Commit {
+                paths: vec!["app.rs".into()],
+                actor: "alice".into(),
+                json: false,
+                all: false,
+            },
+            replace_of("app.rs", "L1", "again", "alice"),
+        ];
+        for step in steps {
+            request(&root, step).await.expect("request");
+        }
+
+        while let Ok(Some(msg)) = tokio::time::timeout(POLL_INTERVAL * 5, sync_rx.recv()).await {
+            let SyncMessage::LiveEvent(ev, at_ms) = msg else {
+                panic!("the watcher must not need a resync");
+            };
+            crate::apply_event(&mut state, ev, at_ms);
+        }
+
+        let fresh = load_snapshot(&root, "default", None)
+            .await
+            .expect("fresh snapshot");
+        let brief = |txs: &[TxSummary]| -> Vec<(u64, String)> {
+            txs.iter().map(|tx| (tx.id, tx.status.clone())).collect()
+        };
+        assert_eq!(brief(&state.txs), brief(&fresh.txs));
+        let statuses: Vec<&str> = state.txs.iter().map(|tx| tx.status.as_str()).collect();
+        assert_eq!(
+            statuses,
+            ["staged", "staged", "reverted", "reverted", "committed"]
+        );
+        remove_root(&root);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn client_session_state_survives_a_watch_restart() {
         let root = temp_root("session");
