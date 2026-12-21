@@ -8,7 +8,7 @@
 
 Follow the requested result and delivery state.
 Keep work staged when the person asks for review before disk writes.
-Commit the required files when the task includes implementation and testing.
+Test staged edits with `tx run -- <cmd>`, then commit the files that pass.
 Do not add an approval step that the request does not require.
 Explain the result, the checks performed, and any unresolved problem.
 Distinguish staged work, disk writes, saved patches, and Git commits.

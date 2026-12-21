@@ -20,12 +20,13 @@ For example, you can give an agent this instruction:
 > Keep the changes staged so I can review them before commit.
 > Explain what changed and which checks still need to run.
 
-For a complete fix, you can instead ask the agent to commit the required
-files and run the project's tests.
+For a complete fix, you can instead ask the agent to test the work and then
+commit the required files.
 The agent should follow that request without adding an unnecessary approval
 step.
-A commit makes staged text available to the tests.
-It does not prove that the change is correct.
+It tests staged edits with `tx run`, so other agents never see unfinished
+work, and it commits only the files whose checks pass.
+A passing check does not prove that the change is correct.
 
 Give the agent the [bundled skill][skill] or [agent index][index].
 These describe editing, verification, and recovery.

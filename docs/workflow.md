@@ -69,18 +69,30 @@ Undo restores text but advances the buffer version.
 Run `tx peek` before the next edit to get current coordinates and a version.
 Do not reuse the pre-undo version for the restored text.
 
-## Commit the files you want to test
+## Test staged edits, then commit what passes
 
+![Stage, test with tx run, then commit the files that pass](images/test-then-commit.svg)
+
+Keep your edits staged while you test them.
 A build cannot read the staged text in `.tx/`.
-To test staged edits without a commit, run `tx run -- cargo test`.
+Run it through `tx run` instead.
+The command sees disk plus your staged edits.
+Other agents see none of them.
 The [run guide](run.md) explains what that command sees.
-To build on disk instead, commit the required files.
+
+```sh
+tx run -- cargo test
+```
+
+If a test fails, stage the correction and run the test again.
+When the checks pass, commit the files that you tested.
 
 ```sh
 tx commit src/main.rs src/lib.rs
 ```
 
 This command writes the two selected files to disk.
+Commit earlier only when a tool needs the real disk, such as Git or an editor.
 `tx commit` refuses a file that also holds another actor's staged edits.
 Pass `--all` to write every actor's staged changes in those files.
 Without paths, `tx commit` writes only the dirty files you staged.
@@ -91,9 +103,6 @@ files is dirty.
 The log can therefore show a staged transaction after a successful partial
 commit.
 
-Now run your project's normal build and tests.
-For a Rust project, that can be `cargo test`.
-If a test fails, stage the correction and commit the affected files again.
 Create a Git commit after the work passes the checks you require.
 A `tx commit` does not create that Git history entry.
 

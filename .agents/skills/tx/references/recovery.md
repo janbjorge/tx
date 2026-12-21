@@ -107,7 +107,10 @@ the new path.
 ## Commit and handoff
 
 Builds and tests read disk, not staged buffers.
-Run `tx commit [path...]` before building or testing your change.
+Test your change with `tx run -- <cmd>` and keep it staged until the
+checks pass.
+Then run `tx commit [path...]`.
+Commit earlier only when a tool needs the real disk.
 
 After a partial I/O failure on commit, inspect `tx status` and disk before
 retrying.

@@ -3,8 +3,8 @@ name: tx
 description: >-
   Read, search, and edit existing files in a .tx/ workspace through the tx
   CLI. Use for any change to existing files, including single-line edits,
-  version bumps, and documentation updates. Do not use for brand-new files
-  or for Git commits.
+  version bumps, and documentation updates. A brand-new file can use a
+  `create` statement. Do not use for Git commits.
 ---
 
 # Edit files transactionally with tx
@@ -48,7 +48,7 @@ TX
 Layout: a verb line, then each field name alone on a line, then its text
 on lines that start with `| `. A lone `|` is an empty line. Text is exact.
 `end` closes the program. A `move` is file, TARGET, `to`, PLACE.
-Run `tx commit` when the edits stage.
+Test with `tx run`, then `tx commit` when the checks pass.
 
 ## Workflow
 
@@ -60,11 +60,14 @@ Run `tx commit` when the edits stage.
    them into one.
 3. **Execute once.** Send one `tx exec --intent "<why>" <<'TX'` program
    across all target files.
-4. **Commit once.** Run `tx commit [path...]` before builds or tests,
-   because builds read disk. Do not pause for unrequested approval.
-   To build or test staged edits without writing them, run
-   `tx run -- <cmd>`. The command sees disk plus your staged edits.
-   Its writes are lost at exit, and `target/` is outside the view.
+4. **Test, then commit once.** Run `tx run -- <cmd>` to build or test
+   your staged edits. It sees disk plus your staged edits, and other
+   agents see none of them. Its writes are lost at exit, and `target/`
+   is outside the view. If it fails, fix the staged edits and run it
+   again. Run `tx commit [path...]` only after the checks pass, or when a
+   tool needs the real disk (git, an editor). Keep the edits staged if
+   the user asked to review first. Otherwise do not pause for
+   unrequested approval.
 
 ## Workspace rules
 

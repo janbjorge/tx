@@ -29,7 +29,8 @@ Workflow:
          | 1
      end
      TX
-  4. tx commit                         # write staged buffers to disk
+  4. tx run -- cargo test              # test staged edits; disk stays unchanged
+  5. tx commit                         # after the checks pass, write staged buffers to disk
 
 Program verbs: replace, delete, insert, move, sub, create. tx exec --help prints the notation.
 Line numbers from path@vN stay valid after edits to other lines; tx rebases them.

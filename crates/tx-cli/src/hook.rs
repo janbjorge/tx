@@ -32,14 +32,15 @@ const BLOCK_REASON: &str =
 
 const SESSION_START_CONTEXT: &str = "\
 This workspace uses tx for reading, searching, and editing existing files.
-Workflow: tx find '<regex>' [path...] -> tx peek <path> <start..end> -> tx exec --intent \"<why>\" <<'TX' -> tx commit [path...].
+Workflow: tx find '<regex>' [path...] -> tx peek <path> <start..end> -> tx exec --intent \"<why>\" <<'TX' -> tx run -- <cmd> -> tx commit [path...] once the checks pass.
 Rules:
 - Read and search workspace files with tx find and tx peek so line numbers and buffer versions (@vN) match staged RAM state. Do not use cat, sed -n, head, rg, Read, or REPL file().text() to read workspace text files.
 - Edit existing files only with tx exec. Never bypass tx with Edit, Write, MultiEdit, REPL file writes (fs.writeFileSync, file().write), sed -i, python, or shell redirects.
 - New files may be created directly or with a create statement; existing files must go through tx.
 - Never use EnterWorktree, git worktree, or Agent with isolation: \"worktree\". Parallel agents share one workspace root, the folder with .tx/ (or TX_ROOT), and set TX_AGENT=<name>.
-- Stage all planned edits across files in one tx exec program, then run tx commit before building or testing.
-- To build or test your staged edits without writing them to disk, run: tx run -- <cmd>. It sees disk plus your staged edits only, and keeps no output.
+- Stage all planned edits across files in one tx exec program and keep them staged. Shared disk changes only at tx commit.
+- Build or test your staged edits with: tx run -- <cmd>. It sees disk plus your staged edits only, and keeps no output. If it fails, fix the staged edits and run it again.
+- Run tx commit [path...] only after your checks pass, or when a tool needs the real disk. Do not commit just to test: other agents build from disk.
 - Run `tx exec --help` for notation (replace, delete, insert, move, sub, create). If tx rejects an edit, fix the program or report the error instead of bypassing tx.";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -336,7 +337,7 @@ fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision
             commit.push_str(&shell_quote(path));
         }
         let message = format!(
-            "Uncommitted tx edits remain in RAM ({}). Run `{commit}` before finishing. \
+            "Uncommitted tx edits remain in RAM ({}). Run `{commit}` before finishing, once your checks pass. \
              If the commit fails as stale, run `tx reload` first. \
              If another actor has staged edits in one of these files, the commit refuses it. \
              Let that actor commit first, or run `tx commit --all <path>` to write their edits too.",
