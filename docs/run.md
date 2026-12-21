@@ -75,6 +75,11 @@ The macOS NFS server listens on loopback, so every local user can connect
 to it while a run is active. The server cannot prove who the caller is.
 Do not use `tx run` on a Mac that you share with users you do not trust.
 
+On Linux, the view binds your cargo home writable, so builds can fetch
+crates. It keeps `bin`, `config`, `config.toml`, `credentials`, and
+`credentials.toml` read-only. On macOS, the view covers only the
+repository, so the command can write to your cargo home.
+
 After a crash, macOS needs about 8 s to drop the mount. A command that
 uses the mount in that time gets an I/O error.
 

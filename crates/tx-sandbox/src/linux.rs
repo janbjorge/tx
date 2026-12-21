@@ -148,6 +148,16 @@ fn check_target(root: &Path, cwd: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Paths in the cargo home that stay read-only: a command must not plant a
+/// binary or change the config of the user.
+const CARGO_HOME_READ_ONLY: [&str; 5] = [
+    "bin",
+    "config",
+    "config.toml",
+    "credentials",
+    "credentials.toml",
+];
+
 /// The bubblewrap arguments for one run, up to the `--` before the command.
 /// The later --overlay-src is on top of the earlier one, so staged files
 /// shadow the repository. Each hidden name gets an empty tmpfs.
@@ -193,7 +203,11 @@ pub fn bwrap_argv(
     argv.extend(["--bind".to_string(), cache_text.clone(), cache_text]);
     if let Some(home) = cargo_home {
         let home = home.display().to_string();
-        argv.extend(["--bind".to_string(), home.clone(), home]);
+        argv.extend(["--bind".to_string(), home.clone(), home.clone()]);
+        for name in CARGO_HOME_READ_ONLY {
+            let path = format!("{home}/{name}");
+            argv.extend(["--ro-bind-try".to_string(), path.clone(), path]);
+        }
     }
     argv.extend([
         "--chdir".to_string(),
@@ -328,6 +342,21 @@ mod tests {
             "--bind",
             "/home/u/.cargo",
             "/home/u/.cargo",
+            "--ro-bind-try",
+            "/home/u/.cargo/bin",
+            "/home/u/.cargo/bin",
+            "--ro-bind-try",
+            "/home/u/.cargo/config",
+            "/home/u/.cargo/config",
+            "--ro-bind-try",
+            "/home/u/.cargo/config.toml",
+            "/home/u/.cargo/config.toml",
+            "--ro-bind-try",
+            "/home/u/.cargo/credentials",
+            "/home/u/.cargo/credentials",
+            "--ro-bind-try",
+            "/home/u/.cargo/credentials.toml",
+            "/home/u/.cargo/credentials.toml",
             "--chdir",
             "/r/sub",
             "--",
