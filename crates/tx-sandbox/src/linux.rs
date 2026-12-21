@@ -92,10 +92,11 @@ impl Sandbox for LinuxSandbox {
             &stage,
             &cache,
             &self.cwd,
-            cmd,
+            spec.hidden(),
             with_proc,
             cargo_home().as_deref(),
         ));
+        command.extend(cmd.iter().cloned());
         let env = target_env(env, &cache, std::env::var_os("CARGO_TARGET_DIR").is_some());
         Ok(supervisor::run(&command, &self.root, &env))
     }
@@ -110,15 +111,16 @@ fn cargo_home() -> Option<PathBuf> {
     home.is_dir().then_some(home)
 }
 
-/// The bubblewrap arguments for one run. The later --overlay-src is on top of
-/// the earlier one, so staged files shadow the repository.
+/// The bubblewrap arguments for one run, up to the `--` before the command.
+/// The later --overlay-src is on top of the earlier one, so staged files
+/// shadow the repository. Each hidden name gets an empty tmpfs.
 #[must_use]
 pub fn bwrap_argv(
     root: &Path,
     stage: &Path,
     cache: &Path,
     cwd: &Path,
-    cmd: &[String],
+    hidden: &[String],
     with_proc: bool,
     cargo_home: Option<&Path>,
 ) -> Vec<String> {
@@ -144,11 +146,12 @@ pub fn bwrap_argv(
     for (flag, value) in [
         ("--overlay-src", root_text.clone()),
         ("--overlay-src", stage.display().to_string()),
-        ("--tmp-overlay", root_text.clone()),
-        ("--tmpfs", root.join("target").display().to_string()),
-        ("--tmpfs", root.join(".tx").display().to_string()),
+        ("--tmp-overlay", root_text),
     ] {
         argv.extend([flag.to_string(), value]);
+    }
+    for name in hidden {
+        argv.extend(["--tmpfs".to_string(), root.join(name).display().to_string()]);
     }
     argv.extend(["--bind".to_string(), cache_text.clone(), cache_text]);
     if let Some(home) = cargo_home {
@@ -160,7 +163,6 @@ pub fn bwrap_argv(
         cwd.display().to_string(),
         "--".to_string(),
     ]);
-    argv.extend(cmd.iter().cloned());
     argv
 }
 
@@ -246,15 +248,17 @@ mod tests {
     }
 
     fn argv(with_proc: bool, cargo_home: Option<&Path>) -> Vec<String> {
-        bwrap_argv(
+        let mut argv = bwrap_argv(
             Path::new("/r"),
             Path::new("/r/.tx/run/a/stage"),
             Path::new("/r/.tx/cache/a/target"),
             Path::new("/r/sub"),
-            &strings(&["cargo", "test"]),
+            &strings(&["target", ".tx"]),
             with_proc,
             cargo_home,
-        )
+        );
+        argv.extend(strings(&["cargo", "test"]));
+        argv
     }
 
     #[test]
