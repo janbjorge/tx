@@ -4,7 +4,7 @@
 mod mount;
 mod nfs;
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,6 +12,7 @@ use tx_app::Sandbox;
 use tx_domain::view::ViewSpec;
 
 use crate::overlay::Overlay;
+use crate::run_common::{acquire_lock, check_agent, target_env};
 use crate::supervisor;
 
 /// Runs commands on a view of one agent. The view is an NFS mount at
@@ -37,16 +38,6 @@ impl MacosSandbox {
     }
 }
 
-/// The agent name becomes a path part, so it must stay one.
-fn check_agent(agent: &str) -> Result<(), String> {
-    let plain = !agent.is_empty() && agent != "." && agent != ".." && !agent.contains(['/', '\0']);
-    if plain {
-        Ok(())
-    } else {
-        Err(format!("agent name {agent:?} is not usable in a path"))
-    }
-}
-
 /// Where `cwd` is inside the view. `root` and `cwd` are canonical.
 fn view_cwd(root: &Path, view: &Path, cwd: &Path) -> Result<PathBuf, String> {
     let inside = cwd.strip_prefix(root).map_err(|_| {
@@ -57,35 +48,6 @@ fn view_cwd(root: &Path, view: &Path, cwd: &Path) -> Result<PathBuf, String> {
         )
     })?;
     Ok(view.join(inside))
-}
-
-/// ADR-0014 D4: the build cache is on disk, per agent, unless the caller chose one.
-fn target_env(env: &[(String, String)], cache: &Path, inherited: bool) -> Vec<(String, String)> {
-    let mut full = env.to_vec();
-    let chosen = inherited || env.iter().any(|(key, _)| key == "CARGO_TARGET_DIR");
-    if !chosen {
-        full.push(("CARGO_TARGET_DIR".into(), cache.display().to_string()));
-    }
-    full
-}
-
-/// ADR-0014 D5: one run for each agent. The kernel drops the lock when the
-/// process dies, so a crash cannot leave a stuck lock.
-fn acquire(path: &Path, agent: &str) -> Result<File, String> {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(format!(
-            "agent {agent} already has a run in progress ({})",
-            path.display()
-        )),
-        Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
-    }
 }
 
 /// Unmounts the views of runs that died. A view is stale when its agent lock is free.
@@ -162,7 +124,7 @@ impl Sandbox for MacosSandbox {
         let view_cwd = view_cwd(&root, &view, &cwd)?;
         fs::create_dir_all(&view)
             .map_err(|error| format!("cannot create {}: {error}", view.display()))?;
-        let _lock = acquire(&run_dir.join(format!("{}.lock", self.agent)), &self.agent)?;
+        let _lock = acquire_lock(&run_dir.join(format!("{}.lock", self.agent)), &self.agent)?;
         sweep(&run_dir);
         let overlay =
             Overlay::new(&root, spec).map_err(|error| format!("cannot build the view: {error}"))?;
@@ -178,21 +140,6 @@ impl Sandbox for MacosSandbox {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tx-macos-{name}-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn an_agent_name_must_stay_one_path_part() {
-        assert!(check_agent("w4").is_ok());
-        assert!(check_agent("agent-1.x").is_ok());
-        for bad in ["", ".", "..", "a/b", "../x", "a\0b"] {
-            assert!(check_agent(bad).is_err(), "{bad:?}");
-        }
-    }
-
     #[test]
     fn the_cwd_maps_into_the_view() {
         let root = Path::new("/repo");
@@ -204,43 +151,5 @@ mod tests {
         );
         let error = view_cwd(root, view, Path::new("/elsewhere")).unwrap_err();
         assert!(error.contains("outside the repository"), "{error}");
-    }
-
-    #[test]
-    fn the_cache_dir_is_the_default_unless_the_caller_chose_one() {
-        let cache = Path::new("/repo/.tx/cache/w4/target");
-        let want = (
-            "CARGO_TARGET_DIR".to_string(),
-            "/repo/.tx/cache/w4/target".to_string(),
-        );
-        assert_eq!(target_env(&[], cache, false), std::slice::from_ref(&want));
-        let own = ("CARGO_TARGET_DIR".to_string(), "/mine".to_string());
-        assert_eq!(target_env(std::slice::from_ref(&own), cache, false), [own]);
-        assert_eq!(target_env(&[], cache, true), Vec::<(String, String)>::new());
-        let other = ("A".to_string(), "b".to_string());
-        assert_eq!(
-            target_env(std::slice::from_ref(&other), cache, false),
-            [other, want]
-        );
-    }
-
-    #[test]
-    fn a_second_lock_of_the_same_agent_is_refused_at_once() {
-        let dir = scratch("lock");
-        let path = dir.join("w4.lock");
-        let first = acquire(&path, "w4").unwrap();
-        let error = acquire(&path, "w4").unwrap_err();
-        assert!(error.contains("already has a run in progress"), "{error}");
-        drop(first);
-        assert!(acquire(&path, "w4").is_ok());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn locks_of_different_agents_do_not_clash() {
-        let dir = scratch("locks");
-        let _first = acquire(&dir.join("a.lock"), "a").unwrap();
-        assert!(acquire(&dir.join("b.lock"), "b").is_ok());
-        fs::remove_dir_all(dir).unwrap();
     }
 }

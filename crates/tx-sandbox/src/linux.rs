@@ -5,7 +5,8 @@
 //! files. The kernel frees the overlay when the last process in the sandbox
 //! ends.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,6 +14,7 @@ use std::process::Command;
 use tx_app::Sandbox;
 use tx_domain::view::ViewSpec;
 
+use crate::run_common::{acquire_lock, check_agent, target_env};
 use crate::supervisor;
 
 /// Oldest bubblewrap with --overlay-src and --tmp-overlay (D6).
@@ -61,9 +63,7 @@ impl Sandbox for LinuxSandbox {
         env: &[(String, String)],
     ) -> Result<i32, String> {
         let agent = self.agent.as_str();
-        if agent.is_empty() || agent == ".." || agent.contains(['/', '\\']) {
-            return Err(format!("agent name {agent:?} cannot be used in a path"));
-        }
+        check_agent(agent)?;
         let version = Command::new("bwrap")
             .arg("--version")
             .output()
@@ -75,12 +75,12 @@ impl Sandbox for LinuxSandbox {
         let run_dir = self.root.join(".tx/run");
         fs::create_dir_all(&run_dir)
             .map_err(|error| format!("cannot create {}: {error}", run_dir.display()))?;
-        let _lock = acquire_lock(&run_dir.join(format!("{agent}.lock")))?;
+        let _lock = acquire_lock(&run_dir.join(format!("{agent}.lock")), agent)?;
         // The lock is ours, so a stage dir that is left over belongs to a dead run.
         let stage = stage_dir(&self.root, agent);
         let _ = fs::remove_dir_all(&stage);
         let _guard = StageGuard(stage.clone());
-        write_stage(&stage, spec.files())?;
+        write_stage(&self.root, &stage, spec.files())?;
         let cache = self.root.join(".tx/cache").join(agent).join("target");
         fs::create_dir_all(&cache)
             .map_err(|error| format!("cannot create {}: {error}", cache.display()))?;
@@ -96,11 +96,7 @@ impl Sandbox for LinuxSandbox {
             with_proc,
             cargo_home().as_deref(),
         ));
-        let env = with_cache_env(
-            env,
-            &cache,
-            std::env::var("CARGO_TARGET_DIR").ok().as_deref(),
-        );
+        let env = target_env(env, &cache, std::env::var_os("CARGO_TARGET_DIR").is_some());
         Ok(supervisor::run(&command, &self.root, &env))
     }
 }
@@ -194,43 +190,16 @@ pub fn check_bwrap_version(text: &str) -> Result<(), String> {
     ))
 }
 
-/// D4: the build cache lives on disk per agent. A value that the caller set,
-/// in the given env or in the process env, wins.
-fn with_cache_env(
-    env: &[(String, String)],
-    cache: &Path,
-    inherited: Option<&str>,
-) -> Vec<(String, String)> {
-    let mut merged = env.to_vec();
-    let set = inherited.is_some() || env.iter().any(|(key, _)| key == "CARGO_TARGET_DIR");
-    if !set {
-        merged.push(("CARGO_TARGET_DIR".to_string(), cache.display().to_string()));
-    }
-    merged
-}
-
-/// D5: one run per agent. The OS drops the lock when the process dies, so a
-/// SIGKILL leaves no stale lock.
-fn acquire_lock(path: &Path) -> Result<File, String> {
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(format!(
-            "another tx run of this agent is already running (lock {})",
-            path.display()
-        )),
-        Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
-    }
-}
-
-/// Staged files get the default mode: a view cannot carry the executable bit.
-fn write_stage(stage: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
-    fs::create_dir_all(stage)
+/// A staged file keeps the mode of the repository file it replaces, so an
+/// edited script stays executable. A new file gets 0644.
+///
+/// The stage dir is created with mode 0700 and must not exist yet. A dir that
+/// another user made first in a shared temp dir would put its files over the
+/// repository.
+fn write_stage(root: &Path, stage: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(stage)
         .map_err(|error| format!("cannot create {}: {error}", stage.display()))?;
     for (path, bytes) in files {
         let dest = stage.join(path);
@@ -240,6 +209,10 @@ fn write_stage(stage: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String>
         }
         fs::write(&dest, bytes)
             .map_err(|error| format!("cannot write {}: {error}", dest.display()))?;
+        let mode = fs::metadata(root.join(path))
+            .map_or(0o644, |meta| meta.permissions().mode() & 0o777);
+        fs::set_permissions(&dest, Permissions::from_mode(mode))
+            .map_err(|error| format!("cannot set the mode of {}: {error}", dest.display()))?;
     }
     Ok(())
 }
@@ -351,39 +324,44 @@ mod tests {
     }
 
     #[test]
-    fn cache_env_is_added_unless_the_caller_set_it() {
-        let cache = Path::new("/r/.tx/cache/a/target");
-        let added = with_cache_env(&[("X".into(), "1".into())], cache, None);
-        assert!(added.contains(&("CARGO_TARGET_DIR".into(), "/r/.tx/cache/a/target".into())));
-        let own = [("CARGO_TARGET_DIR".to_string(), "/mine".to_string())];
-        assert_eq!(with_cache_env(&own, cache, None), own);
-        let inherited = with_cache_env(&[], cache, Some("/theirs"));
-        assert!(inherited.is_empty());
-    }
-
-    #[test]
-    fn lock_is_refused_while_held_and_free_after_drop() {
-        let dir = TempDir::new("lock");
-        let path = dir.0.join("a.lock");
-        let held = acquire_lock(&path).expect("first lock");
-        let refused = acquire_lock(&path).unwrap_err();
-        assert!(refused.contains("already running"), "{refused}");
-        drop(held);
-        assert!(acquire_lock(&path).is_ok());
-    }
-
-    #[test]
     fn stage_holds_the_files_with_exact_bytes() {
         let dir = TempDir::new("stage");
         let files = vec![
             (PathBuf::from("a.txt"), b"one".to_vec()),
             (PathBuf::from("deep/er/b.bin"), vec![0, 255, 7]),
         ];
-        write_stage(&dir.0.join("stage"), &files).expect("stage");
+        write_stage(&dir.0, &dir.0.join("stage"), &files).expect("stage");
         assert_eq!(fs::read(dir.0.join("stage/a.txt")).unwrap(), b"one");
         assert_eq!(
             fs::read(dir.0.join("stage/deep/er/b.bin")).unwrap(),
             [0, 255, 7]
         );
+    }
+
+    #[test]
+    fn a_staged_file_keeps_the_mode_of_the_repository_file() {
+        let dir = TempDir::new("mode");
+        fs::write(dir.0.join("run.sh"), "old").unwrap();
+        fs::set_permissions(dir.0.join("run.sh"), Permissions::from_mode(0o755)).unwrap();
+        let files = vec![
+            (PathBuf::from("run.sh"), b"new".to_vec()),
+            (PathBuf::from("fresh.txt"), b"x".to_vec()),
+        ];
+        write_stage(&dir.0, &dir.0.join("stage"), &files).expect("stage");
+        let mode = |name: &str| {
+            let meta = fs::metadata(dir.0.join("stage").join(name)).unwrap();
+            meta.permissions().mode() & 0o777
+        };
+        assert_eq!(mode("run.sh"), 0o755);
+        assert_eq!(mode("fresh.txt"), 0o644);
+    }
+
+    #[test]
+    fn a_stage_dir_that_already_exists_is_refused() {
+        let dir = TempDir::new("exists");
+        let stage = dir.0.join("stage");
+        fs::create_dir(&stage).unwrap();
+        let refused = write_stage(&dir.0, &stage, &[]).unwrap_err();
+        assert!(refused.contains("cannot create"), "{refused}");
     }
 }
