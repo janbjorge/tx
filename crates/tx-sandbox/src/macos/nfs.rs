@@ -5,6 +5,7 @@
     reason = "the nfs3_server traits are async, and its handlers pass handles by reference"
 )]
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -119,6 +120,29 @@ pub(super) fn is_apple_double(name: &str) -> bool {
     name.starts_with("._")
 }
 
+/// The cookie of a listing entry: a hash of its name, never 0, which means
+/// "from the start". A listing is sorted by cookie, so the next page starts
+/// after the last name sent, even when names before it are gone. Two names
+/// with one hash at a page edge would lose the second; 64 bits make that rare.
+fn cookie(name: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish().max(1)
+}
+
+/// The names of a listing in cookie order, from the first one after `after`.
+fn page(names: Vec<String>, after: u64) -> Vec<(u64, String)> {
+    let mut keyed = Vec::new();
+    for name in names {
+        if !is_apple_double(&name) {
+            keyed.push((cookie(&name), name));
+        }
+    }
+    keyed.sort_unstable();
+    let start = keyed.partition_point(|(key, _)| *key <= after);
+    keyed.split_off(start)
+}
+
 fn has_more(set: &SetAttr) -> bool {
     set.uid.is_some()
         || set.gid.is_some()
@@ -184,13 +208,13 @@ impl Nfs {
 struct Entries {
     overlay: Arc<Overlay>,
     dir: String,
-    names: Vec<String>,
+    names: Vec<(u64, String)>,
     index: usize,
 }
 
 impl ReadDirPlusIterator<Handle> for Entries {
     async fn next(&mut self) -> NextResult<DirEntryPlus<Handle>> {
-        while let Some(name) = self.names.get(self.index) {
+        while let Some((cookie, name)) = self.names.get(self.index) {
             self.index += 1;
             // A name that is hidden or removed has no attributes: skip it.
             let Ok(attr) = self.overlay.getattr(&join(&self.dir, name)) else {
@@ -199,8 +223,7 @@ impl ReadDirPlusIterator<Handle> for Entries {
             return NextResult::Ok(DirEntryPlus {
                 fileid: attr.id,
                 name: name.clone().into_bytes().into(),
-                // The cookie is the 1-based index into the sorted name list.
-                cookie: u64::try_from(self.index).unwrap_or(u64::MAX),
+                cookie: *cookie,
                 name_handle: Some(attr.id.into()),
                 name_attributes: Some(fattr(&attr)),
             });
@@ -254,19 +277,12 @@ impl NfsReadFileSystem for Nfs {
         cookie: u64,
     ) -> Reply<impl ReadDirPlusIterator<Handle>> {
         let dir = self.path(dirid)?;
-        let index = usize::try_from(cookie).map_err(|_| nfsstat3::NFS3ERR_INVAL)?;
-        let names = self
-            .overlay
-            .names(&dir)
-            .map_err(status)?
-            .into_iter()
-            .filter(|name| !is_apple_double(name))
-            .collect();
+        let names = page(self.overlay.names(&dir).map_err(status)?, cookie);
         Ok(Entries {
             overlay: Arc::clone(&self.overlay),
             dir,
             names,
-            index,
+            index: 0,
         })
     }
 
@@ -555,5 +571,23 @@ mod tests {
         assert!(is_apple_double("._main.rs"));
         assert!(!is_apple_double(".gitignore"));
         assert!(!is_apple_double("a._b"));
+    }
+
+    #[test]
+    fn the_next_page_starts_after_the_last_name_sent_when_names_before_it_are_gone() {
+        let names: Vec<String> = (0..100).map(|number| format!("f{number}")).collect();
+        let first = page(names, 0);
+        assert_eq!(first.len(), 100);
+        let (sent, rest) = first.split_at(40);
+        let after = sent.last().expect("a first page").0;
+        // The client removed every name that it was sent, as a delete loop does.
+        let left: Vec<String> = rest.iter().map(|(_, name)| name.clone()).collect();
+        let next: Vec<String> = page(left.clone(), after)
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        assert_eq!(next, left);
+        let none: Vec<(u64, String)> = Vec::new();
+        assert_eq!(page(vec!["._a".into()], 0), none);
     }
 }
