@@ -480,18 +480,6 @@ impl Overlay {
         Ok(path)
     }
 
-    pub fn readdir(&self, dir: &str) -> Result<Vec<(String, Attr)>> {
-        let mut state = self.lock();
-        let list = self.children(&state.upper, dir)?;
-        Ok(list
-            .into_iter()
-            .map(|(name, mut attr)| {
-                attr.id = state.id(&join(dir, &name));
-                (name, attr)
-            })
-            .collect())
-    }
-
     /// Returns (bytes, eof). Lower files are read straight from disk.
     pub fn read(&self, path: &str, offset: u64, count: usize) -> Result<(Vec<u8>, bool)> {
         let state = self.lock();

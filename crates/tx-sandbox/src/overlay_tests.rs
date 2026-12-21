@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tx_domain::view::ViewSpec;
 
-use crate::overlay::{Error, Kind, Overlay, SetAttr, join};
+use crate::overlay::{Attr, Error, Kind, Overlay, SetAttr, join};
 
 struct Tmp(PathBuf);
 
@@ -50,14 +50,24 @@ fn text(overlay: &Overlay, path: &str) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
+/// The listing of `dir` as the NFS server builds it: the names, then the
+/// attributes of each one. A name without attributes is not in the listing.
+fn listing_of(overlay: &Overlay, dir: &str) -> Vec<(String, Attr)> {
+    let mut list = Vec::new();
+    for name in overlay.names(dir).unwrap() {
+        let Ok(attr) = overlay.getattr(&join(dir, &name)) else {
+            continue;
+        };
+        list.push((name, attr));
+    }
+    list
+}
+
 fn names(overlay: &Overlay, dir: &str) -> Vec<String> {
-    let mut list: Vec<String> = overlay
-        .readdir(dir)
-        .unwrap()
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
-    list.sort();
+    let mut list = Vec::new();
+    for (name, _) in listing_of(overlay, dir) {
+        list.push(name);
+    }
     list
 }
 
@@ -347,7 +357,7 @@ fn copy_tree(from: &Path, to: &Path, hidden: &[&str], top: bool) {
 /// The overlay's whole tree, walked through its own API.
 fn overlay_tree(overlay: &Overlay) -> BTreeMap<String, Entry> {
     fn walk(overlay: &Overlay, dir: &str, out: &mut BTreeMap<String, Entry>) {
-        for (name, attr) in overlay.readdir(dir).unwrap() {
+        for (name, attr) in listing_of(overlay, dir) {
             let path = join(dir, &name);
             let entry = match attr.kind {
                 Kind::Dir => ('d', attr.mode, Vec::new()),
