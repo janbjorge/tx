@@ -82,8 +82,8 @@ Wait for that agent to finish, or review the file and run
 Use these commands to inspect shared work:
 
 - `tx agents`: list active actors and their staged files.
-- `tx status --qf`: show workspace status in quickfix format.
-- `tx diff --qf`: show staged diffs in quickfix format.
+- `tx status`: list dirty files and the count of staged transactions.
+- `tx diff`: print the staged changes as one unified patch.
 - `tx watch --follow <name>`: follow one actor's transactions live.
 
 ## New files
