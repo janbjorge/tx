@@ -429,10 +429,15 @@ fn the_next_run_sweeps_the_stale_mount_of_a_killed_runner() {
     runner.kill().unwrap();
     runner.wait().unwrap();
     // Before macOS drops the dead mount by itself: the sweep must do it.
+    let begun = Instant::now();
     let code = MacosSandbox::new(&repo.root, "runner", &repo.root)
         .run(&spec(&[]), &command("true"), &[])
         .unwrap();
     assert_eq!(code, 0);
+    assert!(
+        begun.elapsed() < Duration::from_secs(4),
+        "the run waited for macOS to drop the stale mount"
+    );
     assert_eq!(mounts_under(&repo.root), Vec::<String>::new());
     run_ok(&repo.root, "kill", &[read(&pid_file).trim()]);
 }

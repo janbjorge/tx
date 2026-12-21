@@ -51,7 +51,8 @@ fn view_cwd(root: &Path, view: &Path, cwd: &Path) -> Result<PathBuf, String> {
 }
 
 /// Unmounts the views of runs that died. A view is stale when its agent lock is free.
-fn sweep(run_dir: &Path) {
+/// The caller holds the lock of agent `own`, so a view of `own` is stale too.
+fn sweep(run_dir: &Path, own: &str) {
     for dir in mount::mounted() {
         let Ok(rest) = dir.strip_prefix(run_dir) else {
             continue;
@@ -61,6 +62,10 @@ fn sweep(run_dir: &Path) {
             continue;
         };
         if view.as_os_str() != "view" {
+            continue;
+        }
+        if agent.as_os_str() == own {
+            mount::unmount(&dir);
             continue;
         }
         let lock = run_dir.join(format!("{}.lock", agent.as_os_str().to_string_lossy()));
@@ -125,7 +130,7 @@ impl Sandbox for MacosSandbox {
         fs::create_dir_all(&view)
             .map_err(|error| format!("cannot create {}: {error}", view.display()))?;
         let _lock = acquire_lock(&run_dir.join(format!("{}.lock", self.agent)), &self.agent)?;
-        sweep(&run_dir);
+        sweep(&run_dir, &self.agent);
         let overlay =
             Overlay::new(&root, spec).map_err(|error| format!("cannot build the view: {error}"))?;
         let session = Session::start(Arc::new(overlay), &view)?;
