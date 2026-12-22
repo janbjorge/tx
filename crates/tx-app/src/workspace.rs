@@ -1038,7 +1038,11 @@ impl<S: FileStore> Workspace<S> {
         } else {
             let mut out = Vec::new();
             for path in paths {
-                out.push(resolve_user_path(&self.store, path)?);
+                let target = resolve_user_path(&self.store, path)?;
+                // Two spellings of one path must not write the file twice.
+                if !out.contains(&target) {
+                    out.push(target);
+                }
             }
             out
         };

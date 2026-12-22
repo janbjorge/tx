@@ -496,6 +496,30 @@ fn a_row_that_reload_drops_does_not_hand_out_its_versions_again() {
 }
 
 #[test]
+fn commit_takes_a_path_that_is_named_twice() {
+    let repo = Repo::new("commit-twice");
+    repo.write("other.txt", "one\n");
+    let create = "create\n  file\n    | n.txt\n  with\n    | x\nend\n";
+    assert_eq!(repo.exec("bot-a", create).status.code(), Some(0));
+    assert_eq!(
+        repo.exec("bot-a", &append_x("other.txt")).status.code(),
+        Some(0)
+    );
+    repo.ok("bot-a", &["commit", "n.txt", "./n.txt", "other.txt"]);
+    assert_eq!(repo.read("other.txt"), "one\nx\n");
+}
+
+#[test]
+fn find_from_stdin_says_when_its_input_was_cut() {
+    let repo = Repo::new("cut-input");
+    repo.write("a.txt", "hay\n");
+    let cut = "a.txt@v1\n... 3 more files\n";
+    let out = repo.run("bot-a", &["find", "hay", "-"], Some(cut));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("... 3 more files"), "{err}");
+}
+
+#[test]
 fn tx_dropped_by_the_log_cap_does_not_stay_staged() {
     let repo = Repo::new("log-cap");
     repo.write("a.txt", "start\n");
