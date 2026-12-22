@@ -196,6 +196,17 @@ pub(super) fn render_ui(frame: &mut ratatui::Frame, state: &mut WatchState) {
         Style::default().fg(Color::Magenta),
     ));
     frame.render_widget(Paragraph::new(vec![status, keys]), outer[3]);
+    scrub_control_characters(frame);
+}
+
+/// File content, intents, and paths reach the cells as written. An escape byte
+/// there would drive the terminal of the person who watches.
+fn scrub_control_characters(frame: &mut ratatui::Frame) {
+    for cell in &mut frame.buffer_mut().content {
+        if cell.symbol().contains(char::is_control) {
+            cell.set_symbol(" ");
+        }
+    }
 }
 
 fn pane_border_style(active: bool) -> Style {

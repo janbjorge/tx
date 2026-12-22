@@ -2092,6 +2092,27 @@ mod tests {
     }
 
     #[test]
+    fn render_keeps_control_characters_of_a_file_off_the_terminal() {
+        let mut state = sample_state(None, true);
+        let mut tx = sample_tx(1, "bob", "a.rs");
+        tx.intent = "\x1b]0;title\x07".into();
+        tx.diff = "+\x1b]52;c;aGk=\x07\n".into();
+        apply(&mut state, Event::TxApplied { tx });
+        let mut terminal =
+            Terminal::new(ratatui::backend::TestBackend::new(200, 30)).expect("test terminal");
+        terminal
+            .draw(|frame| render::render_ui(frame, &mut state))
+            .expect("draw");
+        for cell in &terminal.backend().buffer().content {
+            assert!(
+                !cell.symbol().contains(char::is_control),
+                "{:?}",
+                cell.symbol()
+            );
+        }
+    }
+
+    #[test]
     fn terminal_guard_restore_writes_cursor_show_sequence() {
         let mut buf = Vec::new();
         restore_terminal_to(&mut buf).expect("restore terminal");
