@@ -434,6 +434,10 @@ fn read_addresses() -> Result<Vec<chain::Address>> {
     // No timeout: a pipe from a slow command is not a forgotten heredoc.
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
+    // A cut list would read as a search of every file.
+    for notice in text.lines().filter(|line| line.starts_with("... ")) {
+        eprintln!("tx: the input was cut: {notice}");
+    }
     Ok(chain::parse_addresses(&text))
 }
 
