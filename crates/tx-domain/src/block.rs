@@ -1,3 +1,6 @@
+use std::ffi::OsStr;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +56,27 @@ fn indent_width(line: &str) -> usize {
 
 fn is_blank(line: &str) -> bool {
     line.trim().is_empty()
+}
+
+/// `select_block` for the file at `path`. A backtick holds a string over lines only
+/// in some languages. In other files it must not hide the lines below.
+pub fn select_block_in(
+    path: &Path,
+    lines: &[String],
+    line_1based: usize,
+    kind: BlockKind,
+) -> Result<(usize, usize), String> {
+    let templates = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+        let known = [
+            "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte", "go",
+        ];
+        known.contains(&ext)
+    });
+    if templates {
+        return select_block(lines, line_1based, kind);
+    }
+    let plain: Vec<String> = lines.iter().map(|line| line.replace('`', " ")).collect();
+    select_block(&plain, line_1based, kind)
 }
 
 /// Select a 1-based inclusive `(start, end)` line range using universal zero-AST rules.
@@ -215,7 +239,8 @@ fn backtick_step(chars: &[char], pos: usize) -> (usize, Option<Quote>) {
     if let Some(end) = partner {
         return (pos + end + 2, None);
     }
-    let opens = rest.first() != Some(&'(') && template_can_start(&chars[..pos]);
+    // `(`, `)` or `]` next is a quasiquote or a regex such as `/(`)/`.
+    let opens = !matches!(rest.first(), Some('(' | ')' | ']')) && template_can_start(&chars[..pos]);
     (pos + 1, opens.then_some(Quote::Template))
 }
 
@@ -573,6 +598,33 @@ mod tests {
         assert_eq!(end(&template, BlockKind::Brace), 5);
         let lisp = ["(defmacro a ()", "  `(x))", "(defmacro b ()", "  `(y))"];
         assert_eq!(end(&lisp, BlockKind::Paren), 2);
+    }
+
+    #[test]
+    fn a_backtick_opens_a_string_only_where_the_language_has_one() {
+        let end = |path, rows: &[&str], kind| {
+            let lines: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            select_block_in(Path::new(path), &lines, 1, kind).unwrap().1
+        };
+        let elisp = [
+            "(defun a ()",
+            "  ;; Like this, `car'.",
+            "  (car x))",
+            "(defun c ()",
+            "  ;; And this, `cdr'.",
+            "  (cdr x))",
+        ];
+        assert_eq!(end("f.el", &elisp, BlockKind::Paren), 3);
+        let regex = [
+            "function a(s) {",
+            "  s.replace(/(`)/g, x);",
+            "}",
+            "// `",
+            "}",
+        ];
+        assert_eq!(end("f.js", &regex, BlockKind::Brace), 3);
+        let template = ["function a() {", "  s = `", "}", "`;", "}"];
+        assert_eq!(end("f.ts", &template, BlockKind::Brace), 5);
     }
 
     #[test]

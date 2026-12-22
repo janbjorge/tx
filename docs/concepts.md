@@ -45,6 +45,8 @@ paragraphs. For example, run `tx peek --block brace:20`. In a program,
 line. The kinds are `brace:N`, `bracket:N`, `paren:N`, `indent:N`, and
 `para:N`. They read plain text and do not know names, types, or language
 meaning.
+A backtick starts a string over several lines only in JavaScript, TypeScript,
+and Go files, which the file name extension identifies.
 
 ## What a transaction keeps together
 

@@ -22,7 +22,7 @@ use regex::Regex;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use tx_domain::block::{BlockKind as DomainKind, select_block};
+use tx_domain::block::{BlockKind as DomainKind, select_block_in};
 use tx_domain::buffer::{Buffer, ConflictError};
 use tx_domain::protocol::{Event, Response};
 use tx_lang::{
@@ -605,9 +605,10 @@ impl Site<'_> {
             }
             Target::Block { kind, where_text } => {
                 let found = self.locate("where", where_text, self.field_line("where", head))?;
-                select_block(&self.buf.lines, found, domain_kind(*kind)).map_err(|reason| {
-                    self.block_failure(*kind, (where_text, found), &reason, head + 1)
-                })
+                let kind_of = domain_kind(*kind);
+                select_block_in(&self.buf.rel_path, &self.buf.lines, found, kind_of).map_err(
+                    |reason| self.block_failure(*kind, (where_text, found), &reason, head + 1),
+                )
             }
             Target::Region { from, until } => self.region((from, until), head),
         }
