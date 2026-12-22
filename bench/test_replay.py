@@ -25,20 +25,14 @@ import run
 TX = BENCH_DIR.parent / "target" / "release" / "tx"
 OLD_WS = "/private/var/folders/old-ws"
 REJECTED = "Exit code 3\nerror: expected `where`"
-PROGRAM = """tx exec --intent "two to 2" <<'TX'
-sub
-  file
-    | a.txt
-  target
-    | all lines
-  find
-    | two
-  with
-    | 2
-  expect
-    | 1
-end
-TX"""
+PROGRAM = '''tx exec --intent "two to 2" <<'TX'
+sub(
+    files=["a.txt"],
+    find=r"""two""",
+    new=r"""2""",
+)
+stage()
+TX'''
 
 
 def init() -> str:

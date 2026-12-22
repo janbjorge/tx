@@ -39,7 +39,8 @@ CLOSER = re.compile(r"^\s*(?:[\]\)\}]+[,;)\]]*|end\b.*|fi|done|esac)\s*$")
 STR = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\x60[^\x60]*\x60")
 NUM = re.compile(r"\b\d+(?:\.\d+)?\b")
 DENIED = re.compile(r"has been denied|was denied")
-# Old brace programs and the pipe notation: a field name alone on its line, then a "| " line.
+# Old brace programs, the pipe notation (a field name alone on its line, then a "| "
+# line), and call notation (the forms that start with "call").
 FORMS = {
     "target lines": r"target \{ lines |(?m:^ *target\n *\| lines )",
     "target line": r"target \{ line \}|(?m:^ *target\n *\| line *$)",
@@ -50,6 +51,10 @@ FORMS = {
     "place lines": r"place \{ (?:before|after) lines |(?m:^ *place\n *\| (?:before|after) lines )",
     "place block": r"place \{ (?:before|after) block |(?m:^ *place\n *\| (?:before|after) block )",
     "place file edge": r"place \{ (?:before first|after last) line \}|(?m:^ *place\n *\| (?:before first|after last) line *$)",
+    "call old lines": r"""(?m:^ *old=r(?:\"\"\"|''')$)""",
+    "call span": r"""(?m:^ *start=r(?:\"\"\"|''')$)""",
+    "call place lines": r"""(?m:^ *(?:before|after)=r(?:\"\"\"|''')$)""",
+    "call file edge": r'(?m:^ *at="(?:top|bottom)",?$)',
 }
 
 

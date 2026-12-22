@@ -160,6 +160,19 @@ class RefusalTest(unittest.TestCase):
         self.assertEqual(rep["execs_sent"], 1)
         self.assertEqual(rep["forms"]["target line"], 1)
 
+    def test_call_forms_are_counted(self):
+        cmd = (
+            "tx exec <<'EOF'\n"
+            'move(\n    file="f",\n    start=r"""\na\n""",\n    end=r"""\nb\n""",\n    at="bottom",\n)\n'
+            'insert(\n    file="f",\n    after=r"""\nc\n""",\n    new=r"""\nd\n""",\n)\n'
+            "stage()\nEOF"
+        )
+        with tempfile.TemporaryDirectory() as t:
+            write_run(Path(t), "x-r1", [use("0", cmd), res("0", "OK tx#1", False)])
+            forms = shapes.transcripts_report(Path(t))["forms"]
+        self.assertEqual((forms["call old lines"], forms["call span"]), (0, 1))
+        self.assertEqual((forms["call place lines"], forms["call file edge"]), (1, 1))
+
 
 class ChainTest(unittest.TestCase):
     def test_chained_command_and_safety_denial(self):
