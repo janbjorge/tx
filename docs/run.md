@@ -60,5 +60,10 @@ one set of staged buffers (ADR-0003).
   share with users you do not trust.
 - When the output of `tx run` goes into a pipe, the command cannot read the
   terminal. A program after the pipe, such as a pager, can.
+- The macOS view is at `.tx/run/<agent>/view` inside the repository. A
+  relative path that leaves the repository, such as `../dep`, does not reach
+  its target. A write to such a path stays in `.tx/run/` on the disk. A tool
+  that reads config files from parent directories, such as Cargo, reads the
+  repository files a second time.
 
 Other platform limits are in [limits.md](limits.md).
