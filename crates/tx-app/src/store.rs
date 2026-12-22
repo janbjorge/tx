@@ -372,6 +372,17 @@ impl OsFileStore {
     }
 }
 
+/// The open of a FIFO blocks until a writer comes, and the caller holds the
+/// workspace write lock then. A missing file passes, so the read reports it.
+fn check_openable(abs: &Path, rel: &Path) -> Result<(), String> {
+    match fs::metadata(abs) {
+        Ok(meta) if !meta.is_file() => {
+            Err(format!("cannot read {}: not a regular file", rel.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl FileStore for OsFileStore {
     fn root_display(&self) -> String {
         self.root.display().to_string()
@@ -398,6 +409,7 @@ impl FileStore for OsFileStore {
 
     fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
         let abs = self.root.join(rel);
+        check_openable(&abs, rel)?;
         fs::read(&abs).map_err(|err| format!("cannot read {}: {err}", rel.display()))
     }
 
@@ -408,6 +420,7 @@ impl FileStore for OsFileStore {
         nul_sniff_bytes: usize,
     ) -> Result<Option<Vec<u8>>, String> {
         let abs = self.root.join(rel);
+        check_openable(&abs, rel)?;
         let mut file =
             fs::File::open(&abs).map_err(|err| format!("cannot read {}: {err}", rel.display()))?;
         let meta = file
@@ -1049,6 +1062,28 @@ mod tests {
         let err = store.write_all_atomic(&files).expect_err("twin must fail");
         assert_eq!(err.written, vec![composed.clone()]);
         assert_eq!(fs::read(dir.path().join(composed)).expect("read"), b"one\n");
+    }
+
+    #[test]
+    fn read_bytes_capped_refuses_a_fifo_without_blocking() {
+        let dir = TempDir::new("fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.path().join("pipe"))
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success());
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(store.read_bytes_capped(Path::new("pipe"), 16, 8));
+        });
+        let read = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the read must not block");
+        assert!(
+            read.expect_err("a fifo is no file")
+                .contains("not a regular file")
+        );
     }
 
     fn is_case_insensitive_fs(dir: &Path) -> bool {
