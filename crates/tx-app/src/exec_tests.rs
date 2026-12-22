@@ -1359,6 +1359,16 @@ fn create_refuses_a_path_that_differs_only_by_case() {
 }
 
 #[test]
+fn move_keeps_a_carriage_return_that_is_line_content() {
+    let (mut workspace, _) = setup(&[("cr.txt", "a\r\r\nb\r\n")]);
+    run_ok(
+        &mut workspace,
+        "move\n  file\n    | cr.txt\n  target\n    | line\n  where\n    | a\n  to\n    | cr.txt\n  place\n    | after last line\nend\n",
+    );
+    assert_eq!(text(&workspace, "cr.txt"), "b\r\na\r\r\n");
+}
+
+#[test]
 fn create_refuses_a_parent_or_child_of_a_staged_create() {
     let parent = "create\n  file\n    | pkg\n  with\n    | x\nend\n";
     let child = "create\n  file\n    | pkg/mod.rs\n  with\n    | x\nend\n";

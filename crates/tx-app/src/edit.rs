@@ -287,10 +287,7 @@ fn split_input_text(text: &str) -> Vec<String> {
         return Vec::new();
     }
     let trimmed = text.strip_suffix('\n').unwrap_or(text);
-    trimmed
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
-        .collect()
+    trimmed.split('\n').map(str::to_string).collect()
 }
 
 #[cfg(test)]
