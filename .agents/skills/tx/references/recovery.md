@@ -9,7 +9,7 @@ multiple agents share one workspace.
 | --- | --- |
 | `0` | The command succeeded. |
 | `1` | `tx find` found no match. |
-| `2` | A command-line error: an unknown flag, a bad argument or regex, a path inside `.tx/`, or no workspace. `tx` ran no request. |
+| `2` | A command-line error: an unknown flag, a bad argument or regex, a path inside `.tx/`, no workspace, or a `.tx/` from a clone or an older `tx`. `tx` ran no request. |
 | `3` | The program failed: correct it and run it again. |
 | `4` | A `CONFLICT` or `STALE`: read the file again and retry. |
 | `5` | An I/O failure, such as a failed save or a failed write: report it. |

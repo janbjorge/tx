@@ -85,10 +85,12 @@ permissions on `.tx/`. After a crash, see the
 
 ## Upgrade the state of an older tx
 
-A new `tx` upgrades tx 0.10 state in place on its first command. Staged
-work stays staged. After that, an older `tx` refuses the state. `tx`
-refuses tx 0.9 or older state. Commit or undo the staged work with the old
-binary. Then delete `.tx/` and run `tx init`.
+A new `tx` refuses a `.tx/` with no record of its origin. An older `tx` made
+it, or it came with a clone or a copy.
+
+For your own workspace, commit or undo the staged work with the old binary
+first. Then delete `.tx/` and run `tx init`. Never do this for state that you
+did not make.
 
 ## Check the exit code
 

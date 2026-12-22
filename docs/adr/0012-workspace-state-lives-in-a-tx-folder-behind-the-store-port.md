@@ -1,6 +1,6 @@
 # ADR-0012: Workspace state lives in .tx/ behind the Store port
 
-Status: Accepted 2026-12-11; revised 2026-12-20
+Status: Accepted 2026-12-11; revised 2026-12-22
 
 ## Context
 
@@ -29,6 +29,11 @@ the same root. Outside a workspace, a command fails with exit code 2.
 `state.db`. It gives `.tx/` mode `0700`, because `state.db` holds the text
 of every file that `tx` read. It refuses a folder that already has `.tx/`.
 `tx` never creates `.tx/` by itself.
+
+`tx init` also writes the inode of `.tx/` to `.tx/origin`. Each command
+refuses a `.tx/` whose inode differs. A repository can commit a `.tx/`, and
+a later `tx commit` would write the edits that its author staged. Every
+workspace from an older `tx` needs a new `tx init`.
 
 The state stays in one SQLite file in WAL mode. A request that can write
 starts with `BEGIN IMMEDIATE` and waits up to 30 s for the lock. A
