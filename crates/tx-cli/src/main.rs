@@ -4,7 +4,8 @@ mod run;
 
 use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand};
-use std::io::{self, Read, Write};
+use std::borrow::Cow;
+use std::io::{self, IsTerminal as _, Read, Write};
 use std::path::PathBuf;
 use std::process;
 use std::sync::mpsc;
@@ -295,9 +296,13 @@ fn main() {
 /// is a normal end. The request is already done, so the exit code stays the one it earned.
 pub(crate) fn print_reply(text: &str, code: i32) {
     let written = if code >= 2 {
-        write_flushed(io::stderr().lock(), text)
+        let out = io::stderr().lock();
+        let terminal = out.is_terminal();
+        write_flushed(out, &shown(text, terminal))
     } else {
-        write_flushed(io::stdout().lock(), text)
+        let out = io::stdout().lock();
+        let terminal = out.is_terminal();
+        write_flushed(out, &shown(text, terminal))
     };
     if let Err(err) = written
         && err.kind() != io::ErrorKind::BrokenPipe
@@ -305,6 +310,17 @@ pub(crate) fn print_reply(text: &str, code: i32) {
         eprintln!("tx error: {err}");
         process::exit(5);
     }
+}
+
+/// File text and file names can carry terminal escapes that hide part of a diff.
+/// A terminal gets U+FFFD for each control character but line ends and tabs. A
+/// pipe gets the exact text.
+fn shown(text: &str, terminal: bool) -> Cow<'_, str> {
+    if !terminal {
+        return Cow::Borrowed(text);
+    }
+    let unsafe_char = |ch: char| ch.is_control() && !matches!(ch, '\n' | '\t');
+    Cow::Owned(text.replace("\r\n", "\n").replace(unsafe_char, "\u{fffd}"))
 }
 
 fn write_flushed(mut out: impl Write, text: &str) -> io::Result<()> {
@@ -567,7 +583,7 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, TOP_AFTER_HELP};
+    use super::{Cli, TOP_AFTER_HELP, shown};
     use clap::CommandFactory;
 
     /// The top help lists commands by hand, so a new command must be added there.
@@ -582,5 +598,12 @@ mod tests {
                 sub.get_name()
             );
         }
+    }
+
+    #[test]
+    fn only_a_terminal_loses_the_control_characters() {
+        let text = "+a\u{1b}[2K\tb\r\nc\r";
+        assert_eq!(shown(text, false), text);
+        assert_eq!(shown(text, true), "+a\u{fffd}[2K\tb\nc\u{fffd}");
     }
 }
