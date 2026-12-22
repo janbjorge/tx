@@ -195,12 +195,38 @@ enum Quote {
     Template,
 }
 
-/// True when the backtick at `pos` starts a template literal. A Lisp quasiquote
-/// has no partner and stands before a list.
+/// What the backtick at `pos` does: the next position, and the quote that it
+/// opens. A pair on one line is skipped. A lone backtick opens a template
+/// literal only where an expression can start, so one in a comment, a regex,
+/// or a Lisp quasiquote does not hide the lines below.
 // shortcut: this is a guess from one line, parse per language if it misses.
-fn opens_template(chars: &[char], pos: usize) -> bool {
+fn backtick_step(chars: &[char], pos: usize) -> (usize, Option<Quote>) {
     let rest = &chars[pos + 1..];
-    rest.first() != Some(&'(') || rest.contains(&'`')
+    let mut scan = 0;
+    while scan < rest.len() && rest[scan] != '`' {
+        scan += if rest[scan] == '\\' { 2 } else { 1 };
+    }
+    // A Go raw string can end in a backslash, so an escaped partner counts too.
+    let partner = if scan < rest.len() {
+        Some(scan)
+    } else {
+        rest.iter().position(|&ch| ch == '`')
+    };
+    if let Some(end) = partner {
+        return (pos + end + 2, None);
+    }
+    let opens = rest.first() != Some(&'(') && template_can_start(&chars[..pos]);
+    (pos + 1, opens.then_some(Quote::Template))
+}
+
+fn template_can_start(before: &[char]) -> bool {
+    let Some(end) = before.iter().rposition(|ch| !ch.is_whitespace()) else {
+        return true;
+    };
+    let last = before[end];
+    // A name right before the backtick tags the template.
+    let tag = end + 1 == before.len() && (last.is_alphanumeric() || last == '_');
+    tag || "=(:,[{+?&|>".contains(last) || before[..=end].ends_with(&['r', 'e', 't', 'u', 'r', 'n'])
 }
 
 /// The kind of string that the `"` at `pos` opens.
@@ -230,6 +256,8 @@ fn quote_step(chars: &[char], pos: usize, quote: Quote) -> (usize, bool) {
         ('\\', Quote::BareRaw) => {
             // `r"C:\"` ends here when what follows cannot go on a string.
             let ends = chars.get(pos + 1) == Some(&'"')
+                // A later quote means that this one is inside the string.
+                && !chars.iter().skip(pos + 2).any(|&ch| ch == '"')
                 && chars.get(pos + 2).is_none_or(|next| ";,)".contains(*next));
             (pos + if ends { 1 } else { 2 }, false)
         }
@@ -289,9 +317,8 @@ fn select_delim_block(
                 pos += 1;
                 continue;
             }
-            if ch == '`' && opens_template(&chars, pos) {
-                quoted = Some(Quote::Template);
-                pos += 1;
+            if ch == '`' {
+                (pos, quoted) = backtick_step(&chars, pos);
                 continue;
             }
             if ch == '\'' {
@@ -546,6 +573,35 @@ mod tests {
         assert_eq!(end(&template, BlockKind::Brace), 5);
         let lisp = ["(defmacro a ()", "  `(x))", "(defmacro b ()", "  `(y))"];
         assert_eq!(end(&lisp, BlockKind::Paren), 2);
+    }
+
+    #[test]
+    fn a_lone_backtick_or_a_quoted_raw_string_keeps_the_block_small() {
+        let end = |rows: &[&str], kind| {
+            let lines: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            select_block(&lines, 1, kind).unwrap().1
+        };
+        let elisp = [
+            "(defun a ()",
+            "  ;; see `car for details.",
+            "  (car x))",
+            "(defun c ()",
+            "  ;; see `cdr'",
+            "  (cdr x))",
+        ];
+        assert_eq!(end(&elisp, BlockKind::Paren), 3);
+        let regex = ["function a() {", "  s.replace(/`/g, x);", "}", "// `", "}"];
+        assert_eq!(end(&regex, BlockKind::Brace), 3);
+        let go = ["func a() {", "  split(p, `\\`)", "}", "x := `y`"];
+        assert_eq!(end(&go, BlockKind::Brace), 3);
+        let python = [
+            "A = {",
+            "    r\"[\\\",]\"),",
+            "}",
+            "def keep():",
+            "    return \"}\"",
+        ];
+        assert_eq!(end(&python, BlockKind::Brace), 3);
     }
 
     #[test]
