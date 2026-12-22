@@ -1080,8 +1080,14 @@ impl<S: FileStore> Workspace<S> {
             return Some(Failure::new(3, Some(&file.path), diagnostic).marked_file(file));
         }
         if !self.buffers.get(&rel).is_some_and(Buffer::is_new) {
-            self.buffers
-                .insert(rel.clone(), Buffer::new_file(rel.clone()));
+            // The path can have had a file whose versions are still held.
+            let mut buf = Buffer::new_file(rel.clone());
+            if let Some(old) = self.buffers.get(&rel) {
+                buf.version = old.version.saturating_add(2);
+                buf.base_version = buf.version;
+            }
+            self.jump_past_stale_reads(&mut buf);
+            self.buffers.insert(rel.clone(), buf);
         }
         loaded.insert(rel);
         None

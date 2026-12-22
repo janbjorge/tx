@@ -1369,6 +1369,23 @@ fn move_keeps_a_carriage_return_that_is_line_content() {
 }
 
 #[test]
+fn create_after_a_delete_on_disk_does_not_reuse_read_versions() {
+    let (mut workspace, disk) = setup(&[("a.rs", "one\n")]);
+    run_ok(
+        &mut workspace,
+        "insert\n  file\n    | a.rs\n  place\n    | after last line\n  with\n    | two\nend\n",
+    );
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    disk.lock().unwrap().remove(Path::new("a.rs"));
+    run_ok(
+        &mut workspace,
+        "create\n  file\n    | a.rs\n  with\n    | new\nend\n",
+    );
+    assert!(workspace.buffers[Path::new("a.rs")].base_version > 2);
+}
+
+#[test]
 fn create_refuses_a_parent_or_child_of_a_staged_create() {
     let parent = "create\n  file\n    | pkg\n  with\n    | x\nend\n";
     let child = "create\n  file\n    | pkg/mod.rs\n  with\n    | x\nend\n";

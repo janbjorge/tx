@@ -201,7 +201,7 @@ impl<S: FileStore> Workspace<S> {
     /// text, or of a later version, names lines that are gone, so the buffer
     /// jumps past it, as a reload does. Then a client that holds that version
     /// gets `STALE` and reads the file again.
-    fn jump_past_stale_reads(&self, buf: &mut Buffer) {
+    pub(crate) fn jump_past_stale_reads(&self, buf: &mut Buffer) {
         let mut newest = None;
         for ((_, rel), (version, disk_hash)) in &self.reads {
             let other_text = !disk_hash.is_empty() && *disk_hash != buf.disk_hash;
