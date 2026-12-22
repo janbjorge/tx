@@ -1,9 +1,13 @@
 //! Setup that both backends share: the agent name, the lock of one run per
 //! agent, and the build cache.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fmt::Write;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The agent name becomes a path part, so it must stay one.
 pub(crate) fn check_agent(agent: &str) -> Result<(), String> {
@@ -51,6 +55,77 @@ pub(crate) fn chosen_target(
     chosen.filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
+/// Build tools skip a source whose mtime is not newer than their output. A view
+/// shows staged content that can go away again, so the disk mtime alone is too
+/// old then. The record keeps, for each path ever staged, its last content in a
+/// view and when that content changed. Returns the mtimes that the view must
+/// show instead of the disk mtimes.
+pub(crate) fn view_stamps(
+    root: &Path,
+    record: &Path,
+    files: &[(PathBuf, Vec<u8>)],
+) -> Result<Vec<(PathBuf, SystemTime)>, String> {
+    let mut seen = read_record(record);
+    let mut staged = BTreeMap::new();
+    for (path, data) in files {
+        staged.insert(path.as_path(), data);
+        seen.entry(path.clone()).or_default();
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut stamps = Vec::new();
+    let mut lines = String::new();
+    for (path, (hash, changed)) in seen {
+        let disk = root.join(&path);
+        let content = match staged.get(path.as_path()) {
+            Some(data) => Some((*data).clone()),
+            None => fs::read(&disk).ok(),
+        };
+        let mut hasher = DefaultHasher::new();
+        content.hash(&mut hasher);
+        let found = hasher.finish();
+        let changed = if found == hash { changed } else { now };
+        let shown = UNIX_EPOCH + changed;
+        let disk_is_older = fs::metadata(&disk)
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|modified| modified < shown);
+        if staged.contains_key(path.as_path()) || content.is_some() && disk_is_older {
+            stamps.push((path.clone(), shown));
+        }
+        if let Some(path) = path.to_str() {
+            let _ = writeln!(lines, "{found} {} {path}", changed.as_nanos());
+        }
+    }
+    save_record(record, &lines)
+        .map_err(|error| format!("cannot write {}: {error}", record.display()))?;
+    Ok(stamps)
+}
+
+/// Path to (content hash, time of the last change). A bad line is dropped.
+fn read_record(record: &Path) -> BTreeMap<PathBuf, (u64, Duration)> {
+    let mut seen = BTreeMap::new();
+    for line in fs::read_to_string(record).unwrap_or_default().lines() {
+        let mut fields = line.splitn(3, ' ');
+        let hash = fields.next().and_then(|field| field.parse().ok());
+        let nanos = fields.next().and_then(|field| field.parse().ok());
+        let (Some(hash), Some(nanos), Some(path)) = (hash, nanos, fields.next()) else {
+            continue;
+        };
+        seen.insert(PathBuf::from(path), (hash, Duration::from_nanos(nanos)));
+    }
+    seen
+}
+
+fn save_record(record: &Path, lines: &str) -> std::io::Result<()> {
+    if let Some(dir) = record.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let next = record.with_extension("next");
+    fs::write(&next, lines)?;
+    fs::rename(&next, record)
+}
+
 /// ADR-0014 D4: the build cache is on disk, per agent, unless the caller chose
 /// one in the given env or in the process env (`inherited`).
 pub(crate) fn target_env(
@@ -68,7 +143,6 @@ pub(crate) fn target_env(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("tx-common-{name}-{}", std::process::id()));
@@ -120,6 +194,21 @@ mod tests {
         assert_eq!(chosen_target(&[], None), None);
         assert_eq!(chosen_target(&[pair("")], inherited()), None);
         assert_eq!(chosen_target(&[], Some(OsString::new())), None);
+    }
+
+    #[test]
+    fn a_file_that_left_the_staged_set_still_looks_changed() {
+        let dir = scratch("stamps");
+        let record = dir.join("view-mtimes");
+        let path = PathBuf::from("a.rs");
+        fs::write(dir.join(&path), "disk").unwrap();
+        let staged = [(path.clone(), b"staged".to_vec())];
+        let first = view_stamps(&dir, &record, &staged).unwrap();
+        assert_eq!(view_stamps(&dir, &record, &staged).unwrap(), first);
+        let undone = view_stamps(&dir, &record, &[]).unwrap();
+        assert!(undone[0].1 > first[0].1, "{undone:?} {first:?}");
+        assert_eq!(view_stamps(&dir, &record, &[]).unwrap(), undone);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

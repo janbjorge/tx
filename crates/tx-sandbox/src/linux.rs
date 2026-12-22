@@ -11,11 +11,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 use tx_app::Sandbox;
 use tx_domain::view::ViewSpec;
 
-use crate::run_common::{acquire_lock, check_agent, chosen_target, target_env};
+use crate::run_common::{acquire_lock, check_agent, chosen_target, target_env, view_stamps};
 use crate::supervisor;
 
 /// Oldest bubblewrap with --overlay-src and --tmp-overlay (D6).
@@ -96,8 +97,14 @@ impl Sandbox for LinuxSandbox {
         let stage = stage_dir(&self.root, agent);
         let _ = fs::remove_dir_all(&stage);
         let _guard = StageGuard(stage.clone());
-        write_stage(&self.root, &stage, spec.files())?;
         let cache = self.root.join(".tx/cache").join(agent).join("target");
+        let stamps = view_stamps(
+            &self.root,
+            &cache.with_file_name("view-mtimes"),
+            spec.files(),
+        )?;
+        write_stage(&self.root, &stage, spec.files())?;
+        stamp_stage(&self.root, &stage, &stamps)?;
         let inherited = std::env::var_os("CARGO_TARGET_DIR");
         // Outside the repository the view is read-only, so the cache dir is bound writable.
         let target = chosen_target(env, inherited.clone())
@@ -258,6 +265,27 @@ pub fn check_bwrap_version(text: &str) -> Result<(), String> {
         "tx run needs bubblewrap {}.{} or later, found {major}.{minor}",
         MIN_VERSION.0, MIN_VERSION.1
     ))
+}
+
+/// Gives each stamped file its mtime in the view. A file that is not staged
+/// gets a copy of the disk file in the stage, so the disk stays as it is.
+fn stamp_stage(root: &Path, stage: &Path, stamps: &[(PathBuf, SystemTime)]) -> Result<(), String> {
+    for (path, mtime) in stamps {
+        let dest = stage.join(path);
+        let failed = |error: std::io::Error| format!("cannot stage {}: {error}", dest.display());
+        if !dest.exists() {
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(failed)?;
+            }
+            // fs::copy also keeps the mode.
+            fs::copy(root.join(path), &dest).map_err(failed)?;
+        }
+        // A read handle sets the time of a file that its mode keeps read-only.
+        fs::File::open(&dest)
+            .and_then(|file| file.set_modified(*mtime))
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// A staged file keeps the mode of the repository file it replaces, so an
@@ -446,6 +474,24 @@ mod tests {
         };
         assert_eq!(mode("run.sh"), 0o755);
         assert_eq!(mode("fresh.txt"), 0o644);
+    }
+
+    #[test]
+    fn a_stamped_file_gets_its_time_in_the_stage_and_not_on_disk() {
+        let dir = TempDir::new("stamp");
+        let disk = dir.0.join("a.rs");
+        fs::write(&disk, "disk").unwrap();
+        let before = fs::metadata(&disk).unwrap().modified().unwrap();
+        let stage = dir.0.join("stage");
+        write_stage(&dir.0, &stage, &[]).expect("stage");
+        let shown = before + std::time::Duration::from_secs(60);
+        stamp_stage(&dir.0, &stage, &[(PathBuf::from("a.rs"), shown)]).expect("stamp");
+        let staged = fs::metadata(stage.join("a.rs"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(staged, shown);
+        assert_eq!(fs::metadata(&disk).unwrap().modified().unwrap(), before);
     }
 
     #[test]

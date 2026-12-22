@@ -11,8 +11,8 @@ use std::sync::Arc;
 use tx_app::Sandbox;
 use tx_domain::view::ViewSpec;
 
-use crate::overlay::Overlay;
-use crate::run_common::{acquire_lock, check_agent, target_env};
+use crate::overlay::{Overlay, SetAttr, Ts};
+use crate::run_common::{acquire_lock, check_agent, target_env, view_stamps};
 use crate::supervisor;
 
 /// Runs commands on a view of one agent. The view is an NFS mount at
@@ -133,6 +133,17 @@ impl Sandbox for MacosSandbox {
         sweep(&run_dir, &self.agent);
         let overlay =
             Overlay::new(&root, spec).map_err(|error| format!("cannot build the view: {error}"))?;
+        let record = cache.with_file_name("view-mtimes");
+        for (path, mtime) in view_stamps(&root, &record, spec.files())? {
+            let set = SetAttr {
+                mtime: Some(Ts::from(mtime)),
+                ..SetAttr::default()
+            };
+            let path = path.to_str().ok_or("view path is not UTF-8")?;
+            overlay
+                .setattr(path, &set)
+                .map_err(|error| format!("cannot set the mtime of {path}: {error:?}"))?;
+        }
         let session = Session::start(Arc::new(overlay), &view)?;
         let inherited = std::env::var_os("CARGO_TARGET_DIR");
         let code = supervisor::run(cmd, &view_cwd, &target_env(env, &cache, inherited));

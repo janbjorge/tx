@@ -62,9 +62,13 @@ pub struct Ts {
 impl Ts {
     #[must_use]
     pub fn now() -> Self {
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
+        Self::from(SystemTime::now())
+    }
+}
+
+impl From<SystemTime> for Ts {
+    fn from(time: SystemTime) -> Self {
+        let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
         Self {
             sec: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
             nsec: i64::from(since.subsec_nanos()),
