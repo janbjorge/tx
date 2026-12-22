@@ -332,6 +332,14 @@ fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision
     if !snapshot.dirty_files.is_empty() {
         // A bare commit would also write the staged edits of other actors.
         let mut commit = String::from("tx commit");
+        // A path such as `--all` must not read as an option.
+        if snapshot
+            .dirty_files
+            .iter()
+            .any(|path| path.starts_with('-'))
+        {
+            commit.push_str(" --");
+        }
         for path in &snapshot.dirty_files {
             commit.push(' ');
             commit.push_str(&shell_quote(path));
@@ -648,6 +656,12 @@ mod tests {
     fn stop_block_reason_escapes_a_single_quote_in_a_path() {
         let reason = stop_reason_for(&["it's.rs"]);
         assert!(reason.contains(r"`tx commit 'it'\''s.rs'`"), "{reason}");
+    }
+
+    #[test]
+    fn stop_block_reason_ends_the_options_before_a_dash_path() {
+        let reason = stop_reason_for(&["--all"]);
+        assert!(reason.contains("`tx commit -- --all`"), "{reason}");
     }
 
     #[test]
