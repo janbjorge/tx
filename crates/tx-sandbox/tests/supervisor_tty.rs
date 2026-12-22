@@ -21,6 +21,36 @@ fn helper() {
 }
 
 #[test]
+fn helper_pipe() {
+    if std::env::var_os(HELPER_VAR).is_none() {
+        return;
+    }
+    let script = "case $(ps -o stat= -p $$) in *+*) echo fg=yes;; *) echo fg=no;; esac >&2";
+    let cmd = vec!["sh".into(), "-c".into(), script.into()];
+    std::process::exit(run(&cmd, Path::new("/"), &[]));
+}
+
+// In a pipeline the other commands share the group of tx, and they need the terminal.
+#[test]
+fn a_piped_run_leaves_the_terminal_with_its_pipeline() {
+    let exe = std::env::current_exe().expect("test binary");
+    let pipeline = format!("'{}' --exact helper_pipe --nocapture | cat", exe.display());
+    let mut script = Command::new("script");
+    if cfg!(target_os = "macos") {
+        script.args(["-q", "/dev/null", "sh", "-c", &pipeline]);
+    } else {
+        script.args(["-qec", &pipeline, "/dev/null"]);
+    }
+    let output = script
+        .env(HELPER_VAR, "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("script");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("fg=no"), "{text}");
+}
+
+#[test]
 fn a_command_that_reads_the_terminal_gets_its_input() {
     let exe = std::env::current_exe().expect("test binary");
     let helper = [exe.display().to_string(), "--exact".into(), "helper".into()];

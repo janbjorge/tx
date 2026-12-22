@@ -1,8 +1,12 @@
 //! Runs a command in its own process group and forwards SIGHUP, SIGINT and SIGTERM.
 
+use std::fs::File;
+use std::os::fd::AsFd;
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
+use std::sync::LazyLock;
 use std::thread;
 
 use nix::sys::signal::{SigSet, Signal, killpg};
@@ -11,6 +15,16 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 const SPAWN_FAILED: i32 = 127;
+
+/// The signals to forward, probed once: a handler that is already set changes
+/// what a child inherits.
+static CAUGHT: LazyLock<Vec<i32>> = LazyLock::new(|| {
+    [(SIGHUP, "HUP"), (SIGINT, "INT"), (SIGTERM, "TERM")]
+        .into_iter()
+        .filter(|(_, name)| !is_ignored(name))
+        .map(|(signal, _)| signal)
+        .collect()
+});
 
 /// Runs `cmd` in `cwd` and returns its exit code, or 128 + the signal number.
 /// When the command ends, the processes it left in its group get SIGTERM.
@@ -23,7 +37,8 @@ pub fn run(cmd: &[String], cwd: &Path, env: &[(String, String)]) -> i32 {
         return SPAWN_FAILED;
     };
     // Register before spawn so a signal in the spawn window is queued, not lost.
-    let Ok(mut signals) = Signals::new([SIGHUP, SIGINT, SIGTERM]) else {
+
+    let Ok(mut signals) = Signals::new(CAUGHT.iter()) else {
         eprintln!("tx: cannot install signal handlers");
         return SPAWN_FAILED;
     };
@@ -52,7 +67,10 @@ pub fn run(cmd: &[String], cwd: &Path, env: &[(String, String)]) -> i32 {
     });
     // A background group stops when it reads the terminal (SIGTTIN), so a
     // foreground `tx` hands the terminal to the command while it runs.
-    let foreground = tcgetpgrp(std::io::stdin()).is_ok_and(|owner| owner == getpgrp());
+    // In a pipeline, a pager after `tx` needs the terminal too.
+    // shortcut: a piped command cannot read the terminal, pass it on when someone needs that.
+    let foreground =
+        tcgetpgrp(std::io::stdin()).is_ok_and(|owner| owner == getpgrp()) && !stdout_is_pipe();
     if foreground && let Some(group) = group {
         hand_terminal(group);
         // The command can stop on SIGTTIN before the handover.
@@ -78,6 +96,23 @@ pub fn run(cmd: &[String], cwd: &Path, env: &[(String, String)]) -> i32 {
             SPAWN_FAILED
         }
     }
+}
+
+/// True when `tx` inherited the signal as ignored, as under `nohup`. A handler
+/// would give the command the default action again. A shell inherits the
+/// ignore, so it survives its own signal only then.
+fn is_ignored(signal: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", &format!("kill -{signal} $$")])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn stdout_is_pipe() -> bool {
+    let stdout = std::io::stdout().as_fd().try_clone_to_owned();
+    stdout
+        .and_then(|fd| File::from(fd).metadata())
+        .is_ok_and(|meta| meta.file_type().is_fifo())
 }
 
 /// Makes `group` the foreground group of the terminal on stdin. SIGTTOU is
