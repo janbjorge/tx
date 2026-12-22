@@ -80,7 +80,9 @@ pub(crate) fn view_stamps(
         let disk = root.join(&path);
         let content = match staged.get(path.as_path()) {
             Some(data) => Some((*data).clone()),
-            None => fs::read(&disk).ok(),
+            // The read of a FIFO blocks until a writer comes.
+            None if disk.is_file() => fs::read(&disk).ok(),
+            None => None,
         };
         let mut hasher = DefaultHasher::new();
         content.hash(&mut hasher);
@@ -208,6 +210,27 @@ mod tests {
         let undone = view_stamps(&dir, &record, &[]).unwrap();
         assert!(undone[0].1 > first[0].1, "{undone:?} {first:?}");
         assert_eq!(view_stamps(&dir, &record, &[]).unwrap(), undone);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_recorded_path_that_became_a_fifo_does_not_block_the_run() {
+        let dir = scratch("stamp-fifo");
+        let record = dir.join("view-mtimes");
+        let staged = [(PathBuf::from("pipe"), b"staged".to_vec())];
+        view_stamps(&dir, &record, &staged).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("pipe"))
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let root = dir.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(view_stamps(&root, &record, &[]));
+        });
+        let stamps = receiver.recv_timeout(Duration::from_secs(5));
+        assert_eq!(stamps.expect("must not block").unwrap(), []);
         fs::remove_dir_all(dir).unwrap();
     }
 
