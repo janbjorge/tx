@@ -50,6 +50,10 @@ one set of staged buffers (ADR-0003).
 
 - `tx run` keeps no output. `target/` and `.tx/` are not in the view.
   Run a normal build after `tx commit` when you need the build result.
+- A build compiles a file again after `tx undo`. The view gives a file
+  that had staged edits the time of its last content change.
+- On a disk that ignores case, the macOS view does not. Write each name as
+  the disk stores it.
 - A file that a staged edit deletes still shows in the view.
 - On macOS, the NFS server listens on loopback, so every local user can
   connect while a run is active. Do not use `tx run` on a Mac that you

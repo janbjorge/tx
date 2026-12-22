@@ -582,6 +582,44 @@ fn run_seed(seed: u64) {
 }
 
 #[test]
+fn another_spelling_never_reaches_a_file_of_a_folding_disk() {
+    let lower = tmp();
+    put_file(&lower.0, "a.txt", "old");
+    put_file(&lower.0, "README.md", "x");
+    put_file(&lower.0, ".tx/state.db", "secret");
+    symlink("a.txt", lower.0.join("link")).unwrap();
+    let overlay = open(&lower.0, &[("a.txt", "new")]);
+    assert_eq!(overlay.lookup("", "A.txt"), Err(Error::NotFound));
+    assert_eq!(overlay.lookup("", "LINK"), Err(Error::NotFound));
+    assert_eq!(overlay.lookup("", ".TX"), Err(Error::NotFound));
+    assert_eq!(overlay.remove("readme.md"), Err(Error::NotFound));
+    assert_eq!(overlay.lookup("", "link").unwrap(), "link");
+    assert_eq!(overlay.lookup("", "README.md").unwrap(), "README.md");
+}
+
+#[test]
+fn a_rename_that_only_changes_case_keeps_the_new_spelling() {
+    let lower = tmp();
+    put_file(&lower.0, "README.md", "x");
+    let overlay = open(&lower.0, &[]);
+    overlay.rename("README.md", "readme.md").unwrap();
+    assert_eq!(names(&overlay, ""), ["readme.md"]);
+    assert_eq!(
+        text(&overlay, &overlay.lookup("", "readme.md").unwrap()),
+        "x"
+    );
+}
+
+#[test]
+fn rmdir_ignores_the_files_that_the_view_does_not_list() {
+    let lower = tmp();
+    put_file(&lower.0, "dir/._meta", "m");
+    let overlay = open(&lower.0, &[]);
+    overlay.rmdir("dir").unwrap();
+    assert_eq!(names(&overlay, ""), Vec::<String>::new());
+}
+
+#[test]
 fn overlay_matches_a_plain_directory_under_random_ops() {
     for seed in [1, 2, 3, 4, 5] {
         run_seed(seed);
