@@ -68,6 +68,7 @@ py-test:
     uv run --script bench/test_run.py
     uv run --script bench/test_replay.py
     uv run --script scripts/test_check_layers.py
+    uv run --script scripts/test_pi_extension.py
 
 # Validate the release version and packaging plan.
 release-plan tag="":

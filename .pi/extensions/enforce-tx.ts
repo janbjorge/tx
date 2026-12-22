@@ -11,8 +11,9 @@
  * Without them, a blocked model does not know the tx notation and flails.
  */
 
-import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 
 export default function (pi: ExtensionAPI) {
   pi.on("tool_call", (event, ctx) => {
@@ -23,7 +24,10 @@ export default function (pi: ExtensionAPI) {
     const result = spawnSync("tx", ["hook", "--enforce"], {
       input: JSON.stringify({
         tool_name: event.toolName,
-        tool_input: { file_path: path },
+        // pi drops a leading "@" and expands "~" before it writes.
+        tool_input: {
+          file_path: path.replace(/^@/, "").replace(/^~(?=$|\/)/, homedir()),
+        },
         cwd: ctx.cwd,
       }),
       encoding: "utf8",
