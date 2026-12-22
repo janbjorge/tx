@@ -680,6 +680,23 @@ impl Overlay {
         Ok(attr)
     }
 
+    /// Shows each path with its mtime. A path that the view does not hold is
+    /// skipped: the record keeps names that the disk can rename or drop.
+    pub fn stamp(&self, stamps: &[(PathBuf, SystemTime)]) -> std::result::Result<(), String> {
+        for (path, mtime) in stamps {
+            let set = SetAttr {
+                mtime: Some(Ts::from(*mtime)),
+                ..SetAttr::default()
+            };
+            let path = path.to_str().ok_or("view path is not UTF-8")?;
+            match self.setattr(path, &set) {
+                Ok(_) | Err(Error::NotFound) => {}
+                Err(error) => return Err(format!("cannot set the mtime of {path}: {error:?}")),
+            }
+        }
+        Ok(())
+    }
+
     pub fn write(&self, path: &str, offset: u64, buf: &[u8]) -> Result<Attr> {
         let mut state = self.copy_up(self.lock(), path)?;
         let old = match state.upper.get(path) {

@@ -611,6 +611,20 @@ fn a_rename_that_only_changes_case_keeps_the_new_spelling() {
 }
 
 #[test]
+fn a_stamp_of_a_path_the_view_does_not_hold_is_skipped() {
+    let lower = tmp();
+    put_file(&lower.0, "a.rs", "x");
+    let overlay = open(&lower.0, &[]);
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(7);
+    let stamps = [
+        (PathBuf::from("gone.rs"), time),
+        (PathBuf::from("a.rs"), time),
+    ];
+    overlay.stamp(&stamps).unwrap();
+    assert_eq!(overlay.getattr("a.rs").unwrap().mtime.sec, 7);
+}
+
+#[test]
 fn rmdir_ignores_the_files_that_the_view_does_not_list() {
     let lower = tmp();
     put_file(&lower.0, "dir/._meta", "m");
