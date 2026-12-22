@@ -68,9 +68,9 @@ pub(crate) fn peek_windows(lines: &[usize]) -> Vec<(usize, usize)> {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for &line in lines {
         let start = line.saturating_sub(PEEK_CONTEXT).max(1);
-        let end = line + PEEK_CONTEXT;
+        let end = line.saturating_add(PEEK_CONTEXT);
         match spans.last_mut() {
-            Some((_, last_end)) if start <= *last_end + 1 => *last_end = end,
+            Some((_, last_end)) if start <= last_end.saturating_add(1) => *last_end = end,
             _ => spans.push((start, end)),
         }
     }
@@ -122,6 +122,11 @@ mod tests {
         let text = "a.rs@v1\n3:see b.rs@v9\n";
         assert_eq!(parse_addresses(text).len(), 1);
         assert_eq!(parse_addresses("0 matches\n").len(), 0);
+    }
+
+    #[test]
+    fn a_huge_hit_line_does_not_overflow() {
+        assert_eq!(peek_windows(&[usize::MAX]).len(), 1);
     }
 
     #[test]
