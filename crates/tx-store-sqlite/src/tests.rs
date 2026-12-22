@@ -743,7 +743,7 @@ fn bom_survives_sqlite_roundtrip() {
 }
 
 #[test]
-fn reads_roundtrip_and_go_with_their_buffer() {
+fn reads_roundtrip_and_outlive_their_buffer() {
     let path = temp_db_path("reads");
     let mut store = SqliteStore::open(&path).expect("open");
     let rel = PathBuf::from("src/lib.rs");
@@ -772,7 +772,8 @@ fn reads_roundtrip_and_go_with_their_buffer() {
         .load_snapshot(LogDetail::Summary)
         .expect("load")
         .map_or_default(|snapshot| snapshot.reads);
-    assert!(reads.is_empty(), "reads outlived their buffer: {reads:?}");
+    // The next row for the path needs them to jump past the old versions.
+    assert_eq!(reads.len(), 1, "{reads:?}");
     let _ = std::fs::remove_file(&path);
 }
 

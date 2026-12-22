@@ -474,6 +474,28 @@ fn reload_by_another_actor_keeps_a_stale_read_of_a_clean_buffer() {
 }
 
 #[test]
+fn a_row_that_reload_drops_does_not_hand_out_its_versions_again() {
+    let repo = Repo::new("reload-drop-v2");
+    repo.write("f.txt", "one\ntwo\ntwo\n");
+    let first = repo.exec("bot-a", &replace_line("f.txt@v1", 1, "one", &["ONE"]));
+    assert_eq!(first.status.code(), Some(0), "{}", text(&first));
+    repo.ok("bot-a", &["commit"]);
+    repo.ok("alice", &["peek", "f.txt", "1..2"]);
+
+    fs::remove_file(repo.dir.join("f.txt")).expect("remove");
+    repo.ok("bot-a", &["reload"]);
+    repo.write("f.txt", "two\ntwo\nONE\n");
+    let again = repo.exec("bot-a", &append_x("f.txt"));
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again));
+    repo.ok("bot-a", &["commit"]);
+
+    // Alice still holds v2 of the dropped row.
+    let out = repo.exec("alice", &replace_line("f.txt@v2", 2, "two", &["z"]));
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out));
+    assert_eq!(repo.read("f.txt"), "two\ntwo\nONE\nx\n");
+}
+
+#[test]
 fn tx_dropped_by_the_log_cap_does_not_stay_staged() {
     let repo = Repo::new("log-cap");
     repo.write("a.txt", "start\n");

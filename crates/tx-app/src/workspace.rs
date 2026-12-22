@@ -198,13 +198,14 @@ impl<S: FileStore> Workspace<S> {
     }
 
     /// A file with no stored buffer loads as v1. A saved read of other disk
-    /// text names a version whose lines are gone, so the buffer jumps past
-    /// it, as a reload does. Then a client that holds that version gets
-    /// `STALE` and reads the file again.
+    /// text, or of a later version, names lines that are gone, so the buffer
+    /// jumps past it, as a reload does. Then a client that holds that version
+    /// gets `STALE` and reads the file again.
     fn jump_past_stale_reads(&self, buf: &mut Buffer) {
         let mut newest = None;
         for ((_, rel), (version, disk_hash)) in &self.reads {
-            if *rel == buf.rel_path && !disk_hash.is_empty() && *disk_hash != buf.disk_hash {
+            let other_text = !disk_hash.is_empty() && *disk_hash != buf.disk_hash;
+            if *rel == buf.rel_path && (other_text || *version > buf.version) {
                 newest = newest.max(Some(*version));
             }
         }

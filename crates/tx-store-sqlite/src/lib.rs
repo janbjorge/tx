@@ -602,16 +602,12 @@ fn upsert_client_sessions(conn: &Connection, sessions: &OrderedSessions) -> Resu
     Ok(())
 }
 
-// The read versions name the history of one buffer row. A new row for the
-// path starts again at v1, so the reads past v1 of the old row must go
-// with it. A v1 read stays: its disk hash lets a reload reject a stale v1.
+// The reads stay: they name the versions that the old row gave out. A new row
+// for the path jumps past them, so a stale version cannot name other lines.
 fn delete_buffers(conn: &Connection, paths: &BTreeSet<PathBuf>) -> Result<()> {
     let mut stmt = conn.prepare_cached("DELETE FROM buffers WHERE rel_path = ?1")?;
-    let mut reads = conn.prepare_cached("DELETE FROM reads WHERE rel_path = ?1 AND version > 1")?;
     for path in paths {
-        let rel_path = path.to_string_lossy();
-        stmt.execute(params![rel_path])?;
-        reads.execute(params![rel_path])?;
+        stmt.execute(params![path.to_string_lossy()])?;
     }
     Ok(())
 }
