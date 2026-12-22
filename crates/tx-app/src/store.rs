@@ -464,9 +464,21 @@ impl FileStore for OsFileStore {
                 }
             }
         }
+        // A new file whose name appears during these renames is one that the
+        // file system holds equal to an earlier one, for example by Unicode form.
+        let new_files: Vec<bool> = files
+            .iter()
+            .map(|(rel, _)| fs::symlink_metadata(self.root.join(rel)).is_err())
+            .collect();
         let mut written = Vec::new();
-        for ((rel, _), tmp_path) in files.iter().zip(&temps) {
-            if let Err(message) = self.finish(rel, tmp_path) {
+        for (((rel, _), tmp_path), is_new) in files.iter().zip(&temps).zip(new_files) {
+            let finished = if is_new && fs::symlink_metadata(self.root.join(rel)).is_ok() {
+                let _ = fs::remove_file(tmp_path);
+                Err(format!("{} appeared during the commit", rel.display()))
+            } else {
+                self.finish(rel, tmp_path)
+            };
+            if let Err(message) = finished {
                 for rest in &temps[written.len() + 1..] {
                     let _ = fs::remove_file(rest);
                 }
@@ -1021,6 +1033,22 @@ mod tests {
                 .expect("read binary"),
             None
         );
+    }
+
+    // NFC and NFD spellings of one name are one file on APFS.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn write_all_atomic_refuses_two_new_paths_that_are_one_file() {
+        let dir = TempDir::new("unicode-twin");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        let composed = PathBuf::from("\u{e9}.txt");
+        let files = vec![
+            (composed.clone(), b"one\n".to_vec()),
+            (PathBuf::from("e\u{301}.txt"), b"two\n".to_vec()),
+        ];
+        let err = store.write_all_atomic(&files).expect_err("twin must fail");
+        assert_eq!(err.written, vec![composed.clone()]);
+        assert_eq!(fs::read(dir.path().join(composed)).expect("read"), b"one\n");
     }
 
     fn is_case_insensitive_fs(dir: &Path) -> bool {
