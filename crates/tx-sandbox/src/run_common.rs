@@ -20,6 +20,30 @@ pub(crate) fn check_agent(agent: &str) -> Result<(), String> {
     }
 }
 
+/// A clone or a pull can put a symlink under `.tx/`, and the run would write
+/// through it to a place outside the repository.
+pub(crate) fn refuse_symlinks(root: &Path, agent: &str) -> Result<(), String> {
+    let run = Path::new(".tx/run");
+    let cache = Path::new(".tx/cache").join(agent);
+    let paths = [
+        run.join(agent).join("view"),
+        run.join(format!("{agent}.lock")),
+        cache.join("target"),
+        cache.join("view-mtimes"),
+        cache.join("view-mtimes.next"),
+    ];
+    for path in paths {
+        let mut seen = root.to_path_buf();
+        for part in path.components() {
+            seen.push(part);
+            if fs::symlink_metadata(&seen).is_ok_and(|meta| meta.is_symlink()) {
+                return Err(format!("{} is a symlink: delete it", seen.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// ADR-0014 D5: one run for each agent. The OS drops the lock when the
 /// process dies, so a crash cannot leave a stuck lock.
 pub(crate) fn acquire_lock(path: &Path, agent: &str) -> Result<File, String> {
@@ -251,6 +275,17 @@ mod tests {
         let dir = scratch("locks");
         let _first = acquire_lock(&dir.join("a.lock"), "a").unwrap();
         assert!(acquire_lock(&dir.join("b.lock"), "b").is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_symlink_under_the_state_dir_is_refused() {
+        let dir = scratch("symlink");
+        fs::create_dir_all(dir.join(".tx/cache/a")).unwrap();
+        assert_eq!(refuse_symlinks(&dir, "a"), Ok(()));
+        std::os::unix::fs::symlink("/tmp", dir.join(".tx/cache/a/target")).unwrap();
+        let error = refuse_symlinks(&dir, "a").unwrap_err();
+        assert!(error.contains("is a symlink"), "{error}");
         fs::remove_dir_all(dir).unwrap();
     }
 }

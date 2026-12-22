@@ -1,6 +1,6 @@
 # ADR-0014: tx run builds on staged edits in a memory view
 
-Status: Accepted 2026-12-20; revised 2026-12-21
+Status: Accepted 2026-12-20; revised 2026-12-22
 
 ## Context
 
@@ -34,6 +34,8 @@ repository. The exit code, stdout and stderr are the result.
   runs, so incremental builds stay fast. On Linux, `tx run` refuses a
   cache dir that holds the repository or the start dir. A writable bind
   of that dir would put the writes of the command on disk.
+  `tx run` refuses a symlink on the paths that it writes under `.tx/`, because
+  a repository can commit one.
 - D5. Each agent has one run at a time. A second run of the same agent
   fails at once with a clear message. The lock file is
   `<root>/.tx/run/<agent>.lock`.

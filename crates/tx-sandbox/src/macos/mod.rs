@@ -12,7 +12,7 @@ use tx_app::Sandbox;
 use tx_domain::view::ViewSpec;
 
 use crate::overlay::Overlay;
-use crate::run_common::{acquire_lock, check_agent, target_env, view_stamps};
+use crate::run_common::{acquire_lock, check_agent, refuse_symlinks, target_env, view_stamps};
 use crate::supervisor;
 
 /// Runs commands on a view of one agent. The view is an NFS mount at
@@ -119,6 +119,7 @@ impl Sandbox for MacosSandbox {
             .map_err(|error| format!("cannot open {}: {error}", self.root.display()))?;
         let cwd = fs::canonicalize(&self.cwd)
             .map_err(|error| format!("cannot open {}: {error}", self.cwd.display()))?;
+        refuse_symlinks(&root, &self.agent)?;
         let run_dir = root.join(".tx").join("run");
         let view = run_dir.join(&self.agent).join("view");
         let cache = root

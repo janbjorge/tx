@@ -16,7 +16,9 @@ use std::time::SystemTime;
 use tx_app::Sandbox;
 use tx_domain::view::ViewSpec;
 
-use crate::run_common::{acquire_lock, check_agent, chosen_target, target_env, view_stamps};
+use crate::run_common::{
+    acquire_lock, check_agent, chosen_target, refuse_symlinks, target_env, view_stamps,
+};
 use crate::supervisor;
 
 /// Oldest bubblewrap with --overlay-src and --tmp-overlay (D6).
@@ -81,6 +83,7 @@ impl Sandbox for LinuxSandbox {
     ) -> Result<i32, String> {
         let agent = self.agent.as_str();
         check_agent(agent)?;
+        refuse_symlinks(&self.root, agent)?;
         let version = Command::new("bwrap")
             .arg("--version")
             .output()
