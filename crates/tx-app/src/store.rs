@@ -204,6 +204,24 @@ pub(crate) fn state_dir_refusal(rel: &Path, raw: &str) -> Option<String> {
         .then(|| format!("path '{raw}' is inside .tx/, which holds tx's own state"))
 }
 
+/// A file under these directories makes Git or the agent host run commands.
+/// The match ignores case, because the disk of macOS does.
+pub fn is_protected_path(rel: &Path) -> bool {
+    rel.components().any(|part| {
+        let name = part.as_os_str();
+        name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case(".claude")
+    })
+}
+
+/// Why tx must not write `rel`. A read of a protected path stays allowed.
+pub(crate) fn write_refusal(rel: &Path, raw: &str) -> Option<String> {
+    state_dir_refusal(rel, raw).or_else(|| {
+        is_protected_path(rel).then(|| {
+            format!("tx does not write '{raw}': files in .git/ and .claude/ can run commands")
+        })
+    })
+}
+
 /// A failed `FileStore::write_all_atomic`: the cause and the files that
 /// already reached disk.
 pub struct WriteAllError {

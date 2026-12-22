@@ -1,5 +1,5 @@
 use crate::pending::filter_diff_for_path;
-use crate::store::{FileStore, WriteAllError, resolve_user_path};
+use crate::store::{FileStore, WriteAllError, resolve_user_path, write_refusal};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -968,6 +968,10 @@ impl<S: FileStore> Workspace<S> {
                 continue;
             }
             let raw = rel.to_string_lossy();
+            // The state can come from somewhere else than `exec`, so check again.
+            if let Some(refusal) = write_refusal(rel, &raw) {
+                return Err(Response::err(3, format!("{refusal}; nothing written\n")));
+            }
             match self.store.resolve_rel_path(&raw) {
                 Ok(resolved) if resolved == *rel => {}
                 Ok(resolved) => {

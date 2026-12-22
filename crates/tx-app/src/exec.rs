@@ -15,7 +15,7 @@
 )]
 
 use crate::edit::{EditOp, StagedTx, format_conflict};
-use crate::store::{FileStore, state_dir_refusal};
+use crate::store::{FileStore, write_refusal};
 use crate::sub::{SubRun, push_changed_line, read_replacement};
 use crate::workspace::Workspace;
 use regex::Regex;
@@ -1014,7 +1014,7 @@ impl<S: FileStore> Workspace<S> {
                 Ok(rel) => rel,
                 Err(err) => return Some(path_failure(line, file, &err)),
             };
-            if let Some(refusal) = state_dir_refusal(&rel, &file.path) {
+            if let Some(refusal) = write_refusal(&rel, &file.path) {
                 let diagnostic = Diagnostic::new(line, refusal);
                 return Some(Failure::new(3, None, diagnostic).marked_path(&file.path));
             }

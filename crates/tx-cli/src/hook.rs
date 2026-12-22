@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use tx_app::MAX_LOAD_BYTES;
+use tx_app::{MAX_LOAD_BYTES, is_protected_path};
 use tx_domain::buffer::Buffer;
 
 const EDIT_TOOLS: &[&str] = &[
@@ -103,7 +103,11 @@ fn tx_can_edit(root: &Path, target: &Path) -> bool {
     let (Ok(root), Ok(real)) = (root.canonicalize(), target.canonicalize()) else {
         return false;
     };
-    if !real.starts_with(&root) {
+    let Ok(below) = real.strip_prefix(&root) else {
+        return false;
+    };
+    // tx does not write these, so the host edits them behind its own prompt.
+    if is_protected_path(below) {
         return false;
     }
     // tx refuses a file over its load limit, so the hook must not block it.
@@ -769,6 +773,17 @@ mod tests {
         std::fs::write(&big, vec![b'a'; MAX_LOAD_BYTES + 1]).expect("write big");
         assert!(tx_can_edit(&root, &small));
         assert!(!tx_can_edit(&root, &big));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tx_can_edit_leaves_protected_files_to_the_host() {
+        let root = std::env::temp_dir().join(format!("tx-hook-protected-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".claude")).expect("create dir");
+        let settings = root.join(".claude/settings.json");
+        std::fs::write(&settings, "{}\n").expect("write settings");
+        assert!(!tx_can_edit(&root, &settings));
         let _ = std::fs::remove_dir_all(&root);
     }
 

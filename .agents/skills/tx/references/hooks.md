@@ -13,6 +13,8 @@ The snippets below configure edit events only, not `SessionStart` or `Stop`.
   outside the workspace root (`--root`, `TX_ROOT`, or nearest `.tx/` at or
   above payload `cwd`). Outside a workspace, the hook blocks nothing.
 - The hook checks `notebook_path` alongside standard path fields.
+- The hook allows edits below `.git/` and `.claude/`, because `tx` does not
+  write there.
 - Hooks do not block shell writes. Pair hooks with editing instructions.
 
 ## SessionStart and Stop hooks

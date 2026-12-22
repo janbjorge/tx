@@ -16,6 +16,8 @@ Without `--root`, `tx` searches upward for the nearest `.tx/`.
 Outside a workspace, every command except `tx init` exits `2`.
 Paths are relative to the workspace root.
 `tx` refuses paths inside `.tx/`.
+`tx exec` and `tx commit` refuse paths inside `.git/` and `.claude/`.
+Edit those files with your editor.
 A nested `.tx/` starts a separate workspace.
 
 Without an actor name, a Claude Code session uses `session-` and the first 8

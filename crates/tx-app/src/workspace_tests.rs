@@ -2455,3 +2455,32 @@ fn agents_report_the_oldest_and_newest_known_time_of_each_actor() {
         ws.agents(false).output
     );
 }
+
+#[test]
+fn exec_refuses_a_write_into_git_or_claude_and_still_reads_there() {
+    let mut ws = workspace_with_files(&[(".git/config", "[core]\n")]);
+    for path in [".git/config", "sub/.GIT/config", ".claude/settings.json"] {
+        let op = format!("create\n  file\n    | {path}.new\n  with\n    | x\nend\n");
+        let (resp, _) = ws.exec(&op, "a", "poc", false);
+        assert_eq!(resp.exit_code, 3, "{path}: {}", resp.output);
+    }
+    let (read, _) = ws.peek(".git/config", Some(1), Some(1), None, "a");
+    assert_eq!(read.exit_code, 0, "{}", read.output);
+}
+
+#[test]
+fn commit_refuses_a_protected_path_that_exec_did_not_stage() {
+    let (store, disk) = MemFileStore::with_files(&[("a.txt", "one\n")]);
+    let mut ws = Workspace::new(store);
+    let op = program(&[replace_line("a.txt", 1, 1, "one", "ONE")]);
+    let (staged, _) = ws.exec(&op, "a", "edit", false);
+    assert_eq!(staged.exit_code, 0, "{}", staged.output);
+    // As a state database from another machine would hold it.
+    let buffer = ws.buffers.remove(Path::new("a.txt")).unwrap();
+    ws.buffers.insert(PathBuf::from(".git/config"), buffer);
+
+    let (resp, _) = ws.commit(&[], "a", true, false);
+
+    assert_eq!(resp.exit_code, 3, "{}", resp.output);
+    assert!(!disk.lock().unwrap().contains_key(Path::new(".git/config")));
+}
