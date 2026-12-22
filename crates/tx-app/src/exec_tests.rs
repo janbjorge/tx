@@ -1359,6 +1359,20 @@ fn create_refuses_a_path_that_differs_only_by_case() {
 }
 
 #[test]
+fn create_refuses_a_parent_or_child_of_a_staged_create() {
+    let parent = "create\n  file\n    | pkg\n  with\n    | x\nend\n";
+    let child = "create\n  file\n    | pkg/mod.rs\n  with\n    | x\nend\n";
+    for (first, second) in [(parent, child), (child, parent)] {
+        let (mut workspace, _) = setup(&[]);
+        run_ok(&mut workspace, first);
+        let (response, _) = workspace.exec(second, "bob", "nested", false);
+        assert_eq!(response.exit_code, 3, "{}", response.output);
+        let (mut workspace, _) = setup(&[]);
+        assert_rejected(&mut workspace, &program(&[first, second]), 3);
+    }
+}
+
+#[test]
 fn a_program_that_creates_a_file_does_not_also_edit_it() {
     let (mut workspace, _) = setup(&[]);
     let edit = "insert\n  file\n    | src/new.txt\n  place\n    | after last line\n  with\n    | three\nend\n";

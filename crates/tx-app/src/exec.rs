@@ -1058,12 +1058,22 @@ impl<S: FileStore> Workspace<S> {
     ) -> Option<Failure> {
         let staged = self.buffers.get(&rel).is_some_and(Buffer::is_dirty);
         // A case-insensitive disk would map both paths to one file, so a case twin counts as taken.
-        let key = |path: &Path| path.to_string_lossy().to_lowercase();
-        let twin = loaded.iter().any(|seen| key(seen) == key(&rel))
-            || self
-                .buffers
-                .iter()
-                .any(|(other, buf)| buf.is_new() && buf.is_dirty() && key(other) == key(&rel));
+        let key = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        let new_paths = self
+            .buffers
+            .iter()
+            .filter(|(_, buf)| buf.is_new() && buf.is_dirty())
+            .map(|(path, _)| path);
+        let wanted = key(&rel);
+        let mut twin = false;
+        for other in loaded
+            .iter()
+            .map(|path| key(path))
+            .chain(new_paths.map(|path| key(path)))
+        {
+            // A parent or a child of a new file cannot reach the disk with it.
+            twin |= other.starts_with(&wanted) || wanted.starts_with(&other);
+        }
         if loaded.contains(&rel) || staged || twin || self.store.exists(&rel) {
             let diagnostic = Diagnostic::new(line, format!("{} exists", file.path))
                 .help("write a path that no file has, or edit the file with another verb");
