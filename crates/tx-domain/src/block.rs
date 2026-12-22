@@ -191,6 +191,16 @@ enum Quote {
     BareRaw,
     /// `r#"..."#` with this many hashes.
     Raw(usize),
+    /// A template literal, which can hold several lines.
+    Template,
+}
+
+/// True when the backtick at `pos` starts a template literal. A Lisp quasiquote
+/// has no partner and stands before a list.
+// shortcut: this is a guess from one line, parse per language if it misses.
+fn opens_template(chars: &[char], pos: usize) -> bool {
+    let rest = &chars[pos + 1..];
+    rest.first() != Some(&'(') || rest.contains(&'`')
 }
 
 /// The kind of string that the `"` at `pos` opens.
@@ -215,7 +225,8 @@ fn open_quote(chars: &[char], pos: usize) -> Quote {
 /// One step inside a string: the next position, and true when it closed.
 fn quote_step(chars: &[char], pos: usize, quote: Quote) -> (usize, bool) {
     match (chars[pos], quote) {
-        ('\\', Quote::Escaped) => (pos + 2, false),
+        ('\\', Quote::Template | Quote::Escaped) => (pos + 2, false),
+        (ch, Quote::Template) => (pos + 1, ch == '`'),
         ('\\', Quote::BareRaw) => {
             // `r"C:\"` ends here when what follows cannot go on a string.
             let ends = chars.get(pos + 1) == Some(&'"')
@@ -230,19 +241,6 @@ fn quote_step(chars: &[char], pos: usize, quote: Quote) -> (usize, bool) {
         ('"', _) => (pos + 1, true),
         _ => (pos + 1, false),
     }
-}
-
-/// The position after the backtick that closes the one at `start` on this line.
-fn skip_backticks(chars: &[char], start: usize) -> Option<usize> {
-    let mut scan = start + 1;
-    while scan < chars.len() {
-        match chars[scan] {
-            '\\' => scan += 2,
-            '`' => return Some(scan + 1),
-            _ => scan += 1,
-        }
-    }
-    None
 }
 
 fn select_delim_block(
@@ -291,9 +289,9 @@ fn select_delim_block(
                 pos += 1;
                 continue;
             }
-            // shortcut: a template literal over several lines is read as code.
-            if ch == '`' {
-                pos = skip_backticks(&chars, pos).unwrap_or(pos + 1);
+            if ch == '`' && opens_template(&chars, pos) {
+                quoted = Some(Quote::Template);
+                pos += 1;
                 continue;
             }
             if ch == '\'' {
@@ -530,6 +528,24 @@ mod tests {
         );
         assert_eq!(end(&["fn a() {", "    let p = r#\"\" } \"#;", "}"]), 3);
         assert_eq!(end(&["def a(): x = {", "    r\"\\\"}\"", "}"]), 3);
+    }
+
+    #[test]
+    fn blocks_carry_a_template_literal_over_lines() {
+        let end = |rows: &[&str], kind| {
+            let lines: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            select_block(&lines, 1, kind).unwrap().1
+        };
+        let template = [
+            "function a() {",
+            "  const s = `",
+            "  hello`; if (x) { y(`z`);",
+            "  }",
+            "}",
+        ];
+        assert_eq!(end(&template, BlockKind::Brace), 5);
+        let lisp = ["(defmacro a ()", "  `(x))", "(defmacro b ()", "  `(y))"];
+        assert_eq!(end(&lisp, BlockKind::Paren), 2);
     }
 
     #[test]
