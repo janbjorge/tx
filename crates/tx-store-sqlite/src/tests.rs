@@ -815,6 +815,34 @@ fn a_version_13_database_keeps_its_reads_with_an_empty_hash() {
 }
 
 #[test]
+fn a_fresh_read_keeps_the_idle_buffer_that_it_names() {
+    let path = temp_db_path("idle_read");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let clean = PathBuf::from("src/clean.rs");
+    let mut committed = Buffer::from_bytes(clean.clone(), b"alpha\n").expect("buffer");
+    committed.version = 3;
+    committed.base_version = 3;
+    let mut delta = PersistDelta::default();
+    delta.upsert_buffers.insert(clean.clone(), committed);
+    store.apply_delta(&delta).expect("save");
+    store
+        .conn
+        .execute_batch("UPDATE buffers SET at_ms = 0;")
+        .expect("age the row");
+    let mut read = PersistDelta::default();
+    read.upsert_reads
+        .insert(("agent-1".into(), clean), (3, String::new()));
+    store.apply_delta(&read).expect("save read");
+    let loaded = store
+        .load_snapshot(LogDetail::Summary)
+        .expect("load")
+        .expect("snapshot exists");
+    assert_eq!(loaded.buffers.len(), 1);
+    assert_eq!(loaded.reads.len(), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn an_idle_clean_buffer_and_its_reads_are_dropped_but_staged_edits_stay() {
     let path = temp_db_path("idle_rows");
     let mut store = SqliteStore::open(&path).expect("open");

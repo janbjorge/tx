@@ -651,17 +651,13 @@ fn read_from_row(row: &rusqlite::Row<'_>) -> Result<ReadRow> {
     ))
 }
 
-/// Drop what no request saved since `cutoff_ms`: each old read, and each
-/// clean buffer with the reads of its file, as those versions name its
-/// history. A buffer with staged edits stays.
+/// Drop what no request saved since `cutoff_ms`: each old read, and each old
+/// clean buffer that no other read names. A buffer with staged edits stays.
 fn drop_idle_rows(conn: &Connection, cutoff_ms: i64) -> Result<()> {
+    conn.execute("DELETE FROM reads WHERE at_ms < ?1", params![cutoff_ms])?;
     conn.execute(
-        "DELETE FROM reads WHERE at_ms < ?1 OR rel_path IN (
-            SELECT rel_path FROM buffers WHERE at_ms < ?1 AND version <= base_version)",
-        params![cutoff_ms],
-    )?;
-    conn.execute(
-        "DELETE FROM buffers WHERE at_ms < ?1 AND version <= base_version",
+        "DELETE FROM buffers WHERE at_ms < ?1 AND version <= base_version
+            AND NOT EXISTS (SELECT 1 FROM reads WHERE reads.rel_path = buffers.rel_path)",
         params![cutoff_ms],
     )?;
     Ok(())
