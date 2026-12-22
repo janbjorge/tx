@@ -41,35 +41,33 @@ export TX_AGENT=worker-a   # in the second shell: worker-b
 Subagents share their parent's session, so name each one.
 A name labels transactions; it does not reserve a file.
 
-## Let agents handle coordinates
+## Let agents handle the edits
 
 You do not track line numbers.
 The agent finds text with `tx find` and reads it with `tx peek`.
-It keeps the returned `path@vN`.
-It writes a `tx exec` program with text anchors.
+It writes a `tx exec` program that quotes the lines to change.
 The program has a short `--intent` that gives the reason, such as
 "use the configured timeout".
 The `OK` reply confirms the edit and gives the new version.
 
-When another agent edits the same file, `tx` shifts the saved
-coordinates. If the edits overlap, `tx` rejects the program with exit code
-`4`. The agent then reads the lines again and checks the other
-transaction's intent.
-[Versions](concepts.md#why-line-numbers-need-a-version) and
-[conflicts](exec.md#versions-and-conflicts) explain the checks.
+When another agent edits other lines of the same file, the edit still
+lands. When that agent changed your lines, `tx` rejects the program. The
+agent then reads the lines again and checks the other transaction's intent.
+[Versions and conflicts](exec.md#versions-and-conflicts) explains the
+checks.
 
 `tx` edits existing files.
-A new file needs a `create` statement; see the
-[file limits](limits.md#new-files-use-a-create-statement).
+A new file needs a `create` call; see the
+[file limits](limits.md#new-files-use-a-create-call).
 
 ## Keep related changes together
 
 A configuration change and its documentation often belong in one review.
 The agent reads all targets first, then sends one `tx exec` program with
-one statement per change.
-All statements apply together or not at all; see the
+one call per change.
+All calls apply together or not at all; see the
 [edit program guide](exec.md#plan-for-one-request).
-A `sub` statement can update several files; see [`sub`](exec.md#sub).
+A `sub` call can update several files; see [`sub`](exec.md#sub).
 
 ## Review shared work and choose the commit step
 

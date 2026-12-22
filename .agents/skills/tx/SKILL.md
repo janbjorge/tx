@@ -4,7 +4,7 @@ description: >-
   Read, search, and edit existing files in a .tx/ workspace through the tx
   CLI. Use for any change to existing files, including single-line edits,
   version bumps, and documentation updates. A brand-new file can use a
-  `create` statement. Do not use for Git commits.
+  `create` call. Do not use for Git commits.
 ---
 
 # Edit files transactionally with tx
@@ -15,51 +15,41 @@ edits atomically across files, and one `tx undo` reverts the whole program.
 
 ## Quick start
 
-Two common edits:
-
 ```sh
-tx exec --intent 'rename timeout' <<'TX'
-replace
-  file
-    | config.py
-  target
-    | line
-  where
-    | timeout = 30
-  with
-    | timeout = 60
-end
-TX
-
-tx exec --intent 'add import' <<'TX'
-insert
-  file
-    | app.py
-  place
-    | after line
-  where
-    | import os
-  with
-    | import sys
-end
+tx exec --intent 'raise timeout' <<'TX'
+replace(
+    file="config.py",
+    old=r"""
+timeout = 30
+""",
+    new=r"""
+timeout = 60
+""",
+)
+stage()
 TX
 ```
 
-Layout: a verb line, then each field name alone on a line, then its text
-on lines that start with `| `. A lone `|` is an empty line. Text is exact.
-`end` closes the program. A `move` is file, TARGET, `to`, PLACE.
-Test with `tx run`, then `tx commit` when the checks pass.
+The calls are `replace`, `delete`, `insert`, `move`, `sub`, and `create`.
+Run `tx exec --help` for their arguments. `stage()` is the last line.
+
+- Start the code on the line after `r"""`.
+- Write the closing `""",` at column 1.
+- Copy whole old lines exactly, with their indent.
+- If the lines are in several places, add the lines above or below to
+  `old` of a `replace`, and write them in `new` too. In `delete`, an
+  added line is deleted as well, so use `replace` there.
+- `move` and `delete` take a blank line along only if you quote it.
 
 ## Workflow
 
 1. **Read once.** Run `tx find '<regex>' [path...]` and
-   `tx peek <path> <start..end>` in one shell call. Keep `path@vN` and
-   line numbers from `tx peek`.
-2. **Plan all edits.** Every statement in one `tx exec` sees the
-   pre-program snapshot. Two statements cannot edit the same line; merge
-   them into one.
+   `tx peek <path> <start..end>` in one shell call.
+2. **Plan all edits.** Every call in one `tx exec` sees the files as they
+   were before the program. Two calls cannot edit the same line; merge them
+   into one.
 3. **Execute once.** Send one `tx exec --intent "<why>" <<'TX'` program
-   across all target files.
+   across all files.
 4. **Test, then commit once.** Run `tx run -- <cmd>` to build or test
    your staged edits. It sees disk plus your staged edits, and other
    agents see none of them. Its writes are lost at exit, and `target/`
@@ -86,8 +76,8 @@ Test with `tx run`, then `tx commit` when the checks pass.
 ## Learning the CLI
 
 - `tx --help`: commands and workflow overview.
-- `tx exec --help`: full notation. Read it for a verb or target not shown
-  above, or when `tx exec` rejects a program.
+- `tx exec --help`: the full notation. Read it before your first
+  `move`, `sub`, or `insert`, or when `tx exec` rejects a program.
 - `tx <command> --help`: flags for any command.
 
 ## References

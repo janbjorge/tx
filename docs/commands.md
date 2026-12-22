@@ -38,7 +38,7 @@ or a copy, or that an older `tx` made. Delete it and run `tx init`.
 ## Find and read
 
 Use `find` to locate text and `peek` to read it.
-Keep the buffer version from the read for a later edit.
+Copy the lines to change from the read into your edit.
 
 ```text
 tx find <regex> [path...] [--max N]
@@ -78,8 +78,8 @@ tx exec [--intent TEXT] [--diff] < program
 
 `--intent` records the reason.
 `--diff` adds the full diff to the report.
-The [edit program guide](exec.md#run-a-program) covers quoting, versions, and
-errors.
+The [edit program guide](exec.md#run-a-program) covers quoting, conflicts,
+and errors.
 
 ## Inspect
 

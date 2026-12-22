@@ -8,17 +8,17 @@
 //! The rules it holds:
 //!
 //! - disk bytes change only at a commit, and then equal the staged bytes;
-//! - an edit that names a line that no longer exists stages nothing;
-//! - a text-anchored edit is refused (exit 2) when another actor changed the
-//!   located line after the version that the edit names, or else after the
-//!   last read of the actor; a `lines N..M` edit is refused when any edit
-//!   touched the span after that version, and otherwise rebases;
+//! - an edit that quotes a line that no longer exists stages nothing (exit 3),
+//!   as does `old` of several lines that are no longer next to each other;
+//! - quoted lines need no other check: they match the file as it is now;
+//! - a `start`/`end` span is refused (exit 4) when another actor changed its
+//!   lines after the last read of the actor;
 //! - undo reverts the newest staged tx and only for its own actor;
 //! - commit writes the whole file, and refuses it when another actor has staged
 //!   edits in it, unless `--all`;
 //! - reload discards the staged edits.
 
-use super::{PATH, field, join_lines, with_field};
+use super::{PATH, arg, join_lines, printed};
 use crate::test_support::{Disk, MemStore, setup, text};
 use crate::workspace::{TxStatus, Workspace, WorkspaceSnapshot};
 use proptest::prelude::*;
@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
+use tx_lang::calls::{self, Verb as CallVerb};
 
 // ---- the steps ------------------------------------------------------------------
 
@@ -64,7 +65,6 @@ struct Seed {
     side: usize,
     with: Vec<Vec<String>>,
     older: usize,
-    explicit: bool,
     span: bool,
 }
 
@@ -83,14 +83,10 @@ enum Step {
 
 #[derive(Clone, Debug)]
 enum Target {
-    Id(usize),
-    /// The ids of the lines at the read that the span came from, and the
-    /// 1-based numbers they had there.
-    Span {
-        ids: Vec<usize>,
-        start: usize,
-        end: usize,
-    },
+    /// Spelled `old`: lines that are next to each other at the read.
+    Old(Vec<usize>),
+    /// Spelled `start` and `end`, which quote the first and the last line.
+    Span(usize, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -117,19 +113,20 @@ fn id_of(line: &str) -> usize {
 }
 
 impl Target {
-    fn ids(&self) -> Vec<usize> {
+    /// The lines that the program quotes.
+    fn quoted(&self) -> Vec<usize> {
         match self {
-            Target::Id(id) => vec![*id],
-            Target::Span { ids, .. } => ids.clone(),
+            Target::Old(ids) => ids.clone(),
+            Target::Span(first, last) => vec![*first, *last],
         }
     }
 }
 
 impl Action {
-    /// The lines that the statement names.
-    fn located(&self) -> Vec<usize> {
+    /// The lines that the call quotes.
+    fn quoted(&self) -> Vec<usize> {
         match self {
-            Action::Replace { target, .. } | Action::Delete { target } => target.ids(),
+            Action::Replace { target, .. } | Action::Delete { target } => target.quoted(),
             Action::Insert {
                 place: Place::Before(id) | Place::After(id),
                 ..
@@ -142,10 +139,10 @@ impl Action {
         matches!(
             self,
             Action::Replace {
-                target: Target::Span { .. },
+                target: Target::Span(..),
                 ..
             } | Action::Delete {
-                target: Target::Span { .. }
+                target: Target::Span(..)
             }
         )
     }
@@ -153,45 +150,39 @@ impl Action {
 
 // ---- the notation ---------------------------------------------------------------
 
-fn target_fields(target: &Target) -> String {
-    match target {
-        Target::Id(id) => field("target", &["line"]) + &field("where", &[token(*id)]),
-        Target::Span { ids, start, end } => {
-            field("target", &[format!("lines {start}..{end}")])
-                + &field("first", &[token(ids[0])])
-                + &field("last", &[token(ids[ids.len() - 1])])
-        }
-    }
-}
-
-fn place_fields(place: &Place) -> String {
-    match place {
-        Place::Before(id) => field("place", &["before line"]) + &field("where", &[token(*id)]),
-        Place::After(id) => field("place", &["after line"]) + &field("where", &[token(*id)]),
-        Place::Top => field("place", &["before first line"]),
-        Place::Bottom => field("place", &["after last line"]),
-    }
-}
-
-fn render(action: &Action, version: Option<u64>) -> String {
-    let file = match version {
-        Some(number) => format!("{PATH}@v{number}"),
-        None => PATH.to_string(),
+/// The text of a line never changes, so the model finds it by its token.
+fn render(action: &Action, text_of: &BTreeMap<usize, String>) -> String {
+    let file = arg(PATH.to_string());
+    let lines = |ids: &[usize]| arg(ids.iter().map(|id| text_of[id].clone()).collect());
+    let target = |target: &Target| match target {
+        Target::Old(ids) => calls::Target::Old(lines(ids)),
+        Target::Span(first, last) => calls::Target::Span {
+            start: lines(&[*first]),
+            end: lines(&[*last]),
+        },
     };
-    let file = field("file", &[file]);
-    match action {
-        Action::Replace { target, with } => format!(
-            "replace\n{file}{}{}end\n",
-            target_fields(target),
-            with_field(with)
-        ),
-        Action::Delete { target } => format!("delete\n{file}{}end\n", target_fields(target)),
-        Action::Insert { place, with } => format!(
-            "insert\n{file}{}{}end\n",
-            place_fields(place),
-            with_field(with)
-        ),
-    }
+    let verb = match action {
+        Action::Replace { target: cut, with } => CallVerb::Replace {
+            file,
+            target: target(cut),
+            new: arg(with.clone()),
+        },
+        Action::Delete { target: cut } => CallVerb::Delete {
+            file,
+            target: target(cut),
+        },
+        Action::Insert { place, with } => CallVerb::Insert {
+            file,
+            place: match place {
+                Place::Before(id) => calls::Place::Before(lines(&[*id])),
+                Place::After(id) => calls::Place::After(lines(&[*id])),
+                Place::Top => calls::Place::Top,
+                Place::Bottom => calls::Place::Bottom,
+            },
+            new: arg(with.clone()),
+        },
+    };
+    printed(vec![verb])
 }
 
 // ---- the model ------------------------------------------------------------------
@@ -199,7 +190,7 @@ fn render(action: &Action, version: Option<u64>) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Staged,
-    /// A line the statement names is gone.
+    /// The quoted lines are not there.
     Missing,
     /// The lines are there but another edit touched them since the read.
     Conflict,
@@ -209,20 +200,10 @@ enum Outcome {
 #[derive(Clone, Debug)]
 enum Expect {
     Start,
-    Exec {
-        action: Action,
-        /// The retained read whose version the statement names.
-        explicit: Option<usize>,
-        outcome: Outcome,
-    },
+    Exec { action: Action, outcome: Outcome },
     Peek,
-    Undo {
-        done: bool,
-    },
-    Commit {
-        refused: bool,
-        wrote: bool,
-    },
+    Undo { done: bool },
+    Commit { refused: bool, wrote: bool },
     Reload,
     Restore,
 }
@@ -264,7 +245,7 @@ struct Touch {
     undo: bool,
 }
 
-/// Reads kept for each actor, oldest first; an older one gives a stale version.
+/// Reads kept for each actor, oldest first; an older one gives stale lines.
 const KEPT_READS: usize = 3;
 
 #[derive(Clone, Debug)]
@@ -275,6 +256,8 @@ struct Model {
     lines: Vec<String>,
     final_eol: bool,
     next_id: usize,
+    /// The text of each line that the file ever had, by its token.
+    text_of: BTreeMap<usize, String>,
     stack: Vec<StagedTx>,
     touches: Vec<Touch>,
     /// A reload drops the edit history, so a read from before it is stale.
@@ -297,7 +280,12 @@ impl Model {
         // the line end of its first line.
         let crlf = crlf && !lines.is_empty() && (lines.len() > 1 || final_eol);
         let final_eol = final_eol || lines.is_empty();
+        let text_of = lines
+            .iter()
+            .map(|line| (id_of(line), line.clone()))
+            .collect();
         Model {
+            text_of,
             eol: if crlf { "\r\n" } else { "\n" },
             disk: lines.clone(),
             disk_final_eol: final_eol,
@@ -329,23 +317,19 @@ impl Model {
         let mut lines = Vec::new();
         for words in with {
             let line = format!("{} {}", token(self.next_id), words.join(" "));
+            let line = line.trim_end().to_string();
+            self.text_of.insert(self.next_id, line.clone());
             self.next_id += 1;
-            lines.push(line.trim_end().to_string());
+            lines.push(line);
         }
         lines
     }
 
-    /// Whether an edit after `epoch` overlaps `located`, the current lines
-    /// that a statement names. Edits above shift the lines and edits below do not
-    /// matter (ADR-0003). `any_actor` is off for a text-anchored edit, which
-    /// ignores the actor's own edits and maps the lines back across them.
-    fn overlapped(
-        &self,
-        epoch: usize,
-        actor: Actor,
-        located: Range<usize>,
-        any_actor: bool,
-    ) -> bool {
+    /// Whether an edit of another actor after `epoch` overlaps `located`, the
+    /// current lines of a span. Edits above shift the lines and edits below do
+    /// not matter (ADR-0003). The actor's own edits do not count, and the lines
+    /// map back across them.
+    fn overlapped(&self, epoch: usize, actor: Actor, located: Range<usize>) -> bool {
         let (mut from, mut to) = (located.start, located.end);
         for touch in self.live(epoch).into_iter().rev() {
             let Delta {
@@ -359,7 +343,7 @@ impl Model {
             if from >= start + new_len {
                 from = from - new_len + old_len;
                 to = to - new_len + old_len;
-            } else if any_actor || touch.actor != actor {
+            } else if touch.actor != actor {
                 return true;
             } else if old_len == 0 && from >= start && to <= start + new_len {
                 // Only lines that the actor inserted: nothing of the file to check.
@@ -387,27 +371,12 @@ impl Model {
             .collect()
     }
 
-    /// A span needs a read that no reload and no edit of the actor itself came
-    /// after, because only then do its line numbers mean the same lines.
-    fn span_read(&self, actor: Actor, index: usize) -> bool {
-        let read = &self.reads[&actor][index];
-        read.reloads == self.reloads
-            && self
-                .live(read.epoch)
-                .iter()
-                .all(|touch| touch.actor != actor)
-    }
-
-    fn resolve(&mut self, actor: Actor, seed: &Seed) -> (Action, Option<usize>) {
+    fn resolve(&mut self, actor: Actor, seed: &Seed) -> Action {
         let kept = self.reads.get(&actor).map_or(0, Vec::len);
-        let explicit = if kept > 0 && seed.explicit {
-            Some(seed.older % kept)
-        } else {
-            None
-        };
-        let source = match explicit.or(kept.checked_sub(1)) {
-            Some(index) => self.reads[&actor][index].lines.clone(),
-            None => self.lines.clone(),
+        // The lines come from any retained read; the check is from the last one.
+        let source = match kept {
+            0 => self.lines.clone(),
+            _ => self.reads[&actor][seed.older % kept].lines.clone(),
         };
         let with = self.fresh_lines(&seed.with);
         if source.is_empty() {
@@ -416,26 +385,22 @@ impl Model {
             } else {
                 Place::Bottom
             };
-            return (Action::Insert { place, with }, explicit);
+            return Action::Insert { place, with };
         }
         let first = seed.pick % source.len();
         let last = (first + seed.extra - 1).min(source.len() - 1);
         let first_id = id_of(&source[first]);
-        let spanned = explicit.is_some_and(|index| seed.span && self.span_read(actor, index));
-        let target = if spanned {
-            let ids = source[first..=last]
-                .iter()
-                .map(|line| id_of(line))
-                .collect();
-            Target::Span {
-                ids,
-                start: first + 1,
-                end: last + 1,
-            }
+        let target = if seed.span && last > first {
+            Target::Span(first_id, id_of(&source[last]))
         } else {
-            Target::Id(first_id)
+            Target::Old(
+                source[first..=last]
+                    .iter()
+                    .map(|line| id_of(line))
+                    .collect(),
+            )
         };
-        let action = match seed.verb {
+        match seed.verb {
             Verb::Replace => Action::Replace { target, with },
             Verb::Delete => Action::Delete { target },
             Verb::Insert => Action::Insert {
@@ -447,52 +412,48 @@ impl Model {
                 },
                 with,
             },
-        };
-        (action, explicit)
+        }
     }
 
-    fn judge(&self, actor: Actor, action: &Action, explicit: Option<usize>) -> Outcome {
-        let located = action.located();
+    fn judge(&self, actor: Actor, action: &Action) -> Outcome {
+        let quoted = action.quoted();
         let current = self.ids();
-        if located.iter().any(|id| !current.contains(id)) {
-            return if action.is_span() {
-                Outcome::Conflict
+        if quoted.iter().any(|id| !current.contains(id)) {
+            return Outcome::Missing;
+        }
+        let at = |id: usize| current.iter().position(|line| *line == id).unwrap();
+        if !action.is_span() {
+            // `old` of several lines must still be one block of lines.
+            let whole = quoted.is_empty()
+                || current.get(at(quoted[0])..at(quoted[0]) + quoted.len()) == Some(&quoted[..]);
+            return if whole {
+                Outcome::Staged
             } else {
                 Outcome::Missing
             };
         }
-        if action.is_span() {
-            let start = current.iter().position(|id| *id == located[0]).unwrap();
-            if current.get(start..start + located.len()) != Some(&located[..]) {
-                return Outcome::Conflict;
-            }
-        }
-        // An insert is checked only when its `file` names a version (docs/exec.md),
-        // and an edge of the file has no line to check.
-        let unchecked = matches!(action, Action::Insert { .. }) && explicit.is_none();
-        if unchecked || located.is_empty() {
-            return Outcome::Staged;
-        }
+        let lines = at(quoted[0])..at(quoted[1]) + 1;
         let kept = self.reads.get(&actor).map_or(0, Vec::len);
-        let (epoch, reloads) = match explicit.or(kept.checked_sub(1)) {
+        let (epoch, reloads) = match kept.checked_sub(1) {
             Some(index) => (
                 self.reads[&actor][index].epoch,
                 self.reads[&actor][index].reloads,
             ),
             None => (self.base, self.reloads),
         };
-        let first = current.iter().position(|id| *id == located[0]).unwrap();
-        let lines = first..first + located.len();
-        if reloads < self.reloads || self.overlapped(epoch, actor, lines, action.is_span()) {
+        if reloads < self.reloads || self.overlapped(epoch, actor, lines) {
             return Outcome::Conflict;
         }
         Outcome::Staged
     }
 
     fn span_range(&self, target: &Target) -> Range<usize> {
-        let ids = target.ids();
-        let start = self.ids().iter().position(|id| *id == ids[0]).unwrap();
-        start..start + ids.len()
+        let ids = self.ids();
+        let at = |id: usize| ids.iter().position(|line| *line == id).unwrap();
+        match target {
+            Target::Old(old) => at(old[0])..at(old[0]) + old.len(),
+            Target::Span(first, last) => at(*first)..at(*last) + 1,
+        }
     }
 
     fn gap(&self, place: &Place) -> usize {
@@ -534,16 +495,12 @@ impl Model {
     }
 
     fn exec(&mut self, actor: Actor, seed: &Seed) {
-        let (action, explicit) = self.resolve(actor, seed);
-        let outcome = self.judge(actor, &action, explicit);
+        let action = self.resolve(actor, seed);
+        let outcome = self.judge(actor, &action);
         if outcome == Outcome::Staged {
             self.stage(actor, &action);
         }
-        self.last = Expect::Exec {
-            action,
-            explicit,
-            outcome,
-        };
+        self.last = Expect::Exec { action, outcome };
     }
 
     fn peek(&mut self, actor: Actor) {
@@ -637,9 +594,11 @@ impl Model {
 // ---- the generators -------------------------------------------------------------
 
 fn word() -> impl Strategy<Value = String> {
-    // Braces, a pair of them, and wide characters are the text that the
-    // notation reader has to take as it comes.
-    let odd = prop::sample::select(vec!["{", "}", "{}", "a{b}", "é", "日本", "x\ty"]);
+    // Braces, quotes, and wide characters are the text that the notation
+    // reader has to take as it comes.
+    let odd = prop::sample::select(vec![
+        "{", "}", "{}", "a{b}", "é", "日本", "x\ty", "\"\"\"", "'''",
+    ]);
     prop_oneof![4 => "[a-z]{1,5}", 1 => odd.prop_map(str::to_string)]
 }
 
@@ -660,21 +619,17 @@ fn seed() -> impl Strategy<Value = Seed> {
         0usize..4,
         prop::collection::vec(words(), 1..=3),
         any::<usize>(),
-        prop::bool::weighted(0.7),
-        prop::bool::weighted(0.7),
+        prop::bool::weighted(0.6),
     )
-        .prop_map(
-            |(verb, pick, extra, side, with, older, explicit, span)| Seed {
-                verb,
-                pick,
-                extra,
-                side,
-                with,
-                older,
-                explicit,
-                span,
-            },
-        )
+        .prop_map(|(verb, pick, extra, side, with, older, span)| Seed {
+            verb,
+            pick,
+            extra,
+            side,
+            with,
+            older,
+            span,
+        })
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -725,8 +680,6 @@ impl ReferenceStateMachine for Model {
 struct Sut {
     workspace: Workspace<MemStore>,
     disk: Disk,
-    /// The version that each retained read of each actor showed.
-    versions: BTreeMap<Actor, Vec<u64>>,
 }
 
 fn disk_text(disk: &Disk) -> String {
@@ -754,27 +707,20 @@ fn snapshot(workspace: &Workspace<MemStore>) -> WorkspaceSnapshot {
     }
 }
 
-fn version_of(output: &str) -> u64 {
-    let (_, after) = output.split_once("@v").expect("a read names the version");
-    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().unwrap()
-}
-
 impl Sut {
-    fn exec(&mut self, actor: Actor, action: &Action, explicit: Option<usize>, outcome: Outcome) {
-        let version = explicit.map(|index| self.versions[&actor][index]);
-        let program = render(action, version);
+    fn exec(&mut self, actor: Actor, program: &str, outcome: Outcome) {
         let staged_before = staged_count(&self.workspace);
         let response = self
             .workspace
-            .exec(&program, actor.name(), "actors", false)
+            .exec(program, actor.name(), "actors", false)
             .0;
         let case = format!("{program}\n{}", response.output);
-        match outcome {
-            Outcome::Staged => assert_eq!(response.exit_code, 0, "{case}"),
-            Outcome::Missing => assert_ne!(response.exit_code, 0, "{case}"),
-            Outcome::Conflict => assert_eq!(response.exit_code, 4, "{case}"),
-        }
+        let code = match outcome {
+            Outcome::Staged => 0,
+            Outcome::Missing => 3,
+            Outcome::Conflict => 4,
+        };
+        assert_eq!(response.exit_code, code, "{case}");
         let added = usize::from(outcome == Outcome::Staged);
         let staged_after = staged_count(&self.workspace);
         assert_eq!(staged_after, staged_before + added, "{case}");
@@ -783,11 +729,6 @@ impl Sut {
     fn peek(&mut self, actor: Actor) {
         let response = self.workspace.peek(PATH, None, None, None, actor.name()).0;
         assert_eq!(response.exit_code, 0, "{}", response.output);
-        let versions = self.versions.entry(actor).or_default();
-        versions.push(version_of(&response.output));
-        if versions.len() > KEPT_READS {
-            versions.remove(0);
-        }
     }
 
     fn restore(&mut self) {
@@ -827,24 +768,15 @@ impl StateMachineTest for ActorsTest {
     fn init_test(model: &Model) -> Sut {
         let (mut workspace, disk) = setup(&[(PATH, &model.disk_bytes())]);
         workspace.ensure_loaded(Path::new(PATH)).unwrap();
-        Sut {
-            workspace,
-            disk,
-            versions: BTreeMap::new(),
-        }
+        Sut { workspace, disk }
     }
 
     fn apply(mut sut: Sut, model: &Model, step: Step) -> Sut {
         let disk_before = disk_text(&sut.disk);
         match (&step, &model.last) {
-            (
-                Step::Exec(actor, _),
-                Expect::Exec {
-                    action,
-                    explicit,
-                    outcome,
-                },
-            ) => sut.exec(*actor, action, *explicit, *outcome),
+            (Step::Exec(actor, _), Expect::Exec { action, outcome }) => {
+                sut.exec(*actor, &render(action, &model.text_of), *outcome);
+            }
             (Step::Peek(actor), _) => sut.peek(*actor),
             (Step::Undo(actor), Expect::Undo { done }) => {
                 let response = sut.workspace.undo(None, actor.name()).0;

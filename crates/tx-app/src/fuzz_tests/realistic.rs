@@ -1,14 +1,15 @@
 //! Exec on realistic files: indentation, tabs, braces, repeated lines,
 //! CRLF, Unicode. Anchors come from the file text, so uniqueness matters.
 //!
-//! A case is one or two source-like files and one to three statements: replace,
-//! delete, insert or move, aimed by line, lines N..N or region. Every anchor is a
-//! piece of a real line, so it may be unique, repeated or absent. The oracle in
-//! [`expect`] resolves anchors with the documented rules and computes the result
-//! with plain Vec splices:
-//! - one anchor fails (no line, several lines, no match in a span end, no until
-//!   below from): exit 2 and nothing staged;
-//! - two statements overlap, or two inserts share a place: exit 2, nothing staged;
+//! A case is one or two source-like files and one to three calls: replace,
+//! delete, insert or move, aimed by `old` or by `start` and `end`. The quoted
+//! lines are lines of the file, so they may be in one place, in several, or in
+//! none when a part or another indent was quoted. The oracle in [`expect`]
+//! finds them with the documented rules and computes the result with plain Vec
+//! splices:
+//! - quoted lines in no place or in several, no `end` below `start`, or an
+//!   `end` of only blank lines: exit 3 and nothing staged;
+//! - two calls overlap, or two inserts share a place: exit 3, nothing staged;
 //! - otherwise the files equal the model.
 //!
 //! Cases that the docs leave open (an insert inside a replaced span, a move into
@@ -16,7 +17,7 @@
 //!
 //! New lines are written exactly, with any indent: tx does not align them.
 
-use super::{File, join_lines};
+use super::{File, arg, join_lines, printed};
 use crate::test_support::{MemStore, assert_nothing_staged, run, setup, text};
 use crate::workspace::Workspace;
 use proptest::prelude::*;
@@ -25,6 +26,7 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use std::cmp::Reverse;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use tx_lang::calls::{self, Lines, Verb};
 
 const PATHS: [&str; 2] = ["a.txt", "b c.txt"];
 const ABSENT: &str = "~absent~";
@@ -140,130 +142,86 @@ fn canonical(lines: Vec<String>, crlf: bool, final_eol: bool) -> File {
     }
 }
 
-// ---- the statements -------------------------------------------------------------
+// ---- the calls ------------------------------------------------------------------
 
-/// A line span of the file, spelled in one of three ways.
 #[derive(Clone, Debug)]
 enum Tgt {
-    /// Spelled `target | line` and `where`.
-    Line(String),
-    /// 1-based inclusive; the anchors are in the first and last line.
-    Lines {
-        start: usize,
-        end: usize,
-        first: String,
-        last: String,
-    },
-    Region {
-        from: String,
-        until: String,
-    },
+    Old(Lines),
+    Span { start: Lines, end: Lines },
 }
 
 #[derive(Clone, Debug)]
 struct Spot {
     file: usize,
-    versioned: bool,
     tgt: Tgt,
 }
 
-/// A target with a side, or a file boundary when `tgt` is empty.
+/// Quoted lines with a side, or a file boundary when `anchor` is empty.
 #[derive(Clone, Debug)]
 struct Place {
     file: usize,
-    versioned: bool,
     after: bool,
-    tgt: Option<Tgt>,
+    anchor: Option<Lines>,
 }
 
 #[derive(Clone, Debug)]
 enum Stmt {
-    Replace { spot: Spot, with: Vec<String> },
+    Replace { spot: Spot, with: Lines },
     Delete { spot: Spot },
-    Insert { place: Place, with: Vec<String> },
+    Insert { place: Place, with: Lines },
     Move { spot: Spot, place: Place },
 }
 
 // ---- the oracle -----------------------------------------------------------------
 
-/// The one line that the anchor locates: the only line that contains it, or else the
-/// only line that has exactly the anchor as its text.
-fn only_line_containing(lines: &[String], anchor: &str) -> Option<usize> {
-    let mut hits = Vec::new();
-    let mut whole = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if !line.contains(anchor) {
-            continue;
-        }
-        hits.push(index);
-        if line.trim() == anchor.trim() {
-            whole.push(index);
-        }
-    }
-    match (&hits[..], &whole[..]) {
-        ([only], _) => Some(*only),
-        (_, [only]) if !anchor.trim().is_empty() => Some(*only),
+/// The index of each place where the file holds all of `want`.
+fn places(lines: &[String], want: &[String]) -> Vec<usize> {
+    (0..lines.len())
+        .filter(|at| lines[*at..].starts_with(want))
+        .collect()
+}
+
+fn only_place(lines: &[String], want: &[String]) -> Option<usize> {
+    match places(lines, want)[..] {
+        [only] => Some(only),
         _ => None,
     }
 }
 
-/// Span anchors never start or end with white space, so the trimmed line and the
-/// whole line agree. An empty anchor stands for a line with no text.
-fn anchor_fits(line: &str, anchor: &str) -> bool {
-    if anchor.is_empty() {
-        line.trim().is_empty()
-    } else {
-        line.contains(anchor)
-    }
-}
-
-/// The 0-based half-open lines that the target selects, or None when an anchor fails.
+/// The 0-based half-open lines that the target selects, or None when it fails.
 fn locate(file: &File, tgt: &Tgt) -> Option<Range<usize>> {
     let lines = &file.lines;
     match tgt {
-        Tgt::Line(anchor) => {
-            let hit = only_line_containing(lines, anchor)?;
-            Some(hit..hit + 1)
+        Tgt::Old(old) => {
+            let at = only_place(lines, old)?;
+            Some(at..at + old.len())
         }
-        Tgt::Lines {
-            start,
-            end,
-            first,
-            last,
-        } => {
-            if *start < 1 || start > end || *end > lines.len() {
+        Tgt::Span { start, end } => {
+            if end.iter().all(|line| line.trim().is_empty()) {
                 return None;
             }
-            if !anchor_fits(&lines[start - 1], first) || !anchor_fits(&lines[end - 1], last) {
-                return None;
-            }
-            Some(start - 1..*end)
-        }
-        Tgt::Region { from, until } => {
-            let top = only_line_containing(lines, from)?;
-            for index in top + 1..lines.len() {
-                if lines[index].contains(until.as_str()) {
-                    return Some(top..index);
-                }
-            }
-            None
+            let at = only_place(lines, start)?;
+            let found = places(lines, end)
+                .into_iter()
+                .find(|below| *below >= at + start.len())?;
+            Some(at..found + end.len())
         }
     }
 }
 
 /// The gap between lines for an insert, counted from 0.
 fn gap_of(file: &File, place: &Place) -> Option<usize> {
-    let Some(tgt) = &place.tgt else {
+    let Some(anchor) = &place.anchor else {
         return Some(if place.after { file.lines.len() } else { 0 });
     };
-    let range = locate(file, tgt)?;
-    Some(if place.after { range.end } else { range.start })
+    let at = only_place(&file.lines, anchor)?;
+    Some(if place.after { at + anchor.len() } else { at })
 }
 
 struct Splice {
     file: usize,
     range: Range<usize>,
-    /// On an empty file `after last line` orders after `before first line`.
+    /// On an empty file `at="bottom"` orders after `at="top"`.
     slot: u8,
     lines: Vec<String>,
 }
@@ -278,7 +236,7 @@ enum Expect {
 fn insert_splice(files: &[File], place: &Place, lines: Vec<String>) -> Option<Splice> {
     let file = &files[place.file];
     let gap = gap_of(file, place)?;
-    let slot = u8::from(place.tgt.is_none() && place.after && file.lines.is_empty());
+    let slot = u8::from(place.anchor.is_none() && place.after && file.lines.is_empty());
     Some(Splice {
         file: place.file,
         range: gap..gap,
@@ -398,105 +356,65 @@ fn apply(files: &[File], mut splices: Vec<Splice>) -> Vec<String> {
 
 // ---- the notation ---------------------------------------------------------------
 
-/// One field of raw text lines, each behind the "| " leader.
-fn field(name: &str, lines: &[String]) -> String {
-    let mut out = format!("  {name}\n");
-    for line in lines {
-        out.push_str("    | ");
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
+fn path(file: usize) -> calls::Arg<String> {
+    arg(PATHS[file].to_string())
 }
 
-fn one(name: &str, value: &str) -> String {
-    field(name, &[value.to_string()])
-}
-
-fn file_text(file: usize, versioned: bool) -> String {
-    let version = if versioned { "@v1" } else { "" };
-    format!("{}{version}", PATHS[file])
-}
-
-fn file_field(file: usize, versioned: bool) -> String {
-    one("file", &file_text(file, versioned))
-}
-
-fn tgt_words(tgt: &Tgt) -> String {
+fn render_target(tgt: &Tgt) -> calls::Target {
     match tgt {
-        Tgt::Line(_) => "line".to_string(),
-        Tgt::Lines { start, end, .. } => format!("lines {start}..{end}"),
-        Tgt::Region { .. } => "region".to_string(),
+        Tgt::Old(old) => calls::Target::Old(arg(old.clone())),
+        Tgt::Span { start, end } => calls::Target::Span {
+            start: arg(start.clone()),
+            end: arg(end.clone()),
+        },
     }
 }
 
-fn tgt_fields(tgt: &Tgt) -> String {
-    match tgt {
-        Tgt::Line(anchor) => one("where", anchor),
-        Tgt::Lines { first, last, .. } => one("first", first) + &one("last", last),
-        Tgt::Region { from, until } => one("from", from) + &one("until", until),
+fn render_place(place: &Place) -> calls::Place {
+    match &place.anchor {
+        None if place.after => calls::Place::Bottom,
+        None => calls::Place::Top,
+        Some(anchor) if place.after => calls::Place::After(arg(anchor.clone())),
+        Some(anchor) => calls::Place::Before(arg(anchor.clone())),
     }
 }
 
-fn target_fields(tgt: &Tgt) -> String {
-    one("target", &tgt_words(tgt)) + &tgt_fields(tgt)
-}
-
-fn place_fields(place: &Place) -> String {
-    let side = if place.after { "after" } else { "before" };
-    match &place.tgt {
-        None if place.after => one("place", "after last line"),
-        None => one("place", "before first line"),
-        Some(tgt) => one("place", &format!("{side} {}", tgt_words(tgt))) + &tgt_fields(tgt),
-    }
-}
-
-fn with_field(lines: &[String]) -> String {
-    field("with", lines)
-}
-
-fn render_stmt(stmt: &Stmt) -> String {
+fn render_stmt(stmt: &Stmt) -> Verb {
     match stmt {
-        Stmt::Replace { spot, with } => format!(
-            "replace\n{}{}{}",
-            file_field(spot.file, spot.versioned),
-            target_fields(&spot.tgt),
-            with_field(with)
-        ),
-        Stmt::Delete { spot } => format!(
-            "delete\n{}{}",
-            file_field(spot.file, spot.versioned),
-            target_fields(&spot.tgt)
-        ),
-        Stmt::Insert { place, with } => format!(
-            "insert\n{}{}{}",
-            file_field(place.file, place.versioned),
-            place_fields(place),
-            with_field(with)
-        ),
-        Stmt::Move { spot, place } => format!(
-            "move\n{}{}{}{}",
-            file_field(spot.file, spot.versioned),
-            target_fields(&spot.tgt),
-            one("to", &file_text(place.file, place.versioned)),
-            place_fields(place)
-        ),
+        Stmt::Replace { spot, with } => Verb::Replace {
+            file: path(spot.file),
+            target: render_target(&spot.tgt),
+            new: arg(with.clone()),
+        },
+        Stmt::Delete { spot } => Verb::Delete {
+            file: path(spot.file),
+            target: render_target(&spot.tgt),
+        },
+        Stmt::Insert { place, with } => Verb::Insert {
+            file: path(place.file),
+            place: render_place(place),
+            new: arg(with.clone()),
+        },
+        Stmt::Move { spot, place } => Verb::Move {
+            file: path(spot.file),
+            target: render_target(&spot.tgt),
+            to: (place.file != spot.file).then(|| path(place.file)),
+            place: render_place(place),
+        },
     }
 }
 
 fn render_program(stmts: &[Stmt]) -> String {
-    let rendered: Vec<String> = stmts.iter().map(render_stmt).collect();
-    format!("{}end\n", rendered.join("\n"))
+    printed(stmts.iter().map(render_stmt).collect())
 }
 
 // ---- the generator --------------------------------------------------------------
 
-/// quality 0: absent text; 1: a piece of another line; else a piece of the line.
+/// quality 0: absent text; 1: a part of a line or another indent; else the lines.
 #[derive(Clone, Debug)]
-struct AnchorSeed {
+struct QuoteSeed {
     quality: u8,
-    start: usize,
-    len: usize,
+    cut: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -505,9 +423,8 @@ struct SpotSeed {
     line: usize,
     extra: usize,
     other: usize,
-    first: AnchorSeed,
-    last: AnchorSeed,
-    versioned: bool,
+    first: QuoteSeed,
+    last: QuoteSeed,
 }
 
 #[derive(Clone, Debug)]
@@ -529,12 +446,8 @@ struct Seed {
     with: Vec<WithSeed>,
 }
 
-fn anchor_seed() -> impl Strategy<Value = AnchorSeed> {
-    (0u8..32, 0usize..64, 0usize..64).prop_map(|(quality, start, len)| AnchorSeed {
-        quality,
-        start,
-        len,
-    })
+fn quote_seed() -> impl Strategy<Value = QuoteSeed> {
+    (0u8..16, 0usize..64).prop_map(|(quality, cut)| QuoteSeed { quality, cut })
 }
 
 fn spot_seed() -> impl Strategy<Value = SpotSeed> {
@@ -543,21 +456,17 @@ fn spot_seed() -> impl Strategy<Value = SpotSeed> {
         0usize..16,
         0usize..4,
         0usize..16,
-        anchor_seed(),
-        anchor_seed(),
-        any::<bool>(),
+        quote_seed(),
+        quote_seed(),
     )
-        .prop_map(
-            |(sel, line, extra, other, first, last, versioned)| SpotSeed {
-                sel,
-                line,
-                extra,
-                other,
-                first,
-                last,
-                versioned,
-            },
-        )
+        .prop_map(|(sel, line, extra, other, first, last)| SpotSeed {
+            sel,
+            line,
+            extra,
+            other,
+            first,
+            last,
+        })
 }
 
 fn with_seed() -> impl Strategy<Value = WithSeed> {
@@ -601,85 +510,55 @@ fn seeds_strategy() -> impl Strategy<Value = Vec<Seed>> {
     count.prop_flat_map(|count| prop::collection::vec(seed_strategy(), count))
 }
 
-/// A piece of `line`, or of `other`, or text that no line holds. Span anchors
-/// are trimmed so that the whole line and the trimmed line agree; the others keep
-/// their white space, as in `" }"`.
-fn anchor_text(seed: &AnchorSeed, line: &str, other: &str, span_end: bool) -> String {
-    let empty = if span_end { "" } else { ABSENT };
-    if seed.quality == 0 {
-        return if span_end && seed.start.is_multiple_of(2) {
-            String::new()
-        } else {
-            ABSENT.to_string()
-        };
+/// The `count` lines of the file at `top`, as the seed quotes them: exact, or
+/// text that no line holds, or with the first line cut or indented.
+fn quote(seed: &QuoteSeed, file: &File, top: usize, count: usize) -> Lines {
+    let end = (top + count).min(file.lines.len());
+    let mut lines = file.lines[top..end].to_vec();
+    match seed.quality {
+        0 => lines = vec![ABSENT.to_string()],
+        1 if seed.cut.is_multiple_of(2) => lines[0] = format!("  {}", lines[0]),
+        1 => {
+            let kept = seed.cut % (lines[0].chars().count() + 1);
+            lines[0] = lines[0].chars().take(kept).collect();
+        }
+        _ => {}
     }
-    let source = if seed.quality == 1 { other } else { line };
-    let base = if span_end { source.trim() } else { source };
-    let chars: Vec<char> = base.chars().collect();
-    if chars.is_empty() {
-        return empty.to_string();
-    }
-    let start = seed.start % chars.len();
-    // Half of the pieces run to the end of the line, so they are rarely a lone brace.
-    let len = if seed.len.is_multiple_of(2) {
-        chars.len() - start
-    } else {
-        1 + seed.len % (chars.len() - start)
-    };
-    let piece: String = chars[start..start + len].iter().collect();
-    let piece = if span_end {
-        piece.trim().to_string()
-    } else {
-        piece
-    };
-    if !piece.trim().is_empty() {
-        return piece;
-    }
-    // White space alone cannot anchor; fall back to the text of the line.
-    if base.trim().is_empty() {
-        empty.to_string()
-    } else {
-        base.trim().to_string()
-    }
+    lines
 }
 
 /// The target of the seed in this file.
 fn make_tgt(seed: &SpotSeed, file: &File) -> Tgt {
     let count = file.lines.len();
     if count == 0 {
-        return Tgt::Line(ABSENT.to_string());
+        return Tgt::Old(vec![ABSENT.to_string()]);
     }
     let top = seed.line % count;
-    let other = &file.lines[seed.other % count];
-    let top_line = &file.lines[top];
-    match seed.sel % 3 {
-        0 => Tgt::Line(anchor_text(&seed.first, top_line, other, false)),
-        1 => {
-            let bottom = (top + seed.extra).min(count - 1);
-            let first = anchor_text(&seed.first, top_line, other, true);
-            let last = anchor_text(&seed.last, &file.lines[bottom], other, true);
-            Tgt::Lines {
-                start: top + 1,
-                end: bottom + 1,
-                first,
-                last,
-            }
-        }
-        _ => {
-            let from = anchor_text(&seed.first, top_line, other, false);
-            let until_line = &file.lines[seed.extra * 5 % count];
-            let until = anchor_text(&seed.last, until_line, other, false);
-            Tgt::Region { from, until }
-        }
+    if seed.sel.is_multiple_of(2) {
+        return Tgt::Old(quote(&seed.first, file, top, seed.extra + 1));
+    }
+    // One end in four is any line, so that it can be above `start`.
+    let bottom = if seed.other.is_multiple_of(4) {
+        seed.other % count
+    } else {
+        (top + 1 + seed.extra).min(count - 1)
+    };
+    Tgt::Span {
+        start: quote(&seed.first, file, top, 1 + seed.extra / 3),
+        end: quote(&seed.last, file, bottom, 1),
     }
 }
 
 fn make_place(seed: &SpotSeed, after: bool, index: usize, file: &File) -> Place {
+    let count = file.lines.len();
+    let anchor = (seed.sel < 7).then(|| match count {
+        0 => vec![ABSENT.to_string()],
+        _ => quote(&seed.first, file, seed.line % count, 1 + seed.extra / 3),
+    });
     Place {
         file: index,
-        versioned: seed.versioned,
         after,
-        tgt: (seed.sel < 7).then(|| make_tgt(seed, file)),
+        anchor,
     }
 }
 
@@ -708,11 +587,7 @@ fn build_stmt(seed: &Seed, files: &[File]) -> Stmt {
     let index = seed.file % files.len();
     let dest_index = seed.dest_file % files.len();
     let tgt = make_tgt(&seed.target, &files[index]);
-    let spot = Spot {
-        file: index,
-        versioned: seed.target.versioned,
-        tgt,
-    };
+    let spot = Spot { file: index, tgt };
     let place = make_place(&seed.place, seed.after, dest_index, &files[dest_index]);
     match seed.kind % 4 {
         0 => Stmt::Replace {
@@ -834,20 +709,21 @@ proptest! {
 
 // ---- checks on the oracle and the generator -------------------------------------
 
-fn spot(file: usize, tgt: Tgt) -> Spot {
-    Spot {
-        file,
-        versioned: false,
-        tgt,
+fn lines(text: &[&str]) -> Lines {
+    text.iter().map(|line| (*line).to_string()).collect()
+}
+
+fn delete(tgt: Tgt) -> Stmt {
+    Stmt::Delete {
+        spot: Spot { file: 0, tgt },
     }
 }
 
 fn boundary(after: bool) -> Place {
     Place {
         file: 0,
-        versioned: false,
         after,
-        tgt: None,
+        anchor: None,
     }
 }
 
@@ -855,47 +731,32 @@ fn boundary(after: bool) -> Place {
 #[test]
 fn oracle_follows_the_documented_rules() {
     let files = [File::from_text("a {\n  b }\n}\n}\n")];
-    let ambiguous = Stmt::Delete {
-        spot: spot(0, Tgt::Line("}".to_string())),
-    };
+    let ambiguous = delete(Tgt::Old(lines(&["}"])));
     assert_eq!(expect(&files, &[ambiguous]), Expect::Rejected);
-    let prefixed = [File::from_text("x\nxy\n")];
-    let whole = Stmt::Delete {
-        spot: spot(0, Tgt::Line("x".to_string())),
-    };
+    let part = delete(Tgt::Old(lines(&["b }"])));
+    assert_eq!(expect(&files, &[part]), Expect::Rejected);
+    let whole = delete(Tgt::Old(lines(&["  b }"])));
     assert_eq!(
-        expect(&prefixed, &[whole]),
-        Expect::Files(vec!["xy\n".to_string()])
-    );
-    let unique = Stmt::Delete {
-        spot: spot(0, Tgt::Line(" }".to_string())),
-    };
-    assert_eq!(
-        expect(&files, &[unique]),
+        expect(&files, &[whole]),
         Expect::Files(vec!["a {\n}\n}\n".to_string()])
     );
-    let region = Stmt::Delete {
-        spot: spot(
-            0,
-            Tgt::Region {
-                from: "a {".to_string(),
-                until: "}".to_string(),
-            },
-        ),
-    };
+    let span = delete(Tgt::Span {
+        start: lines(&["a {"]),
+        end: lines(&["}"]),
+    });
     assert_eq!(
-        expect(&files, &[region]),
-        Expect::Files(vec!["  b }\n}\n}\n".to_string()])
+        expect(&files, &[span]),
+        Expect::Files(vec!["}\n".to_string()])
     );
     let empty = [File::from_text("")];
     let both = [
         Stmt::Insert {
             place: boundary(true),
-            with: vec!["z".to_string()],
+            with: lines(&["z"]),
         },
         Stmt::Insert {
             place: boundary(false),
-            with: vec!["y".to_string()],
+            with: lines(&["y"]),
         },
     ];
     assert_eq!(

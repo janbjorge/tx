@@ -456,7 +456,18 @@ mod tests {
 
     fn uppercase_line2_exec() -> Request {
         Request::Exec {
-            program: "replace\n  file\n    | app.rs\n  target\n    | line\n  where\n    | line2\n  with\n    | LINE2\nend\n".into(),
+            program: r#"replace(
+    file="app.rs",
+    old=r"""
+line2
+""",
+    new=r"""
+LINE2
+""",
+)
+stage()
+"#
+            .into(),
             actor: "alice".into(),
             intent: "uppercase".into(),
             diff: false,
@@ -561,7 +572,7 @@ mod tests {
     fn replace_of(path: &str, from: &str, to: &str, actor: &str) -> Request {
         Request::Exec {
             program: format!(
-                "replace\n  file\n    | {path}\n  target\n    | line\n  where\n    | {from}\n  with\n    | {to}\nend\n"
+                "replace(\n    file=\"{path}\",\n    old=r\"\"\"\n{from}\n\"\"\",\n    new=r\"\"\"\n{to}\n\"\"\",\n)\nstage()\n"
             ),
             actor: actor.into(),
             intent: format!("{from} to {to}"),

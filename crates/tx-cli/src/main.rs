@@ -41,24 +41,18 @@ Workflow:
   1. tx find 'pattern'                 # path@vN header, then LINE:TEXT hits
   2. tx peek path 40..80               # narrow span as LINE|TEXT
   3. tx exec <<'TX'                    # stage a program in memory as one transaction
-     sub
-       file
-         | a.rs
-       target
-         | all lines
-       find
-         | old_name
-       with
-         | new_name
-       expect
-         | 1
-     end
+     sub(
+         files=[\"a.rs\"],
+         find=r\"\"\"old_name\"\"\",
+         new=r\"\"\"new_name\"\"\",
+     )
+     stage()
      TX
   4. tx run -- cargo test              # test staged edits; disk stays unchanged
   5. tx commit                         # after the checks pass, write staged buffers to disk
 
-Program verbs: replace, delete, insert, move, sub, create. tx exec --help prints the notation.
-Line numbers from path@vN stay valid after edits to other lines; tx rebases them.
+Program calls: replace, delete, insert, move, sub, create, stage. See tx exec --help.
+A program quotes whole lines of a file, without the line numbers.
 Review on demand: tx diff, tx status.
 Overview of a file: tx outline path [line] (indent folds; a line opens its fold).
 List files: tx ls [path...] [--match REGEX]; one path@vN per line, exit 1 when none.
@@ -137,7 +131,7 @@ enum Cmd {
         /// Open the fold at this line, like vim zo: show its block one level deeper
         line: Option<usize>,
     },
-    /// Stage a program in the strict edit notation from stdin as one transaction
+    /// Stage a program of calls from stdin as one transaction
     #[command(after_help = tx_app::exec_reference())]
     Exec {
         /// Short human-readable reason recorded in the transaction log

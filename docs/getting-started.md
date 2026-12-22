@@ -78,30 +78,28 @@ tx find 'Hello' greeting.txt
 tx peek greeting.txt 1..2
 ```
 
-`tx` reports `greeting.txt@v1`. Use the [version][version] `v1` with the
-line numbers in your edit.
+`tx` reports `greeting.txt@v1` and the numbered lines. Copy the lines that
+you want to change into your edit, without the numbers.
 
 ## Stage a verified edit
 
 ```sh
 tx exec --intent "change the greeting" <<'TX'
-replace
-  file
-    | greeting.txt@v1
-  target
-    | lines 1..1
-  first
-    | Hello, world.
-  last
-    | Hello, world.
-  with
-    | Hello from tx.
-end
+replace(
+    file="greeting.txt",
+    old=r"""
+Hello, world.
+""",
+    new=r"""
+Hello from tx.
+""",
+)
+stage()
 TX
 ```
 
-`target` selects the span you read. `first` and `last` check its text.
-`with` gives the new text. `OK` means `tx` accepted the program. The file on
+`old` quotes the line that you read. `new` gives the new text. `stage()`
+ends the program. `OK` means `tx` accepted the program. The file on
 disk keeps its original content.
 
 ## Compare the buffer with disk
@@ -134,4 +132,3 @@ If an edit fails, read [recovery](recovery.md).
 
 [skills]: https://github.com/vercel-labs/skills
 [hooks]: https://github.com/janbjorge/tx/blob/main/.agents/skills/tx/references/hooks.md
-[version]: concepts.md#why-line-numbers-need-a-version

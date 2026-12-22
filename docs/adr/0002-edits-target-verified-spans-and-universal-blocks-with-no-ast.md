@@ -1,6 +1,6 @@
-# ADR-0002: Edits target verified spans and universal blocks with no AST
+# ADR-0002: Edits target quoted text with no AST
 
-Status: Accepted 2026-12-09; revised 2026-12-10
+Status: Accepted 2026-12-09; revised 2026-12-22
 
 ## Context
 
@@ -23,35 +23,32 @@ SQL, and `.env`. Invalid files during a refactor can limit AST editing.
 `tx` is file-agnostic and contains no AST parser. Edits use three
 primitives that do not require language grammars:
 
-1. A verified line span uses `lines N..N` with boundary anchors (`first`
-   and `last` fields). Each whitespace-trimmed boundary line contains its
-   anchor text.
-2. A structural block uses `indent`, `brace`, `bracket`, `paren`, or `para`.
-   A `where` field locates its first line and verifies the target.
-   `tx peek --block <kind>:<line>` reads the same block.
-3. A regex substitution (a `sub` statement) replaces matches per line in
-   one or more files as one atomic staged transaction. Zero matches, a
-   wrong `expect` count, or an unchanged result rejects the transaction.
-   The match and the count check the content.
+1. Quoted whole lines. The lines must be in exactly one place.
+2. A span from `start` lines down to the first `end` lines below them. `tx`
+   checks the span for edits by other actors since the last read.
+3. A regex substitution (a `sub` call) replaces matches per line in one or
+   more files as one atomic staged transaction. A file with no match or an
+   unchanged result rejects the transaction. The reply gives the count.
 
-An edit program (ADR-0011) expresses these primitives. It locates one line
-or one block by literal text, which needs no language parser. A numbered
-span must match its anchors where it is. A wrong anchor rejects the
-program.
+An edit program (ADR-0011) expresses these primitives. `tx exec` is the
+only edit interface.
 
-The owner removed `tx batch` and its JSON ops on 2026-12-10. Their
-anchor snapping went with them. `tx exec` is the only edit interface,
-so a missed anchor always rejects the edit.
+Structural blocks (`indent`, `brace`, `bracket`, `paren`, and `para`) select
+lines in reads only. `tx peek --block <kind>:<line>` reads a block. No
+language parser is necessary.
+
+The owner removed `tx batch` and its JSON ops on 2026-12-10. Their anchor
+snapping went with them.
 
 `tx find` and `tx peek` return narrow views with monotonic buffer
-versions (`path@vN`). Conflicts return exit code 2. Target context in a
+versions (`path@vN`). Conflicts return exit code 4. Target context in a
 span conflict supports a retry without a separate read.
 
 Rejected alternatives:
 
-- Verbatim `str_replace` only: the cited research reports double output
-  cost for large edits. It also makes structural deletes and cross-file
-  moves difficult to express.
+- Quoted text only, with no span: the cited research reports double output
+  cost for large edits with verbatim `str_replace`. A `start` and `end`
+  span keeps a long target short, and `move` sends no new text.
 - Bare line ranges: the cited benchmark found silent parse failures in
   20% of large first edits.
 - Line-hash prefixes (`hashline`): cited benchmarks found 8% to 38% higher
@@ -60,12 +57,10 @@ Rejected alternatives:
   Unsupported formats and invalid files limit their use.
 - Raw Vim keystroke chains: cursor arithmetic such as `7j` can fail.
   Without visual feedback after each step, errors can remain unnoticed.
-- Anchor snapping to a unique match within two lines: it corrects a
-  one-line boundary error, and the cited research shows higher costs
-  after first-edit rejection. Only `tx batch` had it, and the owner
-  removed `tx batch` on 2026-12-10 to keep one edit interface.
+- Numbered spans with anchor lines, which edit programs had until
+  2026-12-22: the agent needs line numbers from a read.
 - Whole-line replacement for renames: the agent repeats each changed
-  line. A `sub` statement sends only the pattern and the replacement.
+  line. A `sub` call sends only the pattern and the replacement.
 
 ## Consequences
 
@@ -73,7 +68,7 @@ Rejected alternatives:
   Markdown, and invalid files during a refactor.
 - `tx` needs no C grammar dependencies.
 - `tx` does not apply syntax-based formatting to comments or blank lines.
-- A `sub` statement replaces text. It does not do a type-aware semantic
+- A `sub` call replaces text. It does not do a type-aware semantic
   rename. Users run their own linters or compilers after commit.
 
 [research]: https://github.com/janbjorge/tx/blob/main/research/EDIT_INTERFACES.md

@@ -72,8 +72,14 @@ impl Drop for TempRoot {
 
 fn exec_upper_beta() -> Request {
     Request::Exec {
-        program: "sub\n  file\n    | src/a.txt\n  target\n    | all lines\n  find\n    | beta\n  with\n    | BETA\n  expect\n    | 1\nend\n"
-            .into(),
+        program: r#"sub(
+    files=["src/a.txt"],
+    find=r"""beta""",
+    new=r"""BETA""",
+)
+stage()
+"#
+        .into(),
         actor: ACTOR.into(),
         intent: "upper beta".into(),
         diff: false,
@@ -132,8 +138,14 @@ fn diff_of_one_transaction_returns_its_diff() {
 fn net_diff_by_actor_counts_the_lines_of_that_actor() {
     let root = staged_root("full-net-diff");
     let other = Request::Exec {
-        program: "sub\n  file\n    | src/a.txt\n  target\n    | all lines\n  find\n    | gamma\n  with\n    | GAMMA\n  expect\n    | 1\nend\n"
-            .into(),
+        program: r#"sub(
+    files=["src/a.txt"],
+    find=r"""gamma""",
+    new=r"""GAMMA""",
+)
+stage()
+"#
+        .into(),
         actor: "bot-b".into(),
         intent: "upper gamma".into(),
         diff: false,
@@ -429,26 +441,45 @@ fn peek_all(actor: &str) -> Request {
     }
 }
 
+/// A `replace` that quotes the line it changes, so it needs no read.
 fn replace_line(actor: &str, find: &str, with: &str) -> Request {
-    Request::Exec {
-        program: format!(
-            "replace\n  file\n    | src/a.txt\n  target\n    | line\n  where\n    | {find}\n  with\n    | {with}\nend\n"
+    exec(
+        actor,
+        format!(
+            "replace(\n    file=\"src/a.txt\",\n    old=r\"\"\"\n{find}\n\"\"\",\n    new=r\"\"\"\n{with}\n\"\"\",\n)\nstage()\n"
         ),
+    )
+}
+
+/// A `replace` of the span from `alpha` to `gamma`. It does not quote the
+/// middle line, so tx checks it against the last read of the actor.
+fn replace_span(actor: &str, middle: &str) -> Request {
+    exec(
+        actor,
+        format!(
+            "replace(\n    file=\"src/a.txt\",\n    start=r\"\"\"\nalpha\n\"\"\",\n    end=r\"\"\"\ngamma\n\"\"\",\n    new=r\"\"\"\nalpha\n{middle}\ngamma\n\"\"\",\n)\nstage()\n"
+        ),
+    )
+}
+
+fn exec(actor: &str, program: String) -> Request {
+    Request::Exec {
+        program,
         actor: actor.into(),
-        intent: format!("{find} to {with}"),
+        intent: "edit".into(),
         diff: false,
     }
 }
 
 #[test]
-fn a_read_in_one_process_vouches_for_a_text_edit_in_the_next() {
+fn a_read_in_one_process_vouches_for_a_span_edit_in_the_next() {
     let root = TempRoot::new("reads-persist");
     assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
     let other = root.run(replace_line("bot-b", "beta", "BETA"));
     assert_eq!(other.exit_code, 0, "{}", other.output);
     assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
 
-    let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    let resp = root.run(replace_span(ACTOR, "Beta"));
     assert_eq!(
         resp.exit_code, 0,
         "the read of bot-a was lost: {}",
@@ -457,13 +488,13 @@ fn a_read_in_one_process_vouches_for_a_text_edit_in_the_next() {
 }
 
 #[test]
-fn a_text_edit_without_a_new_read_still_conflicts() {
+fn a_span_edit_without_a_new_read_still_conflicts() {
     let root = TempRoot::new("reads-stale");
     assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
     let other = root.run(replace_line("bot-b", "beta", "BETA"));
     assert_eq!(other.exit_code, 0, "{}", other.output);
 
-    let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    let resp = root.run(replace_span(ACTOR, "Beta"));
     assert_eq!(resp.exit_code, 4, "{}", resp.output);
 }
 
@@ -477,23 +508,23 @@ fn commit_by(actor: &str) -> Request {
 }
 
 #[test]
-fn a_first_read_of_a_clean_file_still_guards_a_text_edit() {
+fn a_first_read_of_a_clean_file_still_guards_a_span_edit() {
     let root = TempRoot::new("reads-first");
     assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
     let other = root.run(replace_line("bot-b", "beta", "BETA"));
     assert_eq!(other.exit_code, 0, "{}", other.output);
     assert_eq!(root.run(commit_by("bot-b")).exit_code, 0);
 
-    let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    let resp = root.run(replace_span(ACTOR, "Beta"));
     assert_eq!(resp.exit_code, 4, "{}", resp.output);
     assert_eq!(root.disk(), EDITED);
 }
 
 #[test]
-fn a_first_read_of_an_unchanged_file_lets_a_text_edit_through() {
+fn a_first_read_of_an_unchanged_file_lets_a_span_edit_through() {
     let root = TempRoot::new("reads-first-same");
     assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
-    let resp = root.run(replace_line(ACTOR, "beta", "Beta"));
+    let resp = root.run(replace_span(ACTOR, "Beta"));
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
 }
 
@@ -503,52 +534,16 @@ fn version_of(output: &str) -> u64 {
     digits.parse().expect("a version number")
 }
 
-fn insert_after_line_three_at(version: u64) -> Request {
-    Request::Exec {
-        program: format!(
-            "insert\n  file\n    | src/a.txt@v{version}\n  place\n    | after lines 3..3\n  with\n    | INSERTED\nend\n"
-        ),
-        actor: ACTOR.into(),
-        intent: "insert at a version".into(),
-        diff: false,
-    }
-}
-
-fn replace_span_at(version: u64) -> Request {
-    Request::Exec {
-        program: format!(
-            "replace\n  file\n    | src/a.txt@v{version}\n  target\n    | lines 2..2\n  first\n    | BETA\n  last\n    | BETA\n  with\n    | Beta\nend\n"
-        ),
-        actor: ACTOR.into(),
-        intent: "span at a version".into(),
-        diff: false,
-    }
-}
-
 #[test]
-fn a_file_read_before_a_disk_change_refuses_a_line_place_at_that_version() {
+fn a_file_read_before_a_disk_change_refuses_a_span() {
     let root = TempRoot::new("read-then-disk");
     let read = root.run(peek_all(ACTOR));
     assert_eq!(read.exit_code, 0, "{}", read.output);
-    let version = version_of(&read.output);
-    fs::write(
-        root.dir.join("src/a.txt"),
-        "new1\nnew2\nalpha\nbeta\ngamma\n",
-    )
-    .expect("change disk");
+    fs::write(root.dir.join("src/a.txt"), "alpha\nnew\ngamma\n").expect("change disk");
 
-    let resp = root.run(insert_after_line_three_at(version));
+    let resp = root.run(replace_span(ACTOR, "Beta"));
     assert_eq!(resp.exit_code, 4, "{}", resp.output);
     assert!(root.snapshot().tx_log.is_empty(), "the edit was staged");
-}
-
-#[test]
-fn a_file_read_and_not_changed_accepts_a_line_place_at_that_version() {
-    let root = TempRoot::new("read-then-same");
-    let version = version_of(&root.run(peek_all(ACTOR)).output);
-
-    let resp = root.run(insert_after_line_three_at(version));
-    assert_eq!(resp.exit_code, 0, "{}", resp.output);
 }
 
 #[test]
@@ -558,14 +553,15 @@ fn a_file_reloaded_after_a_disk_change_keeps_its_version() {
     let old = version_of(&root.run(peek_all(ACTOR)).output);
     fs::write(root.dir.join("src/a.txt"), "alpha\nBETA\ngamma\ndelta\n").expect("change disk");
 
-    let first = version_of(&root.run(peek_all(ACTOR)).output);
+    let first = version_of(&root.run(peek_all("bot-b")).output);
     assert!(first > old, "reload gave v{first}, was v{old}");
-    let second = version_of(&root.run(peek_all(ACTOR)).output);
+    let second = version_of(&root.run(peek_all("bot-b")).output);
     assert_eq!(second, first);
 
-    let stale = root.run(replace_span_at(old));
+    let stale = root.run(replace_span(ACTOR, "Beta"));
     assert_eq!(stale.exit_code, 4, "{}", stale.output);
-    let fresh = root.run(replace_span_at(first));
+    assert_eq!(root.run(peek_all(ACTOR)).exit_code, 0);
+    let fresh = root.run(replace_span(ACTOR, "Beta"));
     assert_eq!(fresh.exit_code, 0, "{}", fresh.output);
 }
 
@@ -582,7 +578,7 @@ fn a_find_saves_its_read_without_a_rerun() {
     assert_eq!(other.exit_code, 0, "{}", other.output);
     assert_eq!(root.run(commit_by("bot-b")).exit_code, 0);
 
-    let resp = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    let resp = root.run(replace_span(ACTOR, "Beta"));
     assert_eq!(resp.exit_code, 4, "{}", resp.output);
     assert_eq!(store.begins, ["begin_read", "begin"]);
 }
@@ -789,21 +785,24 @@ fn a_request_that_uses_the_workspace_loads_a_snapshot() {
     assert_eq!(store.snapshot_loads.get(), 1);
 }
 
+const ALL_THREE: &str = r#"sub(
+    files=["src/a.txt", "src/b.txt", "src/c.txt"],
+    find=r"""beta""",
+    new=r"""BETA""",
+)
+stage()
+"#;
+
 #[test]
 fn status_commit_and_diff_load_only_the_staged_buffers() {
     let root = TempRoot::new("narrow-load");
     for name in ["b", "c"] {
         fs::write(root.dir.join(format!("src/{name}.txt")), ORIGINAL).expect("write fixture");
     }
-    let all_three = Request::Exec {
-        program: "sub\n  file\n    | src/a.txt\n    | src/b.txt\n    | src/c.txt\n  target\n    | all lines\n  find\n    | beta\n  with\n    | BETA\n  expect\n    | 3\nend\n".into(),
-        actor: ACTOR.into(),
-        intent: "upper beta".into(),
-        diff: false,
-    };
+    let all_three = exec(ACTOR, ALL_THREE.into());
     assert_eq!(root.run(all_three).exit_code, 0);
     assert_eq!(root.run(commit_all()).exit_code, 0);
-    let staged = root.run(replace_line(ACTOR, "BETA", "Beta"));
+    let staged = root.run(replace_span(ACTOR, "Beta"));
     assert_eq!(staged.exit_code, 0, "{}", staged.output);
 
     let status = root.run(Request::Status { json: false });

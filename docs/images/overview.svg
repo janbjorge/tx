@@ -59,7 +59,7 @@
   <rect class="accbox" x="266" y="68" width="188" height="106" rx="8"/>
   <text x="280" y="94" class="h acc">.tx/state.db</text>
   <text x="280" y="116" class="s ink2">staged buffers (@vN)</text>
-  <text x="280" y="137" class="s ink2">rebasing &amp; checks</text>
+  <text x="280" y="137" class="s ink2">shared edit checks</text>
   <text x="280" y="158" class="s ink2">transaction log</text>
 
   <rect class="box2" x="530" y="68" width="166" height="106" rx="8"/>

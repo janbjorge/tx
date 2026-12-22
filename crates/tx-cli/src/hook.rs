@@ -34,14 +34,14 @@ const SESSION_START_CONTEXT: &str = "\
 This workspace uses tx for reading, searching, and editing existing files.
 Workflow: tx find '<regex>' [path...] -> tx peek <path> <start..end> -> tx exec --intent \"<why>\" <<'TX' -> tx run -- <cmd> -> tx commit [path...] once the checks pass.
 Rules:
-- Read and search workspace files with tx find and tx peek so line numbers and buffer versions (@vN) match staged state in memory. Do not use cat, sed -n, head, rg, Read, or REPL file().text() to read workspace text files.
+- Read and search workspace files with tx find and tx peek so the lines you quote match staged state in memory. Do not use cat, sed -n, head, rg, Read, or REPL file().text() to read workspace text files.
 - Edit existing files only with tx exec. Never bypass tx with Edit, Write, MultiEdit, REPL file writes (fs.writeFileSync, file().write), sed -i, python, or shell redirects.
-- New files may be created directly or with a create statement; existing files must go through tx.
+- New files may be created directly or with a create call; existing files must go through tx.
 - Never use EnterWorktree, git worktree, or Agent with isolation: \"worktree\". Parallel agents share one workspace root, the directory with .tx/ (or TX_ROOT), and set TX_AGENT=<name>.
 - Stage all planned edits across files in one tx exec program and keep them staged. Shared disk changes only at tx commit.
 - Build or test your staged edits with: tx run -- <cmd>. It sees disk plus your staged edits only, and keeps no output. If it fails, fix the staged edits and run it again.
 - Run tx commit [path...] only after your checks pass, or when a tool needs the real disk. Do not commit just to test: other agents build from disk.
-- Run `tx exec --help` for notation (replace, delete, insert, move, sub, create). If tx rejects an edit, fix the program or report the error instead of bypassing tx.";
+- Run `tx exec --help` for the calls (replace, delete, insert, move, sub, create, stage). If tx rejects an edit, fix the program or report the error instead of bypassing tx.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum HookDecision {

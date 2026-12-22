@@ -49,6 +49,8 @@ explosion or CRDT complexity. `docs/adr/` holds the settled decisions.
 - [Edit bypass scan](BYPASS_SCAN_2026-12-10.md): what 5,623 scripts
   changed when agents edited files outside `tx`. It is the evidence for
   `region`.
+- [Call notation trials](CALL_NOTATION_2026-12-22.md): Haiku and Sonnet runs
+  that compare the pipe notation with a form that looks like Python.
 - [AGENT_NOTATIONS.md](AGENT_NOTATIONS.md): findings on how language
   models write a new notation: teaching cost, compact formats, strict
   checks, code for composition, and edit tools that address text.

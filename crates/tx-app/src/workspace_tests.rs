@@ -83,9 +83,7 @@ fn concurrent_100_agents_non_overlapping_rebase_cleanly() {
     for idx in 1..=100 {
         let op = replace_line(
             "data.py",
-            1,
-            idx,
-            &format!("item_{idx} ="),
+            &format!("item_{idx} = {idx}"),
             &format!("# updated by agent-{idx}\nitem_{idx} = {}", idx * 10),
         );
         let (resp, _) = ws.exec(&op, &format!("agent-{idx}"), "update", false);
@@ -100,13 +98,13 @@ fn concurrent_100_agents_non_overlapping_rebase_cleanly() {
 }
 
 #[test]
-fn atomic_program_rolls_back_on_second_statement_conflict() {
+fn atomic_program_rolls_back_on_second_call_conflict() {
     let (store, _) =
         MemFileStore::with_files(&[("a.txt", "one\ntwo\n"), ("b.txt", "alpha\nbeta\n")]);
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_line("a.txt", 1, 1, "one", "ONE"),
-        replace_line("b.txt", 1, 1, "WRONG_CHECKSUM", "ALPHA"),
+        replace_line("a.txt", "one", "ONE"),
+        replace_line("b.txt", "WRONG_CHECKSUM", "ALPHA"),
     ]);
     let (resp, _) = ws.exec(&ops, "agent-1", "bad program", false);
     assert_eq!(resp.exit_code, 3);
@@ -117,8 +115,8 @@ fn atomic_program_rolls_back_on_second_statement_conflict() {
 fn undo_and_commit_preserve_disk_boundary() {
     let (store, disk) = MemFileStore::with_files(&[("app.py", "def f():\n    return 1\n")]);
     let mut ws = Workspace::new(store);
-    let op = "replace\n  file\n    | app.py\n  target\n    | block indent\n  where\n    | def f():\n  with\n    | def f():\n    |     return 2\nend\n";
-    let (resp, _) = ws.exec(op, "agent-1", "return 2", false);
+    let op = replace_line("app.py", "    return 1", "    return 2");
+    let (resp, _) = ws.exec(&op, "agent-1", "return 2", false);
     assert_eq!(resp.exit_code, 0);
 
     assert_eq!(
@@ -136,8 +134,8 @@ fn filter_log_diff_and_agents_by_actor() {
     let (store, _) = MemFileStore::with_files(&[("main.py", "a = 1\nb = 2\n")]);
     let mut ws = Workspace::new(store);
 
-    let op_a = replace_line("main.py", 1, 1, "a = 1", "a = 10");
-    let op_b = replace_line("main.py", 1, 2, "b = 2", "b = 20");
+    let op_a = replace_line("main.py", "a = 1", "a = 10");
+    let op_b = replace_line("main.py", "b = 2", "b = 20");
     assert_eq!(ws.exec(&op_a, "agent-a", "change a", false).0.exit_code, 0);
     assert_eq!(ws.exec(&op_b, "agent-b", "change b", false).0.exit_code, 0);
 
@@ -161,8 +159,8 @@ fn filter_log_diff_and_agents_by_actor() {
 fn log_filters_by_file() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "one\n"), ("b.txt", "alpha\n")]);
     let mut ws = Workspace::new(store);
-    let op_a = replace_line("a.txt", 1, 1, "one", "ONE");
-    let op_b = replace_line("b.txt", 1, 1, "alpha", "ALPHA");
+    let op_a = replace_line("a.txt", "one", "ONE");
+    let op_b = replace_line("b.txt", "alpha", "ALPHA");
     assert_eq!(ws.exec(&op_a, "agent-a", "change a", false).0.exit_code, 0);
     assert_eq!(ws.exec(&op_b, "agent-a", "change b", false).0.exit_code, 0);
 
@@ -178,8 +176,8 @@ fn log_filters_by_file() {
 fn partial_commit_leaves_other_staged_tx_staged() {
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "one\n"), ("b.txt", "alpha\n")]);
     let mut ws = Workspace::new(store);
-    let op_a = replace_line("a.txt", 1, 1, "one", "ONE");
-    let op_b = replace_line("b.txt", 1, 1, "alpha", "ALPHA");
+    let op_a = replace_line("a.txt", "one", "ONE");
+    let op_b = replace_line("b.txt", "alpha", "ALPHA");
     assert_eq!(ws.exec(&op_a, "agent-a", "edit a", false).0.exit_code, 0);
     assert_eq!(ws.exec(&op_b, "agent-b", "edit b", false).0.exit_code, 0);
 
@@ -196,8 +194,8 @@ fn commit_aborts_with_stale_when_disk_changed_externally() {
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "one\n"), ("b.txt", "alpha\n")]);
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_line("a.txt", 1, 1, "one", "ONE"),
-        replace_line("b.txt", 1, 1, "alpha", "ALPHA"),
+        replace_line("a.txt", "one", "ONE"),
+        replace_line("b.txt", "alpha", "ALPHA"),
     ]);
     assert_eq!(ws.exec(&ops, "agent-a", "edit both", false).0.exit_code, 0);
 
@@ -217,7 +215,7 @@ fn commit_aborts_with_stale_when_disk_changed_externally() {
 fn stale_message_names_reload_and_not_commit() {
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "one\n")]);
     let mut ws = Workspace::new(store);
-    let edit = replace_line("a.txt", 1, 1, "one", "ONE");
+    let edit = replace_line("a.txt", "one", "ONE");
     assert_eq!(ws.exec(&edit, "agent-a", "edit", false).0.exit_code, 0);
     disk.lock()
         .unwrap()
@@ -235,7 +233,7 @@ fn stale_message_names_reload_and_not_commit() {
 fn reload_invalidates_staged_txs_for_reloaded_file() {
     let (store, disk) = MemFileStore::with_files(&[("notes.txt", "line1\nline2\n")]);
     let mut ws = Workspace::new(store);
-    let op = replace_line("notes.txt", 1, 1, "line1", "edited");
+    let op = replace_line("notes.txt", "line1", "edited");
     assert_eq!(ws.exec(&op, "agent-a", "edit", false).0.exit_code, 0);
 
     disk.lock()
@@ -254,67 +252,46 @@ fn reload_invalidates_staged_txs_for_reloaded_file() {
     assert_eq!(ws.buffers[Path::new("notes.txt")].lines, vec!["fresh"]);
 }
 
-/// The pipe-notation with field of a statement, one text line for each line of text.
-fn with_lines(text: &str) -> String {
+/// One block argument. A line end in `text` starts the next line.
+fn block(name: &str, text: &str) -> String {
     let text = text.strip_suffix('\n').unwrap_or(text);
-    let mut out = String::from("  with\n");
-    for line in text.split('\n') {
-        let _ = writeln!(out, "    | {line}");
-    }
-    out
+    format!("    {name}=r\"\"\"\n{text}\n\"\"\",\n")
 }
 
-/// A statement that replaces lines `start..end` of `path`, read at `version`.
-fn replace_lines(
-    path: &str,
-    version: u64,
-    start: usize,
-    end: usize,
-    first: &str,
-    last: &str,
-    text: &str,
-) -> String {
-    format!(
-        "replace\n  file\n    | {path}@v{version}\n  target\n    | lines {start}..{end}\n  first\n    | {first}\n  last\n    | {last}\n{}end\n",
-        with_lines(text)
-    )
+/// A program of one call on `path`.
+fn one_call(verb: &str, path: &str, arguments: &str) -> String {
+    format!("{verb}(\n    file=\"{path}\",\n{arguments})\nstage()\n")
 }
 
-/// A statement that replaces one line of `path`, read at `version`.
-fn replace_line(path: &str, version: u64, line: usize, anchor: &str, text: &str) -> String {
-    replace_lines(path, version, line, line, anchor, anchor, text)
+/// A program that replaces the lines `old` of `path`.
+fn replace_line(path: &str, old: &str, text: &str) -> String {
+    let arguments = block("old", old) + &block("new", text);
+    one_call("replace", path, &arguments)
 }
 
-/// A statement that deletes lines `start..end` of `path`, read at `version`.
-fn delete_lines(
-    path: &str,
-    version: u64,
-    start: usize,
-    end: usize,
-    first: &str,
-    last: &str,
-) -> String {
-    format!(
-        "delete\n  file\n    | {path}@v{version}\n  target\n    | lines {start}..{end}\n  first\n    | {first}\n  last\n    | {last}\nend\n"
-    )
+/// A program that replaces `path` from the line `start` to the line `end`.
+fn replace_span(path: &str, start: &str, end: &str, text: &str) -> String {
+    let arguments = block("start", start) + &block("end", end) + &block("new", text);
+    one_call("replace", path, &arguments)
 }
 
-/// A statement that inserts text at place in path. A place with a locator
-/// carries its where field: "after line\n  where\n    | x".
-fn insert_at(path: &str, place: &str, text: &str) -> String {
-    format!(
-        "insert\n  file\n    | {path}\n  place\n    | {place}\n{}end\n",
-        with_lines(text)
-    )
+fn delete_lines(path: &str, old: &str) -> String {
+    one_call("delete", path, &block("old", old))
 }
 
-/// One program from statements, each ending in "end": only the last end stays.
-fn program(statements: &[String]) -> String {
-    let bodies: Vec<&str> = statements
+/// `edge` is `top` or `bottom`.
+fn insert_at(path: &str, edge: &str, text: &str) -> String {
+    let arguments = format!("    at=\"{edge}\",\n") + &block("new", text);
+    one_call("insert", path, &arguments)
+}
+
+/// One program from programs: only the last `stage()` stays.
+fn program(programs: &[String]) -> String {
+    let calls: String = programs
         .iter()
-        .map(|statement| statement.strip_suffix("end\n").unwrap_or(statement))
+        .map(|source| source.strip_suffix("stage()\n").unwrap_or(source))
         .collect();
-    format!("{}end\n", bodies.join("\n"))
+    format!("{calls}stage()\n")
 }
 
 #[test]
@@ -323,8 +300,8 @@ fn undo_rejects_when_newer_committed_tx_modified_shared_file() {
     let mut ws = Workspace::new(store);
 
     let tx_one_ops = program(&[
-        replace_line("a.txt", 1, 1, "one", "ONE\nEXTRA"),
-        replace_line("b.txt", 1, 1, "b", "B"),
+        replace_line("a.txt", "one", "ONE\nEXTRA"),
+        replace_line("b.txt", "b", "B"),
     ]);
     assert_eq!(ws.exec(&tx_one_ops, "agent-a", "tx1", false).0.exit_code, 0);
     assert_eq!(
@@ -332,7 +309,7 @@ fn undo_rejects_when_newer_committed_tx_modified_shared_file() {
         vec!["ONE", "EXTRA", "two"]
     );
 
-    let tx_two_op = replace_lines("a.txt", 2, 1, 2, "ONE", "EXTRA", "FINAL");
+    let tx_two_op = replace_line("a.txt", "ONE\nEXTRA", "FINAL");
     assert_eq!(ws.exec(&tx_two_op, "agent-b", "tx2", false).0.exit_code, 0);
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["FINAL", "two"]);
 
@@ -354,12 +331,12 @@ fn partial_reload_rejects_multi_file_staged_tx_and_prevents_undo_corruption() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "one\ntwo\n"), ("b.txt", "b\n")]);
     let mut ws = Workspace::new(store);
 
-    let tx_one_op = replace_line("a.txt", 1, 1, "one", "ONE\nEXTRA");
+    let tx_one_op = replace_line("a.txt", "one", "ONE\nEXTRA");
     assert_eq!(ws.exec(&tx_one_op, "agent-a", "tx1", false).0.exit_code, 0);
 
     let tx_two_ops = program(&[
-        replace_lines("a.txt", 2, 1, 2, "ONE", "EXTRA", "FINAL"),
-        replace_line("b.txt", 1, 1, "b", "B"),
+        replace_line("a.txt", "ONE\nEXTRA", "FINAL"),
+        replace_line("b.txt", "b", "B"),
     ]);
     assert_eq!(ws.exec(&tx_two_ops, "agent-b", "tx2", false).0.exit_code, 0);
     assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["FINAL", "two"]);
@@ -388,11 +365,11 @@ fn reload_of_all_files_in_multi_file_staged_tx_reverts_cleanly() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "one\ntwo\n"), ("b.txt", "b\n")]);
     let mut ws = Workspace::new(store);
 
-    let tx_one_op = replace_line("a.txt", 1, 1, "one", "ONE\nEXTRA");
+    let tx_one_op = replace_line("a.txt", "one", "ONE\nEXTRA");
     assert_eq!(ws.exec(&tx_one_op, "agent-a", "tx1", false).0.exit_code, 0);
     let tx_two_ops = program(&[
-        replace_lines("a.txt", 2, 1, 2, "ONE", "EXTRA", "FINAL"),
-        replace_line("b.txt", 1, 1, "b", "B"),
+        replace_line("a.txt", "ONE\nEXTRA", "FINAL"),
+        replace_line("b.txt", "b", "B"),
     ]);
     assert_eq!(ws.exec(&tx_two_ops, "agent-b", "tx2", false).0.exit_code, 0);
 
@@ -409,7 +386,7 @@ fn reload_of_all_files_in_multi_file_staged_tx_reverts_cleanly() {
 fn reload_deleted_dirty_file_evicts_buffer_reverts_tx_and_unblocks_commit() {
     let (store, disk) = MemFileStore::with_files(&[("app.txt", "alpha\nbeta\n")]);
     let mut ws = Workspace::new(store);
-    let op = replace_line("app.txt", 1, 1, "alpha", "ALPHA");
+    let op = replace_line("app.txt", "alpha", "ALPHA");
     assert_eq!(ws.exec(&op, "agent-a", "edit app", false).0.exit_code, 0);
 
     disk.lock().unwrap().remove(Path::new("app.txt"));
@@ -443,7 +420,7 @@ fn reload_deleted_dirty_file_evicts_buffer_reverts_tx_and_unblocks_commit() {
 fn ensure_loaded_deleted_dirty_file_does_not_suggest_tx_commit() {
     let (store, disk) = MemFileStore::with_files(&[("app.txt", "alpha\nbeta\n")]);
     let mut ws = Workspace::new(store);
-    let op = replace_line("app.txt", 1, 1, "alpha", "ALPHA");
+    let op = replace_line("app.txt", "alpha", "ALPHA");
     assert_eq!(ws.exec(&op, "agent-a", "edit app", false).0.exit_code, 0);
 
     disk.lock().unwrap().remove(Path::new("app.txt"));
@@ -468,7 +445,7 @@ fn reload_all_evicts_deleted_dirty_file_and_reloads_remaining() {
     let mut ws = Workspace::new(store);
     assert_eq!(
         ws.exec(
-            &replace_line("a.txt", 1, 1, "one", "ONE"),
+            &replace_line("a.txt", "one", "ONE"),
             "agent-a",
             "edit a",
             false
@@ -479,7 +456,7 @@ fn reload_all_evicts_deleted_dirty_file_and_reloads_remaining() {
     );
     assert_eq!(
         ws.exec(
-            &replace_line("b.txt", 1, 1, "two", "TWO"),
+            &replace_line("b.txt", "two", "TWO"),
             "agent-b",
             "edit b",
             false
@@ -539,7 +516,7 @@ fn bare_reload_drops_a_clean_buffer_whose_file_no_longer_loads() {
 fn bare_reload_keeps_the_error_for_a_dirty_buffer_whose_file_no_longer_loads() {
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "one\n")]);
     let mut ws = Workspace::new(store);
-    let edit = replace_line("a.txt", 1, 1, "one", "ONE");
+    let edit = replace_line("a.txt", "one", "ONE");
     assert_eq!(ws.exec(&edit, "agent-a", "edit", false).0.exit_code, 0);
     disk.lock()
         .unwrap()
@@ -562,7 +539,7 @@ fn reload_invalid_utf8_file_returns_exit_three_without_mutating_state() {
     let mut ws = Workspace::new(store);
     assert_eq!(
         ws.exec(
-            &replace_line("app.txt", 1, 1, "hello", "HELLO"),
+            &replace_line("app.txt", "hello", "HELLO"),
             "agent-a",
             "edit",
             false
@@ -608,8 +585,8 @@ fn reload_deleted_file_in_multi_file_staged_tx_respects_partial_reload_protectio
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_line("a.txt", 1, 1, "one", "ONE"),
-        replace_line("b.txt", 1, 1, "two", "TWO"),
+        replace_line("a.txt", "one", "ONE"),
+        replace_line("b.txt", "two", "TWO"),
     ]);
     assert_eq!(ws.exec(&ops, "agent-a", "multi", false).0.exit_code, 0);
 
@@ -655,7 +632,7 @@ fn reload_unreadable_file_returns_exit_three() {
     let mut ws = Workspace::new(store);
     assert_eq!(
         ws.exec(
-            &replace_line("app.txt", 1, 1, "hello", "HELLO"),
+            &replace_line("app.txt", "hello", "HELLO"),
             "agent-a",
             "edit",
             false
@@ -687,9 +664,9 @@ fn undo_succeeds_after_newer_committed_tx_on_unrelated_file() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "one\ntwo\n"), ("b.txt", "b\n")]);
     let mut ws = Workspace::new(store);
 
-    let tx_one_op = replace_line("a.txt", 1, 1, "one", "ONE\nEXTRA");
+    let tx_one_op = replace_line("a.txt", "one", "ONE\nEXTRA");
     assert_eq!(ws.exec(&tx_one_op, "agent-a", "tx1", false).0.exit_code, 0);
-    let tx_two_op = replace_line("b.txt", 1, 1, "b", "B");
+    let tx_two_op = replace_line("b.txt", "b", "B");
     assert_eq!(ws.exec(&tx_two_op, "agent-b", "tx2", false).0.exit_code, 0);
     assert_eq!(
         ws.commit(&["b.txt".into()], "human", true, false)
@@ -712,8 +689,8 @@ fn undo_rejects_after_clean_committed_file_reloaded_externally() {
     let mut ws = Workspace::new(store);
 
     let tx_one_ops = program(&[
-        replace_line("a.txt", 1, 1, "one", "ONE\nEXTRA"),
-        replace_line("b.txt", 1, 1, "b", "B"),
+        replace_line("a.txt", "one", "ONE\nEXTRA"),
+        replace_line("b.txt", "b", "B"),
     ]);
     assert_eq!(ws.exec(&tx_one_ops, "agent-a", "tx1", false).0.exit_code, 0);
     assert_eq!(
@@ -747,7 +724,7 @@ fn undo_rejects_after_clean_committed_file_reloaded_externally() {
 fn insert_into_empty_file_succeeds() {
     let (store, _) = MemFileStore::with_files(&[("empty.txt", "")]);
     let mut ws = Workspace::new(store);
-    let op = insert_at("empty.txt", "before first line", "first line\nsecond line");
+    let op = insert_at("empty.txt", "top", "first line\nsecond line");
     let (resp, _) = ws.exec(&op, "agent-a", "populate empty", false);
     assert_eq!(resp.exit_code, 0, "insert failed: {}", resp.output);
     assert_eq!(
@@ -760,14 +737,9 @@ fn insert_into_empty_file_succeeds() {
 fn insert_into_emptied_buffer_keeps_the_style_of_the_file_on_disk() {
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "a\nb\n")]);
     let mut ws = Workspace::new(store);
-    let (resp, _) = ws.exec(
-        &delete_lines("a.txt", 1, 1, 2, "a", "b"),
-        "agent-a",
-        "empty it",
-        false,
-    );
+    let (resp, _) = ws.exec(&delete_lines("a.txt", "a\nb"), "agent-a", "empty it", false);
     assert_eq!(resp.exit_code, 0, "delete failed: {}", resp.output);
-    let refill = insert_at("a.txt", "before first line", "x\ny");
+    let refill = insert_at("a.txt", "top", "x\ny");
     let (resp, _) = ws.exec(&refill, "agent-a", "refill", false);
     assert_eq!(resp.exit_code, 0, "insert failed: {}", resp.output);
 
@@ -781,7 +753,7 @@ fn insert_into_empty_file_writes_lf_lines_and_undo_restores_it() {
     let (store, disk) = MemFileStore::with_files(&[("lf.txt", ""), ("undo.txt", "")]);
     let mut ws = Workspace::new(store);
 
-    let op = insert_at("lf.txt", "before first line", "first line\nsecond line");
+    let op = insert_at("lf.txt", "top", "first line\nsecond line");
     let (resp, _) = ws.exec(&op, "agent-a", "populate empty file", false);
     assert_eq!(resp.exit_code, 0, "insert failed: {}", resp.output);
 
@@ -792,7 +764,7 @@ fn insert_into_empty_file_writes_lf_lines_and_undo_restores_it() {
         b"first line\nsecond line\n"
     );
 
-    let undo_op = insert_at("undo.txt", "before first line", "first line\nsecond line");
+    let undo_op = insert_at("undo.txt", "top", "first line\nsecond line");
     let (insert_resp, _) = ws.exec(&undo_op, "agent-a", "insert before undo", false);
     assert_eq!(
         insert_resp.exit_code, 0,
@@ -844,7 +816,7 @@ fn find_groups_hits_under_one_header_per_file() {
 fn find_header_shows_staged_buffer_version() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "one\ntwo\n"), ("b.txt", "two\n")]);
     let mut ws = Workspace::new(store);
-    let op = insert_at("a.txt", "before first line", "zero");
+    let op = insert_at("a.txt", "top", "zero");
     let (edit_resp, _) = ws.exec(&op, "agent-a", "stage", false);
     assert_eq!(
         edit_resp.exit_code, 0,
@@ -860,8 +832,12 @@ fn find_header_shows_staged_buffer_version() {
 fn find_lists_a_staged_new_file_under_the_requested_path() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "one\n")]);
     let mut ws = Workspace::new(store);
-    let program = "create\n  file\n    | sub/new.txt\n  with\n    | hello_staged_text\n\ncreate\n  file\n    | other/new.txt\n  with\n    | hello_staged_text\nend\n";
-    let (staged, _) = ws.exec(program, "agent-a", "stage", false);
+    let new = block("new", "hello_staged_text");
+    let source = program(&[
+        one_call("create", "sub/new.txt", &new),
+        one_call("create", "other/new.txt", &new),
+    ]);
+    let (staged, _) = ws.exec(&source, "agent-a", "stage", false);
     assert_eq!(staged.exit_code, 0, "create failed: {}", staged.output);
 
     let (all, _) = ws.find("hello_staged_text", &[], 20, "agent-a");
@@ -921,7 +897,7 @@ fn find_far_match_window_drops_the_indentation() {
 fn find_keeps_the_version_of_a_clean_buffer_that_matches_disk() {
     let (store, _) = MemFileStore::with_files(&[("f.txt", "one\ntwo\n")]);
     let mut ws = Workspace::new(store);
-    let edit = replace_where("f.txt", "one", "uno");
+    let edit = replace_line("f.txt", "one", "uno");
     assert_eq!(ws.exec(&edit, "agent-a", "uno", false).0.exit_code, 0);
     assert_eq!(ws.commit(&[], "agent-a", false, false).0.exit_code, 0);
 
@@ -1060,7 +1036,7 @@ fn find_strips_bom_from_line_one_of_unstaged_file() {
 fn find_strips_bom_from_line_one_of_staged_file() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "\u{FEFF}foo=1\nbar\n")]);
     let mut ws = Workspace::new(store);
-    let op = replace_where("a.txt", "bar", "baz");
+    let op = replace_line("a.txt", "bar", "baz");
     let (edit, _) = ws.exec(&op, "agent-a", "stage", false);
     assert_eq!(edit.exit_code, 0, "{}", edit.output);
 
@@ -1074,10 +1050,6 @@ fn find_keeps_line_one_of_file_without_bom() {
     assert_eq!(out, "a.txt@v1\n1:foo=1\n");
 }
 
-fn checked_replace(version: u64, line: usize, anchor: &str, text: &str) -> String {
-    replace_line("big.py", version, line, anchor, text)
-}
-
 #[test]
 fn exit_code_three_program_failure_is_not_a_rejected_edit() {
     let (store, _) = MemFileStore::with_files(&[("other.py", "alpha\nbeta\n")]);
@@ -1085,7 +1057,7 @@ fn exit_code_three_program_failure_is_not_a_rejected_edit() {
 
     let (empty, _) = ws.exec("", "agent-a", "empty", false);
     assert_eq!(empty.exit_code, 3);
-    let missing_file = checked_replace(1, 1, "alpha", "ALPHA");
+    let missing_file = replace_line("big.py", "alpha", "ALPHA");
     let (resp, events) = ws.exec(&missing_file, "agent-a", "bad", false);
     assert_eq!(resp.exit_code, 3, "{}", resp.output);
     assert!(events.is_empty());
@@ -1119,7 +1091,7 @@ fn block_replace_conflicts_when_interior_line_changed() {
     let (store, _) = MemFileStore::with_files(&[("lib.rs", source)]);
     let mut ws = Workspace::new(store);
 
-    let agent_b_op = replace_line("lib.rs", 1, 3, "let second = 2;", "    let second = 20;");
+    let agent_b_op = replace_line("lib.rs", "    let second = 2;", "    let second = 20;");
     assert_eq!(
         ws.exec(&agent_b_op, "agent-b", "update interior", false)
             .0
@@ -1127,8 +1099,13 @@ fn block_replace_conflicts_when_interior_line_changed() {
         0
     );
 
-    let block_replace_op = "replace\n  file\n    | lib.rs\n  target\n    | block brace\n  where\n    | fn compute()\n  with\n    | fn compute() {\n    |     let replaced = 0;\n    | }\nend\n";
-    let (resp, _) = ws.exec(block_replace_op, "agent-a", "replace block", false);
+    let block_replace_op = replace_span(
+        "lib.rs",
+        "fn compute() {",
+        "}",
+        "fn compute() {\n    let replaced = 0;\n}",
+    );
+    let (resp, _) = ws.exec(&block_replace_op, "agent-a", "replace block", false);
     assert_eq!(resp.exit_code, 4);
     assert!(resp.output.contains("CONFLICT"));
 }
@@ -1137,7 +1114,7 @@ fn block_replace_conflicts_when_interior_line_changed() {
 fn externally_deleted_dirty_file_returns_stale() {
     let (store, disk) = MemFileStore::with_files(&[("app.txt", "hello\n")]);
     let mut ws = Workspace::new(store);
-    let op = replace_line("app.txt", 1, 1, "hello", "world");
+    let op = replace_line("app.txt", "hello", "world");
     assert_eq!(ws.exec(&op, "agent-a", "edit", false).0.exit_code, 0);
 
     disk.lock().unwrap().remove(Path::new("app.txt"));
@@ -1156,8 +1133,8 @@ fn diff_by_actor_filters_to_requested_path_and_rejects_invalid_path() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "one\n"), ("b.txt", "alpha\n")]);
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_line("a.txt", 1, 1, "one", "ONE"),
-        replace_line("b.txt", 1, 1, "alpha", "ALPHA"),
+        replace_line("a.txt", "one", "ONE"),
+        replace_line("b.txt", "alpha", "ALPHA"),
     ]);
     assert_eq!(ws.exec(&ops, "agent-a", "edit both", false).0.exit_code, 0);
 
@@ -1176,8 +1153,12 @@ fn diff_by_actor_filters_to_requested_path_and_rejects_invalid_path() {
 fn same_file_move_and_undo_restores_original_buffer() {
     let (store, _) = MemFileStore::with_files(&[("list.txt", "one\ntwo\nthree\nfour\n")]);
     let mut ws = Workspace::new(store);
-    let move_op = "move\n  file\n    | list.txt@v1\n  target\n    | lines 1..1\n  first\n    | one\n  last\n    | one\n  to\n    | list.txt\n  place\n    | after line\n  where\n    | three\nend\n";
-    assert_eq!(ws.exec(move_op, "agent-a", "reorder", false).0.exit_code, 0);
+    let arguments = block("old", "one") + &block("after", "three");
+    let move_op = one_call("move", "list.txt", &arguments);
+    assert_eq!(
+        ws.exec(&move_op, "agent-a", "reorder", false).0.exit_code,
+        0
+    );
     assert_eq!(
         ws.buffers[Path::new("list.txt")].lines,
         vec!["two", "three", "one", "four"]
@@ -1195,8 +1176,8 @@ fn same_file_move_and_undo_restores_original_buffer() {
 fn out_of_order_undo_rejected_and_leaves_buffers_untouched() {
     let (store, _) = MemFileStore::with_files(&[("notes.txt", "first\nsecond\n")]);
     let mut ws = Workspace::new(store);
-    let op_one = replace_line("notes.txt", 1, 1, "first", "FIRST");
-    let op_two = replace_line("notes.txt", 2, 2, "second", "SECOND");
+    let op_one = replace_line("notes.txt", "first", "FIRST");
+    let op_two = replace_line("notes.txt", "second", "SECOND");
     assert_eq!(ws.exec(&op_one, "agent-a", "tx1", false).0.exit_code, 0);
     assert_eq!(ws.exec(&op_two, "agent-b", "tx2", false).0.exit_code, 0);
 
@@ -1216,8 +1197,8 @@ fn partial_commit_workspace() -> (Workspace<MemFileStore>, MemDisk) {
         MemFileStore::with_files(&[("a.txt", "a1\n"), ("b.txt", "b1\n"), ("c.txt", "c1\n")]);
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_line("a.txt", 1, 1, "a1", "A1\n"),
-        replace_line("b.txt", 1, 1, "b1", "B1\n"),
+        replace_line("a.txt", "a1", "A1\n"),
+        replace_line("b.txt", "b1", "B1\n"),
     ]);
     assert_eq!(ws.exec(&ops, "alice", "edit both", false).0.exit_code, 0);
     assert_eq!(
@@ -1251,11 +1232,11 @@ fn net_diff_aggregates_modified_files_actors_churn_and_actor_filter() {
         serde_json::from_value(empty_resp.data.expect("data")).expect("parse");
     assert_eq!(empty_list, Vec::new());
 
-    let op1 = replace_line("a.txt", 1, 2, "l2", "L2_FIRST\n");
+    let op1 = replace_line("a.txt", "l2", "L2_FIRST\n");
     assert_eq!(ws.exec(&op1, "alice", "first edit", false).0.exit_code, 0);
-    let op2 = replace_line("a.txt", 2, 2, "L2_FIRST", "L2_SECOND\n");
+    let op2 = replace_line("a.txt", "L2_FIRST", "L2_SECOND\n");
     assert_eq!(ws.exec(&op2, "bob", "second edit", false).0.exit_code, 0);
-    let op3 = replace_line("b.txt", 1, 1, "x1", "X1\n");
+    let op3 = replace_line("b.txt", "x1", "X1\n");
     assert_eq!(ws.exec(&op3, "alice", "edit b", false).0.exit_code, 0);
 
     let resp = ws.net_diff(None, None);
@@ -1351,8 +1332,8 @@ fn partial_commit_failure_records_written_files_and_emits_events() {
     let _ = workspace.peek("a.txt", Some(1), Some(1), None, "agent-a");
     let _ = workspace.peek("b.txt", Some(1), Some(1), None, "agent-b");
 
-    let op_a = replace_line("a.txt", 1, 1, "old a", "new a\n");
-    let op_b = replace_line("b.txt", 1, 1, "old b", "new b\n");
+    let op_a = replace_line("a.txt", "old a", "new a\n");
+    let op_b = replace_line("b.txt", "old b", "new b\n");
     assert_eq!(
         workspace
             .exec(&op_a, "agent-a", "edit a", false)
@@ -1407,8 +1388,8 @@ fn first_file_commit_failure_records_no_commit_and_emits_no_events() {
     let _ = workspace.peek("a.txt", Some(1), Some(1), None, "agent-a");
     let _ = workspace.peek("b.txt", Some(1), Some(1), None, "agent-b");
 
-    let op_a = replace_line("a.txt", 1, 1, "old a", "new a\n");
-    let op_b = replace_line("b.txt", 1, 1, "old b", "new b\n");
+    let op_a = replace_line("a.txt", "old a", "new a\n");
+    let op_b = replace_line("b.txt", "old b", "new b\n");
     assert_eq!(
         workspace
             .exec(&op_a, "agent-a", "edit a", false)
@@ -1509,16 +1490,8 @@ fn diff_filter_keeps_deleted_lines_starting_with_dash_dash_a() {
     ]);
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_lines(
-            "query.sql",
-            1,
-            1,
-            2,
-            "-- a/comment",
-            "SELECT 1;",
-            "SELECT 2;",
-        ),
-        replace_line("other.sql", 1, 1, "SELECT 9;", "SELECT 10;"),
+        replace_line("query.sql", "-- a/comment\nSELECT 1;", "SELECT 2;"),
+        replace_line("other.sql", "SELECT 9;", "SELECT 10;"),
     ]);
     assert_eq!(ws.exec(&ops, "agent-a", "edit sql", false).0.exit_code, 0);
 
@@ -1546,16 +1519,8 @@ fn diff_filter_ignores_deleted_header_lookalike_in_other_file() {
     ]);
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_lines(
-            "other.sql",
-            1,
-            1,
-            2,
-            "-- a/query.sql",
-            "SELECT 9;",
-            "SELECT 10;",
-        ),
-        replace_line("query.sql", 1, 1, "SELECT 1;", "SELECT 2;"),
+        replace_line("other.sql", "-- a/query.sql\nSELECT 9;", "SELECT 10;"),
+        replace_line("query.sql", "SELECT 1;", "SELECT 2;"),
     ]);
     assert_eq!(ws.exec(&ops, "agent-a", "edit sql", false).0.exit_code, 0);
 
@@ -1581,14 +1546,14 @@ fn state_seq_tracks_emitted_events_and_snapshot_view_filters_by_actor() {
     assert_eq!(peek_resp.exit_code, 0);
     assert_eq!(ws.state_seq(), peek_events.len() as u64);
 
-    let edit_op = replace_line("demo.txt", 1, 2, "beta", "BETA\n");
+    let edit_op = replace_line("demo.txt", "beta", "BETA\n");
     let (edit_resp, edit_events) = ws.exec(&edit_op, "alice", "upper beta", false);
     assert_eq!(edit_resp.exit_code, 0);
     let expected_seq = (peek_events.len() + edit_events.len()) as u64;
     assert_eq!(ws.state_seq(), expected_seq);
 
     // Trigger a conflict from bob against the edited line.
-    let conflict_op = replace_line("demo.txt", 1, 2, "beta", "OTHER\n");
+    let conflict_op = replace_span("demo.txt", "alpha", "gamma", "OTHER\n");
     let (conflict_resp, conflict_events) = ws.exec(&conflict_op, "bob", "conflicting edit", false);
     assert_eq!(conflict_resp.exit_code, 4);
     let expected_seq = expected_seq + conflict_events.len() as u64;
@@ -1611,9 +1576,9 @@ fn net_diff_by_actor_isolates_diff_counts_and_churn_on_shared_file() {
     let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
     let mut ws = workspace_with_files(&[("a.txt", content)]);
 
-    let op1 = replace_line("a.txt", 1, 1, "l1", "L1_ALICE\n");
+    let op1 = replace_line("a.txt", "l1", "L1_ALICE\n");
     assert_eq!(ws.exec(&op1, "alice", "edit line 1", false).0.exit_code, 0);
-    let op2 = replace_line("a.txt", 2, 10, "l10", "L10_BOB\n");
+    let op2 = replace_line("a.txt", "l10", "L10_BOB\n");
     assert_eq!(ws.exec(&op2, "bob", "edit line 10", false).0.exit_code, 0);
 
     let bob_resp = ws.net_diff(Some("bob"), None);
@@ -1633,9 +1598,9 @@ fn net_diff_by_actor_isolates_diff_counts_and_churn_on_shared_file() {
 #[test]
 fn net_diff_by_actor_shows_its_own_tx_diff_when_another_actor_rewrote_its_line() {
     let mut ws = workspace_with_files(&[("a.txt", "one\ntwo\nthree\n")]);
-    let alice = replace_line("a.txt", 1, 2, "two", "TWO\n");
+    let alice = replace_line("a.txt", "two", "TWO\n");
     assert_eq!(ws.exec(&alice, "alice", "upper", false).0.exit_code, 0);
-    let bob = replace_line("a.txt", 2, 2, "TWO", "2\n");
+    let bob = replace_line("a.txt", "TWO", "2\n");
     assert_eq!(ws.exec(&bob, "bob", "digit", false).0.exit_code, 0);
 
     let resp = ws.net_diff(Some("alice"), None);
@@ -1650,8 +1615,8 @@ fn net_diff_by_actor_shows_its_own_tx_diff_when_another_actor_rewrote_its_line()
 fn net_diff_excludes_already_committed_tx_after_partial_multi_file_commit() {
     let mut ws = workspace_with_files(&[("a.txt", "a1\na2\n"), ("b.txt", "b1\nb2\n")]);
 
-    let op_a = replace_line("a.txt", 1, 1, "a1", "A1_ALICE\n");
-    let op_b = replace_line("b.txt", 1, 1, "b1", "B1_ALICE\n");
+    let op_a = replace_line("a.txt", "a1", "A1_ALICE\n");
+    let op_b = replace_line("b.txt", "b1", "B1_ALICE\n");
     assert_eq!(
         ws.exec(&program(&[op_a, op_b]), "alice", "edit both", false)
             .0
@@ -1662,7 +1627,7 @@ fn net_diff_excludes_already_committed_tx_after_partial_multi_file_commit() {
     let (commit_resp, _) = ws.commit(&["a.txt".into()], "alice", true, false);
     assert_eq!(commit_resp.exit_code, 0);
 
-    let op_a2 = replace_line("a.txt", 2, 2, "a2", "A2_BOB\n");
+    let op_a2 = replace_line("a.txt", "a2", "A2_BOB\n");
     assert_eq!(
         ws.exec(&op_a2, "bob", "edit a after commit", false)
             .0
@@ -1692,22 +1657,14 @@ fn net_diff_excludes_already_committed_tx_after_partial_multi_file_commit() {
 #[test]
 fn net_diff_by_actor_counts_lines_starting_with_diff_header_prefixes() {
     let mut ws = workspace_with_files(&[("query.sql", "-- a/comment\nSELECT 1;\nkeep\ntail\n")]);
-    let alice_op = replace_lines(
-        "query.sql",
-        1,
-        1,
-        2,
-        "-- a/comment",
-        "SELECT 1;",
-        "++ b/replacement",
-    );
+    let alice_op = replace_line("query.sql", "-- a/comment\nSELECT 1;", "++ b/replacement");
     assert_eq!(
         ws.exec(&alice_op, "alice", "replace header-like lines", false)
             .0
             .exit_code,
         0
     );
-    let bob_op = replace_line("query.sql", 2, 3, "tail", "TAIL\n");
+    let bob_op = replace_line("query.sql", "tail", "TAIL\n");
     assert_eq!(ws.exec(&bob_op, "bob", "edit tail", false).0.exit_code, 0);
 
     let alice_resp = ws.net_diff(Some("alice"), None);
@@ -1725,11 +1682,11 @@ fn net_diff_by_actor_nets_repeated_edits_and_rebases_hunk_lines_on_shared_file()
     let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
     let mut ws = workspace_with_files(&[("shared.txt", content)]);
 
-    let op1 = replace_line("shared.txt", 1, 1, "l1", "A_TEMP\n");
+    let op1 = replace_line("shared.txt", "l1", "A_TEMP\n");
     assert_eq!(ws.exec(&op1, "alice", "temp edit", false).0.exit_code, 0);
-    let op2 = replace_line("shared.txt", 2, 1, "A_TEMP", "A_FINAL\n");
+    let op2 = replace_line("shared.txt", "A_TEMP", "A_FINAL\n");
     assert_eq!(ws.exec(&op2, "alice", "final edit", false).0.exit_code, 0);
-    let op3 = replace_line("shared.txt", 3, 10, "l10", "B_FINAL\n");
+    let op3 = replace_line("shared.txt", "l10", "B_FINAL\n");
     assert_eq!(ws.exec(&op3, "bob", "bob edit", false).0.exit_code, 0);
 
     let alice_resp = ws.net_diff(Some("alice"), None);
@@ -1750,14 +1707,14 @@ fn net_diff_by_actor_reports_current_line_numbers_after_other_actor_inserts_abov
     let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
     let mut ws = workspace_with_files(&[("shifted.txt", content)]);
 
-    let alice_op = replace_line("shifted.txt", 1, 10, "l10", "L10_ALICE\n");
+    let alice_op = replace_line("shifted.txt", "l10", "L10_ALICE\n");
     assert_eq!(
         ws.exec(&alice_op, "alice", "edit line 10", false)
             .0
             .exit_code,
         0
     );
-    let bob_op = insert_at("shifted.txt", "before first line", "b1\nb2\nb3\nb4\nb5");
+    let bob_op = insert_at("shifted.txt", "top", "b1\nb2\nb3\nb4\nb5");
     assert_eq!(
         ws.exec(&bob_op, "bob", "insert 5 lines above", false)
             .0
@@ -1820,8 +1777,8 @@ fn undo_refuses_when_one_tx_file_was_committed() {
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_line("a.txt", 1, 1, "a", "A"),
-        replace_line("b.txt", 1, 1, "b", "B"),
+        replace_line("a.txt", "a", "A"),
+        replace_line("b.txt", "b", "B"),
     ]);
     assert_eq!(ws.exec(&ops, "agent", "both", false).0.exit_code, 0);
     assert_eq!(
@@ -1854,8 +1811,8 @@ fn undo_reverts_multi_file_tx_when_nothing_was_committed() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_line("a.txt", 1, 1, "a", "A"),
-        replace_line("b.txt", 1, 1, "b", "B"),
+        replace_line("a.txt", "a", "A"),
+        replace_line("b.txt", "b", "B"),
     ]);
     assert_eq!(ws.exec(&ops, "agent", "both", false).0.exit_code, 0);
 
@@ -1878,8 +1835,8 @@ fn commit_temp_file_failure_writes_no_file() {
     fs::write(root.join("sub/b.txt"), b"b\n").expect("write b");
     let mut ws = Workspace::new(OsFileStore::new(&root).expect("init store"));
     let ops = program(&[
-        replace_line("a.txt", 1, 1, "a", "A"),
-        replace_line("sub/b.txt", 1, 1, "b", "B"),
+        replace_line("a.txt", "a", "A"),
+        replace_line("sub/b.txt", "b", "B"),
     ]);
     assert_eq!(ws.exec(&ops, "agent", "both", false).0.exit_code, 0);
 
@@ -1905,8 +1862,8 @@ fn partial_commit_error_lists_written_files() {
     let store = FailingWriteStore::new(inner, &["b.txt"], "disk full");
     let mut ws = Workspace::new(store);
     let ops = program(&[
-        replace_line("a.txt", 1, 1, "a", "A"),
-        replace_line("b.txt", 1, 1, "b", "B"),
+        replace_line("a.txt", "a", "A"),
+        replace_line("b.txt", "b", "B"),
     ]);
     assert_eq!(ws.exec(&ops, "agent", "both", false).0.exit_code, 0);
 
@@ -1924,24 +1881,15 @@ fn partial_commit_error_lists_written_files() {
 fn commit_prunes_history_and_old_version_conflicts() {
     let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\nl2\nl3\n")]);
     let mut ws = Workspace::new(store);
+    assert_eq!(ws.peek("a.txt", None, None, None, "agent").0.exit_code, 0);
     for round in 1..=300 {
-        let version = ws
-            .buffers
-            .get(Path::new("a.txt"))
-            .map_or(1, |buf| buf.version);
-        let op = replace_line(
-            "a.txt",
-            version,
-            1,
-            &format!("x{}", round - 1),
-            &format!("x{round}"),
-        );
+        let op = replace_line("a.txt", &format!("x{}", round - 1), &format!("x{round}"));
         assert_eq!(ws.exec(&op, "agent", "edit", false).0.exit_code, 0);
     }
     assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
     assert!(ws.buffers[Path::new("a.txt")].history.len() <= 256);
 
-    let stale = replace_line("a.txt", 1, 2, "l2", "L2");
+    let stale = replace_span("a.txt", "l2", "l3", "L2\nl3");
     let (resp, _) = ws.exec(&stale, "agent", "stale", false);
     assert_ne!(resp.exit_code, 0);
     assert!(resp.output.contains("pruned"), "{}", resp.output);
@@ -1952,17 +1900,7 @@ fn commit_keeps_only_newest_finished_transactions() {
     let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\n")]);
     let mut ws = Workspace::new(store);
     for round in 1..=1100 {
-        let version = ws
-            .buffers
-            .get(Path::new("a.txt"))
-            .map_or(1, |buf| buf.version);
-        let op = replace_line(
-            "a.txt",
-            version,
-            1,
-            &format!("x{}", round - 1),
-            &format!("x{round}"),
-        );
+        let op = replace_line("a.txt", &format!("x{}", round - 1), &format!("x{round}"));
         assert_eq!(ws.exec(&op, "agent", "edit", false).0.exit_code, 0);
         assert_eq!(ws.commit(&[], "human", true, false).0.exit_code, 0);
     }
@@ -1976,11 +1914,7 @@ fn undo_keeps_only_newest_finished_transactions() {
     let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\n")]);
     let mut ws = Workspace::new(store);
     for round in 1..=1100 {
-        let version = ws
-            .buffers
-            .get(Path::new("a.txt"))
-            .map_or(1, |buf| buf.version);
-        let op = replace_line("a.txt", version, 1, "x0", &format!("x{round}"));
+        let op = replace_line("a.txt", "x0", &format!("x{round}"));
         assert_eq!(ws.exec(&op, "agent", "edit", false).0.exit_code, 0);
         assert_eq!(ws.undo(None, "agent").0.exit_code, 0);
     }
@@ -1995,17 +1929,7 @@ fn reload_reverting_many_staged_txs_keeps_log_bounded() {
     let (store, _disk) = MemFileStore::with_files(&[("a.txt", "x0\n")]);
     let mut ws = Workspace::new(store);
     for round in 1..=1100 {
-        let version = ws
-            .buffers
-            .get(Path::new("a.txt"))
-            .map_or(1, |buf| buf.version);
-        let op = replace_line(
-            "a.txt",
-            version,
-            1,
-            &format!("x{}", round - 1),
-            &format!("x{round}"),
-        );
+        let op = replace_line("a.txt", &format!("x{}", round - 1), &format!("x{round}"));
         assert_eq!(ws.exec(&op, "agent", "edit", false).0.exit_code, 0);
     }
     let (resp, _) = ws.reload(&[]);
@@ -2027,7 +1951,7 @@ fn symlink_commit_setup(tag: &str) -> (PathBuf, Workspace<crate::store::OsFileSt
     fs::write(base.join("outside/f.txt"), b"x\n").expect("write outside");
     let store = crate::store::OsFileStore::new(&base.join("root")).expect("init store");
     let mut ws = Workspace::new(store);
-    let ops = replace_line("sub/f.txt", 1, 1, "x", "y");
+    let ops = replace_line("sub/f.txt", "x", "y");
     assert_eq!(ws.exec(&ops, "agent", "edit", false).0.exit_code, 0);
     (base, ws)
 }
@@ -2067,8 +1991,8 @@ fn commit_without_symlink_swap_still_writes() {
 fn two_actor_workspace() -> Workspace<MemFileStore> {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
     let mut ws = Workspace::new(store);
-    let alice = replace_line("a.txt", 1, 1, "a", "A");
-    let bob = replace_line("b.txt", 1, 1, "b", "B");
+    let alice = replace_line("a.txt", "a", "A");
+    let bob = replace_line("b.txt", "b", "B");
     assert_eq!(ws.exec(&alice, "alice", "a", false).0.exit_code, 0);
     assert_eq!(ws.exec(&bob, "bob", "b", false).0.exit_code, 0);
     ws
@@ -2107,12 +2031,7 @@ fn staging_an_edit_shares_the_base_lines_of_the_old_buffer() {
     let mut ws = workspace_with_files(&[("a.txt", "one\ntwo\n")]);
     let _ = ws.peek("a.txt", Some(1), Some(2), None, "agent");
     let base = Arc::clone(&ws.buffers[Path::new("a.txt")].base_lines);
-    let (resp, _) = ws.exec(
-        &replace_line("a.txt", 1, 1, "one", "ONE"),
-        "agent",
-        "edit",
-        false,
-    );
+    let (resp, _) = ws.exec(&replace_line("a.txt", "one", "ONE"), "agent", "edit", false);
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
     assert!(Arc::ptr_eq(
         &base,
@@ -2134,7 +2053,7 @@ fn silent_reload_rejects_an_edit_from_before_the_reload() {
         .unwrap()
         .insert(PathBuf::from("f.txt"), b"item 0\nitem 1\nitem 2\n".to_vec());
 
-    let op = replace_line("f.txt", 1, 2, "item", "item X");
+    let op = replace_span("f.txt", "item 1", "item 2", "item X");
     let (resp, _) = ws.exec(&op, "agent", "stale edit", false);
     assert_ne!(resp.exit_code, 0, "{}", resp.output);
     assert!(resp.output.contains("v1"), "{}", resp.output);
@@ -2159,7 +2078,7 @@ fn explicit_reload_rejects_an_edit_from_before_the_reload() {
         .insert(PathBuf::from("f.txt"), b"item 0\nitem 1\nitem 2\n".to_vec());
     assert_eq!(ws.reload(&["f.txt".into()]).0.exit_code, 0);
 
-    let op = replace_line("f.txt", 1, 2, "item", "item X");
+    let op = replace_span("f.txt", "item 1", "item 2", "item X");
     let (resp, _) = ws.exec(&op, "agent", "stale edit", false);
     assert_ne!(resp.exit_code, 0, "{}", resp.output);
     assert!(
@@ -2176,9 +2095,9 @@ fn explicit_reload_rejects_an_edit_from_before_the_reload() {
 #[test]
 fn commit_finishes_transactions_that_cancel_each_other_out() {
     let mut ws = workspace_with_files(&[("a.txt", "a\n")]);
-    let up = replace_line("a.txt", 1, 1, "a", "A");
+    let up = replace_line("a.txt", "a", "A");
     assert_eq!(ws.exec(&up, "agent", "up", false).0.exit_code, 0);
-    let down = replace_line("a.txt", 2, 1, "A", "a");
+    let down = replace_line("a.txt", "A", "a");
     assert_eq!(ws.exec(&down, "agent", "down", false).0.exit_code, 0);
 
     let (resp, events) = ws.commit(&[], "human", true, false);
@@ -2196,9 +2115,9 @@ fn commit_finishes_transactions_that_cancel_each_other_out() {
 #[test]
 fn commit_by_path_finishes_transactions_that_cancel_each_other_out() {
     let mut ws = workspace_with_files(&[("a.txt", "a\n")]);
-    let up = replace_line("a.txt", 1, 1, "a", "A");
+    let up = replace_line("a.txt", "a", "A");
     assert_eq!(ws.exec(&up, "agent", "up", false).0.exit_code, 0);
-    let down = replace_line("a.txt", 2, 1, "A", "a");
+    let down = replace_line("a.txt", "A", "a");
     assert_eq!(ws.exec(&down, "agent", "down", false).0.exit_code, 0);
 
     let (resp, _) = ws.commit(&["a.txt".into()], "human", true, false);
@@ -2251,7 +2170,7 @@ fn retargeting_workspace() -> Workspace<RetargetStore> {
 #[test]
 fn a_retargeted_path_never_stages_on_the_file_it_resolves_to_later() {
     let mut ws = retargeting_workspace();
-    let op = replace_line("link", 1, 1, "one", "ONE");
+    let op = replace_line("link", "one", "ONE");
     let (resp, _) = ws.exec(&op, "agent", "edit", false);
     assert_eq!(resp.exit_code, 3, "{}", resp.output);
     assert!(resp.output.contains("cannot be loaded"), "{}", resp.output);
@@ -2263,11 +2182,11 @@ fn a_retargeted_path_never_stages_on_the_file_it_resolves_to_later() {
 fn shared_file_workspace() -> (Workspace<MemFileStore>, MemDisk) {
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "a1\na2\n"), ("b.txt", "b1\n")]);
     let mut ws = Workspace::new(store);
-    let alice = replace_line("a.txt", 1, 1, "a1", "A1\n");
+    let alice = replace_line("a.txt", "a1", "A1\n");
     assert_eq!(ws.exec(&alice, "alice", "a1", false).0.exit_code, 0);
     let bob = program(&[
-        replace_line("a.txt", 1, 2, "a2", "A2\n"),
-        replace_line("b.txt", 1, 1, "b1", "B1\n"),
+        replace_line("a.txt", "a2", "A2\n"),
+        replace_line("b.txt", "b1", "B1\n"),
     ]);
     assert_eq!(ws.exec(&bob, "bob", "a2 b1", false).0.exit_code, 0);
     (ws, disk)
@@ -2302,9 +2221,9 @@ fn commit_all_writes_every_actors_staged_edits() {
 fn bare_commit_takes_only_the_files_the_actor_staged() {
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "a1\n"), ("b.txt", "b1\n")]);
     let mut ws = Workspace::new(store);
-    let alice = replace_line("a.txt", 1, 1, "a1", "A1\n");
+    let alice = replace_line("a.txt", "a1", "A1\n");
     assert_eq!(ws.exec(&alice, "alice", "a", false).0.exit_code, 0);
-    let bob = replace_line("b.txt", 1, 1, "b1", "B1\n");
+    let bob = replace_line("b.txt", "b1", "B1\n");
     assert_eq!(ws.exec(&bob, "bob", "b", false).0.exit_code, 0);
 
     let (resp, _) = ws.commit(&[], "alice", false, false);
@@ -2318,19 +2237,11 @@ fn bare_commit_takes_only_the_files_the_actor_staged() {
     assert_eq!(ws.tx_log[1].status, TxStatus::Staged);
 }
 
-/// A text-anchored `replace` of the one line that contains `anchor`.
-fn replace_where(path: &str, anchor: &str, text: &str) -> String {
-    format!(
-        "replace\n  file\n    | {path}\n  target\n    | line\n  where\n    | {anchor}\n{}end\n",
-        with_lines(text)
-    )
-}
-
 #[test]
 fn find_after_an_external_edit_keeps_the_version_rising() {
     let (store, disk) = MemFileStore::with_files(&[("f.txt", "l1\nl2\nl3\n")]);
     let mut ws = Workspace::new(store);
-    let bob_l1 = replace_where("f.txt", "l1", "b1");
+    let bob_l1 = replace_line("f.txt", "l1", "b1");
     assert_eq!(ws.exec(&bob_l1, "bob", "b1", false).0.exit_code, 0);
     assert_eq!(ws.commit(&[], "bob", false, false).0.exit_code, 0);
     assert_eq!(ws.peek("f.txt", None, None, None, "alice").0.exit_code, 0);
@@ -2340,9 +2251,14 @@ fn find_after_an_external_edit_keeps_the_version_rising() {
 
     let (found, _) = ws.find("l4", &[], 20, "carol");
     assert!(!found.output.contains("f.txt@v1"), "{}", found.output);
-    let bob_l3 = replace_where("f.txt", "l3", "B3");
+    let bob_l3 = replace_line("f.txt", "l3", "B3");
     assert_eq!(ws.exec(&bob_l3, "bob", "B3", false).0.exit_code, 0);
-    let (stale, _) = ws.exec(&replace_where("f.txt", "B3", "A3"), "alice", "A3", false);
+    let (stale, _) = ws.exec(
+        &replace_span("f.txt", "b1", "B3", "A3"),
+        "alice",
+        "A3",
+        false,
+    );
     assert_eq!(stale.exit_code, 4, "{}", stale.output);
 }
 
@@ -2351,13 +2267,13 @@ fn bare_commits_ignore_a_staged_tx_whose_file_is_already_written() {
     let (store, disk) = MemFileStore::with_files(&[("f.txt", "f1\nf2\n"), ("g.txt", "g1\n")]);
     let mut ws = Workspace::new(store);
     let xavier = program(&[
-        replace_line("f.txt", 1, 1, "f1", "F1"),
-        replace_line("g.txt", 1, 1, "g1", "G1"),
+        replace_line("f.txt", "f1", "F1"),
+        replace_line("g.txt", "g1", "G1"),
     ]);
     assert_eq!(ws.exec(&xavier, "x", "f g", false).0.exit_code, 0);
     let (partial, _) = ws.commit(&["f.txt".into()], "x", false, false);
     assert_eq!(partial.exit_code, 0, "{}", partial.output);
-    let yara = replace_where("f.txt", "f2", "F2");
+    let yara = replace_line("f.txt", "f2", "F2");
     assert_eq!(ws.exec(&yara, "y", "f2", false).0.exit_code, 0);
 
     let (by_y, _) = ws.commit(&[], "y", false, false);
@@ -2375,12 +2291,12 @@ fn a_partial_read_does_not_vouch_for_lines_it_did_not_show() {
     let mut ws = Workspace::new(store);
     let (found, _) = ws.find("foo", &[], 20, "alice");
     assert!(found.output.contains("4:foo = 1"), "{}", found.output);
-    let bob = replace_where("f.txt", "foo = 1", "foo = 2");
+    let bob = replace_line("f.txt", "foo = 1", "foo = 2");
     assert_eq!(ws.exec(&bob, "bob", "foo 2", false).0.exit_code, 0);
     let (head, _) = ws.peek("f.txt", Some(1), Some(2), None, "alice");
     assert_eq!(head.exit_code, 0, "{}", head.output);
 
-    let alice = replace_where("f.txt", "foo =", "foo = 3");
+    let alice = replace_span("f.txt", "l3", "foo = 2", "l3\nfoo = 3");
     let (stale, _) = ws.exec(&alice, "alice", "foo 3", false);
     assert_eq!(stale.exit_code, 4, "{}", stale.output);
     let (changed, _) = ws.peek("f.txt", Some(4), Some(4), None, "alice");
@@ -2404,7 +2320,12 @@ fn a_partial_read_after_a_reload_moves_the_read_version() {
     let (head, _) = ws.peek("f.txt", Some(1), Some(2), None, "alice");
     assert_eq!(head.exit_code, 0, "{}", head.output);
 
-    let (edit, _) = ws.exec(&replace_where("f.txt", "a1", "A1"), "alice", "a1", false);
+    let (edit, _) = ws.exec(
+        &replace_span("f.txt", "a1", "a2", "A1\na2"),
+        "alice",
+        "a1",
+        false,
+    );
     assert_eq!(edit.exit_code, 0, "{}", edit.output);
 }
 
@@ -2412,10 +2333,10 @@ fn a_partial_read_after_a_reload_moves_the_read_version() {
 fn text_written_into_a_committed_empty_bom_file_has_no_bom() {
     let (store, disk) = MemFileStore::with_files(&[("b.txt", "\u{FEFF}a\n")]);
     let mut ws = Workspace::new(store);
-    let empty = delete_lines("b.txt", 1, 1, 1, "a", "a");
+    let empty = delete_lines("b.txt", "a");
     assert_eq!(ws.exec(&empty, "alice", "empty", false).0.exit_code, 0);
     assert_eq!(ws.commit(&[], "alice", false, false).0.exit_code, 0);
-    let fill = insert_at("b.txt", "after last line", "x");
+    let fill = insert_at("b.txt", "bottom", "x");
     let (filled, _) = ws.exec(&fill, "alice", "fill", false);
     assert_eq!(filled.exit_code, 0, "{}", filled.output);
     assert_eq!(ws.commit(&[], "alice", false, false).0.exit_code, 0);
@@ -2460,7 +2381,7 @@ fn agents_report_the_oldest_and_newest_known_time_of_each_actor() {
 fn exec_refuses_a_write_into_git_or_claude_and_still_reads_there() {
     let mut ws = workspace_with_files(&[(".git/config", "[core]\n")]);
     for path in [".git/config", "sub/.GIT/config", ".claude/settings.json"] {
-        let op = format!("create\n  file\n    | {path}.new\n  with\n    | x\nend\n");
+        let op = one_call("create", &format!("{path}.new"), &block("new", "x"));
         let (resp, _) = ws.exec(&op, "a", "poc", false);
         assert_eq!(resp.exit_code, 3, "{path}: {}", resp.output);
     }
@@ -2472,7 +2393,7 @@ fn exec_refuses_a_write_into_git_or_claude_and_still_reads_there() {
 fn commit_refuses_a_protected_path_that_exec_did_not_stage() {
     let (store, disk) = MemFileStore::with_files(&[("a.txt", "one\n")]);
     let mut ws = Workspace::new(store);
-    let op = program(&[replace_line("a.txt", 1, 1, "one", "ONE")]);
+    let op = program(&[replace_line("a.txt", "one", "ONE")]);
     let (staged, _) = ws.exec(&op, "a", "edit", false);
     assert_eq!(staged.exit_code, 0, "{}", staged.output);
     // As a state database from another machine would hold it.

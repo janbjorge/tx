@@ -38,8 +38,8 @@ Only find and new of sub are on one line: find=r"""old_name""".
              in exactly one place. If they are in several, add lines above or
              below them. replace must write those in new too. delete and move
              take every quoted line, so delete one of several copies with
-             replace. With before= and start= add lines below only, and with
-             after= lines above only.
+             replace. With before= add lines below only, and with after= lines above
+             only. With start= add only lines above the end lines, or use old.
   start, end in the place of old, for a long span: start=, then end=. The span
              goes from the start lines down to the first end lines below them,
              and holds both: with the closing } of a function as end, that } is

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="332" viewBox="0 0 720 332" role="img" aria-labelledby="t d">
-  <title id="t">move transfers a target block to another place or file without repeating its text</title>
-  <desc id="d">The move statement selects the indent block starting at def parse_kv_pairs( in pipeline.py and moves it to after last line in parsers.py. In the result, the block is removed from pipeline.py and appended unchanged to the end of parsers.py.</desc>
+  <title id="t">move transfers quoted lines to another place or file without repeating them</title>
+  <desc id="d">The move call takes the span from start def parse_kv_pairs(line): to end return dict(p.split("=")) in pipeline.py to the bottom of parsers.py. In the result, the lines are removed from pipeline.py and appended unchanged to the end of parsers.py.</desc>
   <style>
   text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:15px}
   .mono{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:12.5px}
@@ -39,8 +39,8 @@
   <marker id="m-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fillacc" d="M1 1.5 9 5 1 8.5z"/></marker>
   </defs>
   <rect class="canvas" x="0.5" y="0.5" width="719" height="331" rx="10"/>
-  <text x="24" y="36" class="title">move: transfer a target without repeating its text</text>
-  <text x="24" y="58" class="s muted">Works within one file or across two files. Takes one source file.</text>
+  <text x="24" y="36" class="title">move: transfer lines without writing them again</text>
+  <text x="24" y="58" class="s muted">move(file, start, end, to="parsers.py", at="bottom")</text>
 
   <text x="24" y="88" class="lbl muted">SOURCE: pipeline.py</text>
   <rect class="box" x="24" y="96" width="302" height="128" rx="8"/>
@@ -72,7 +72,7 @@
   <text x="424" y="121" class="mono ink2">from parsers import load</text>
   <text x="406" y="143" class="mono muted num">2</text>
   <text x="424" y="143" class="mono ink2">def run(path): ...</text>
-  <text x="406" y="166" class="s muted">block removed from source</text>
+  <text x="406" y="166" class="s muted">lines removed from source</text>
 
   <text x="394" y="204" class="lbl acc">AFTER: parsers.py</text>
   <rect class="box" x="394" y="212" width="302" height="100" rx="8"/>

@@ -116,20 +116,26 @@ fn text(out: &Output) -> String {
     String::from_utf8_lossy(if error { &out.stderr } else { &out.stdout }).into_owned()
 }
 
-/// A `replace` of one line read at a version, with one or more new lines.
-fn replace_line(file: &str, line: usize, anchor: &str, new_lines: &[&str]) -> String {
-    let mut program = format!(
-        "replace\n  file\n    | {file}\n  target\n    | lines {line}..{line}\n  first\n    | {anchor}\n  last\n    | {anchor}\n  with\n"
-    );
-    for text in new_lines {
-        let _ = writeln!(program, "    | {text}");
-    }
-    program.push_str("end\n");
-    program
+/// A `replace` of one line with one or more new lines.
+fn replace_line(file: &str, old: &str, new_lines: &[&str]) -> String {
+    let new = new_lines.join("\n");
+    format!(
+        "replace(\n    file=\"{file}\",\n    old=r\"\"\"\n{old}\n\"\"\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\nstage()\n"
+    )
+}
+
+/// A `delete` of a span. It does not quote its middle, so tx checks it
+/// against the last read of the actor.
+fn delete_span(file: &str, start: &str, end: &str) -> String {
+    format!(
+        "delete(\n    file=\"{file}\",\n    start=r\"\"\"\n{start}\n\"\"\",\n    end=r\"\"\"\n{end}\n\"\"\",\n)\nstage()\n"
+    )
 }
 
 fn append_x(file: &str) -> String {
-    format!("insert\n  file\n    | {file}\n  place\n    | after last line\n  with\n    | x\nend\n")
+    format!(
+        "insert(\n    file=\"{file}\",\n    at=\"bottom\",\n    new=r\"\"\"\nx\n\"\"\",\n)\nstage()\n"
+    )
 }
 
 const NOTHING_STAGED_TAIL: &str = "error: program rejected with 1 error; nothing staged\n";
@@ -139,7 +145,7 @@ fn exec_stages_without_touching_disk_and_commit_writes_disk() {
     let repo = Repo::new("stage-commit");
     repo.write("notes.txt", "one\ntwo\nthree\n");
 
-    let staged = repo.exec("alice", &replace_line("notes.txt@v1", 2, "two", &["TWO"]));
+    let staged = repo.exec("alice", &replace_line("notes.txt", "two", &["TWO"]));
     assert_eq!(staged.status.code(), Some(0), "{}", text(&staged));
     assert_eq!(
         text(&staged),
@@ -159,7 +165,7 @@ fn exec_stages_without_touching_disk_and_commit_writes_disk() {
 fn staged_edits_survive_across_processes() {
     let repo = Repo::new("survive");
     repo.write("notes.txt", "one\ntwo\nthree\n");
-    let staged = repo.exec("alice", &replace_line("notes.txt@v1", 2, "two", &["TWO"]));
+    let staged = repo.exec("alice", &replace_line("notes.txt", "two", &["TWO"]));
     assert_eq!(staged.status.code(), Some(0), "{}", text(&staged));
 
     let expected_status = format!(
@@ -174,10 +180,7 @@ fn staged_edits_survive_across_processes() {
 
     assert_eq!(repo.read("notes.txt"), "one\ntwo\nthree\n");
     // The version read by an earlier process is still valid for a new edit.
-    let next = repo.exec(
-        "alice",
-        &replace_line("notes.txt@v2", 3, "three", &["THREE"]),
-    );
+    let next = repo.exec("alice", &replace_line("notes.txt", "three", &["THREE"]));
     assert_eq!(next.status.code(), Some(0), "{}", text(&next));
     assert_eq!(
         repo.ok("alice", &["commit"]),
@@ -193,14 +196,11 @@ fn two_actors_on_separate_spans_both_apply_and_line_numbers_rebase() {
 
     let first = repo.exec(
         "bot-a",
-        &replace_line("notes.txt@v1", 1, "line1", &["LINE1", "EXTRA"]),
+        &replace_line("notes.txt", "line1", &["LINE1", "EXTRA"]),
     );
     assert_eq!(first.status.code(), Some(0), "{}", text(&first));
     // bot-b read v1; its line 5 is line 6 after bot-a's extra line.
-    let second = repo.exec(
-        "bot-b",
-        &replace_line("notes.txt@v1", 5, "line5", &["LINE5"]),
-    );
+    let second = repo.exec("bot-b", &replace_line("notes.txt", "line5", &["LINE5"]));
     assert_eq!(second.status.code(), Some(0), "{}", text(&second));
     assert_eq!(
         text(&second),
@@ -218,19 +218,23 @@ fn two_actors_on_separate_spans_both_apply_and_line_numbers_rebase() {
 }
 
 #[test]
-fn overlapping_edit_on_an_old_version_conflicts_with_exit_4_and_stages_nothing() {
+fn overlapping_edit_without_a_new_read_conflicts_with_exit_4_and_stages_nothing() {
     let repo = Repo::new("overlap");
     repo.write("notes.txt", "one\ntwo\nthree\n");
-    let first = repo.exec("alice", &replace_line("notes.txt@v1", 2, "two", &["TWO"]));
+    let first = repo.exec("alice", &replace_line("notes.txt", "two", &["TWO"]));
     assert_eq!(first.status.code(), Some(0), "{}", text(&first));
 
-    // An overlap with a staged edit is a conflict, exit 4.
-    let clash = repo.exec("bob", &replace_line("notes.txt@v1", 2, "two", &["CLASH"]));
+    // The quoted line is no longer in the buffer, so the program fails.
+    let gone = repo.exec("bob", &replace_line("notes.txt", "two", &["CLASH"]));
+    assert_eq!(gone.status.code(), Some(3), "{}", text(&gone));
+
+    // A span does not quote its middle: an overlap is a conflict, exit 4.
+    let clash = repo.exec("bob", &delete_span("notes.txt", "one", "three"));
     assert_eq!(clash.status.code(), Some(4), "{}", text(&clash));
     let clash_text = text(&clash);
     assert!(
         clash_text.starts_with(
-            "error: CONFLICT notes.txt@v2 (tx#1 alice): overlapping edit at 2..2 conflicts with 2..2\n"
+            "error: CONFLICT notes.txt@v2 (tx#1 alice): overlapping edit at 2..2 conflicts with 1..3"
         ),
         "{clash_text}"
     );
@@ -252,14 +256,14 @@ fn external_write_under_a_dirty_buffer_is_stale_with_exit_4_and_stages_nothing()
     repo.write("config.toml", "port = 8080\nhost = a\n");
     let staged = repo.exec(
         "alice",
-        &replace_line("config.toml@v1", 1, "port", &["port = 9090"]),
+        &replace_line("config.toml", "port = 8080", &["port = 9090"]),
     );
     assert_eq!(staged.status.code(), Some(0), "{}", text(&staged));
 
     repo.write("config.toml", "port = 7070\nhost = a\n");
     let stale = repo.exec(
         "alice",
-        &replace_line("config.toml@v2", 2, "host", &["host = b"]),
+        &replace_line("config.toml", "host = a", &["host = b"]),
     );
     assert_eq!(stale.status.code(), Some(4), "{}", text(&stale));
     let stale_text = text(&stale);
@@ -278,11 +282,26 @@ fn external_write_under_a_dirty_buffer_is_stale_with_exit_4_and_stages_nothing()
 }
 
 #[test]
-fn failing_check_exits_3_and_changes_no_buffer() {
+fn failing_sub_exits_3_and_changes_no_buffer() {
     let repo = Repo::new("check-fails");
     repo.write("a.txt", "alpha\nbeta\n");
     repo.write("b.txt", "gamma\n");
-    let program = "replace\n  file\n    | a.txt\n  target\n    | line\n  where\n    | alpha\n  with\n    | ALPHA\n\nsub\n  file\n    | b.txt\n  target\n    | all lines\n  find\n    | gamma\n  with\n    | GAMMA\n  expect\n    | 2\nend\n";
+    let program = r#"replace(
+    file="a.txt",
+    old=r"""
+alpha
+""",
+    new=r"""
+ALPHA
+""",
+)
+sub(
+    files=["b.txt"],
+    find=r"""delta""",
+    new=r"""GAMMA""",
+)
+stage()
+"#;
 
     let out = repo.exec("alice", program);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
@@ -301,13 +320,18 @@ fn bad_notation_exits_3_and_stages_nothing() {
     let repo = Repo::new("bad-notation");
     repo.write("a.txt", "alpha\n");
 
-    let out = repo.exec("alice", "replace\n  file\n    | a.txt\nend\n");
+    let out = repo.exec(
+        "alice",
+        r#"replace(
+    file="a.txt",
+)
+stage()
+"#,
+    );
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     let out_text = text(&out);
     assert!(
-        out_text.starts_with(
-            "error: replace statement has no \u{60}target\u{60} field\n --> program:4\n"
-        ),
+        out_text.starts_with("error: replace has no argument old\n --> program:3\n"),
         "{out_text}"
     );
     assert!(out_text.ends_with(NOTHING_STAGED_TAIL), "{out_text}");
@@ -327,9 +351,9 @@ fn undo_reverts_own_latest_and_a_bare_undo_refuses_another_actors() {
     let repo = Repo::new("undo");
     repo.write("a.txt", "alpha\n");
     repo.write("b.txt", "beta\n");
-    let first = repo.exec("alice", &replace_line("a.txt@v1", 1, "alpha", &["ALPHA"]));
+    let first = repo.exec("alice", &replace_line("a.txt", "alpha", &["ALPHA"]));
     assert_eq!(first.status.code(), Some(0), "{}", text(&first));
-    let second = repo.exec("bob", &replace_line("b.txt@v1", 1, "beta", &["BETA"]));
+    let second = repo.exec("bob", &replace_line("b.txt", "beta", &["BETA"]));
     assert_eq!(second.status.code(), Some(0), "{}", text(&second));
 
     // A refusal exits 3, the request-failure code, not 2.
@@ -358,7 +382,7 @@ fn undo_reverts_own_latest_and_a_bare_undo_refuses_another_actors() {
 fn undo_by_id_reverts_another_actors_transaction() {
     let repo = Repo::new("undo-id");
     repo.write("a.txt", "alpha\n");
-    let staged = repo.exec("bob", &replace_line("a.txt@v1", 1, "alpha", &["ALPHA"]));
+    let staged = repo.exec("bob", &replace_line("a.txt", "alpha", &["ALPHA"]));
     assert_eq!(staged.status.code(), Some(0), "{}", text(&staged));
 
     assert_eq!(repo.ok("alice", &["undo", "1"]), "UNDONE tx#1\n");
@@ -369,7 +393,7 @@ fn undo_by_id_reverts_another_actors_transaction() {
 fn stale_buffer_repo(name: &str) -> Repo {
     let repo = Repo::new(name);
     repo.write("demo.txt", "alpha\nbeta\ngamma\n");
-    let staged = repo.exec("bot-a", &replace_line("demo.txt@v1", 2, "beta", &["BETA"]));
+    let staged = repo.exec("bot-a", &replace_line("demo.txt", "beta", &["BETA"]));
     assert_eq!(staged.status.code(), Some(0), "{}", text(&staged));
     assert_eq!(
         repo.ok("bot-a", &["commit"]),
@@ -399,7 +423,7 @@ fn assert_reloaded_buffer_kept(repo: &Repo) {
 fn committed_clean_buffer_stays_open_in_the_next_process() {
     let repo = Repo::new("clean-buffer");
     repo.write("demo.txt", "alpha\nbeta\n");
-    let staged = repo.exec("bot-a", &replace_line("demo.txt@v1", 2, "beta", &["BETA"]));
+    let staged = repo.exec("bot-a", &replace_line("demo.txt", "beta", &["BETA"]));
     assert_eq!(staged.status.code(), Some(0), "{}", text(&staged));
     assert_eq!(
         repo.ok("bot-a", &["commit"]),
@@ -442,17 +466,11 @@ fn find_after_external_write_keeps_the_reloaded_version() {
 #[test]
 fn failed_exec_after_external_write_keeps_the_reloaded_version() {
     let repo = stale_buffer_repo("stale-exec");
-    // A commit prunes old versions, so this reports a conflict, not STALE; both exit 4.
-    let out = repo.exec(
-        "bot-a",
-        &replace_line("demo.txt@v2", 1, "alpha", &["ALPHA"]),
-    );
-    assert_eq!(out.status.code(), Some(4), "{}", text(&out));
+    let out = repo.exec("bot-a", &replace_line("demo.txt", "alpha", &["ALPHA"]));
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     let out_text = text(&out);
     assert!(
-        out_text.starts_with(
-            "error: CONFLICT demo.txt@v4: version v2 is older than the buffer history"
-        ),
+        out_text.starts_with("error: `old` is not in demo.txt\n"),
         "{out_text}"
     );
     assert!(out_text.ends_with(NOTHING_STAGED_TAIL), "{out_text}");
@@ -468,7 +486,7 @@ fn reload_by_another_actor_keeps_a_stale_read_of_a_clean_buffer() {
     repo.ok("bot-b", &["reload", "f.txt"]);
 
     // Bot-a still holds v1 of the old text, so its edit must not apply.
-    let out = repo.exec("bot-a", &replace_line("f.txt@v1", 4, "x", &["z"]));
+    let out = repo.exec("bot-a", &delete_span("f.txt", "y\ny\ny", "x\nx"));
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));
     assert_eq!(repo.read("f.txt"), "y\ny\ny\nx\nx\ny\ny\n");
 }
@@ -477,7 +495,7 @@ fn reload_by_another_actor_keeps_a_stale_read_of_a_clean_buffer() {
 fn a_row_that_reload_drops_does_not_hand_out_its_versions_again() {
     let repo = Repo::new("reload-drop-v2");
     repo.write("f.txt", "one\ntwo\ntwo\n");
-    let first = repo.exec("bot-a", &replace_line("f.txt@v1", 1, "one", &["ONE"]));
+    let first = repo.exec("bot-a", &replace_line("f.txt", "one", &["ONE"]));
     assert_eq!(first.status.code(), Some(0), "{}", text(&first));
     repo.ok("bot-a", &["commit"]);
     repo.ok("alice", &["peek", "f.txt", "1..2"]);
@@ -490,7 +508,7 @@ fn a_row_that_reload_drops_does_not_hand_out_its_versions_again() {
     repo.ok("bot-a", &["commit"]);
 
     // Alice still holds v2 of the dropped row.
-    let out = repo.exec("alice", &replace_line("f.txt@v2", 2, "two", &["z"]));
+    let out = repo.exec("alice", &delete_span("f.txt", "ONE", "x"));
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));
     assert_eq!(repo.read("f.txt"), "two\ntwo\nONE\nx\n");
 }
@@ -499,7 +517,14 @@ fn a_row_that_reload_drops_does_not_hand_out_its_versions_again() {
 fn commit_takes_a_path_that_is_named_twice() {
     let repo = Repo::new("commit-twice");
     repo.write("other.txt", "one\n");
-    let create = "create\n  file\n    | n.txt\n  with\n    | x\nend\n";
+    let create = r#"create(
+    file="n.txt",
+    new=r"""
+x
+""",
+)
+stage()
+"#;
     assert_eq!(repo.exec("bot-a", create).status.code(), Some(0));
     assert_eq!(
         repo.exec("bot-a", &append_x("other.txt")).status.code(),
@@ -560,13 +585,21 @@ fn fixture_repo() -> Repo {
     let upper = repo.run(
         "alice",
         &["exec", "--intent", "upper two"],
-        Some(&replace_line("notes.txt@v1", 2, "two", &["TWO"])),
+        Some(&replace_line("notes.txt", "two", &["TWO"])),
     );
     assert_eq!(upper.status.code(), Some(0), "{}", text(&upper));
     let bump = repo.run(
         "bob",
         &["exec", "--intent", "bump"],
-        Some("sub\n  file\n    | src/a.rs\n  target\n    | all lines\n  find\n    | 1\n  with\n    | 2\n  expect\n    | 1\nend\n"),
+        Some(
+            r#"sub(
+    files=["src/a.rs"],
+    find=r"""1""",
+    new=r"""2""",
+)
+stage()
+"#,
+        ),
     );
     assert_eq!(bump.status.code(), Some(0), "{}", text(&bump));
     repo
@@ -637,7 +670,7 @@ fn eight_processes_exec_on_separate_spans_of_one_file_and_all_apply() {
                 let anchor = format!("line{index}");
                 let upper = format!("LINE{index}");
                 let extra = format!("EXTRA{index}");
-                let program = replace_line("notes.txt@v1", index, &anchor, &[&upper, &extra]);
+                let program = replace_line("notes.txt", &anchor, &[&upper, &extra]);
                 let out = repo.exec(&format!("worker-{index}"), &program);
                 assert_eq!(out.status.code(), Some(0), "worker {index}: {}", text(&out));
             });
@@ -659,8 +692,22 @@ fn eight_processes_exec_on_separate_spans_of_one_file_and_all_apply() {
 #[test]
 fn a_create_in_a_later_process_is_refused_for_a_case_twin_of_a_staged_create() {
     let repo = Repo::new("case-twin");
-    let first = "create\n  file\n    | Foo.txt\n  with\n    | first\nend\n";
-    let second = "create\n  file\n    | foo.txt\n  with\n    | second\nend\n";
+    let first = r#"create(
+    file="Foo.txt",
+    new=r"""
+first
+""",
+)
+stage()
+"#;
+    let second = r#"create(
+    file="foo.txt",
+    new=r"""
+second
+""",
+)
+stage()
+"#;
     let out = repo.exec("bot", first);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     // A separate process: it loads only the buffers its program names.

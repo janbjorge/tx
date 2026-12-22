@@ -30,12 +30,12 @@ After the commit, your compiler, tests, and Git see normal files.
 ## Why stage at all
 
 Each `tx exec` is one transaction: all its edits stage, or none do. An
-edit names the text it expects at its target. If that text is not
-there, `tx` refuses the edit instead of writing in the wrong place.
+edit quotes the lines that it changes. If that text is not there, `tx`
+refuses the edit instead of writing in the wrong place.
 
-Several agents can share one workspace. Each file has a version, such
-as `src/main.rs@v3`. When another agent adds lines above your target,
-`tx` shifts your line numbers. It refuses edits that overlap.
+Several agents can share one workspace. Another agent can add lines above
+your quoted lines, and your edit still lands. `tx` refuses edits of lines
+that another agent changed.
 
 The agent writes the edit programs, so you rarely type one. To see the
 notation, read [edit programs](exec.md).

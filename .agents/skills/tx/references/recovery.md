@@ -18,21 +18,19 @@ Exit `0` and `1` print to stdout.
 Every other code prints its error to stderr.
 Read the error text before retrying.
 
-## Edit conflicts and rebasing (exit 4)
+## Edit conflicts (exit 3 and 4)
 
-Unrelated edits can move a numbered span without invalidating it.
-`tx` rebases numbered spans across later changes.
+Edits by other agents above or below your quoted lines do not matter.
+If another agent changed a quoted line, the program fails with exit `3`.
+If another agent edited inside a `start` and `end` span after your last
+read, it fails with exit `4`.
 
-Overlapping versioned edits fail with exit `4`.
-Anchored edits also fail with exit `4` when another agent changed the matched
-lines after your read.
+Follow these steps:
 
-Follow these steps after a conflict:
-
-1. Read the returned current lines and buffer version.
+1. Read the lines again.
 2. Run `tx log <path>` to see the transactions on that file and their
    `--intent`.
-3. Send a new `tx exec` program against the current version.
+3. Send a new `tx exec` program.
 4. Ask the person only when the intended result remains unclear.
 
 ## External disk changes (exit 4)
@@ -42,7 +40,7 @@ Follow these steps to recover without losing staged work:
 
 1. Run `tx diff` to inspect and preserve needed staged edits.
 2. Run `tx reload <path>` to load the current disk content.
-3. Reapply the needed edits against the new buffer version.
+3. Reapply the needed edits against the new content.
 
 `tx reload` discards staged content for the selected files.
 A multi-file staged transaction requires all its files in the reload command.
@@ -59,9 +57,7 @@ Pass `tx_id` only when you mean to undo that actor's work.
 Undo cannot reverse committed writes.
 Reloads or newer committed changes on the same file can also block undo.
 
-Undo advances the buffer version without printing the new version.
-Run `tx peek` before a numbered edit on restored text.
-Use the new line numbers and version from that read.
+Run `tx peek` before you edit restored text.
 
 ## Multi-agent workspaces
 
@@ -88,7 +84,7 @@ Use these commands to inspect shared work:
 
 ## New files
 
-Use a `create` statement in `tx exec` to stage a new file.
+Use a `create` call in `tx exec` to stage a new file.
 It names the path and gives the lines of the file.
 Use it only when no file has the path yet.
 The file reaches disk at `tx commit`.

@@ -6,34 +6,33 @@ retry.
 
 ## An edit overlaps another change
 
-Two agents read the same function and both replace it. The second edit
-returns `CONFLICT` (exit `4`). The reply names the other transaction and
-shows the current lines and version. Find who changed it and why:
+Two agents read the same function and both replace it. The second program
+fails with exit `3`, because its quoted lines are gone. A `start` and `end`
+span returns `CONFLICT` (exit `4`) and names the other transaction. Find
+who changed the text and why:
 
 ```sh
 tx log src/main.rs
 ```
 
-If your change is still needed, submit a new program with the current
-version. Never retry the stale edit.
-If the two changes do not clearly combine, ask the human. A newer version
-number does not settle that. See the [buffer model](concepts.md).
+If your change is still needed, read the lines again and submit a new
+program. Never retry the stale edit.
+If the two changes do not clearly combine, ask the human. See the [buffer
+model](concepts.md).
 
 ## A check does not match
 
-A `where` field must locate exactly one line. One bad match rejects the
-whole program. The reply has one error per failed statement and names the
-program line. It shows the lines as they read now. Pick text that
-identifies your target. Then resubmit with the current version. The rules
+Quoted lines must be in exactly one place. One bad match rejects the
+whole program. The reply has one error per failed call and names the
+program line. It lists the line numbers or the closest lines. Copy the lines
+as they read now. Then submit the program again. The rules
 are in [targets and places](exec.md#targets-and-places).
 
 ## A substitution fails
 
-A `sub` statement rejects the whole program when its `expect` count is
-wrong, the pattern matches nothing, or the replacement changes no line.
-The error gives the count found per file and lists the matching lines.
-Never remove `expect` to silence an error: it hides the cause. Change the
-number only after you confirm which substitutions you want.
+A `sub` call rejects the whole program when a file has no match, or when it
+changes nothing. The `OK` line gives the count in each file. If a count is
+not what you expect, run `tx undo`.
 
 ## A file changed on disk
 

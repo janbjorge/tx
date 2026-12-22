@@ -21,9 +21,10 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use std::cmp::Reverse;
 use std::ops::Range;
 use tx_domain::protocol::Response;
+use tx_lang::calls::{self, Arg, Call, Program, Verb};
 
 const PATH: &str = "f.txt";
-/// Contains characters that no generated line holds, so `where` finds nothing.
+/// Contains characters that no generated line holds, so it is in no place.
 const ABSENT: &str = "~absent~";
 
 // ---- the file -------------------------------------------------------------------
@@ -37,8 +38,8 @@ struct File {
 }
 
 impl File {
-    /// Every generated line starts with its own token; the two digits make no
-    /// token a substring of another, so `where | token` finds exactly one line.
+    /// Every generated line starts with its own token, so each line of a file
+    /// is in exactly one place.
     fn token(line_number: usize) -> String {
         format!("k{line_number:02}")
     }
@@ -67,13 +68,13 @@ fn join_lines(lines: &[String], eol: &str, final_eol: bool) -> String {
 
 // ---- the edits ------------------------------------------------------------------
 
-/// Lines are 1-based and inclusive, as in the notation.
+/// Lines are 1-based and inclusive.
 #[derive(Clone, Copy, Debug)]
 enum Target {
-    /// Spelled `target { line }` and `where | token`.
-    Line(usize),
-    /// Spelled `target | lines N..M` with the tokens of both ends.
-    Lines(usize, usize),
+    /// Spelled `old`, with all the lines.
+    Old(usize, usize),
+    /// Spelled `start` and `end`, with the first and the last line.
+    Span(usize, usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -94,8 +95,7 @@ enum Edit {
 impl Target {
     fn span(self) -> (usize, usize) {
         match self {
-            Target::Line(line) => (line, line),
-            Target::Lines(start, end) => (start, end),
+            Target::Old(start, end) | Target::Span(start, end) => (start, end),
         }
     }
 }
@@ -157,85 +157,76 @@ fn apply_model(file: &File, edits: &[Edit]) -> String {
 
 // ---- the notation ---------------------------------------------------------------
 
-fn render_program(edits: &[Edit]) -> String {
-    format!("{}end\n", render_statements(edits))
+/// An argument of a program that only gets printed, so it has no line.
+fn arg<T>(value: T) -> Arg<T> {
+    Arg { line: 0, value }
 }
 
-fn render_statements(edits: &[Edit]) -> String {
-    let statements: Vec<String> = edits.iter().map(render_edit).collect();
-    statements.join("\n")
-}
-
-/// One field of a program: its name, then each text line behind the "| " leader.
-fn field<S: AsRef<str>>(name: &str, lines: &[S]) -> String {
-    let mut out = format!("  {name}\n");
-    for line in lines {
-        out.push_str("    | ");
-        out.push_str(line.as_ref());
-        out.push('\n');
+fn printed(verbs: Vec<Verb>) -> String {
+    let calls = verbs.into_iter().map(|verb| Call { line: 0, verb });
+    Program {
+        calls: calls.collect(),
     }
-    out
+    .to_string()
 }
 
-fn with_field(lines: &[String]) -> String {
-    field("with", lines)
+/// The lines `start..=end` of a file as an argument.
+fn quoted(file: &File, start: usize, end: usize) -> Arg<Vec<String>> {
+    arg(file.lines[start - 1..end].to_vec())
 }
 
-fn render_edit(edit: &Edit) -> String {
-    match edit {
-        Edit::Replace { target, with } => format!(
-            "replace\n{}{}{}",
-            field("file", &[PATH]),
-            target_fields(*target),
-            field("with", with)
-        ),
-        Edit::Delete { target } => {
-            format!(
-                "delete\n{}{}",
-                field("file", &[PATH]),
-                target_fields(*target)
-            )
-        }
-        Edit::Insert { place, with } => format!(
-            "insert\n{}{}{}",
-            field("file", &[PATH]),
-            place_fields(*place),
-            field("with", with)
-        ),
-    }
-}
-
-fn target_fields(target: Target) -> String {
+fn render_target(file: &File, target: Target) -> calls::Target {
     match target {
-        Target::Line(line) => field("target", &["line"]) + &field("where", &[File::token(line)]),
-        Target::Lines(start, end) => {
-            field("target", &[format!("lines {start}..{end}")])
-                + &field("first", &[File::token(start)])
-                + &field("last", &[File::token(end)])
-        }
+        Target::Old(start, end) => calls::Target::Old(quoted(file, start, end)),
+        Target::Span(start, end) => calls::Target::Span {
+            start: quoted(file, start, start),
+            end: quoted(file, end, end),
+        },
     }
 }
 
-/// An even line takes the form with no anchors, "after lines N..N",
-/// so both forms of a place of one line run.
-fn place_fields(place: Place) -> String {
+fn render_place(file: &File, place: Place) -> calls::Place {
     match place {
-        Place::Before(line) | Place::After(line) if line % 2 == 0 => {
-            let word = if matches!(place, Place::Before(_)) {
-                "before"
-            } else {
-                "after"
-            };
-            field("place", &[format!("{word} lines {line}..{line}")])
-        }
-        Place::Before(line) => {
-            field("place", &["before line"]) + &field("where", &[File::token(line)])
-        }
-        Place::After(line) => {
-            field("place", &["after line"]) + &field("where", &[File::token(line)])
-        }
-        Place::Top => field("place", &["before first line"]),
-        Place::Bottom => field("place", &["after last line"]),
+        Place::Before(line) => calls::Place::Before(quoted(file, line, line)),
+        Place::After(line) => calls::Place::After(quoted(file, line, line)),
+        Place::Top => calls::Place::Top,
+        Place::Bottom => calls::Place::Bottom,
+    }
+}
+
+fn render_edit(file: &File, edit: &Edit) -> Verb {
+    let path = arg(PATH.to_string());
+    match edit {
+        Edit::Replace { target, with } => Verb::Replace {
+            file: path,
+            target: render_target(file, *target),
+            new: arg(with.clone()),
+        },
+        Edit::Delete { target } => Verb::Delete {
+            file: path,
+            target: render_target(file, *target),
+        },
+        Edit::Insert { place, with } => Verb::Insert {
+            file: path,
+            place: render_place(file, *place),
+            new: arg(with.clone()),
+        },
+    }
+}
+
+fn render_verbs(file: &File, edits: &[Edit]) -> Vec<Verb> {
+    edits.iter().map(|edit| render_edit(file, edit)).collect()
+}
+
+fn render_program(file: &File, edits: &[Edit]) -> String {
+    printed(render_verbs(file, edits))
+}
+
+/// A `delete` of one line of text.
+fn delete_text(path: &str, line: &str) -> Verb {
+    Verb::Delete {
+        file: arg(path.to_string()),
+        target: calls::Target::Old(arg(vec![line.to_string()])),
     }
 }
 
@@ -261,7 +252,7 @@ struct Seed {
     kind: Kind,
     line: usize,
     extra_lines: usize,
-    by_where: bool,
+    by_span: bool,
     side: usize,
     with: Vec<String>,
 }
@@ -302,11 +293,11 @@ fn seed_strategy() -> impl Strategy<Value = Seed> {
         0usize..4,
         with_lines(),
     )
-        .prop_map(|(kind, line, extra_lines, by_where, side, with)| Seed {
+        .prop_map(|(kind, line, extra_lines, by_span, side, with)| Seed {
             kind,
             line,
             extra_lines,
-            by_where,
+            by_span,
             side,
             with,
         })
@@ -315,10 +306,10 @@ fn seed_strategy() -> impl Strategy<Value = Seed> {
 fn edit_from(seed: &Seed, line_count: usize) -> Edit {
     let line = seed.line % line_count + 1;
     let end = (line + seed.extra_lines - 1).min(line_count);
-    let target = if seed.by_where && end == line {
-        Target::Line(line)
+    let target = if seed.by_span && end > line {
+        Target::Span(line, end)
     } else {
-        Target::Lines(line, end)
+        Target::Old(line, end)
     };
     match seed.kind {
         Kind::Replace => Edit::Replace {
@@ -341,7 +332,7 @@ fn edit_from(seed: &Seed, line_count: usize) -> Edit {
     }
 }
 
-/// Two statements collide when they take out a common line, add lines at the
+/// Two calls collide when they take out a common line, add lines at the
 /// same gap, or when an insert sits inside the lines that another one takes out.
 fn collide(first: &Range<usize>, second: &Range<usize>) -> bool {
     match (first.is_empty(), second.is_empty()) {
@@ -379,7 +370,7 @@ fn case_strategy() -> impl Strategy<Value = Case> {
         })
 }
 
-/// A case and the same edits in another statement order.
+/// A case and the same edits in another call order.
 fn shuffled_case() -> impl Strategy<Value = (Case, Vec<Edit>)> {
     case_strategy().prop_flat_map(|case| {
         let edits = case.edits.clone();
@@ -398,7 +389,7 @@ fn exec_on(file: &File, program: &str) -> (Workspace<MemStore>, Response) {
 proptest! {
     #[test]
     fn exec_matches_model(case in case_strategy()) {
-        let program = render_program(&case.edits);
+        let program = render_program(&case.file, &case.edits);
         let (workspace, response) = exec_on(&case.file, &program);
         prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
         let expected = apply_model(&case.file, &case.edits);
@@ -406,21 +397,25 @@ proptest! {
     }
 
     #[test]
-    fn spellings_agree(
+    fn old_and_span_agree(
         file in file_strategy(),
         pick in 0usize..12,
+        extra in 0usize..3,
         delete in any::<bool>(),
         with in with_lines(),
     ) {
-        let line = pick % file.lines.len() + 1;
+        let start = pick % file.lines.len() + 1;
+        let end = (start + extra).min(file.lines.len());
+        // A span of one line has its `end` below `start`, so it needs two.
+        prop_assume!(end > start);
         let mut results = Vec::new();
-        for target in [Target::Line(line), Target::Lines(line, line)] {
+        for target in [Target::Old(start, end), Target::Span(start, end)] {
             let edit = if delete {
                 Edit::Delete { target }
             } else {
                 Edit::Replace { target, with: with.clone() }
             };
-            let program = render_program(&[edit]);
+            let program = render_program(&file, &[edit]);
             let (workspace, response) = exec_on(&file, &program);
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
             results.push(text(&workspace, PATH));
@@ -429,10 +424,10 @@ proptest! {
     }
 
     #[test]
-    fn statement_order_is_irrelevant((case, shuffled) in shuffled_case()) {
+    fn call_order_is_irrelevant((case, shuffled) in shuffled_case()) {
         let mut results = Vec::new();
         for edits in [&case.edits, &shuffled] {
-            let program = render_program(edits);
+            let program = render_program(&case.file, edits);
             let (workspace, response) = exec_on(&case.file, &program);
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
             results.push(text(&workspace, PATH));
@@ -441,23 +436,19 @@ proptest! {
     }
 
     #[test]
-    fn bad_statement_stages_nothing(case in case_strategy()) {
-        let bad = format!(
-            "delete\n{}{}{}end\n",
-            field("file", &[PATH]),
-            field("target", &["line"]),
-            field("where", &[ABSENT])
-        );
-        let program = format!("{}\n{bad}", render_statements(&case.edits));
+    fn a_bad_call_stages_nothing(case in case_strategy()) {
+        let mut verbs = render_verbs(&case.file, &case.edits);
+        verbs.push(delete_text(PATH, ABSENT));
+        let program = printed(verbs);
         let (workspace, response) = exec_on(&case.file, &program);
-        prop_assert_ne!(response.exit_code, 0, "{}", program);
+        prop_assert_eq!(response.exit_code, 3, "{}", program);
         assert_nothing_staged(&workspace);
         prop_assert_eq!(text(&workspace, PATH), case.file.bytes());
     }
 
     #[test]
     fn undo_restores_bytes(case in case_strategy()) {
-        let program = render_program(&case.edits);
+        let program = render_program(&case.file, &case.edits);
         let (mut workspace, response) = exec_on(&case.file, &program);
         prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
         let (undone, _) = workspace.undo(None, "agent");
@@ -493,20 +484,20 @@ fn model_agrees_with_the_hand_written_tests() {
             // replace_stages_exactly_and_leaves_disk_alone
             "replace",
             WORDS,
-            vec![replace(Target::Line(3), &["one\\two"])],
+            vec![replace(Target::Old(3, 3), &["one\\two"])],
             "alpha\nbravo\none\\two\ndelta\necho\nfoxtrot\ngolf\nhotel\n",
         ),
         (
-            // delete_insert_stage_exactly (the delete of delta)
+            // delete_and_insert_stage_exactly (the delete of delta)
             "delete",
             WORDS,
             vec![Edit::Delete {
-                target: Target::Line(4),
+                target: Target::Old(4, 4),
             }],
             "alpha\nbravo\ncharlie\necho\nfoxtrot\ngolf\nhotel\n",
         ),
         (
-            // insert_before_first_and_after_last_line
+            // insert_at_top_and_bottom
             "top and bottom",
             "a\nb\n",
             vec![
@@ -516,34 +507,33 @@ fn model_agrees_with_the_hand_written_tests() {
             "top\n\na\nb\nend\n",
         ),
         (
-            // insert_into_an_empty_file_at_both_places (the top one)
+            // an_empty_file_takes_top_and_bottom_in_each_order (the top one)
             "empty file",
             "",
             vec![insert(Place::Top, &["a", "b"])],
             "a\nb\n",
         ),
         (
-            // an_empty_first_or_last_checks_a_line_with_no_text
+            // two deletes around lines of no text
             "two deletes",
             "a\n\nb\n \t\nc\n",
             vec![
                 Edit::Delete {
-                    target: Target::Lines(1, 2),
+                    target: Target::Old(1, 2),
                 },
                 Edit::Delete {
-                    target: Target::Lines(4, 4),
+                    target: Target::Old(4, 4),
                 },
             ],
             "b\nc\n",
         ),
         (
-            // lines_target_rebases_across_unrelated_staged_edit, with the top
-            // insert in the same program instead of an earlier one
+            // a replace below an insert at the top
             "span and top",
             WORDS,
             vec![
                 insert(Place::Top, &["top"]),
-                replace(Target::Lines(5, 5), &["ECHO"]),
+                replace(Target::Old(5, 5), &["ECHO"]),
             ],
             "top\nalpha\nbravo\ncharlie\ndelta\nECHO\nfoxtrot\ngolf\nhotel\n",
         ),
@@ -570,7 +560,7 @@ fn generator_health() {
     let mut accepted = 0;
     for _ in 0..500 {
         let case = strategy.new_tree(&mut runner).unwrap().current();
-        let program = render_program(&case.edits);
+        let program = render_program(&case.file, &case.edits);
         let (_workspace, response) = exec_on(&case.file, &program);
         if response.exit_code == 0 {
             accepted += 1;

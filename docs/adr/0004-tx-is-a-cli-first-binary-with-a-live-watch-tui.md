@@ -1,6 +1,6 @@
 # ADR-0004: tx is a CLI-first binary with a live watch TUI
 
-Status: Accepted 2026-12-09; revised 2026-12-17
+Status: Accepted 2026-12-09; revised 2026-12-22
 
 ## Context
 
@@ -28,7 +28,7 @@ Output is short by default:
 - A successful edit prints one `OK tx#N` line for each operation.
   The line gives the new version, line range, and `+added -removed`
   counts. A boundary view shows one context line on each side and the
-  first and last new line. A `sub` statement prints only the `OK` line.
+  first and last new line. A `sub` call prints only the `OK` line.
 - `--diff` adds the full diff after the `OK` lines.
   `tx diff` prints the full staged diff.
 - `tx find` prints one `path@vN` header for each file, then `LINE:TEXT`

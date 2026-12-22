@@ -1,11 +1,11 @@
 # ADR-0003: Shared staged buffers rebase concurrent edits
 
-Status: Accepted 2026-12-09; revised 2026-12-17
+Status: Accepted 2026-12-09; revised 2026-12-22
 
 ## Context
 
 Concurrent agents need a shared view of staged edits. Direct disk writes
-can overwrite another agent's changes and invalidate its line numbers.
+can overwrite another agent's changes.
 A separate Git worktree for each agent needs more disk space and can
 duplicate build artifacts. Full CRDT databases, such as Zed's DeltaDB,
 add storage and synchronization complexity for distributed collaboration.
@@ -26,17 +26,17 @@ Each buffer tracks a monotonic `version` and a history of
 `LineDelta` records. Each record contains `version`, `start`, `old_len`,
 `new_len`, `actor`, and `tx_id`.
 A commit keeps only the newest 256 committed records.
-An edit that names an older version is a `CONFLICT`.
+Edit programs name no version (ADR-0011). Quoted lines must match the
+buffer. For a `start` and `end` span, `tx` also checks the deltas of other
+actors since the last read of this actor:
 
-For an edit with an older `base_version`, `tx` checks later deltas:
-
-- Deltas strictly above the target shift `start` and `end`.
-- Deltas strictly below the target cause no shift.
-- Overlapping deltas reject the edit with exit code 2 (`CONFLICT`).
+- Deltas strictly above the span shift it.
+- Deltas strictly below the span cause no shift.
+- Overlapping deltas reject the edit with exit code 4 (`CONFLICT`).
   The response includes the current viewport and conflicting `tx_id`.
 
 A multi-file program runs against a staged clone of the affected buffers.
-It applies all changes to the clone atomically. A failed statement
+It applies all changes to the clone atomically. A failed call
 leaves every buffer unchanged. A request saves focus (`peek`), applied
 transactions, reverts, and conflicts as numbered events in its write
 transaction (ADR-0009).
@@ -58,8 +58,7 @@ Rejected alternatives:
 
 - Concurrent agents can share a workspace and file. Overlapping stale
   edits cause conflicts instead of silently overwriting staged changes.
-- Non-overlapping edits can rebase without a retry for shifted lines.
-  Anchor checks and other validation still apply.
+- Edits of other lines need no retry, also when the lines moved.
 - `tx undo` reverts only the latest staged transaction.
   It applies inverse edits to the buffers; it is not a constant-time
   operation.

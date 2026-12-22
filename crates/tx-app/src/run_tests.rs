@@ -81,9 +81,13 @@ impl Sandbox for FakeSandbox {
     }
 }
 
+fn create(path: &str, text: &str) -> String {
+    format!("create(\n    file=\"{path}\",\n    new=r\"\"\"\n{text}\n\"\"\",\n)\nstage()\n")
+}
+
 fn replace_line(path: &str, old: &str, new: &str) -> String {
     format!(
-        "replace\n  file\n    | {path}\n  target\n    | line\n  where\n    | {old}\n  with\n    | {new}\nend\n"
+        "replace(\n    file=\"{path}\",\n    old=r\"\"\"\n{old}\n\"\"\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\nstage()\n"
     )
 }
 
@@ -98,10 +102,7 @@ fn run_as(actor: &str, program_extra: &[(&str, String)]) -> (Vec<(String, Vec<u8
     let mut programs = vec![
         ("alice", replace_line("a.txt", "two", "TWO")),
         ("alice", replace_line("shared.txt", "s1", "S1")),
-        (
-            "alice",
-            "create\n  file\n    | new.txt\n  with\n    | fresh\nend\n".to_string(),
-        ),
+        ("alice", create("new.txt", "fresh")),
         ("bob", replace_line("c.txt", "bob_old", "bob_new")),
         ("bob", replace_line("shared.txt", "s2", "S2")),
     ];
@@ -183,8 +184,8 @@ fn view_of_an_actor_with_no_staged_edit_is_empty() {
 
 #[test]
 fn view_leaves_out_a_staged_file_under_a_hidden_name() {
-    let create = "create\n  file\n    | target/out.txt\n  with\n    | x\nend\n".to_string();
-    let (files, _calls, _code) = run_as("alice", &[("alice", create)]);
+    let hidden = create("target/out.txt", "x");
+    let (files, _calls, _code) = run_as("alice", &[("alice", hidden)]);
     assert_eq!(names(&files), ["a.txt", "new.txt", "shared.txt"]);
 }
 

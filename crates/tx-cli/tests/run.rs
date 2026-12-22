@@ -68,7 +68,7 @@ impl Repo {
 
     fn stage(&self, agent: &str, rel: &str, old: &str, new: &str) {
         let program = format!(
-            "sub\n  file\n    | {rel}\n  target\n    | all lines\n  find\n    | {old}\n  with\n    | {new}\n  expect\n    | 1\nend\n"
+            "sub(\n    files=[\"{rel}\"],\n    find=r\"\"\"{old}\"\"\",\n    new=r\"\"\"{new}\"\"\",\n)\nstage()\n"
         );
         let out = self.tx(agent, &["exec"], Some(&program));
         assert_eq!(out.status.code(), Some(0), "exec: {}", both(&out));

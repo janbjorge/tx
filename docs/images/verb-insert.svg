@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="292" viewBox="0 0 720 292" role="img" aria-labelledby="t d">
-  <title id="t">insert adds new lines at a place without deleting existing lines</title>
-  <desc id="d">In parsers.py at version 1, place after line with where import csv locates line 2. Running insert adds import json as the new line 3 without modifying line 2. Existing lines below shift down by one.</desc>
+  <title id="t">insert adds new lines without deleting existing lines</title>
+  <desc id="d">In parsers.py at version 1, the after argument quotes import csv on line 2. The insert call adds import json as the new line 3 without modifying line 2. Existing lines below shift down by one.</desc>
   <style>
   text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:15px}
   .mono{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:12.5px}
@@ -37,8 +37,8 @@
   <marker id="m-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fillacc" d="M1 1.5 9 5 1 8.5z"/></marker>
   </defs>
   <rect class="canvas" x="0.5" y="0.5" width="719" height="291" rx="10"/>
-  <text x="24" y="36" class="title">insert: add new lines at a place</text>
-  <text x="24" y="58" class="s muted">Existing lines stay unchanged. Use before, after, or file boundaries.</text>
+  <text x="24" y="36" class="title">insert: add new lines</text>
+  <text x="24" y="58" class="s muted">insert(file, after, new). Or use before=, at="top", or at="bottom".</text>
 
   <text x="24" y="88" class="lbl muted">BEFORE: parsers.py@v1</text>
   <rect class="box" x="24" y="96" width="302" height="172" rx="8"/>
@@ -48,10 +48,10 @@
   <rect class="box2" x="32" y="132" width="286" height="28" rx="5"/>
   <text x="38" y="151" class="mono num">2</text>
   <text x="54" y="151" class="mono">import csv</text>
-  <text x="206" y="151" class="s muted">anchor line</text>
+  <text x="206" y="151" class="s muted">quoted line</text>
 
   <path class="a-acc" d="M36 168 L314 168" stroke-dasharray="4 3"/>
-  <text x="54" y="185" class="s acc">place | after line</text>
+  <text x="54" y="185" class="s acc">after= this line</text>
 
   <text x="36" y="210" class="mono muted num">3</text>
   <text x="54" y="210" class="mono ink2">def load(path):</text>

@@ -1626,7 +1626,7 @@ mod tests {
     fn script_lines_show_only_when_toggled_on() {
         let mut state = sample_state(None, true);
         let mut tx = sample_tx(1, "alice", "a.rs");
-        tx.script = "sub\n  file\n    | a.rs".into();
+        tx.script = "delete(\n    file=\"a.rs\",\n)".into();
         state.txs = vec![tx];
         state.rebuild_diff_buffer();
         let hidden = state.diff_buffer.line_count();
@@ -1642,7 +1642,7 @@ mod tests {
         assert_eq!(state.diff_buffer.line_count(), hidden + 3);
         assert!(matches!(
             &state.diff_buffer.lines[1],
-            DiffBufferLine::ScriptText(text) if text == "| sub"
+            DiffBufferLine::ScriptText(text) if text == "| delete("
         ));
 
         state.toggle_script();

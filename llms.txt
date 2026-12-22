@@ -14,7 +14,7 @@ Explain the result, the checks performed, and any unresolved problem.
 Distinguish staged work, disk writes, saved patches, and Git commits.
 
 The [agent skill](.agents/skills/tx/SKILL.md) explains the editing workflow,
-version checks, shared work, and recovery.
+conflict checks, shared work, and recovery.
 The [agent guide](docs/agents.md) explains how that workflow helps the person
 who owns the task.
 Optional [enforcement hooks](.agents/skills/tx/references/hooks.md) redirect
@@ -29,8 +29,8 @@ patch handoff.
 The [recovery guide](docs/recovery.md) explains conflicts, external disk
 changes, and persistence failures.
 
-The [buffer model](docs/concepts.md) explains versions, anchors, and
-transactions.
+The [buffer model](docs/concepts.md) explains staged buffers, edit
+checks, and transactions.
 The [limits](docs/limits.md) describe disk guarantees and unsupported
 behavior.
 Use the [command reference](docs/commands.md) for syntax by task.

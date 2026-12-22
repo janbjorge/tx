@@ -38,17 +38,18 @@ An agent reads part of a file and gets text, line numbers, and a version:
 tx peek src/main.rs 1..40
 ```
 
-The agent sends that version back with `tx exec`. Then `tx` does these steps:
+The agent quotes lines from that read in a `tx exec` program. Then `tx` does
+these steps:
 
 1. `tx-cli` builds the request. `tx-local` runs it in the same process.
 2. `tx-app` parses the program with `tx-lang` before it selects any line.
-3. `tx-domain` rebases the target coordinates and verifies the intended
-   text. An overlapping later edit causes a conflict.
-4. If all checks pass, `tx-app` stages every statement as one transaction
+3. `tx-app` finds the quoted lines in the buffer. For a `start` and `end`
+   span, `tx-domain` also checks for later edits by other agents.
+4. If all checks pass, `tx-app` stages every call as one transaction
    and saves it to SQLite.
 
 A running `tx watch` shows the new events at its next poll.
-The [buffer model](concepts.md) explains rebasing and why an accepted edit
+The [buffer model](concepts.md) explains the edit checks and why an accepted edit
 leaves the source files unchanged.
 
 ## Keep state in the workspace

@@ -216,7 +216,7 @@ impl<S: FileStore> Workspace<S> {
     }
 
     /// Note that `actor` read the `shown` line ranges of `rel` at `version`.
-    /// An edit by text anchor checks the edits of other actors from the
+    /// A span checks the edits of other actors from the
     /// read version on. A read moves that version only when it showed every
     /// line that other actors changed since then: it never vouches for
     /// lines it did not show.

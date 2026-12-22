@@ -43,16 +43,14 @@ damage is already there: a broken build, and a tree that no other tool
 can trust. `tx` holds the edits back until you accept them.
 
 `tx` also helps when several agents work in one directory. Each file
-has a version, such as `src/main.rs@v3`. When another agent adds lines
-above your target, `tx` shifts your line numbers. It refuses edits that
-overlap, so no agent overwrites another.
+edit quotes the lines that it changes. Another agent can add lines above
+them, and your edit still lands. `tx` refuses edits of lines that another
+agent changed, so no agent overwrites another.
 
-Each `tx exec` is one transaction: all its edits stage, or none do. An
-edit names the text it expects. If that text is not there, `tx` refuses
-the edit instead of writing in the wrong place.
-
-The agent writes the edit programs, so you rarely type one. To see the
-notation, read [edit programs](docs/exec.md).
+Each `tx exec` is one transaction: all its edits stage, or none do. If
+the quoted text is not there, `tx` refuses the edit instead of writing in
+the wrong place. The agent writes the edit programs, so you rarely type
+one.
 
 ## What tx is not
 
@@ -83,7 +81,7 @@ hooks.
 
 Follow [install and try tx](docs/getting-started.md) to run a complete
 first edit in two minutes.
-Read [edit programs](docs/exec.md) to see all six verbs with visual
+Read [edit programs](docs/exec.md) to see all six calls with visual
 examples.
 Read [review, test, and share changes](docs/workflow.md) for the daily
 workflow.

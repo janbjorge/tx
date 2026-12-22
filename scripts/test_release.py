@@ -82,33 +82,27 @@ def check_workflow(binary: Path, directory: Path, environment: dict[str, str]) -
     def command(*arguments: str, success: bool = True, stdin: str | None = None) -> str:
         return run([str(binary), *arguments], workspace, environment, success, stdin)
 
-    def substitute(pattern: str, expect: int, success: bool = True) -> str:
+    def substitute(pattern: str, success: bool = True) -> str:
         program = (
-            "sub\n"
-            "  file\n"
-            "    | greeting.txt\n"
-            "  target\n"
-            "    | all lines\n"
-            "  find\n"
-            f"    | {pattern}\n"
-            "  with\n"
-            "    | Hello from tx.\n"
-            "  expect\n"
-            f"    | {expect}\n"
-            "end\n"
+            "sub(\n"
+            '    files=["greeting.txt"],\n'
+            f'    find=r"""{pattern}""",\n'
+            '    new=r"""Hello from tx.""",\n'
+            ")\n"
+            "stage()\n"
         )
         return command("exec", success=success, stdin=program)
 
     command("init")
     assert "greeting.txt@v1" in command("find", "Hello", "greeting.txt")
-    substitute(r"Hello, world\.", 1)
+    substitute(r"Hello, world\.")
     assert greeting.read_text() == "Hello, world.\nKeep this line.\n"
     assert "+Hello from tx." in command("diff", "greeting.txt")
-    substitute("missing", 1, success=False)
+    substitute("missing", success=False)
     assert "+Hello from tx." in command("diff", "greeting.txt")
     command("undo")
     assert command("diff", "greeting.txt").strip() == ""
-    substitute(r"Hello, world\.", 1)
+    substitute(r"Hello, world\.")
     command("commit", "greeting.txt")
     assert greeting.read_text() == "Hello from tx.\nKeep this line.\n"
 

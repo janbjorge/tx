@@ -9,7 +9,9 @@ The agent must still test.
 
 - Staging leaves source files unchanged on disk.
 - A failed program stages nothing. Earlier staged work stays.
-- Versioned edits reject later changes that overlap their targets.
+- An edit fails if its quoted lines are not in exactly one place.
+- A `start` and `end` span fails if another agent edited it after your last
+  read. [This check has gaps](exec.md#versions-and-conflicts).
 - A commit checks each dirty buffer's disk file for external changes.
 - Each file write uses a temporary file and an atomic rename, so readers
   never see a partly written file.
@@ -56,8 +58,7 @@ An older `tx` refuses a newer database, so upgrade `tx`.
 
 After 30 days without a save, `tx` drops a file's state and read records.
 The file then loads as `@v1`.
-An edit that names an old version fails with `STALE` if the file changed.
-Read the file again.
+Read the file again before you edit it.
 A file with staged edits never expires.
 
 ## Text files and size limits
@@ -68,7 +69,8 @@ A substitution also changes the same text in a comment.
 - `tx` refuses a file that mixes CRLF and LF. Convert it to one style,
   then run `tx reload`.
 - A UTF-8 byte order mark stays at byte 0, outside line 1.
-- Blocks skip `//`, `/* */`, and `#` comments. `#fff` is not a comment.
+- `tx peek --block` skips `//`, `/* */`, and `#` comments. `#fff` is not a
+  comment.
 - On disk, search skips content over 8 MiB, invalid UTF-8, and NUL bytes.
   A missing result does not prove the text is absent.
 - `find` and `ls` skip invalid UTF-8 names and `.tx-PID-N.tx-tmp` files.
@@ -77,10 +79,10 @@ A substitution also changes the same text in a comment.
 - `tx peek`, `tx exec`, and `tx reload` refuse files over 32 MiB with exit
   code 3 and stage nothing.
 
-## New files use a create statement
+## New files use a create call
 
-Stage a new path with a `create` statement in `tx exec`.
-For an existing file, use `replace`, `insert`, or another verb.
+Stage a new path with a `create` call in `tx exec`.
+For an existing file, use `replace`, `insert`, or another call.
 See [Edit programs](exec.md).
 
 ## Delete or rename a whole file

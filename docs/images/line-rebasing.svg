@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="288" viewBox="0 0 720 288" role="img" aria-labelledby="t d">
-  <title id="t">Rebasing keeps the same target after an insertion above it</title>
-  <desc id="d">Agent A reads lines 10 through 12 at version 1. Before Agent A edits, Agent B inserts two lines at line 3, creating version 2 where the same target now sits at lines 12 through 14. Agent A still submits lines 10 through 12 at version 1, and tx rebases those coordinates to lines 12 through 14.</desc>
+  <title id="t">Quoted lines still match after an insertion above them</title>
+  <desc id="d">Agent A reads lines 10 through 12 at version 1. Before Agent A edits, Agent B inserts two lines at line 3, creating version 2 where the same text now sits at lines 12 through 14. Agent A submits an edit that quotes those lines, and tx finds them at lines 12 through 14.</desc>
   <style>
   text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:15px}
   .mono{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:13px}
@@ -38,8 +38,8 @@
   <marker id="m-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fillacc" d="M1 1.5 9 5 1 8.5z"/></marker>
   </defs>
   <rect class="canvas" x="0.5" y="0.5" width="719" height="287" rx="10"/>
-  <text x="24" y="36" class="title">Rebasing shifts versioned coordinates past earlier edits</text>
-  <text x="24" y="58" class="s muted">Agent A submits @v1 10..12 after Agent B inserts two lines above it.</text>
+  <text x="24" y="36" class="title">An edit quotes lines, so earlier inserts do not move it</text>
+  <text x="24" y="58" class="s muted">Agent A quotes fn connect after Agent B inserts two lines above it.</text>
 
   <text x="24" y="88" class="lbl muted">AGENT A READS: app.rs@v1</text>
   <rect class="box" x="24" y="96" width="280" height="168" rx="8"/>
@@ -48,12 +48,12 @@
 
   <rect class="accbox" x="32" y="138" width="264" height="58" rx="5"/>
   <text x="40" y="161" class="mono acc b num">10..12</text>
-  <text x="104" y="161" class="s acc b">Agent A's target</text>
+  <text x="104" y="161" class="s acc b">Agent A quotes</text>
   <text x="40" y="182" class="mono ink2">fn connect(timeout) { ... }</text>
 
   <text x="36" y="222" class="mono muted num">13..20</text>
   <text x="98" y="222" class="s ink2">rest of file</text>
-  <text x="36" y="248" class="s muted">recorded version: @v1</text>
+  <text x="36" y="248" class="s muted">read at @v1</text>
 
   <path class="a-acc" d="M308 180 L410 180" marker-end="url(#m-acc)"/>
   <text x="359" y="166" class="s acc b" text-anchor="middle">Agent B inserts</text>
@@ -70,8 +70,8 @@
 
   <rect class="accbox" x="424" y="170" width="264" height="58" rx="5"/>
   <text x="432" y="193" class="mono acc b num">12..14</text>
-  <text x="496" y="193" class="s acc b">rebased target</text>
+  <text x="496" y="193" class="s acc b">same lines, moved</text>
   <text x="432" y="214" class="mono ink2">fn connect(timeout) { ... }</text>
 
-  <text x="428" y="248" class="s acc">@v1 10..12 maps cleanly to 12..14</text>
+  <text x="428" y="248" class="s acc">quoted text matches at 12..14</text>
 </svg>

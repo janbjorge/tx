@@ -119,7 +119,7 @@ fn text(path: &Path) -> String {
 
 fn replace_two(file: &str) -> String {
     format!(
-        "replace\n  file\n    | {file}\n  target\n    | lines 2..2\n  first\n    | two\n  last\n    | two\n  with\n    | TWO\nend\n"
+        "replace(\n    file=\"{file}\",\n    old=r\"\"\"\ntwo\n\"\"\",\n    new=r\"\"\"\nTWO\n\"\"\",\n)\nstage()\n"
     )
 }
 
@@ -232,7 +232,7 @@ fn hook_and_cli_resolve_the_same_root_from_a_subdirectory() {
     sandbox.write("ws/a.txt", "one\ntwo\n");
     let sub = sandbox.mkdir("ws/sub");
 
-    let staged = sandbox.tx(&sub, &["exec"], Some(&replace_two("a.txt@v1")), &[]);
+    let staged = sandbox.tx(&sub, &["exec"], Some(&replace_two("a.txt")), &[]);
     assert_eq!(staged.status.code(), Some(0), "{}", both(&staged));
     let payload = serde_json::json!({
         "hook_event_name": "Stop",
@@ -256,7 +256,7 @@ fn a_tx_workspace_writes_nothing_under_the_cache() {
             .to_string()
     };
     sandbox.ok(&root, &["peek", "a.txt", "1..2"]);
-    let staged = sandbox.tx(&root, &["exec"], Some(&replace_two("a.txt@v1")), &[]);
+    let staged = sandbox.tx(&root, &["exec"], Some(&replace_two("a.txt")), &[]);
     assert_eq!(staged.status.code(), Some(0), "{}", both(&staged));
     for args in [&["status"][..], &["log"], &["diff"], &["commit"]] {
         sandbox.ok(&root, args);

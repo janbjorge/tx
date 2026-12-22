@@ -84,24 +84,49 @@ fn reply_str(out: &Output) -> String {
     String::from_utf8_lossy(if error { &out.stderr } else { &out.stdout }).into_owned()
 }
 
-fn replace_line_program(file: &str, line: usize, anchor: &str, new_lines: &[&str]) -> String {
-    let mut program = format!(
-        "replace\n  file\n    | {file}\n  target\n    | lines {line}..{line}\n  first\n    | {anchor}\n  last\n    | {anchor}\n  with\n"
-    );
-    for text in new_lines {
-        let _ = writeln!(program, "    | {text}");
-    }
-    program.push_str("end\n");
-    program
+/// A `replace` of one line with one or more new lines.
+fn replace_line_program(file: &str, old: &str, new_lines: &[&str]) -> String {
+    let new = new_lines.join("\n");
+    format!(
+        "replace(\n    file=\"{file}\",\n    old=r\"\"\"\n{old}\n\"\"\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\nstage()\n"
+    )
 }
+
+const TWO_FUNCTIONS: &str = "fn alpha() {\n    1\n}\n\nfn beta() {\n    2\n}\n";
+
+const RETURN_20: &str = r#"replace(
+    file="src/lib.rs",
+    start=r"""
+fn beta() {
+""",
+    end=r"""
+}
+""",
+    new=r"""
+fn beta() {
+    20
+}
+""",
+)
+stage()
+"#;
+
+const RETURN_42: &str = r#"replace(
+    file="src/lib.rs",
+    old=r"""
+    2
+""",
+    new=r"""
+    42
+""",
+)
+stage()
+"#;
 
 #[test]
 fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
     let repo = TestRepo::new("e2e");
-    repo.write(
-        "src/lib.rs",
-        "fn alpha() {\n    1\n}\n\nfn beta() {\n    2\n}\n",
-    );
+    repo.write("src/lib.rs", TWO_FUNCTIONS);
 
     let find_out = repo.run(&["--agent", "alice", "find", "fn beta"], None);
     assert_eq!(find_out.status.code(), Some(0));
@@ -123,7 +148,7 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
 
     let rep_out = repo.run(
         &["--agent", "alice", "exec", "--intent", "return 20"],
-        Some("replace\n  file\n    | src/lib.rs\n  target\n    | block brace\n  where\n    | fn beta\n  with\n    | fn beta() {\n    |     20\n    | }\nend\n"),
+        Some(RETURN_20),
     );
     assert_eq!(rep_out.status.code(), Some(0));
     assert!(reply_str(&rep_out).contains("OK tx#1"));
@@ -137,12 +162,8 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
     assert_eq!(undo_out.status.code(), Some(0));
     assert!(reply_str(&undo_out).contains("UNDONE tx#1"));
 
-    let second_replace = repo.run(
-        &["--agent", "alice", "exec"],
-        Some("replace\n  file\n    | src/lib.rs\n  target\n    | line\n  where\n    |     2\n  with\n    |     42\nend\n"),
-    );
+    let second_replace = repo.run(&["--agent", "alice", "exec"], Some(RETURN_42));
     assert_eq!(second_replace.status.code(), Some(0));
-
     let commit_out = repo.run(&["--agent", "alice", "commit"], None);
     assert_eq!(commit_out.status.code(), Some(0));
     assert!(repo.read("src/lib.rs").contains("    42\n"));
@@ -156,8 +177,7 @@ fn concurrent_stale_rebase_and_conflict_exit_code_4() {
     let first = repo.run(
         &["--agent", "bot-a", "exec"],
         Some(&replace_line_program(
-            "notes.txt@v1",
-            1,
+            "notes.txt",
             "line1",
             &["LINE1", "EXTRA"],
         )),
@@ -166,12 +186,7 @@ fn concurrent_stale_rebase_and_conflict_exit_code_4() {
 
     let second = repo.run(
         &["--agent", "bot-b", "exec"],
-        Some(&replace_line_program(
-            "notes.txt@v1",
-            5,
-            "line5",
-            &["LINE5"],
-        )),
+        Some(&replace_line_program("notes.txt", "line5", &["LINE5"])),
     );
     assert_eq!(second.status.code(), Some(0));
     assert_eq!(
@@ -179,19 +194,23 @@ fn concurrent_stale_rebase_and_conflict_exit_code_4() {
         "OK tx#2 line 1: replace notes.txt@v3 6..6 (+1 -1)\n5|line4\n6|LINE5\n"
     );
 
-    let conflict = repo.run(
-        &["--agent", "bot-c", "exec"],
-        Some(&replace_line_program(
-            "notes.txt@v1",
-            1,
-            "line1",
-            &["CLASH"],
-        )),
-    );
+    // A span does not quote its middle, so it meets the edit of bot-a.
+    let span = r#"delete(
+    file="notes.txt",
+    start=r"""
+EXTRA
+""",
+    end=r"""
+line3
+""",
+)
+stage()
+"#;
+    let conflict = repo.run(&["--agent", "bot-c", "exec"], Some(span));
     assert_eq!(conflict.status.code(), Some(4));
     let conflict_text = reply_str(&conflict);
     assert!(conflict_text.contains("CONFLICT"), "{conflict_text}");
-    assert!(conflict_text.contains("LINE1"), "{conflict_text}");
+    assert!(conflict_text.contains("EXTRA"), "{conflict_text}");
 }
 
 #[test]
@@ -202,9 +221,8 @@ fn external_disk_modification_returns_stale_exit_code_4() {
     let staged = repo.run(
         &["exec"],
         Some(&replace_line_program(
-            "config.toml@v1",
-            1,
-            "port",
+            "config.toml",
+            "port = 8080",
             &["port = 9090"],
         )),
     );
@@ -215,41 +233,37 @@ fn external_disk_modification_returns_stale_exit_code_4() {
     let stale = repo.run(
         &["exec"],
         Some(&replace_line_program(
-            "config.toml@v2",
-            1,
-            "port",
+            "config.toml",
+            "port = 9090",
             &["port = 9999"],
         )),
     );
     assert_eq!(stale.status.code(), Some(4));
     let text = reply_str(&stale);
     assert!(text.starts_with("error: STALE config.toml ("), "{text}");
-    assert!(text.contains(" --> program:3\n"), "{text}");
+    assert!(text.contains(" --> program:2\n"), "{text}");
     assert!(text.contains("^^^"), "{text}");
 }
 
-fn insert_after_line_program(file: &str, line: usize, text: &str) -> String {
-    format!(
-        "insert\n  file\n    | {file}\n  place\n    | after lines {line}..{line}\n  with\n    | {text}\nend\n"
-    )
-}
-
 #[test]
-fn a_file_changed_on_disk_after_a_read_refuses_a_line_place_at_that_version() {
+fn a_file_changed_on_disk_after_a_read_refuses_a_span() {
     let repo = TestRepo::new("read-then-disk");
-    repo.write("x.txt", "l1\nl2\nl3\nl4\nl5\n");
-    let read = repo.run(&["peek", "x.txt", "1..5"], None);
-    assert!(
-        reply_str(&read).contains("x.txt@v1"),
-        "{}",
-        reply_str(&read)
-    );
-    repo.write("x.txt", "NEW1\nNEW2\nl1\nl2\nl3\nl4\nl5\n");
+    repo.write("x.txt", "l1\nl2\nl3\n");
+    assert_eq!(repo.run(&["peek", "x.txt"], None).status.code(), Some(0));
+    repo.write("x.txt", "l1\nNEW\nl3\n");
 
-    let stale = repo.run(
-        &["exec"],
-        Some(&insert_after_line_program("x.txt@v1", 3, "INSERTED")),
-    );
+    let span = r#"delete(
+    file="x.txt",
+    start=r"""
+l1
+""",
+    end=r"""
+l3
+""",
+)
+stage()
+"#;
+    let stale = repo.run(&["exec"], Some(span));
     assert_eq!(stale.status.code(), Some(4), "{}", reply_str(&stale));
     let none = repo.run(&["commit", "--all"], None);
     assert!(
@@ -257,20 +271,6 @@ fn a_file_changed_on_disk_after_a_read_refuses_a_line_place_at_that_version() {
         "{}",
         reply_str(&none)
     );
-
-    let again = repo.run(&["peek", "x.txt", "1..7"], None);
-    let text = reply_str(&again);
-    let (_, after) = text.split_once("x.txt@v").expect("a version header");
-    let version: String = after.chars().take_while(char::is_ascii_digit).collect();
-    let placed = repo.run(
-        &["exec"],
-        Some(&insert_after_line_program(
-            &format!("x.txt@v{version}"),
-            5,
-            "INSERTED",
-        )),
-    );
-    assert_eq!(placed.status.code(), Some(0), "{}", reply_str(&placed));
 }
 
 #[test]
@@ -281,7 +281,19 @@ fn insert_delete_move_and_env_vars() {
 
     let ins = repo.run_with_env(
         &["exec"],
-        Some("insert\n  file\n    | a.txt\n  place\n    | after line\n  where\n    | one\n  with\n    | inserted\nend\n"),
+        Some(
+            r#"insert(
+    file="a.txt",
+    after=r"""
+one
+""",
+    new=r"""
+inserted
+""",
+)
+stage()
+"#,
+        ),
         &[("TX_AGENT", "env-bot")],
     );
     assert_eq!(ins.status.code(), Some(0));
@@ -297,14 +309,34 @@ fn insert_delete_move_and_env_vars() {
     let mov = repo.run(
         &["exec"],
         Some(
-            "move\n  file\n    | a.txt\n  target\n    | line\n  where\n    | inserted\n  to\n    | b.txt\n  place\n    | after line\n  where\n    | header\nend\n",
+            r#"move(
+    file="a.txt",
+    old=r"""
+inserted
+""",
+    to="b.txt",
+    after=r"""
+header
+""",
+)
+stage()
+"#,
         ),
     );
     assert_eq!(mov.status.code(), Some(0));
 
     let del = repo.run(
         &["exec"],
-        Some("delete\n  file\n    | a.txt\n  target\n    | line\n  where\n    | three\nend\n"),
+        Some(
+            r#"delete(
+    file="a.txt",
+    old=r"""
+three
+""",
+)
+stage()
+"#,
+        ),
     );
     assert_eq!(del.status.code(), Some(0));
 
@@ -322,7 +354,23 @@ fn edit_prints_terse_boundary_view_by_default() {
 
     let replaced = repo.run(
         &["exec"],
-        Some("replace\n  file\n    | a.txt@v1\n  target\n    | lines 2..3\n  first\n    | two\n  last\n    | three\n  with\n    | A\n    | B\n    | C\n    | D\nend\n"),
+        Some(
+            r#"replace(
+    file="a.txt",
+    old=r"""
+two
+three
+""",
+    new=r"""
+A
+B
+C
+D
+""",
+)
+stage()
+"#,
+        ),
     );
     assert_eq!(replaced.status.code(), Some(0));
     assert_eq!(
@@ -332,7 +380,19 @@ fn edit_prints_terse_boundary_view_by_default() {
 
     let deleted = repo.run(
         &["exec"],
-        Some("delete\n  file\n    | a.txt@v2\n  target\n    | lines 2..5\n  first\n    | A\n  last\n    | D\nend\n"),
+        Some(
+            r#"delete(
+    file="a.txt",
+    old=r"""
+A
+B
+C
+D
+""",
+)
+stage()
+"#,
+        ),
     );
     assert_eq!(deleted.status.code(), Some(0));
     let deleted_text = reply_str(&deleted);
@@ -357,36 +417,83 @@ fn large_span_conflict_prints_capped_viewport() {
     }
     repo.write("big.txt", &content);
 
-    let conflict = repo.run(
-        &["exec"],
-        Some("delete\n  file\n    | big.txt@v1\n  target\n    | lines 51..250\n  first\n    | absent\n  last\n    | row-250;\nend\n"),
+    let middle = repo.run(
+        &["--agent", "bob", "exec"],
+        Some(&replace_line_program("big.txt", "row-150;", &["ROW-150;"])),
     );
-    assert_eq!(conflict.status.code(), Some(3));
-    let text = reply_str(&conflict);
-    assert_eq!(
-        text,
-        "error: `first` text `absent` is not in line 51 of big.txt@v1\n --> program:7\n  |\n\
-         7 |     | absent\n  |       ^^^^^^ not in line 51\n\
-         note: the checked lines read now\n51|row-051;\n250|row-250;\n\
-         help: write text from these lines, or correct the line numbers\n\n\
-         error: program rejected with 1 error; nothing staged\n"
-    );
+    assert_eq!(middle.status.code(), Some(0), "{}", reply_str(&middle));
 
-    let newer = repo.run(
-        &["exec"],
-        Some(
-            "delete\n  file\n    | big.txt@v9\n  target\n    | lines 51..250\n  first\n    | row-051;\n  last\n    | row-250;\nend\n",
-        ),
+    let span = r#"delete(
+    file="big.txt",
+    start=r"""
+row-051;
+""",
+    end=r"""
+row-250;
+""",
+)
+stage()
+"#;
+    let conflict = repo.run(&["--agent", "alice", "exec"], Some(span));
+    assert_eq!(conflict.status.code(), Some(4), "{}", reply_str(&conflict));
+    let text = reply_str(&conflict);
+    assert!(text.starts_with("error: CONFLICT big.txt@v2"), "{text}");
+    assert!(
+        text.contains("big.txt@v2  47..254 (14/300 lines)\n"),
+        "{text}"
     );
-    assert_eq!(newer.status.code(), Some(4));
-    let newer_text = reply_str(&newer);
-    assert!(newer_text.starts_with(
-        "error: CONFLICT big.txt@v1: requested version v9 is newer than current v1\n"
-    ));
-    assert!(newer_text.contains("big.txt@v1  47..254 (14/300 lines)\n"));
-    assert!(newer_text.contains("53|row-053;\n  ... (194 lines)\n248|row-248;\n"));
-    assert!(newer_text.contains("254|row-254;\nhelp: "));
+    assert!(
+        text.contains("53|row-053;\n  ... (194 lines)\n248|row-248;\n"),
+        "{text}"
+    );
+    assert!(text.contains("254|row-254;\nhelp: "), "{text}");
 }
+
+const DIFF_REPLACE: &str = r#"replace(
+    file="a.txt",
+    old=r"""
+two
+""",
+    new=r"""
+TWO
+""",
+)
+stage()
+"#;
+
+const DIFF_INSERT: &str = r#"insert(
+    file="a.txt",
+    after=r"""
+one
+""",
+    new=r"""
+new
+""",
+)
+stage()
+"#;
+
+const DIFF_MOVE: &str = r#"move(
+    file="a.txt",
+    old=r"""
+new
+""",
+    to="b.txt",
+    after=r"""
+header
+""",
+)
+stage()
+"#;
+
+const DIFF_DELETE: &str = r#"delete(
+    file="a.txt",
+    old=r"""
+three
+""",
+)
+stage()
+"#;
 
 #[test]
 fn diff_flag_prints_full_diff_for_every_edit_command() {
@@ -394,12 +501,7 @@ fn diff_flag_prints_full_diff_for_every_edit_command() {
     repo.write("a.txt", "one\ntwo\nthree\n");
     repo.write("b.txt", "header\n");
 
-    let replaced = repo.run(
-        &["exec", "--diff"],
-        Some(
-            "replace\n  file\n    | a.txt\n  target\n    | line\n  where\n    | two\n  with\n    | TWO\nend\n",
-        ),
-    );
+    let replaced = repo.run(&["exec", "--diff"], Some(DIFF_REPLACE));
     assert_eq!(replaced.status.code(), Some(0));
     assert_eq!(
         reply_str(&replaced),
@@ -407,10 +509,7 @@ fn diff_flag_prints_full_diff_for_every_edit_command() {
          --- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n"
     );
 
-    let inserted = repo.run(
-        &["exec", "--diff"],
-        Some("insert\n  file\n    | a.txt\n  place\n    | after line\n  where\n    | one\n  with\n    | new\nend\n"),
-    );
+    let inserted = repo.run(&["exec", "--diff"], Some(DIFF_INSERT));
     assert_eq!(inserted.status.code(), Some(0));
     let inserted_text = reply_str(&inserted);
     assert!(
@@ -420,10 +519,7 @@ fn diff_flag_prints_full_diff_for_every_edit_command() {
     assert!(inserted_text.contains("+new\n"), "{inserted_text}");
     assert!(!inserted_text.contains("2|new"), "{inserted_text}");
 
-    let moved = repo.run(
-        &["exec", "--diff"],
-        Some("move\n  file\n    | a.txt\n  target\n    | line\n  where\n    | new\n  to\n    | b.txt\n  place\n    | after line\n  where\n    | header\nend\n"),
-    );
+    let moved = repo.run(&["exec", "--diff"], Some(DIFF_MOVE));
     assert_eq!(moved.status.code(), Some(0));
     let moved_text = reply_str(&moved);
     assert!(moved_text.contains("-new\n"), "{moved_text}");
@@ -433,10 +529,7 @@ fn diff_flag_prints_full_diff_for_every_edit_command() {
     );
     assert!(moved_text.contains("+new\n"), "{moved_text}");
 
-    let deleted = repo.run(
-        &["exec", "--diff"],
-        Some("delete\n  file\n    | a.txt\n  target\n    | line\n  where\n    | three\nend\n"),
-    );
+    let deleted = repo.run(&["exec", "--diff"], Some(DIFF_DELETE));
     assert_eq!(deleted.status.code(), Some(0));
     assert!(reply_str(&deleted).contains("-three\n"));
 }
@@ -447,7 +540,26 @@ fn exec_atomic_rollback_and_diff_by_actor() {
     repo.write("first.txt", "aaa\n");
     repo.write("second.txt", "bbb\n");
 
-    let bad_program = "replace\n  file\n    | first.txt\n  target\n    | line\n  where\n    | aaa\n  with\n    | AAA\n\nreplace\n  file\n    | second.txt\n  target\n    | line\n  where\n    | WRONG\n  with\n    | BBB\nend\n";
+    let bad_program = r#"replace(
+    file="first.txt",
+    old=r"""
+aaa
+""",
+    new=r"""
+AAA
+""",
+)
+replace(
+    file="second.txt",
+    old=r"""
+WRONG
+""",
+    new=r"""
+BBB
+""",
+)
+stage()
+"#;
     let failed = repo.run(&["exec"], Some(bad_program));
     assert_eq!(failed.status.code(), Some(3));
 
@@ -577,9 +689,26 @@ fn ls_lists_sorted_files_marks_staged_ones_and_exits_1_when_none() {
         "a.py@v1\n... 2 more files (pass --max or narrow the path)\n"
     );
 
-    let edit = "replace\n  file\n    | a.py\n  target\n    | line\n  where\n    | a\n  with\n    | A\nend\n";
+    let edit = r#"replace(
+    file="a.py",
+    old=r"""
+a
+""",
+    new=r"""
+A
+""",
+)
+stage()
+"#;
     assert_eq!(repo.run(&["exec"], Some(edit)).status.code(), Some(0));
-    let create = "create\n  file\n    | new.txt\n  with\n    | x\nend\n";
+    let create = r#"create(
+    file="new.txt",
+    new=r"""
+x
+""",
+)
+stage()
+"#;
     assert_eq!(repo.run(&["exec"], Some(create)).status.code(), Some(0));
     let staged = repo.run(&["ls"], None);
     assert_eq!(
@@ -744,13 +873,21 @@ fn sub_renames_across_three_files_in_one_transaction_and_commits() {
     let sub_out = repo.run(
         &["exec", "--intent", "rename"],
         Some(
-            "sub\n  file\n    | src/a.rs\n    | src/b.rs\n    | src/c.rs\n  target\n    | all lines\n  find\n    | old_name\n  with\n    | new_name\n  expect\n    | 5\nend\n",
+            r#"sub(
+    files=["src/a.rs", "src/b.rs", "src/c.rs"],
+    find=r"""old_name""",
+    new=r"""new_name""",
+)
+stage()
+"#,
         ),
     );
     assert_eq!(sub_out.status.code(), Some(0));
-    assert_eq!(
-        reply_str(&sub_out),
-        "OK tx#1 line 1: sub 5 substitutions in src/a.rs@v2 src/b.rs@v2 src/c.rs@v2\n"
+    let text = reply_str(&sub_out);
+    assert!(text.starts_with("OK tx#1 line 1: sub "), "{text}");
+    assert!(
+        text.contains("5 substitutions (src/a.rs 2, src/b.rs 1, src/c.rs 2)"),
+        "{text}"
     );
     assert_eq!(repo.read("src/b.rs"), "use a::old_name;\n");
 
@@ -768,17 +905,16 @@ fn sub_renames_across_three_files_in_one_transaction_and_commits() {
 }
 
 #[test]
-fn sub_span_capture_groups_diff_flag_and_undo() {
-    let repo = TestRepo::new("sub-span");
+fn sub_capture_groups_diff_flag_and_undo() {
+    let repo = TestRepo::new("sub-groups");
     let original = "get_a()\r\nget_b(get_c())\r\nget_d()\r\nlast";
     repo.write("api.txt", original);
 
     let first = repo.run(
         &["exec"],
         Some(&replace_line_program(
-            "api.txt@v1",
-            1,
-            "get_a",
+            "api.txt",
+            "get_a()",
             &["top", "get_a()"],
         )),
     );
@@ -787,13 +923,19 @@ fn sub_span_capture_groups_diff_flag_and_undo() {
     let sub_out = repo.run(
         &["exec", "--diff"],
         Some(
-            "sub\n  file\n    | api.txt@v1\n  target\n    | lines 2..3\n  first\n    | get_b\n  last\n    | get_d\n  find\n    | get_(\\w+)\n  with\n    | fetch_$1\n  expect\n    | 3\nend\n",
+            r#"sub(
+    files=["api.txt"],
+    find=r"""get_([bcd])""",
+    new=r"""fetch_$1""",
+)
+stage()
+"#,
         ),
     );
     assert_eq!(sub_out.status.code(), Some(0));
     let sub_text = reply_str(&sub_out);
     assert!(
-        sub_text.starts_with("OK tx#2 line 1: sub 3 substitutions in api.txt@v3\n"),
+        sub_text.starts_with("OK tx#2 line 1: sub api.txt@v3: 3 substitutions\n"),
         "{sub_text}"
     );
     assert!(
@@ -803,20 +945,35 @@ fn sub_span_capture_groups_diff_flag_and_undo() {
 
     let hyphen = repo.run(
         &["exec"],
-        Some("sub\n  file\n    | api.txt\n  target\n    | all lines\n  find\n    | ^last$\n  with\n    | -end\n  expect\n    | 1\nend\n"),
+        Some(
+            r#"sub(
+    files=["api.txt"],
+    find=r"""^last$""",
+    new=r"""-end""",
+)
+stage()
+"#,
+        ),
     );
     assert_eq!(hyphen.status.code(), Some(0));
-    assert_eq!(
-        reply_str(&hyphen),
-        "OK tx#3 line 1: sub 1 substitution in api.txt@v4\n"
-    );
+    let text = reply_str(&hyphen);
+    assert!(text.starts_with("OK tx#3 line 1: sub "), "{text}");
+    assert!(text.contains(": 1 substitution\n"), "{text}");
 
     for _ in 0..3 {
         assert_eq!(repo.run(&["undo"], None).status.code(), Some(0));
     }
     let retry = repo.run(
         &["exec"],
-        Some("sub\n  file\n    | api.txt\n  target\n    | all lines\n  find\n    | get_\n  with\n    | fetch_\n  expect\n    | 4\nend\n"),
+        Some(
+            r#"sub(
+    files=["api.txt"],
+    find=r"""get_""",
+    new=r"""fetch_""",
+)
+stage()
+"#,
+        ),
     );
     assert_eq!(retry.status.code(), Some(0));
     assert!(!reply_str(&retry).contains("fetch_"));
@@ -834,7 +991,7 @@ fn sqlite_persistence_survives_between_processes() {
 
     let edit = repo.run(
         &["--agent", "bot-a", "exec", "--intent", "cap two"],
-        Some(&replace_line_program("a.txt@v1", 2, "two", &["TWO"])),
+        Some(&replace_line_program("a.txt", "two", &["TWO"])),
     );
     assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
     assert_eq!(repo.read("a.txt"), "one\ntwo\nthree\n");
@@ -853,7 +1010,7 @@ fn sqlite_persistence_survives_between_processes() {
 
     let edit_again = repo.run(
         &["exec"],
-        Some(&replace_line_program("a.txt@v3", 2, "two", &["SECOND"])),
+        Some(&replace_line_program("a.txt", "two", &["SECOND"])),
     );
     assert_eq!(
         edit_again.status.code(),
@@ -905,11 +1062,8 @@ fn init_git_repo(repo: &TestRepo) {
     );
 }
 
-fn commit_then_start_session(repo: &TestRepo, versioned_path: &str) {
-    let before = repo.run(
-        &["exec"],
-        Some(&replace_line_program(versioned_path, 1, "a", &["A"])),
-    );
+fn commit_then_start_session(repo: &TestRepo, path: &str) {
+    let before = repo.run(&["exec"], Some(&replace_line_program(path, "a", &["A"])));
     assert_eq!(before.status.code(), Some(0), "{}", reply_str(&before));
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     let session_start = serde_json::json!({
@@ -940,7 +1094,7 @@ fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
     }
 
     // A commit before the session starts stays out of the session summary.
-    commit_then_start_session(&repo, "old.txt@v1");
+    commit_then_start_session(&repo, "old.txt");
 
     // A read-only peek with no edits -> Allow.
     assert_eq!(
@@ -956,7 +1110,7 @@ fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
     // Stage an edit in RAM -> both hooks block and name the dirty file.
     let edit = repo.run(
         &["exec"],
-        Some(&replace_line_program("notes.txt@v1", 2, "two", &["TWO"])),
+        Some(&replace_line_program("notes.txt", "two", &["TWO"])),
     );
     assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
 
@@ -1011,7 +1165,7 @@ fn hook_stop_blocks_only_on_the_stopping_actors_staged_edits() {
     );
     let edit = repo.run_with_env(
         &["exec"],
-        Some(&replace_line_program("a.txt@v1", 2, "two", &["TWO"])),
+        Some(&replace_line_program("a.txt", "two", &["TWO"])),
         &[("TX_AGENT", "bob")],
     );
     assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
@@ -1079,7 +1233,7 @@ fn hook_from_subdirectory_finds_the_workspace() {
 
     let edit = repo.run(
         &["exec"],
-        Some(&replace_line_program("top.txt@v1", 2, "two", &["TWO"])),
+        Some(&replace_line_program("top.txt", "two", &["TWO"])),
     );
     assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
     let stop = run_hook_without_root(&sub, &stop_hook_payload("Stop", &sub), &[]);
@@ -1103,7 +1257,7 @@ fn hook_stop_tells_an_actor_to_commit_only_its_own_files() {
         assert_eq!(peek.status.code(), Some(0));
     }
     for (actor, name) in [("bob", "a.txt"), ("bob", "b.txt"), ("carol", "c.txt")] {
-        let program = replace_line_program(&format!("{name}@v1"), 2, "two", &["TWO"]);
+        let program = replace_line_program(name, "two", &["TWO"]);
         let edit = repo.run_with_env(&["exec"], Some(&program), &[("TX_AGENT", actor)]);
         assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
     }
@@ -1135,7 +1289,7 @@ fn hook_stop_summary_names_only_the_stopping_actors_files() {
     let start = repo.run(&["hook"], Some(&session("SessionStart")));
     assert_eq!(start.status.code(), Some(0));
 
-    let program = replace_line_program("a.txt@v1", 2, "two", &["TWO"]);
+    let program = replace_line_program("a.txt", "two", &["TWO"]);
     let edit = repo.run_with_env(&["exec"], Some(&program), &[("TX_AGENT", "bob")]);
     assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
@@ -1154,7 +1308,7 @@ fn reload_after_external_delete_of_dirty_file_unblocks_commit_and_survives_resta
 
     let edit = repo.run(
         &["exec"],
-        Some(&replace_line_program("notes.txt@v1", 2, "beta", &["BETA"])),
+        Some(&replace_line_program("notes.txt", "beta", &["BETA"])),
     );
     assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
 
@@ -1213,24 +1367,56 @@ fn stage_sample_transactions(repo: &TestRepo) {
     let programs = [
         (
             "replace line",
-            replace_line_program("alpha.txt@v1", 2, "two", &["TWO"]),
+            replace_line_program("alpha.txt", "two", &["TWO"]),
         ),
         (
             "insert line",
-            "insert\n  file\n    | alpha.txt\n  place\n    | after last line\n  with\n    | five\nend\n".to_string(),
+            r#"insert(
+    file="alpha.txt",
+    at="bottom",
+    new=r"""
+five
+""",
+)
+stage()
+"#
+            .to_string(),
         ),
         (
             "delete line",
-            "delete\n  file\n    | alpha.txt\n  target\n    | line\n  where\n    | one\nend\n".to_string(),
+            r#"delete(
+    file="alpha.txt",
+    old=r"""
+one
+""",
+)
+stage()
+"#
+            .to_string(),
         ),
         (
             "substitute foo",
-            "sub\n  file\n    | beta.txt\n  target\n    | all lines\n  find\n    | foo\n  with\n    | baz\n  expect\n    | 2\nend\n"
-                .to_string(),
+            r#"sub(
+    files=["beta.txt"],
+    find=r"""foo""",
+    new=r"""baz""",
+)
+stage()
+"#
+            .to_string(),
         ),
         (
             "populate empty",
-            "insert\n  file\n    | empty.txt\n  place\n    | before first line\n  with\n    | hello\nend\n".to_string(),
+            r#"insert(
+    file="empty.txt",
+    at="top",
+    new=r"""
+hello
+""",
+)
+stage()
+"#
+            .to_string(),
         ),
     ];
     for (intent, program) in &programs {
@@ -1270,31 +1456,24 @@ fn diff_output_passes_git_apply() {
     assert_eq!(repo.read("empty.txt"), "hello\n");
 }
 
-const MOVE_AND_IMPORT_PROGRAM: &str = "move
-  file
-    | pipeline.py
-  target
-    | block indent
-  where
-    | def parse_kv_pairs(
-  to
-    | parsers.py
-  place
-    | after last line
-
-sub
-  file
-    | pipeline.py
-  target
-    | all lines
-  find
-    | ^(from parsers import .*)$
-  with
-    | $1, parse_kv_pairs
-  expect
-    | 1
-end
-";
+const MOVE_AND_IMPORT_PROGRAM: &str = r#"move(
+    file="pipeline.py",
+    start=r"""
+def parse_kv_pairs(text):
+""",
+    end=r"""
+    return dict(part.split('=') for part in text.split(','))
+""",
+    to="parsers.py",
+    at="bottom",
+)
+sub(
+    files=["pipeline.py"],
+    find=r"""^(from parsers import .*)$""",
+    new=r"""$1, parse_kv_pairs""",
+)
+stage()
+"#;
 
 #[test]
 fn exec_moves_function_and_fixes_import_then_commit_writes_exact_files() {
@@ -1355,7 +1534,17 @@ fn exec_stages_change_and_commit_writes_it() {
     let repo = TestRepo::new("exec-basic");
     repo.write("a.txt", "one\ntwo\nthree\n");
 
-    let program = "replace\n  file\n    | a.txt\n  target\n    | line\n  where\n    | two\n  with\n    | TWO\nend\n";
+    let program = r#"replace(
+    file="a.txt",
+    old=r"""
+two
+""",
+    new=r"""
+TWO
+""",
+)
+stage()
+"#;
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(0), "{}", reply_str(&out));
     assert_eq!(repo.read("a.txt"), "one\ntwo\nthree\n");
@@ -1374,7 +1563,14 @@ fn exec_broken_program_exits_3_with_line_message_and_stages_nothing() {
 
     let out = repo.run(
         &["exec"],
-        Some("replace\n  file\n    | a.txt\n  target\n    | Line\nend\n"),
+        Some(
+            r#"replace(
+    file="a.txt",
+    target="Line",
+)
+stage()
+"#,
+        ),
     );
     assert_eq!(out.status.code(), Some(3));
     assert!(
@@ -1383,15 +1579,22 @@ fn exec_broken_program_exits_3_with_line_message_and_stages_nothing() {
         reply_str(&out)
     );
 
-    let missing = "delete\n  file\n    | nope.txt\n  target\n    | line\n  where\n    | x\nend\n";
+    let missing = r#"delete(
+    file="nope.txt",
+    old=r"""
+x
+""",
+)
+stage()
+"#;
     let out = repo.run(&["exec"], Some(missing));
     assert_eq!(out.status.code(), Some(3));
     let expected = [
         "error: file nope.txt does not exist",
-        " --> program:3",
+        " --> program:2",
         "  |",
-        "3 |     | nope.txt",
-        "  |       ^^^^^^^^",
+        "2 |     file=\"nope.txt\",",
+        "  |     ^^^^^^^^^^^^^^^^",
         "note: a path is relative to the workspace root",
         "",
         "error: program rejected with 1 error; nothing staged",
@@ -1405,24 +1608,22 @@ fn exec_broken_program_exits_3_with_line_message_and_stages_nothing() {
 }
 
 #[test]
-fn exec_expect_mismatch_exits_3_and_stages_nothing() {
-    let repo = TestRepo::new("exec-expect");
-    repo.write("a.txt", "foo\nfoo\nbar\n");
+fn exec_sub_without_a_match_in_one_file_stages_nothing() {
+    let repo = TestRepo::new("exec-sub-no-match");
+    repo.write("a.txt", "foo\n");
+    repo.write("b.txt", "bar\n");
 
-    let program = "sub\n  file\n    | a.txt\n  target\n    | all lines\n  find\n    | foo\n  with\n    | baz\n  expect\n    | 3\nend\n";
+    let program = r#"sub(
+    files=["a.txt", "b.txt"],
+    find=r"""foo""",
+    new=r"""baz""",
+)
+stage()
+"#;
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(3), "{}", reply_str(&out));
     let text = reply_str(&out);
-    assert!(
-        text.starts_with("error: the pattern has 2 matches, not 3\n  --> program:11\n"),
-        "{text}"
-    );
-    assert!(text.contains("^ found 2 in a.txt\n"), "{text}");
-    assert!(
-        text.contains("help: write this if all 2 are intended"),
-        "{text}"
-    );
-    assert!(text.contains("\n  expect\n    | 2\n"), "{text}");
+    assert!(text.contains("b.txt"), "{text}");
 
     let status = reply_str(&repo.run(&["status"], None));
     assert!(status.contains("staged_tx: 0"), "{status}");
@@ -1434,25 +1635,23 @@ fn exec_undo_reverts_the_whole_program() {
     repo.write("a.txt", "one\ntwo\n");
     repo.write("b.txt", "red\ngreen\n");
 
-    let program = "replace
-  file
-    | a.txt
-  target
-    | line
-  where
-    | one
-  with
-    | ONE
-
-delete
-  file
-    | b.txt
-  target
-    | line
-  where
-    | green
-end
-";
+    let program = r#"replace(
+    file="a.txt",
+    old=r"""
+one
+""",
+    new=r"""
+ONE
+""",
+)
+delete(
+    file="b.txt",
+    old=r"""
+green
+""",
+)
+stage()
+"#;
     assert_eq!(repo.run(&["exec"], Some(program)).status.code(), Some(0));
     let staged = reply_str(&repo.run(&["status"], None));
     assert!(staged.contains("staged_tx: 1"), "{staged}");
@@ -1475,21 +1674,23 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
     let out = repo.run(&["exec", "--help"], None);
     assert_eq!(out.status.code(), Some(0));
     let help = reply_str(&out);
-    let forms = [
-        "  replace\n    file\n      | PATH\n    TARGET\n    with\n      | TEXT\n",
-        "  delete\n    file\n      | PATH\n    TARGET\n",
-        "  insert\n    file\n      | PATH\n    PLACE\n    with\n      | TEXT\n",
-        "  move\n    file\n      | PATH\n    TARGET\n    to\n      | PATH\n    PLACE\n",
-        "  sub\n    file\n      | PATH\n    SCOPE\n    find\n      | PATTERN\n    with\n      | TEXT\n    expect\n      | N\n",
-    ];
-    for form in forms {
+    for form in [
+        "  replace(file, old, new) ",
+        "  delete(file, old) ",
+        "  insert(file, after, new) ",
+        "  move(file, old, after) ",
+        "  move(file, old, to, after) ",
+        "  sub(files, find, new) ",
+        "  create(file, new) ",
+        "\nstage()\nTX\n",
+    ] {
         assert!(help.contains(form), "{form}\n{help}");
     }
     assert!(help.contains("<<'TX'"), "{help}");
     assert!(!help.contains('\u{1b}'));
     let options = help.find("--intent").expect("options listed");
     let notation = help
-        .find("A program is one or more statements")
+        .find("A program is one or more calls")
         .expect("reference printed");
     assert!(options < notation, "{help}");
 
@@ -1497,14 +1698,11 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
     assert!(top.contains("tx exec"), "{top}");
     assert!(
         top.contains(
-            "Program verbs: replace, delete, insert, move, sub, create. tx exec --help prints the notation.\n"
+            "Program calls: replace, delete, insert, move, sub, create, stage. See tx exec --help.\n"
         ),
         "{top}"
     );
-    assert!(
-        !top.contains("A program is one or more statements"),
-        "{top}"
-    );
+    assert!(!top.contains("A program is one or more calls"), "{top}");
 }
 
 #[test]
@@ -1577,46 +1775,41 @@ fn removed_single_edit_subcommands_fail_as_unknown() {
 }
 
 #[test]
-fn exec_with_two_failing_statements_prints_both_blocks_and_exits_3() {
+fn exec_with_two_failing_calls_prints_both_blocks_and_exits_3() {
     let repo = TestRepo::new("exec-two-failures");
     repo.write("a.txt", "one\ntwo\n");
 
-    let program = "delete
-  file
-    | a.txt
-  target
-    | line
-  where
-    | zulu
-
-delete
-  file
-    | a.txt
-  target
-    | line
-  where
-    | yankee
-end
-";
+    let program = r#"delete(
+    file="a.txt",
+    old=r"""
+zulu
+""",
+)
+delete(
+    file="a.txt",
+    old=r"""
+yankee
+""",
+)
+stage()
+"#;
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(3), "{}", reply_str(&out));
     let text = reply_str(&out);
     let expected = [
-        "error: `where` text `zulu` locates no line of a.txt@v1",
-        " --> program:7",
+        "error: `old` is not in a.txt",
+        " --> program:3",
         "  |",
-        "7 |     | zulu",
-        "  |       ^^^^ no line contains this text",
-        "note: the text is literal and case-sensitive",
-        "help: write text that one line of the file contains",
+        "3 |     old=r\"\"\"",
+        "  |     ^^^^^^^^",
+        "help: copy whole lines from `tx peek`, without the number and the `|`",
         "",
-        "error: `where` text `yankee` locates no line of a.txt@v1",
-        "  --> program:15",
-        "   |",
-        "15 |     | yankee",
-        "   |       ^^^^^^ no line contains this text",
-        "note: the text is literal and case-sensitive",
-        "help: write text that one line of the file contains",
+        "error: `old` is not in a.txt",
+        " --> program:9",
+        "  |",
+        "9 |     old=r\"\"\"",
+        "  |     ^^^^^^^^",
+        "help: copy whole lines from `tx peek`, without the number and the `|`",
         "",
         "error: program rejected with 2 errors; nothing staged",
         "",
@@ -1640,7 +1833,7 @@ fn hook_stop_prefers_explicit_root_over_payload_cwd() {
     );
     let edit = repo.run(
         &["exec"],
-        Some(&replace_line_program("notes.txt@v1", 2, "two", &["TWO"])),
+        Some(&replace_line_program("notes.txt", "two", &["TWO"])),
     );
     assert_eq!(edit.status.code(), Some(0));
 
@@ -1753,8 +1946,8 @@ fn commit_refuses_another_actors_staged_edits_unless_all() {
         repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
         Some(0)
     );
-    for (actor, line, anchor, text) in [("bob", 2, "two", "TWO"), ("alice", 3, "three", "THREE")] {
-        let program = replace_line_program("a.txt@v1", line, anchor, &[text]);
+    for (actor, anchor, text) in [("bob", "two", "TWO"), ("alice", "three", "THREE")] {
+        let program = replace_line_program("a.txt", anchor, &[text]);
         let edit = repo.run_with_env(&["exec"], Some(&program), &[("TX_AGENT", actor)]);
         assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
     }
@@ -1789,7 +1982,7 @@ fn a_host_session_without_tx_agent_gets_its_own_actor() {
         "CLAUDE_CODE_SESSION_ID",
         "c017233c-8184-4a30-88c9-0b52206423e1",
     )];
-    let program = replace_line_program("a.txt@v1", 2, "two", &["TWO"]);
+    let program = replace_line_program("a.txt", "two", &["TWO"]);
     let edit = repo.run_with_env(&["exec"], Some(&program), &session);
     assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
     let log = repo.run(&["log"], None);
@@ -1817,15 +2010,25 @@ fn a_host_session_without_tx_agent_gets_its_own_actor() {
 }
 
 #[test]
-fn exec_block_with_holding_a_with_line_writes_that_exact_line() {
-    let repo = TestRepo::new("exec-block-with");
+fn exec_writes_a_new_line_that_looks_like_a_call() {
+    let repo = TestRepo::new("exec-call-line");
     repo.write("a.txt", "one\ntwo\nthree\n");
 
-    let program = "replace\n  file\n    | a.txt\n  target\n    | line\n  where\n    | two\n  with\n    | with { x }\nend\n";
+    let program = r#"replace(
+    file="a.txt",
+    old=r"""
+two
+""",
+    new=r"""
+stage()
+""",
+)
+stage()
+"#;
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(0), "{}", reply_str(&out));
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
-    assert_eq!(repo.read("a.txt"), "one\nwith { x }\nthree\n");
+    assert_eq!(repo.read("a.txt"), "one\nstage()\nthree\n");
 }
 
 #[test]
@@ -1855,7 +2058,7 @@ fn exec_errors_when_stdin_never_closes() {
 fn cli_commands_run_in_process() {
     let repo = TestRepo::new("in-process");
     repo.write("a.txt", "one\ntwo\nthree\n");
-    let program = replace_line_program("a.txt@v1", 2, "two", &["TWO"]);
+    let program = replace_line_program("a.txt", "two", &["TWO"]);
     assert_eq!(
         repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
         Some(0)
@@ -1875,9 +2078,7 @@ fn cli_commands_run_in_process() {
     }
     let stop = repo.run(&["hook"], Some(&stop_hook_payload("Stop", &repo.dir)));
     assert_eq!(stop.status.code(), Some(0), "{}", reply_str(&stop));
-    // A reload makes older versions stale, so the program names the current one.
-    let current = replace_line_program("a.txt@v5", 2, "two", &["TWO"]);
-    let edit = repo.run(&["exec"], Some(&current));
+    let edit = repo.run(&["exec"], Some(&program));
     assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
     assert_eq!(repo.read("a.txt"), "one\nTWO\nthree\n");
@@ -1886,7 +2087,15 @@ fn cli_commands_run_in_process() {
 #[test]
 fn commands_refuse_paths_inside_the_state_directory() {
     let repo = TestRepo::new("state-dir");
-    let program = "insert\n  file\n    | .tx/.gitignore\n  place\n    | after last line\n  with\n    | x\nend\n";
+    let program = r#"insert(
+    file=".tx/.gitignore",
+    at="bottom",
+    new=r"""
+x
+""",
+)
+stage()
+"#;
     let runs: [(&[&str], Option<&str>); 4] = [
         (&["peek", ".tx/.gitignore"], None),
         (&["find", "x", ".tx"], None),
@@ -1958,4 +2167,96 @@ fn session_start_hook_is_silent_outside_a_workspace() {
     let announced = repo.run(&["hook"], Some(&payload));
     assert_eq!(announced.status.code(), Some(0));
     assert!(reply_str(&announced).contains("This workspace uses tx"));
+}
+
+#[test]
+fn exec_refused_program_names_the_line_and_what_to_write() {
+    let repo = TestRepo::new("exec-refused-help");
+    repo.write("a.txt", "one\ntwo\ntwo\n");
+
+    let program = r#"delete(
+    file="a.txt",
+    old=r"""
+two
+""",
+)
+stage()
+"#;
+    let out = repo.run(&["exec"], Some(program));
+    assert_eq!(out.status.code(), Some(3), "{}", reply_str(&out));
+    let text = reply_str(&out);
+    assert!(
+        text.starts_with("error: `old` is in 2 places of a.txt: lines 2, 3\n --> program:3\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("help: use `replace`: quote a neighbour line in `old` too"),
+        "{text}"
+    );
+}
+
+#[test]
+fn exec_span_over_another_actors_edit_conflicts_with_exit_4() {
+    let repo = TestRepo::new("span-conflict");
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    let read = repo.run_with_env(&["peek", "a.txt"], None, &[("TX_AGENT", "alice")]);
+    assert_eq!(read.status.code(), Some(0));
+    let program = replace_line_program("a.txt", "two", &["TWO"]);
+    let edit = repo.run_with_env(&["exec"], Some(&program), &[("TX_AGENT", "bob")]);
+    assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
+
+    let span = r#"delete(
+    file="a.txt",
+    start=r"""
+one
+""",
+    end=r"""
+three
+""",
+)
+stage()
+"#;
+    let out = repo.run_with_env(&["exec"], Some(span), &[("TX_AGENT", "alice")]);
+    assert_eq!(out.status.code(), Some(4), "{}", reply_str(&out));
+    assert!(
+        reply_str(&out).starts_with("error: CONFLICT a.txt"),
+        "{}",
+        reply_str(&out)
+    );
+}
+
+#[test]
+fn exec_heredoc_with_triple_quotes_in_the_code_writes_exact_bytes() {
+    let repo = TestRepo::new("heredoc-quotes");
+    repo.write("a.py", "x = 1\n");
+
+    let script = r#""$TX" --root . exec <<'TX' && "$TX" --root . commit
+replace(
+    file="a.py",
+    old=r"""
+x = 1
+""",
+    new=r"""
+x = """
+$HOME \d '''
+"""
+""",
+)
+stage()
+TX
+"#;
+    let out = Command::new("sh")
+        .args(["-c", script])
+        .current_dir(&repo.dir)
+        .env("TX", env!("CARGO_BIN_EXE_tx"))
+        .env_remove("TX_AGENT")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .output()
+        .expect("run sh");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(repo.read("a.py"), "x = \"\"\"\n$HOME \\d '''\n\"\"\"\n");
 }

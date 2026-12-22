@@ -3,15 +3,17 @@
 //! The oracle is the documented rule set (docs/exec.md), written here from the
 //! rules and not from the implementation:
 //!
-//! - Two statements cannot take out a common line, add lines at the same place,
-//!   or put a place strictly inside lines that another statement takes out (a
-//!   move included, against its own source). A place at the edge of a span is fine.
+//! - Two calls cannot take out a common line, add lines at the same place, or
+//!   put a place strictly inside lines that another call takes out (a move
+//!   included, against its own source). A place at the edge of a span is fine.
+//! - `old` and `start` are in exactly one place. `end` is the first match
+//!   below `start`, and not only blank lines.
 //! - A refusal stages nothing, in any file, and has the documented exit code: 3
-//!   for a selection, a check or a bad program, 4 for a conflict.
+//!   for a place, a check or a bad program, 4 for a conflict.
 //! - An accepted program gives the bytes of a plain splice model.
 
-use super::{ABSENT, File, PATH, Target, exec_on, file_strategy, join_lines, target_fields};
-use super::{with_field, with_lines};
+use super::{ABSENT, File, PATH, Place, Target, arg, delete_text, exec_on, file_strategy};
+use super::{join_lines, printed, render_place, render_target, with_lines};
 use crate::test_support::{MemStore, assert_nothing_staged, run, setup, text};
 use crate::workspace::Workspace;
 use proptest::prelude::*;
@@ -19,6 +21,7 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use std::ops::Range;
 use tx_domain::protocol::Response;
+use tx_lang::calls::{self, Verb};
 
 const OTHER: &str = "g.txt";
 
@@ -32,7 +35,7 @@ fn scaled_config() -> ProptestConfig {
     }
 }
 
-// ---- overlap: statements against each other --------------------------------------
+// ---- overlap: calls against each other --------------------------------------
 
 /// Lines are 1-based and inclusive; a gap counts from 0, so gap 0 is above line 1.
 #[derive(Clone, Debug)]
@@ -145,75 +148,62 @@ fn expected(file: &File, ops: &[Op]) -> String {
 }
 
 fn span_target(span: (usize, usize), spell: usize) -> Target {
-    if span.0 == span.1 && spell.is_multiple_of(2) {
-        Target::Line(span.0)
+    if span.0 < span.1 && spell.is_multiple_of(2) {
+        Target::Span(span.0, span.1)
     } else {
-        Target::Lines(span.0, span.1)
+        Target::Old(span.0, span.1)
     }
 }
 
 /// A place at a gap, spelled in one of the ways the notation has for it.
-fn place_text(gap: usize, count: usize, spell: usize) -> String {
-    let mut spellings: Vec<String> = Vec::new();
+fn place_at(gap: usize, count: usize, spell: usize) -> Place {
+    let mut spellings = Vec::new();
     if gap == 0 {
-        spellings.push(field("place", "before first line"));
+        spellings.push(Place::Top);
     }
     if gap == count {
-        spellings.push(field("place", "after last line"));
+        spellings.push(Place::Bottom);
     }
     if gap < count {
-        let token = File::token(gap + 1);
-        spellings.push(field("place", "before line") + &field("where", &token));
-        spellings.push(
-            field("place", &format!("before lines {0}..{0}", gap + 1))
-                + &field("first", &token)
-                + &field("last", &token),
-        );
+        spellings.push(Place::Before(gap + 1));
     }
     if gap > 0 {
-        let token = File::token(gap);
-        spellings.push(field("place", "after line") + &field("where", &token));
-        spellings.push(
-            field("place", &format!("after lines {gap}..{gap}"))
-                + &field("first", &token)
-                + &field("last", &token),
-        );
+        spellings.push(Place::After(gap));
     }
-    let pick = spell % spellings.len();
-    spellings.swap_remove(pick)
+    spellings[spell % spellings.len()]
 }
 
-fn render_op(op: &Op, count: usize) -> String {
-    let head = field("file", PATH);
+fn render_op(file: &File, op: &Op) -> Verb {
+    let count = file.lines.len();
+    let path = arg(PATH.to_string());
+    let target = |span, spell| render_target(file, span_target(span, spell));
+    let place = |gap, spell| render_place(file, place_at(gap, count, spell));
     match op {
-        Op::Replace { span, with, spell } => format!(
-            "replace\n{head}{}{}",
-            target_fields(span_target(*span, *spell)),
-            with_field(with)
-        ),
-        Op::Delete { span, spell } => {
-            format!(
-                "delete\n{head}{}",
-                target_fields(span_target(*span, *spell))
-            )
-        }
-        Op::Insert { gap, with, spell } => format!(
-            "insert\n{head}{}{}",
-            place_text(*gap, count, *spell),
-            with_field(with)
-        ),
-        Op::Move { span, gap, spell } => format!(
-            "move\n{head}{}{}{}",
-            target_fields(span_target(*span, *spell)),
-            field("to", PATH),
-            place_text(*gap, count, *spell / 2)
-        ),
+        Op::Replace { span, with, spell } => Verb::Replace {
+            file: path,
+            target: target(*span, *spell),
+            new: arg(with.clone()),
+        },
+        Op::Delete { span, spell } => Verb::Delete {
+            file: path,
+            target: target(*span, *spell),
+        },
+        Op::Insert { gap, with, spell } => Verb::Insert {
+            file: path,
+            place: place(*gap, *spell),
+            new: arg(with.clone()),
+        },
+        Op::Move { span, gap, spell } => Verb::Move {
+            file: path,
+            target: target(*span, *spell),
+            to: None,
+            place: place(*gap, *spell / 2),
+        },
     }
 }
 
-fn render_ops(ops: &[Op], count: usize) -> String {
-    let statements: Vec<String> = ops.iter().map(|op| render_op(op, count)).collect();
-    format!("{}end\n", statements.join("\n"))
+fn render_ops(file: &File, ops: &[Op]) -> String {
+    printed(ops.iter().map(|op| render_op(file, op)).collect())
 }
 
 /// Raw choices; positions are reduced to the file later, so shrinking stays valid.
@@ -260,7 +250,7 @@ fn op_from(seed: &OpSeed, count: usize) -> Op {
     }
 }
 
-/// A short file, so that generated statements often meet.
+/// A short file, so that generated calls often meet.
 fn small_file() -> impl Strategy<Value = File> {
     file_strategy().prop_map(|mut file| {
         file.lines.truncate(6);
@@ -278,10 +268,10 @@ fn overlap_case() -> impl Strategy<Value = (File, Vec<Op>)> {
 
 proptest! {
     #[test]
-    fn overlapping_statements_are_refused_and_the_rest_accepted(
+    fn overlapping_calls_are_refused_and_the_rest_accepted(
         (file, ops) in overlap_case()
     ) {
-        let program = render_ops(&ops, file.lines.len());
+        let program = render_ops(&file, &ops);
         let (workspace, response) = exec_on(&file, &program);
         if conflict(&all_pieces(&ops)) {
             assert_refused(&workspace, &response, &[3], &program)?;
@@ -309,7 +299,7 @@ fn spans_that_touch_are_accepted_and_spans_that_share_a_line_are_refused() {
         (vec![delete(3, 4), delete(1, 3)], 3),
     ];
     for (ops, code) in cases {
-        let program = render_ops(&ops, 4);
+        let program = render_ops(&file, &ops);
         let (_workspace, response) = exec_on(&file, &program);
         assert_eq!(response.exit_code, code, "{program}\n{}", response.output);
         assert_eq!(
@@ -336,7 +326,7 @@ fn a_place_at_the_edge_of_a_span_is_accepted_and_one_inside_is_refused() {
             with: vec!["new".to_string()],
             spell: 0,
         };
-        let program = render_ops(&[span.clone(), insert], 4);
+        let program = render_ops(&file, &[span.clone(), insert]);
         let (_workspace, response) = exec_on(&file, &program);
         let code = if gap == 2 { 3 } else { 0 };
         assert_eq!(
@@ -362,7 +352,7 @@ fn a_move_into_its_own_source_is_refused_and_to_its_edge_is_accepted() {
             gap,
             spell: 0,
         }];
-        let program = render_ops(&ops, 4);
+        let program = render_ops(&file, &ops);
         let (workspace, response) = exec_on(&file, &program);
         let code = if gap == 2 { 3 } else { 0 };
         assert_eq!(
@@ -378,43 +368,28 @@ fn a_move_into_its_own_source_is_refused_and_to_its_edge_is_accepted() {
     }
 }
 
-// ---- selectors: where, first, last, line numbers -----------------------------------
+// ---- quoted lines: how many places -------------------------------------------------
 
-fn field(name: &str, value: &str) -> String {
-    format!("  {name}\n    | {value}\n")
+/// Lines from a small pool, so that quoted lines are often in several places.
+const POOL: [&str; 4] = ["a", "b", "", "  a"];
+
+fn pool_lines(count: Range<usize>) -> impl Strategy<Value = Vec<String>> {
+    let line = prop::sample::select(POOL.to_vec()).prop_map(str::to_string);
+    prop::collection::vec(line, count)
 }
 
-/// Texts that hit one line, many lines, or none, depending on the file.
-fn where_text(choice: usize) -> String {
-    match choice % 18 {
-        index @ 0..=11 => File::token(index + 1),
-        12 => "k".to_string(),
-        13 => "k0".to_string(),
-        14 => "k1".to_string(),
-        15 => ABSENT.to_string(),
-        16 => "a".to_string(),
-        _ => "e".to_string(),
-    }
+fn pool_file() -> impl Strategy<Value = File> {
+    pool_lines(1..9).prop_map(|lines| File {
+        lines,
+        eol: "\n",
+        final_eol: true,
+    })
 }
 
-fn anchor_text(choice: usize, line: usize) -> String {
-    match choice % 5 {
-        0 => File::token(line),
-        1 => File::token(line + 1),
-        2 => "k".to_string(),
-        3 => String::new(),
-        _ => ABSENT.to_string(),
-    }
-}
-
-/// An empty anchor holds in a line that is empty or only white space; any other
-/// anchor holds in a line that contains it.
-fn anchor_holds(line: &str, anchor: &str) -> bool {
-    if anchor.is_empty() {
-        line.trim().is_empty()
-    } else {
-        line.contains(anchor)
-    }
+fn places(lines: &[String], want: &[String]) -> Vec<usize> {
+    (0..lines.len())
+        .filter(|at| lines[*at..].starts_with(want))
+        .collect()
 }
 
 fn without(file: &File, range: Range<usize>) -> String {
@@ -434,7 +409,7 @@ fn current(workspace: &Workspace<MemStore>, path: &str, original: &str) -> Strin
 
 /// A refusal has an allowed exit code, stages nothing, and is a diagnostic that
 /// names the program line; a bare conflict report from the buffers, which reads
-/// `CONFLICT` and has no program line, would mean the statement check missed it.
+/// `CONFLICT` and has no program line, would mean the check of the call missed it.
 fn assert_refused(
     workspace: &Workspace<MemStore>,
     response: &Response,
@@ -461,32 +436,15 @@ fn assert_refused(
 
 proptest! {
     #[test]
-    fn where_must_locate_exactly_one_line(file in file_strategy(), choice in 0usize..18) {
-        let needle = where_text(choice);
-        let program = format!(
-            "delete\n{}{}{}end\n",
-            field("file", PATH),
-            field("target", "line"),
-            field("where", &needle)
-        );
+    fn old_must_be_in_exactly_one_place(file in pool_file(), old in pool_lines(1..3)) {
+        let program = printed(vec![Verb::Delete {
+            file: arg(PATH.to_string()),
+            target: calls::Target::Old(arg(old.clone())),
+        }]);
         let (workspace, response) = exec_on(&file, &program);
-        let hits: Vec<usize> = (0..file.lines.len())
-            .filter(|index| file.lines[*index].contains(&needle))
-            .collect();
-        // Several hits resolve only when exactly one of them is the whole text.
-        let whole: Vec<usize> = hits
-            .iter()
-            .copied()
-            .filter(|index| file.lines[*index].trim() == needle.trim())
-            .collect();
-        let picked = match (&hits[..], &whole[..]) {
-            ([only], _) => Some(*only),
-            (_, [only]) if !needle.trim().is_empty() => Some(*only),
-            _ => None,
-        };
-        if let Some(only) = picked {
+        if let [only] = places(&file.lines, &old)[..] {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
-            prop_assert_eq!(text(&workspace, PATH), without(&file, only..only + 1));
+            prop_assert_eq!(text(&workspace, PATH), without(&file, only..only + old.len()));
         } else {
             assert_refused(&workspace, &response, &[3], &program)?;
             prop_assert_eq!(current(&workspace, PATH, &file.bytes()), file.bytes());
@@ -494,161 +452,47 @@ proptest! {
     }
 
     #[test]
-    fn a_span_needs_a_forward_range_and_matching_ends(
-        file in blanked_file(),
-        start in 0usize..14,
-        reach in 0usize..6,
-        first in prop::sample::select(vec![0usize, 0, 0, 0, 0, 1, 2, 3, 4]),
-        last in prop::sample::select(vec![0usize, 0, 0, 0, 0, 1, 2, 3, 4]),
+    fn a_span_needs_one_start_and_an_end_below_it(
+        file in pool_file(),
+        start in pool_lines(1..3),
+        end in pool_lines(1..3),
     ) {
-        // reach 0 makes the span run backwards by one line.
-        let end = (start + reach).saturating_sub(1);
-        let (first_text, last_text) = (anchor_text(first, start), anchor_text(last, end));
-        let program = format!(
-            "delete\n{}{}{}{}end\n",
-            field("file", PATH),
-            field("target", &format!("lines {start}..{end}")),
-            field("first", &first_text),
-            field("last", &last_text)
-        );
+        let program = printed(vec![Verb::Delete {
+            file: arg(PATH.to_string()),
+            target: calls::Target::Span {
+                start: arg(start.clone()),
+                end: arg(end.clone()),
+            },
+        }]);
         let (workspace, response) = exec_on(&file, &program);
-        let count = file.lines.len();
-        if start == 0 || start > end {
+        let blank = end.iter().all(|line| line.trim().is_empty());
+        let span = match places(&file.lines, &start)[..] {
+            [at] if !blank => places(&file.lines, &end)
+                .into_iter()
+                .find(|below| *below >= at + start.len())
+                .map(|below| at..below + end.len()),
+            _ => None,
+        };
+        if let Some(span) = span {
+            prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
+            prop_assert_eq!(text(&workspace, PATH), without(&file, span));
+        } else {
             assert_refused(&workspace, &response, &[3], &program)?;
-        } else if end > count
-            || !anchor_holds(&file.lines[start - 1], &first_text)
-            || !anchor_holds(&file.lines[end - 1], &last_text)
-        {
-            assert_refused(&workspace, &response, if end > count { &[4] } else { &[3] }, &program)?;
-        } else {
-            prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
-            prop_assert_eq!(text(&workspace, PATH), without(&file, start - 1..end));
-            return Ok(());
-        }
-        prop_assert_eq!(current(&workspace, PATH, &file.bytes()), file.bytes());
-    }
-}
-
-/// Some lines are empty or white space only, so that an empty anchor can hold.
-fn blanked_file() -> impl Strategy<Value = File> {
-    (file_strategy(), prop::collection::vec(0usize..4, 12)).prop_map(|(mut file, marks)| {
-        for (line, mark) in file.lines.iter_mut().zip(marks) {
-            match mark {
-                1 => line.clear(),
-                2 => *line = " \t".to_string(),
-                _ => {}
-            }
-        }
-        // An empty last line with no line end would not be a line at all.
-        if file.lines.last().is_some_and(String::is_empty) {
-            file.final_eol = true;
-        }
-        file
-    })
-}
-
-// ---- versions: a span written from an older read -----------------------------------
-
-fn stale_case() -> impl Strategy<Value = (File, Op, (usize, usize), bool)> {
-    (
-        small_file(),
-        op_seed(),
-        0usize..6,
-        1usize..=3,
-        any::<bool>(),
-    )
-        .prop_map(|(file, mut seed, start, length, versioned)| {
-            let count = file.lines.len();
-            seed.kind %= 3;
-            let first_edit = op_from(&seed, count);
-            let start = start % count + 1;
-            (
-                file,
-                first_edit,
-                (start, (start + length - 1).min(count)),
-                versioned,
-            )
-        })
-}
-
-fn lines_of(bytes: &str) -> Vec<String> {
-    bytes
-        .split_terminator('\n')
-        .map(|line| line.trim_end_matches('\r').to_string())
-        .collect()
-}
-
-proptest! {
-    #![proptest_config(scaled_config())]
-
-    /// With @v1 the span rebases past an edit that leaves its lines alone and is
-    /// refused when the edit touches them. Without a version it is refused unless
-    /// the lines at those numbers are the same as before the edit.
-    #[test]
-    fn a_span_from_an_older_read_rebases_or_is_refused(
-        (file, first_edit, span, versioned) in stale_case()
-    ) {
-        let (mut workspace, _disk) = setup(&[(PATH, &file.bytes())]);
-        let setup_program = render_ops(std::slice::from_ref(&first_edit), file.lines.len());
-        let staged = run(&mut workspace, &setup_program);
-        prop_assert_eq!(staged.exit_code, 0, "{}", staged.output);
-        let after_first = text(&workspace, PATH);
-        let version = if versioned { "@v1" } else { "" };
-        let program = format!(
-            "delete\n{}{}end\n",
-            field("file", &format!("{PATH}{version}")),
-            target_fields(Target::Lines(span.0, span.1))
-        );
-        let response = run(&mut workspace, &program);
-        let delete = Op::Delete { span, spell: 1 };
-        let mut pieces = first_edit.pieces();
-        pieces.extend(delete.pieces());
-        let now = File {
-            lines: lines_of(&after_first),
-            final_eol: after_first.ends_with('\n'),
-            ..file.clone()
-        };
-        let accept = if versioned {
-            !conflict(&pieces)
-        } else {
-            now.lines.get(span.0 - 1..span.1) == Some(&file.lines[span.0 - 1..span.1])
-        };
-        if accept {
-            prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
-            let want = if versioned {
-                expected(&file, &[first_edit, delete])
-            } else {
-                without(&now, span.0 - 1..span.1)
-            };
-            prop_assert_eq!(text(&workspace, PATH), want, "{}", program);
-        } else {
-            prop_assert!(matches!(response.exit_code, 3 | 4), "{}\n{}", program, response.output);
-            prop_assert_eq!(workspace.tx_log.len(), 1);
-            prop_assert_eq!(text(&workspace, PATH), after_first);
+            prop_assert_eq!(current(&workspace, PATH, &file.bytes()), file.bytes());
         }
     }
-}
-
-#[test]
-fn a_version_from_the_future_is_refused() {
-    let file = File::from_text("k01 a\nk02 b\n");
-    let program = "delete\n  file\n    | f.txt@v9\n  target\n    | lines 1..1\n  first\n    | k01\n  last\n    | k01\nend\n";
-    let (workspace, response) = exec_on(&file, program);
-    assert_eq!(response.exit_code, 4, "{}", response.output);
-    assert_nothing_staged(&workspace);
 }
 
 #[test]
 fn a_file_changed_on_disk_after_staging_is_refused_with_4() {
     let file = File::from_text("k01 a\nk02 b\nk03 c\n");
     let (mut workspace, disk) = setup(&[(PATH, &file.bytes())]);
-    let delete = "delete\n  file\n    | f.txt\n  target\n    | line\n  where\n    | k01\nend\n";
-    assert_eq!(run(&mut workspace, delete).exit_code, 0);
+    let delete = |line: &str| printed(vec![delete_text(PATH, line)]);
+    assert_eq!(run(&mut workspace, &delete("k01 a")).exit_code, 0);
     disk.lock()
         .unwrap()
         .insert(PATH.into(), b"k01 a\nk02 b\nk03 c\nk04 d\n".to_vec());
-    let again = "delete\n  file\n    | f.txt\n  target\n    | line\n  where\n    | k03\nend\n";
-    let response = run(&mut workspace, again);
+    let response = run(&mut workspace, &delete("k03 c"));
     assert_eq!(response.exit_code, 4, "{}", response.output);
     assert_eq!(workspace.tx_log.len(), 1);
     assert_eq!(text(&workspace, PATH), "k02 b\nk03 c\n");
@@ -656,17 +500,11 @@ fn a_file_changed_on_disk_after_staging_is_refused_with_4() {
 
 // ---- create ------------------------------------------------------------------------
 
-fn create_statement(path: &str, lines: &[String]) -> String {
-    format!("create\n{}{}", field("file", path), with_field(lines))
-}
-
-fn delete_first(path: &str) -> String {
-    format!(
-        "delete\n{}{}{}",
-        field("file", path),
-        field("target", "line"),
-        field("where", "k01")
-    )
+fn create(path: &str, lines: &[String]) -> Verb {
+    Verb::Create {
+        file: arg(path.to_string()),
+        new: arg(lines.to_vec()),
+    }
 }
 
 proptest! {
@@ -679,16 +517,15 @@ proptest! {
         let other = File::from_text("k01 x\nk02 y\n");
         let (mut workspace, _disk) = setup(&[(PATH, &file.bytes()), (OTHER, &other.bytes())]);
         let made = format!("{}\n", content.join("\n"));
-        let new = create_statement("new.txt", &content);
-        let new_again = format!("{new}end\n");
-        let program = match scenario {
-            0 => create_statement(PATH, &content),
-            1 | 3 => new,
-            2 => format!("{new}\n{new}"),
-            4 => format!("{new}\n{}", delete_first("new.txt")),
-            _ => format!("{}\n{}", delete_first(PATH), create_statement(OTHER, &content)),
-        };
-        let program = format!("{program}end\n");
+        let new = create("new.txt", &content);
+        let new_again = printed(vec![new.clone()]);
+        let program = printed(match scenario {
+            0 => vec![create(PATH, &content)],
+            1 | 3 => vec![new],
+            2 => vec![new.clone(), new],
+            4 => vec![new, delete_text("new.txt", "k01")],
+            _ => vec![delete_text(PATH, ABSENT), create(OTHER, &content)],
+        });
         let response = run(&mut workspace, &program);
         if scenario == 1 || scenario == 3 {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
@@ -712,66 +549,42 @@ proptest! {
     }
 }
 
-// ---- several files in one statement -------------------------------------------------
-
-fn without_hit(file: &File, needle: &str) -> String {
-    let mut lines = file.lines.clone();
-    lines.retain(|line| !line.contains(needle));
-    join_lines(&lines, file.eol, file.final_eol)
-}
+// ---- several files -------------------------------------------------------------------
 
 proptest! {
     #![proptest_config(scaled_config())]
 
-    /// Each listed file must locate the line once; if one does not, no file changes.
+    /// Each call resolves or none stages, in any file.
     #[test]
-    fn one_failing_path_stages_nothing_in_any_file(
+    fn one_failing_call_stages_nothing_in_any_file(
         first in small_file(),
         second in small_file(),
-        choice in 0usize..18,
         missing in any::<bool>(),
     ) {
         let (mut workspace, _disk) = setup(&[(PATH, &first.bytes()), (OTHER, &second.bytes())]);
-        // The first token exists once in the first file, so a missing path is the only fault.
-        let needle = if missing { File::token(1) } else { where_text(choice) };
-        let second_path = if missing { "zz.txt" } else { OTHER };
-        let program = format!(
-            "delete\n  file\n    | {PATH}\n    | {second_path}\n{}{}end\n",
-            field("target", "line"),
-            field("where", &needle)
-        );
-        let response = run(&mut workspace, &program);
-        let once = |file: &File| file.lines.iter().filter(|line| line.contains(&needle)).count() == 1;
-        if missing {
-            assert_refused(&workspace, &response, &[3], &program)?;
-        } else if once(&first) && once(&second) {
-            prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
-            prop_assert_eq!(workspace.tx_log.len(), 1);
-            prop_assert_eq!(text(&workspace, PATH), without_hit(&first, &needle));
-            prop_assert_eq!(text(&workspace, OTHER), without_hit(&second, &needle));
-            return Ok(());
+        let (path, line) = if missing {
+            ("zz.txt", second.lines[0].as_str())
         } else {
-            assert_refused(&workspace, &response, &[3], &program)?;
-        }
+            (OTHER, ABSENT)
+        };
+        let program = printed(vec![delete_text(PATH, &first.lines[0]), delete_text(path, line)]);
+        let response = run(&mut workspace, &program);
+        assert_refused(&workspace, &response, &[3], &program)?;
         prop_assert_eq!(current(&workspace, PATH, &first.bytes()), first.bytes());
         prop_assert_eq!(current(&workspace, OTHER, &second.bytes()), second.bytes());
     }
 }
 
 #[test]
-fn a_file_named_twice_in_one_statement_is_a_bad_program() {
+fn a_file_named_twice_in_one_sub_is_a_bad_program() {
     let file = File::from_text("k01 a\nk02 b\n");
-    for second in ["f.txt", "f.txt@v1"] {
-        let program = format!(
-            "delete\n  file\n    | f.txt\n    | {second}\n  target\n    | line\n  where\n    | k02\nend\n"
-        );
-        let (workspace, response) = exec_on(&file, &program);
-        assert_eq!(response.exit_code, 3, "{second}\n{}", response.output);
-        assert_nothing_staged(&workspace);
-    }
+    let program = "sub(\n    files=[\"f.txt\", \"f.txt\"],\n    find=r\"\"\"k\"\"\",\n    new=r\"\"\"m\"\"\",\n)\nstage()\n";
+    let (workspace, response) = exec_on(&file, program);
+    assert_eq!(response.exit_code, 3, "{}", response.output);
+    assert_nothing_staged(&workspace);
 }
 
-// ---- sub: the count and the groups ---------------------------------------------------
+// ---- sub: every file and the groups ---------------------------------------------------
 
 /// Lines of the letters a and b (and one multi-byte letter), in either line end, so that short patterns match often. The first
 /// line always holds "ab", so every group case has a match.
@@ -796,28 +609,21 @@ fn sub_file() -> impl Strategy<Value = File> {
 
 const LITERALS: [&str; 6] = ["a", "b", "ab", "k0", "k", "é"];
 
-fn sub_statement(paths: &[&str], scope: &str, find: &str, with: &str, count: usize) -> String {
-    let files: String = paths
-        .iter()
-        .map(|path| ["    | ", *path, "\n"].concat())
-        .collect();
-    format!(
-        "sub\n  file\n{files}{scope}{}{}{}end\n",
-        field("find", find),
-        field("with", with),
-        field("expect", &count.to_string())
-    )
+fn sub(paths: &[&str], find: &str, new: &str) -> String {
+    let files = paths.iter().map(|path| arg((*path).to_string()));
+    printed(vec![Verb::Sub {
+        files: files.collect(),
+        find: arg(find.to_string()),
+        new: arg(new.to_string()),
+    }])
 }
 
-/// The bytes after replacing a literal in every line (or the first only), and the
-/// number of replacements.
-fn replaced(file: &File, pattern: &str, with: &str, only_first: bool) -> (String, usize) {
+/// The bytes after replacing a literal in every line, and the number of
+/// replacements.
+fn replaced(file: &File, pattern: &str, with: &str) -> (String, usize) {
     let mut lines = file.lines.clone();
     let mut total = 0;
-    for (index, line) in lines.iter_mut().enumerate() {
-        if only_first && index > 0 {
-            break;
-        }
+    for line in &mut lines {
         total += line.matches(pattern).count();
         *line = line.replace(pattern, with);
     }
@@ -832,38 +638,25 @@ fn group_text(group: usize) -> &'static str {
 proptest! {
     #![proptest_config(scaled_config())]
 
-    /// expect is the exact total over all listed files; any other number stages nothing.
+    /// Each listed file must have a match, and the reply counts each file.
     #[test]
-    fn sub_expect_must_equal_the_real_count(
+    fn every_file_of_a_sub_needs_a_match(
         first in sub_file(),
         second in sub_file(),
-        both in any::<bool>(),
         literal in 0usize..6,
-        slack in prop::sample::select(vec![0i64, 0, 0, -2, -1, 1, 2]),
-        scoped in any::<bool>(),
     ) {
         let (mut workspace, _disk) = setup(&[(PATH, &first.bytes()), (OTHER, &second.bytes())]);
         let pattern = LITERALS[literal];
-        let scoped = scoped && !both;
-        let paths: Vec<&str> = if both { vec![PATH, OTHER] } else { vec![PATH] };
-        let (first_text, first_count) = replaced(&first, pattern, "X", scoped);
-        let (second_text, second_count) = replaced(&second, pattern, "X", false);
-        let total = first_count + if both { second_count } else { 0 };
-        let expect = usize::try_from((i64::try_from(total).unwrap() + slack).max(1)).unwrap();
-        let scope = if scoped {
-            field("target", "line") + &field("where", "k01")
-        } else {
-            field("target", "all lines")
-        };
-        let program = sub_statement(&paths, &scope, pattern, "X", expect);
+        let (first_text, first_count) = replaced(&first, pattern, "X");
+        let (second_text, second_count) = replaced(&second, pattern, "X");
+        let program = sub(&[PATH, OTHER], pattern, "X");
         let response = run(&mut workspace, &program);
-        // Each listed path must hold a match, or the statement names that path and fails.
-        let every_path_matches = first_count > 0 && (!both || second_count > 0);
-        if expect == total && every_path_matches {
+        if first_count > 0 && second_count > 0 {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
+            let counts = format!("({PATH} {first_count}, {OTHER} {second_count})");
+            prop_assert!(response.output.contains(&counts), "{}", response.output);
             prop_assert_eq!(text(&workspace, PATH), first_text);
-            let want_other = if both { second_text } else { second.bytes() };
-            prop_assert_eq!(current(&workspace, OTHER, &second.bytes()), want_other);
+            prop_assert_eq!(text(&workspace, OTHER), second_text);
         } else {
             assert_refused(&workspace, &response, &[3], &program)?;
             prop_assert_eq!(current(&workspace, PATH, &first.bytes()), first.bytes());
@@ -889,8 +682,8 @@ proptest! {
             _ => (format!("<${group}>"), known),
         };
         let wrapped = produced.map(|inner| format!("<{inner}>"));
-        let (want, total) = replaced(&file, "ab", wrapped.as_deref().unwrap_or(""), false);
-        let program = sub_statement(&[PATH], &field("target", "all lines"), pattern, &template, total);
+        let (want, _) = replaced(&file, "ab", wrapped.as_deref().unwrap_or(""));
+        let program = sub(&[PATH], pattern, &template);
         let (workspace, response) = exec_on(&file, &program);
         if wrapped.is_some() {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
@@ -913,10 +706,10 @@ fn generator_health_of_the_refusal_cases() {
     };
     let mut runner = TestRunner::new_with_rng(config, rng);
     let overlap = overlap_case();
-    let (mut free, mut accepted) = (0, 0);
+    let mut free = 0;
     for _ in 0..1000 {
         let (file, ops) = overlap.new_tree(&mut runner).unwrap().current();
-        let program = render_ops(&ops, file.lines.len());
+        let program = render_ops(&file, &ops);
         let (_workspace, response) = exec_on(&file, &program);
         let conflicting = conflict(&all_pieces(&ops));
         assert_eq!(
@@ -927,26 +720,16 @@ fn generator_health_of_the_refusal_cases() {
         );
         free += usize::from(!conflicting);
     }
-    let spans = (
-        file_strategy(),
-        0usize..14,
-        0usize..6,
-        prop::sample::select(vec![0usize, 0, 0, 0, 0, 1, 2, 3, 4]),
-        prop::sample::select(vec![0usize, 0, 0, 0, 0, 1, 2, 3, 4]),
-    );
+    let quoted = (pool_file(), pool_lines(1..3));
+    let mut unique = 0;
     for _ in 0..1000 {
-        let (file, start, reach, first, last) = spans.new_tree(&mut runner).unwrap().current();
-        let end = (start + reach).saturating_sub(1);
-        let program = format!(
-            "delete\n{}{}{}{}end\n",
-            field("file", PATH),
-            field("target", &format!("lines {start}..{end}")),
-            field("first", &anchor_text(first, start)),
-            field("last", &anchor_text(last, end))
-        );
-        accepted += usize::from(exec_on(&file, &program).1.exit_code == 0);
+        let (file, old) = quoted.new_tree(&mut runner).unwrap().current();
+        unique += usize::from(places(&file.lines, &old).len() == 1);
     }
-    eprintln!("overlap: {free} conflict-free of 1000; spans: {accepted} of 1000 accepted");
+    eprintln!("overlap: {free} conflict-free of 1000; {unique} of 1000 quotes in one place");
     assert!((250..=750).contains(&free), "conflict-free {free}");
-    assert!((20..=500).contains(&accepted), "accepted spans {accepted}");
+    assert!(
+        (100..=750).contains(&unique),
+        "quotes in one place {unique}"
+    );
 }

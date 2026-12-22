@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="316" viewBox="0 0 720 316" role="img" aria-labelledby="t d">
-  <title id="t">sub replaces regex matches across files and verifies the exact count</title>
-  <desc id="d">The sub statement searches normalize.py and routes.py for the regex \bnormalize_slug\b and replaces it with canonicalize_slug. Two matches in normalize.py and one match in routes.py total 3 substitutions, matching expect 3, so both files update together.</desc>
+  <title id="t">sub replaces regex matches across files and reports the count</title>
+  <desc id="d">The sub call searches normalize.py and routes.py for the regex \bnormalize_slug\b and replaces it with canonicalize_slug. Two matches in normalize.py and one match in routes.py are replaced, so both files update together. The reply gives the count in each file.</desc>
   <style>
   text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;font-size:15px}
   .mono{font-family:ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;font-size:12.5px}
@@ -40,10 +40,10 @@
   <marker id="m-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fillacc" d="M1 1.5 9 5 1 8.5z"/></marker>
   </defs>
   <rect class="canvas" x="0.5" y="0.5" width="719" height="315" rx="10"/>
-  <text x="24" y="36" class="title">sub: replace regex matches and check the total count</text>
-  <text x="24" y="58" class="s muted">expect counts matches across all listed files. A wrong count rejects the program.</text>
+  <text x="24" y="36" class="title">sub: replace regex matches in each file</text>
+  <text x="24" y="58" class="s muted">Each file must have a match. The reply gives the count in each file.</text>
 
-  <text x="24" y="88" class="lbl muted">BEFORE: 2 matches + 1 match = 3</text>
+  <text x="24" y="88" class="lbl muted">BEFORE: 2 matches + 1 match</text>
   <rect class="box" x="24" y="96" width="302" height="86" rx="8"/>
   <text x="36" y="118" class="s b">normalize.py</text>
   <rect class="errbox" x="32" y="126" width="286" height="22" rx="4"/>
@@ -59,7 +59,7 @@
   <path class="a-acc" d="M332 178 L386 178" marker-end="url(#m-acc)"/>
   <text x="359" y="168" class="mono acc" text-anchor="middle">sub</text>
 
-  <text x="394" y="88" class="lbl acc">AFTER: expect | 3 matched</text>
+  <text x="394" y="88" class="lbl acc">AFTER: 2 + 1 replaced</text>
   <rect class="box" x="394" y="96" width="302" height="86" rx="8"/>
   <text x="406" y="118" class="s b">normalize.py</text>
   <rect class="accbox" x="402" y="126" width="286" height="22" rx="4"/>
@@ -73,5 +73,5 @@
   <text x="408" y="239" class="mono acc">4  slug = canonicalize_slug(id)</text>
 
   <rect class="accbox" x="24" y="270" width="672" height="30" rx="6"/>
-  <text x="360" y="290" class="mono acc" text-anchor="middle">find | \bnormalize_slug\b -&gt; with | canonicalize_slug  |  3 of 3 -&gt; OK</text>
+  <text x="360" y="290" class="mono acc" text-anchor="middle">find=r"""\bnormalize_slug\b""", new=r"""canonicalize_slug""",</text>
 </svg>
