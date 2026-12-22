@@ -598,6 +598,21 @@ fn another_spelling_never_reaches_a_file_of_a_folding_disk() {
 }
 
 #[test]
+fn links_resolve_by_their_stored_name_and_see_new_entries() {
+    let lower = tmp();
+    put_file(&lower.0, "a.txt", "x");
+    fs::hard_link(lower.0.join("a.txt"), lower.0.join("b.txt")).unwrap();
+    symlink("a.txt", lower.0.join("one")).unwrap();
+    let overlay = open(&lower.0, &[]);
+    for name in ["a.txt", "b.txt", "one"] {
+        assert_eq!(overlay.lookup("", name).unwrap(), name);
+    }
+    assert_eq!(overlay.lookup("", "B.txt"), Err(Error::NotFound));
+    symlink("a.txt", lower.0.join("two")).unwrap();
+    assert_eq!(overlay.lookup("", "two").unwrap(), "two");
+}
+
+#[test]
 fn a_rename_that_only_changes_case_keeps_the_new_spelling() {
     let lower = tmp();
     put_file(&lower.0, "README.md", "x");

@@ -4,6 +4,7 @@
 //! needed to test it. A backend wraps it. The lower directory is never written.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStringExt;
@@ -187,6 +188,7 @@ pub struct Overlay {
     owner: (u32, u32), // uid/gid of new entries: the lower root's owner
     /// The lower disk takes two spellings of a name as one file.
     folds: bool,
+    listings: Mutex<HashMap<PathBuf, Listing>>,
     state: Mutex<State>,
 }
 
@@ -241,19 +243,8 @@ fn ignores_case(lower: &Path) -> bool {
     false
 }
 
-/// True when the disk stores exactly the last name of `path`, which exists.
-fn stored_as(path: &Path, meta: &fs::Metadata) -> bool {
-    let Some(name) = path.file_name() else {
-        return true;
-    };
-    if !meta.is_symlink() {
-        return fs::canonicalize(path).is_ok_and(|real| real.file_name() == Some(name));
-    }
-    // canonicalize follows a link, so read the name from its directory.
-    path.parent()
-        .and_then(|dir| fs::read_dir(dir).ok())
-        .is_some_and(|entries| entries.flatten().any(|entry| entry.file_name() == name))
-}
+/// The names of one directory, as of its mtime.
+type Listing = (SystemTime, BTreeSet<OsString>);
 
 fn attr_from(meta: &fs::Metadata) -> Attr {
     let file_type = meta.file_type();
@@ -341,6 +332,7 @@ impl Overlay {
             lower: lower.to_path_buf(),
             hidden: spec.hidden().to_vec(),
             folds: ignores_case(lower),
+            listings: Mutex::default(),
             owner: (meta.uid(), meta.gid()),
             state: Mutex::new(state),
         };
@@ -426,8 +418,36 @@ impl Overlay {
         let meta = fs::symlink_metadata(&real).ok()?;
         // The client treats the view as case-sensitive. Another spelling must not
         // reach the disk file past a staged edit or a hidden name.
-        let found = !self.folds || path.is_empty() || stored_as(&real, &meta);
+        let found = !self.folds || path.is_empty() || self.stored_as(&real, &meta);
         found.then_some(meta)
+    }
+
+    /// True when the disk stores exactly the last name of `path`, which exists.
+    fn stored_as(&self, path: &Path, meta: &fs::Metadata) -> bool {
+        let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
+            return true;
+        };
+        // realpath follows a link, and of a hard link it can give any name.
+        let one_name = !meta.is_symlink() && (meta.is_dir() || meta.nlink() == 1);
+        if one_name {
+            return fs::canonicalize(path).is_ok_and(|real| real.file_name() == Some(name));
+        }
+        // A directory of links is read once, not once for each link.
+        let Ok(changed) = fs::metadata(dir).and_then(|meta| meta.modified()) else {
+            return false;
+        };
+        let mut listings = self.listings.lock().expect("listing lock poisoned");
+        let listing = listings
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| (UNIX_EPOCH, BTreeSet::new()));
+        if listing.0 != changed {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return false;
+            };
+            let names = entries.flatten().map(|entry| entry.file_name()).collect();
+            *listing = (changed, names);
+        }
+        listing.1.contains(name)
     }
 
     fn attr_of(&self, upper: &Map, path: &str) -> Result<Attr> {
