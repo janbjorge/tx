@@ -226,9 +226,8 @@ fn run<F: FileStore, S: Store>(
     }))
 }
 
-/// A reload that drops a buffer row also drops its reads, and the file
-/// then restarts at v1. A reload that reverts no staged tx records no
-/// event, so a find probe that read the old row would not see that the
+/// A reload can drop a buffer row. A reload that reverts no staged tx records
+/// no event, so a find probe that read the old row would not see that the
 /// state moved. Record an `Action` event, so that it moves.
 fn record_dropped_rows<F: FileStore>(
     ws: &mut Workspace<F>,

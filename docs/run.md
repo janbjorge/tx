@@ -58,5 +58,7 @@ one set of staged buffers (ADR-0003).
 - On macOS, the NFS server listens on loopback, so every local user can
   connect while a run is active. Do not use `tx run` on a Mac that you
   share with users you do not trust.
+- When the output of `tx run` goes into a pipe, the command cannot read the
+  terminal. A program after the pipe, such as a pager, can.
 
 Other platform limits are in [limits.md](limits.md).
