@@ -8,6 +8,7 @@
 )]
 
 mod ast;
+pub mod calls;
 mod diagnose;
 mod diagnostic;
 mod lines;
