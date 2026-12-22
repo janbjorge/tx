@@ -141,7 +141,12 @@ fn is_rust_lifetime_or_label(chars: &[char], start: usize) -> bool {
     while scan < chars.len() && (chars[scan].is_ascii_alphanumeric() || chars[scan] == '_') {
         scan += 1;
     }
-    matches!(chars.get(scan), Some(':' | '>'))
+    match chars.get(scan) {
+        Some('>') => true,
+        // A label has space after its colon. `'http://` opens a string.
+        Some(':') => chars.get(scan + 1).is_none_or(|next| next.is_whitespace()),
+        _ => false,
+    }
 }
 
 fn skip_single_quoted(chars: &[char], start: usize) -> Option<usize> {
@@ -179,6 +184,67 @@ fn is_hash_comment(chars: &[char], pos: usize) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Quote {
+    Escaped,
+    /// `r"..."`: Rust takes a backslash as text, Python still escapes the quote.
+    BareRaw,
+    /// `r#"..."#` with this many hashes.
+    Raw(usize),
+}
+
+/// The kind of string that the `"` at `pos` opens.
+fn open_quote(chars: &[char], pos: usize) -> Quote {
+    let hashes = chars[..pos]
+        .iter()
+        .rev()
+        .take_while(|&&ch| ch == '#')
+        .count();
+    let mut before = chars[..pos - hashes].iter().rev();
+    let raw = before.next() == Some(&'r');
+    let prefix = before.next().filter(|&&ch| ch != 'b' && ch != 'c');
+    if !raw || prefix.is_some_and(|&ch| ch.is_alphanumeric() || ch == '_') {
+        Quote::Escaped
+    } else if hashes == 0 {
+        Quote::BareRaw
+    } else {
+        Quote::Raw(hashes)
+    }
+}
+
+/// One step inside a string: the next position, and true when it closed.
+fn quote_step(chars: &[char], pos: usize, quote: Quote) -> (usize, bool) {
+    match (chars[pos], quote) {
+        ('\\', Quote::Escaped) => (pos + 2, false),
+        ('\\', Quote::BareRaw) => {
+            // `r"C:\"` ends here when what follows cannot go on a string.
+            let ends = chars.get(pos + 1) == Some(&'"')
+                && chars.get(pos + 2).is_none_or(|next| ";,)".contains(*next));
+            (pos + if ends { 1 } else { 2 }, false)
+        }
+        ('"', Quote::Raw(hashes)) => {
+            let tail = chars.iter().skip(pos + 1).take(hashes);
+            let closed = tail.filter(|&&ch| ch == '#').count() == hashes;
+            (pos + 1, closed)
+        }
+        ('"', _) => (pos + 1, true),
+        _ => (pos + 1, false),
+    }
+}
+
+/// The position after the backtick that closes the one at `start` on this line.
+fn skip_backticks(chars: &[char], start: usize) -> Option<usize> {
+    let mut scan = start + 1;
+    while scan < chars.len() {
+        match chars[scan] {
+            '\\' => scan += 2,
+            '`' => return Some(scan + 1),
+            _ => scan += 1,
+        }
+    }
+    None
+}
+
 fn select_delim_block(
     lines: &[String],
     start_idx: usize,
@@ -188,7 +254,7 @@ fn select_delim_block(
     let mut depth: usize = 0;
     let mut found_open = false;
     let mut in_block_comment = false;
-    let mut in_double = false;
+    let mut quoted: Option<Quote> = None;
 
     for (line_idx, line) in lines.iter().enumerate().skip(start_idx) {
         let chars: Vec<char> = line.chars().collect();
@@ -203,15 +269,10 @@ fn select_delim_block(
                 pos += 1;
                 continue;
             }
-            if in_double {
-                if ch == '\\' {
-                    pos += 2;
-                    continue;
-                }
-                if ch == '"' {
-                    in_double = false;
-                }
-                pos += 1;
+            if let Some(quote) = quoted {
+                let (next, closed) = quote_step(&chars, pos, quote);
+                quoted = (!closed).then_some(quote);
+                pos = next;
                 continue;
             }
             if ch == '/' && chars.get(pos + 1) == Some(&'/') {
@@ -226,8 +287,13 @@ fn select_delim_block(
                 break;
             }
             if ch == '"' {
-                in_double = true;
+                quoted = Some(open_quote(&chars, pos));
                 pos += 1;
+                continue;
+            }
+            // shortcut: a template literal over several lines is read as code.
+            if ch == '`' {
+                pos = skip_backticks(&chars, pos).unwrap_or(pos + 1);
                 continue;
             }
             if ch == '\'' {
@@ -442,6 +508,28 @@ mod tests {
         .map(String::from)
         .collect();
         assert_eq!(select_block(&lines, 1, BlockKind::Brace).unwrap(), (1, 5));
+    }
+
+    #[test]
+    fn brace_block_reads_urls_and_raw_strings_as_text() {
+        let end = |rows: &[&str]| {
+            let lines: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            select_block(&lines, 1, BlockKind::Brace).unwrap().1
+        };
+        assert_eq!(
+            end(&["function a() {", "  get('http://x', () => {", "  });", "}"]),
+            4
+        );
+        assert_eq!(
+            end(&["function a() {", "  get(`http://x/{`, {", "  });", "}"]),
+            4
+        );
+        assert_eq!(
+            end(&["fn a() {", "    let p = r\"\\\";", "}", "fn b() {}"]),
+            3
+        );
+        assert_eq!(end(&["fn a() {", "    let p = r#\"\" } \"#;", "}"]), 3);
+        assert_eq!(end(&["def a(): x = {", "    r\"\\\"}\"", "}"]), 3);
     }
 
     #[test]
