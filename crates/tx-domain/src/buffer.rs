@@ -306,34 +306,6 @@ impl Buffer {
         Ok((cur_start, cur_end, total_shift))
     }
 
-    /// The current span of lines `start..=end` when no version needs naming.
-    /// Every version from the first load to now must rebase the span to the
-    /// same current lines, without a conflict. An edit that moved or changed
-    /// the lines breaks that, and so does history that does not reach the
-    /// load version (a prune or a reload).
-    #[must_use]
-    pub fn version_free_span(&self, start: usize, end: usize) -> Option<(usize, usize)> {
-        let (cur_start, cur_end, _) = self.rebase_span(self.version, start, end).ok()?;
-        let span = (cur_start, cur_end);
-        // A rebase from a version at or above `settled` meets only deltas that
-        // leave the span alone, so it gives the span itself.
-        let mut settled = self.version;
-        for delta in self.history.iter().rev() {
-            let walked = self.walk_deltas(std::slice::from_ref(delta), 0, cur_start, cur_end);
-            if walked.ok().map(|(first, last, _)| (first, last)) != Some(span) {
-                break;
-            }
-            settled = delta.version.saturating_sub(1);
-        }
-        for version in (1..settled).rev() {
-            let (first, last, _) = self.rebase_span(version, start, end).ok()?;
-            if (first, last) != span {
-                return None;
-            }
-        }
-        Some(span)
-    }
-
     /// Committed deltas that history keeps after a prune.
     pub const HISTORY_KEEP: usize = 256;
 
@@ -486,30 +458,6 @@ impl Buffer {
         end: usize,
         own: &str,
     ) -> Result<(), ConflictError> {
-        self.check_range_since(base_version, (start, end), own, false)
-    }
-
-    /// Like `check_others_since`, for a range that tx found in the current
-    /// text, such as a block. When another actor deleted the last lines of
-    /// that block, the range now ends above them, so a deletion right below
-    /// the range counts as inside it.
-    pub fn check_block_others_since(
-        &self,
-        base_version: u64,
-        start: usize,
-        end: usize,
-        own: &str,
-    ) -> Result<(), ConflictError> {
-        self.check_range_since(base_version, (start, end), own, true)
-    }
-
-    fn check_range_since(
-        &self,
-        base_version: u64,
-        (start, end): (usize, usize),
-        own: &str,
-        deleted_below_counts: bool,
-    ) -> Result<(), ConflictError> {
         self.check_reached(base_version, start, end)?;
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
@@ -538,7 +486,7 @@ impl Buffer {
                 if delta_start <= cur_start {
                     cur_start = cur_start.saturating_add(old_len);
                     cur_end = cur_end.saturating_add(old_len);
-                } else if delta_start <= cur_end.saturating_add(isize::from(deleted_below_counts)) {
+                } else if delta_start <= cur_end {
                     return Err(self.conflict(
                         format!(
                             "concurrent deletion at line {delta_start} overlaps {cur_start}..{cur_end}"
@@ -991,127 +939,6 @@ mod tests {
         assert!(err.reason.contains("pruned"), "{}", err.reason);
         assert!(buf.check_others_since(1, 3, 3, "observer").is_err());
         assert!(buf.rebase_span(buf.version - 257, 3, 3).is_ok());
-    }
-
-    #[test]
-    fn version_free_span_accepts_lines_that_no_edit_moved() {
-        let mut buf = distinct_buffer(10);
-        assert_eq!(buf.version_free_span(3, 4), Some((3, 4)));
-        buf.apply_splice(8, 1, vec!["below".into()], "agent-a", 1);
-        buf.apply_splice(10, 0, vec!["tail".into()], "agent-b", 2);
-        assert_eq!(buf.version_free_span(3, 4), Some((3, 4)));
-    }
-
-    #[test]
-    fn version_free_span_refuses_lines_that_an_edit_moved_or_changed() {
-        for (start, old_len, actor) in [(1, 0, "agent-a"), (1, 1, "agent-a"), (1, 0, "agent-b")] {
-            let mut buf = distinct_buffer(10);
-            buf.apply_splice(start, old_len, vec!["x".into(), "y".into()], actor, 1);
-            assert_eq!(buf.version_free_span(3, 4), None, "edit at {start}");
-        }
-        let mut buf = distinct_buffer(10);
-        buf.apply_splice(4, 1, vec!["inside".into()], "agent-a", 1);
-        assert_eq!(buf.version_free_span(3, 4), None);
-    }
-
-    #[test]
-    fn version_free_span_refuses_when_only_the_ends_agree() {
-        let mut buf = distinct_buffer(10);
-        buf.apply_splice(1, 0, vec!["x".into()], "agent-a", 1);
-        buf.apply_splice(1, 1, Vec::new(), "agent-a", 2);
-        assert_eq!(buf.rebase_span(1, 5, 6).unwrap().0, 5);
-        assert_eq!(buf.rebase_span(buf.version, 5, 6).unwrap().0, 5);
-        assert_eq!(buf.version_free_span(5, 6), None);
-    }
-
-    #[test]
-    fn version_free_span_refuses_a_reloaded_or_pruned_buffer() {
-        let mut reloaded = distinct_buffer(10);
-        reloaded.version = 3;
-        reloaded.base_version = 3;
-        reloaded.history.clear();
-        assert_eq!(reloaded.version_free_span(3, 4), None);
-
-        let mut pruned = distinct_buffer(10);
-        for round in 0..300 {
-            pruned.apply_splice(1, 1, vec![format!("r{round}")], "agent-a", 1);
-        }
-        pruned.base_version = pruned.version;
-        pruned.prune_history();
-        assert_eq!(pruned.version_free_span(3, 3), None);
-    }
-
-    /// The body that `version_free_span` had before it took one pass.
-    fn version_free_span_each_version(
-        buf: &Buffer,
-        start: usize,
-        end: usize,
-    ) -> Option<(usize, usize)> {
-        let mut agreed = None;
-        for version in 1..=buf.version {
-            let (cur_start, cur_end, _) = buf.rebase_span(version, start, end).ok()?;
-            if *agreed.get_or_insert((cur_start, cur_end)) != (cur_start, cur_end) {
-                return None;
-            }
-        }
-        agreed
-    }
-
-    fn random_below(seed: &mut u64, bound: usize) -> usize {
-        *seed = seed
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        usize::try_from(*seed >> 33).unwrap() % bound
-    }
-
-    #[test]
-    fn version_free_span_matches_a_rebase_from_each_version() {
-        let mut seed = 7;
-        let (mut accepted, mut refused) = (0, 0);
-        for round in 0..400 {
-            let mut buf = distinct_buffer(12);
-            let mut undoable = Vec::new();
-            for tx_id in 1..=u64::try_from(random_below(&mut seed, 7) + 1).unwrap() {
-                let start = random_below(&mut seed, buf.lines.len() + 1) + 1;
-                let old_len = random_below(&mut seed, 3);
-                let new_lines = vec!["new".to_string(); random_below(&mut seed, 3)];
-                let actor = if random_below(&mut seed, 2) == 0 {
-                    "agent-a"
-                } else {
-                    "agent-b"
-                };
-                let new_len = new_lines.len();
-                let removed = buf.apply_splice(start, old_len, new_lines, actor, tx_id);
-                undoable.push((tx_id, start, new_len, removed, actor));
-                if random_below(&mut seed, 3) == 0 {
-                    let (tx_id, start, new_len, removed, actor) = undoable.pop().unwrap();
-                    buf.undo_splice(start, new_len, removed, actor, tx_id);
-                }
-            }
-            if round % 5 == 0 {
-                let dropped = random_below(&mut seed, buf.history.len() + 1);
-                buf.history.drain(..dropped);
-            }
-            for start in 1..=buf.lines.len() {
-                for end in start..=buf.lines.len().min(start + 3) {
-                    let expected = version_free_span_each_version(&buf, start, end);
-                    assert_eq!(
-                        buf.version_free_span(start, end),
-                        expected,
-                        "round {round} span {start}..{end}"
-                    );
-                    if expected.is_some() {
-                        accepted += 1;
-                    } else {
-                        refused += 1;
-                    }
-                }
-            }
-        }
-        assert!(
-            accepted > 0 && refused > 0,
-            "{accepted} accepted, {refused} refused"
-        );
     }
 
     #[test]
