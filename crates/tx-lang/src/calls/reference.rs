@@ -35,8 +35,11 @@ Only find and new of sub are on one line: find=r"""old_name""".
   to         the path of the other file. A move inside one file has no to.
   files      a list of paths, as in files=["a.py", "b.py"]
   old        whole lines, copied from the file with their indent. They must be
-             in exactly one place. If they are in several, add the lines above
-             or below them, and write those in new too.
+             in exactly one place. If they are in several, add lines above or
+             below them. replace must write those in new too. delete and move
+             take every quoted line, so delete one of several copies with
+             replace. With before= and start= add lines below only, and with
+             after= lines above only.
   start, end in the place of old, for a long span: start=, then end=. The span
              goes from the start lines down to the first end lines below them,
              and holds both: with the closing } of a function as end, that } is

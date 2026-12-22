@@ -1,5 +1,8 @@
 //! The reader of a program. It stops at the first syntax error.
 
+use std::cell::Cell;
+use std::collections::HashSet;
+
 use super::ast::{Arg, Call, Lines, Place, Program, Target, Verb};
 use super::print::block_lines;
 use crate::diagnostic::Diagnostic;
@@ -19,6 +22,7 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     let mut reader = Reader {
         text: source,
         at: 0,
+        counted: Cell::new((0, 1)),
     };
     let result = match source.find('\r') {
         Some(at) => Err(Diagnostic::new(reader.line_of(at), "carriage return found")
@@ -86,13 +90,16 @@ fn opens_inside(text: &str, quote: &str) -> bool {
 /// opening quotes. The string ends at the first quotes with `,`, `)` or the
 /// line end after them, so the text can end in a quote.
 pub(super) fn line_end(rest: &str, quote: &str) -> Option<usize> {
-    let line = rest.split('\n').next().unwrap_or(rest);
-    for (at, _) in line.char_indices() {
-        let Some(after) = line[at..].strip_prefix(quote) else {
+    // No split at the line end first: that reads a long line once for each call.
+    for (at, ch) in rest.char_indices() {
+        if ch == '\n' {
+            break;
+        }
+        let Some(after) = rest[at..].strip_prefix(quote) else {
             continue;
         };
         let after = after.trim_start_matches([' ', '\t']);
-        if after.is_empty() || after.starts_with([',', ')']) {
+        if after.is_empty() || after.starts_with(['\n', ',', ')']) {
             return Some(at);
         }
     }
@@ -177,20 +184,36 @@ fn order(verb: &str) -> (&'static [&'static str], &'static str) {
 }
 
 fn form(verb: &str) -> String {
+    let span = if order(verb).0.contains(&"old|start") {
+        "; write old, or start and end"
+    } else {
+        ""
+    };
     let only = if verb == "move" {
         ", with to only for another file"
     } else {
         ""
     };
     format!(
-        "the arguments are {verb}({}), named and in this order{only}",
+        "the arguments are {verb}({}), named and in this order{only}{span}",
         order(verb).1
     )
+}
+
+/// A span with a `start` and no `end`.
+fn no_end(verb: &str, line: usize) -> Diagnostic {
+    Diagnostic::new(line, format!("{verb} has no argument end"))
+        .note(form(verb))
+        .help("write end after start")
+        .help_lines(block_lines("end", &["CODE"]))
 }
 
 struct Reader<'text> {
     text: &'text str,
     at: usize,
+    /// The last offset whose line is known, and that line. Counting each
+    /// line from the start takes quadratic time on a long program.
+    counted: Cell<(usize, usize)>,
 }
 
 impl<'text> Reader<'text> {
@@ -199,7 +222,16 @@ impl<'text> Reader<'text> {
     }
 
     fn line_of(&self, at: usize) -> usize {
-        self.text[..at].matches('\n').count() + 1
+        let (known, mut line) = self.counted.get();
+        let between = &self.text[known.min(at)..known.max(at)];
+        let ends = between.matches('\n').count();
+        if at < known {
+            line -= ends;
+        } else {
+            line += ends;
+        }
+        self.counted.set((at, line));
+        line
     }
 
     fn line(&self) -> usize {
@@ -342,6 +374,9 @@ impl<'text> Reader<'text> {
         if want.first() == Some(&"to") && key != "to" {
             want.remove(0);
         }
+        if want.first() == Some(&"end") && key != "end" {
+            return Err(no_end(verb, line));
+        }
         if !want
             .first()
             .is_some_and(|names| names.split('|').any(|name| name == key))
@@ -366,11 +401,11 @@ impl<'text> Reader<'text> {
     ) -> Result<(), Diagnostic> {
         match key {
             "file" => {
-                let value = self.path(key)?;
+                let value = self.path(key, "write file=\"...\"")?;
                 args.file = Some(Arg { line, value });
             }
             "to" => {
-                let value = self.path(key)?;
+                let value = self.path(key, "write to=\"...\"")?;
                 args.to = Some(Arg { line, value });
             }
             "files" => args.files = Some(self.paths(line)?),
@@ -403,9 +438,8 @@ impl<'text> Reader<'text> {
         Ok(())
     }
 
-    fn string(&mut self, name: &str) -> Result<String, Diagnostic> {
+    fn string(&mut self, name: &str, help: &str) -> Result<String, Diagnostic> {
         self.space()?;
-        let help = format!("write {name}=\"...\"");
         if let Some(body) = self.rest().strip_prefix('"')
             && let Some(end) = body.find(['"', '\\', '\n'])
             && body[end..].starts_with('"')
@@ -422,9 +456,9 @@ impl<'text> Reader<'text> {
     }
 
     /// A path of the workspace, which is a string with no version.
-    fn path(&mut self, name: &str) -> Result<String, Diagnostic> {
+    fn path(&mut self, name: &str, help: &str) -> Result<String, Diagnostic> {
         let line = self.line();
-        let path = self.string(name)?;
+        let path = self.string(name, help)?;
         if let Some((plain, version)) = path.rsplit_once("@v")
             && !version.is_empty()
             && version.chars().all(|ch| ch.is_ascii_digit())
@@ -443,10 +477,11 @@ impl<'text> Reader<'text> {
         }
         self.at += 1;
         let mut paths: Vec<Arg<String>> = Vec::new();
+        let mut seen = HashSet::new();
         while !self.peek(']')? {
             let line = self.line();
-            let value = self.path("PATH")?;
-            if paths.iter().any(|path| path.value == value) {
+            let value = self.path("each path in files", help)?;
+            if !seen.insert(value.clone()) {
                 let headline = format!("files names {value} twice");
                 return Err(Diagnostic::new(line, headline).help("write each path once"));
             }
@@ -455,7 +490,7 @@ impl<'text> Reader<'text> {
                 break;
             }
         }
-        self.take(']', "`]`")?;
+        self.take(']', "`]`").map_err(|error| error.help(help))?;
         if paths.is_empty() {
             return Err(Diagnostic::new(line, "files has no path").help(help));
         }
@@ -463,7 +498,7 @@ impl<'text> Reader<'text> {
     }
 
     fn edge(&mut self, line: usize) -> Result<Place, Diagnostic> {
-        let value = self.string("at")?;
+        let value = self.string("at", "write at=\"top\" or at=\"bottom\"")?;
         match value.as_str() {
             "top" => Ok(Place::Top),
             "bottom" => Ok(Place::Bottom),
@@ -586,24 +621,31 @@ fn unclosed(
     if let Some(opens) = opens {
         error = error.note(format!("line {opens} opens the next block"));
     }
-    error = if indented {
-        error.help(format!("the closing quotes start at column 1: {quote},"))
-    } else if no_comma {
-        error.help(format!("write a comma after the closing quotes: {quote},"))
-    } else {
-        block_form(error, name)
-    };
-    if opens.is_none() {
-        return error;
+    // Quotes in the code can be a docstring, so these are only hints.
+    let mut lines = vec![format!("{quote},")];
+    if indented {
+        lines.push(format!(
+            "help: if an indented line is meant to close the block, the closing quotes start at column 1: {quote},"
+        ));
     }
-    let other = if quote == QUOTES {
-        SINGLE_QUOTES
-    } else {
-        QUOTES
-    };
-    error.help_lines([format!(
-        "help: if that line is code, write r{other} and {other}, around it"
-    )])
+    if no_comma {
+        lines.push(format!(
+            "help: if the line {quote} is meant to close the block, write a comma after the closing quotes: {quote},"
+        ));
+    }
+    if let Some(opens) = opens {
+        let other = if quote == QUOTES {
+            SINGLE_QUOTES
+        } else {
+            QUOTES
+        };
+        lines.push(format!(
+            "help: if line {opens} is code, write r{other} and {other}, around the block"
+        ));
+    }
+    error
+        .help("add this line at column 1, after the last line of code")
+        .help_lines(lines)
 }
 
 fn check_body(name: &str, line: usize, quote: &str, body: &[&str]) -> Result<(), Diagnostic> {
@@ -662,7 +704,7 @@ fn build(verb: &str, args: Args, line: usize) -> Result<Verb, Diagnostic> {
     let target = match (args.old, args.start) {
         (Some(old), _) => Target::Old(old),
         (None, Some(start)) => {
-            let end = args.end.ok_or_else(|| missing("end"))?;
+            let end = args.end.ok_or_else(|| no_end(verb, line))?;
             Target::Span { start, end }
         }
         (None, None) => return Err(missing("old")),

@@ -363,7 +363,92 @@ fn closing_line_refusals() {
     refused(&delete(&format!("{SINGLE},")), "has no closing line");
 }
 
-/// The quoted blocks of `verb`, and each call that can follow it.
+#[test]
+fn the_help_for_files_is_accepted() {
+    for value in [
+        "['a.txt']",
+        "'a.txt'",
+        "\"a\"",
+        "[]",
+        "[a]",
+        "[\"\"]",
+        "[\"a\" \"b\"]",
+    ] {
+        let rest = [one("find", "x"), one("new", "y")].concat();
+        let source = done(&format!("sub(files={value},\n{rest})\n"));
+        let help = refused(&source, "files").help.unwrap().text;
+        assert_eq!(help, "write files=[\"PATH\"]", "{value}");
+        let fixed = help.strip_prefix("write ").unwrap();
+        verbs(&done(&format!("sub({fixed},\n{rest})\n")));
+    }
+    let sub = |value: &str| {
+        let rest = [one("find", "x"), one("new", "y")].concat();
+        let source = done(&format!("sub(files={value},\n{rest})\n"));
+        refused(&source, "files").help.unwrap().text
+    };
+    assert_eq!(sub("[\"a@v1\"]"), "write \"a\"");
+    assert_eq!(sub("[\"a\", \"a\"]"), "write each path once");
+}
+
+#[test]
+fn the_help_for_a_missing_end_is_accepted() {
+    let file = "    file=\"a.py\",\n".to_string();
+    let after = block("after", &["y"]);
+    let new = block("new", &["n"]);
+    for (verb, tail) in [
+        ("replace", &new),
+        ("delete", &String::new()),
+        ("move", &after),
+    ] {
+        let start = [file.clone(), block("start", &["a"])].concat();
+        for rest in [tail.clone(), String::new()] {
+            let source = done(&call(verb, &[start.clone(), rest]));
+            let error = refused(&source, &format!("{verb} has no argument end"));
+            let text = error.to_string();
+            assert!(text.contains("old, or start and end"), "{text}");
+            let end = error.help.unwrap().lines.join("\n") + "\n";
+            verbs(&done(&call(verb, &[start.clone(), end, tail.clone()])));
+        }
+    }
+}
+
+#[test]
+fn the_help_for_an_open_block_is_accepted() {
+    let bodies: [&[&str]; 4] = [
+        &["def f():", "    \"\"\"Doc.", "    \"\"\""],
+        &["x = \"\"\"", "text", "\"\"\""],
+        &["x = 1"],
+        &["    \"\"\","],
+    ];
+    for body in bodies {
+        let head = format!("create(file=\"a\", new=r{TRIPLE}\n{}\n", body.join("\n"));
+        let tail = ")\nstage()\n";
+        let error = refused(&format!("{head}{tail}"), "has no closing line");
+        let closing = error.help.unwrap().lines.remove(0);
+        assert_eq!(closing, format!("{TRIPLE},"));
+        let Verb::Create { new, .. } = verbs(&format!("{head}{closing}\n{tail}")).remove(0) else {
+            panic!("not a create");
+        };
+        assert_eq!(new.value, body);
+    }
+}
+
+#[test]
+fn a_long_program_reads_in_linear_time() {
+    let big = "x = 1\n".repeat(400_000);
+    let create = format!("create(file=\"big\", new=r{TRIPLE}\n{big}{TRIPLE},)\n");
+    let calls = valid("delete").repeat(5_000);
+    let paths: Vec<String> = (0..20_000).map(|path| format!("\"{path}\"")).collect();
+    let sub = format!(
+        "sub(files=[{}], find=r{TRIPLE}x{TRIPLE}, new=r{TRIPLE}y{TRIPLE})\n",
+        paths.join(",")
+    );
+    let program = parse(&done(&[create, calls, sub].concat())).unwrap();
+    assert_eq!(program.calls.len(), 5_002);
+    // Below the 400,002 lines of `create`, each `delete` takes 6 lines.
+    assert_eq!(program.calls[5_001].line, 400_003 + 5_000 * 6);
+}
+
 #[test]
 fn a_lost_closing_line_never_takes_in_the_next_call() {
     let closing = format!("{TRIPLE},\n)");
