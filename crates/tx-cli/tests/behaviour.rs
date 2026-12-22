@@ -672,3 +672,21 @@ fn a_create_in_a_later_process_is_refused_for_a_case_twin_of_a_staged_create() {
         "COMMITTED 1 files: Foo.txt\n"
     );
 }
+
+#[test]
+fn reload_drops_edits_of_a_path_that_became_a_symlink() {
+    let repo = Repo::new("reload-moved");
+    repo.write("a.txt", "one\n");
+    repo.write("b.txt", "bee\n");
+    assert_eq!(
+        repo.exec("bot-a", &append_x("a.txt")).status.code(),
+        Some(0)
+    );
+    fs::remove_file(repo.dir.join("a.txt")).expect("remove");
+    std::os::unix::fs::symlink("b.txt", repo.dir.join("a.txt")).expect("symlink");
+
+    repo.ok("bot-a", &["reload", "./a.txt"]);
+    let status = repo.ok("bot-a", &["status"]);
+    assert!(status.contains("dirty: 0"), "{status}");
+    assert_eq!(repo.read("b.txt"), "bee\n");
+}

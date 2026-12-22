@@ -1274,6 +1274,12 @@ impl<S: FileStore> Workspace<S> {
         Ok(())
     }
 
+    /// True when `rel` no longer names its own file.
+    fn path_moved(&self, rel: &Path) -> bool {
+        let resolved = self.store.resolve_rel_path(&rel.to_string_lossy());
+        !resolved.is_ok_and(|resolved| resolved == rel)
+    }
+
     fn resolve_reload_targets(&self, paths: &[String]) -> Result<BTreeSet<PathBuf>, Response> {
         let mut target_set = BTreeSet::new();
         if paths.is_empty() {
@@ -1283,6 +1289,12 @@ impl<S: FileStore> Workspace<S> {
             return Ok(target_set);
         }
         for path in paths {
+            // A stored path that became a symlink or changed case must stay reachable.
+            let key = Path::new(path.strip_prefix("./").unwrap_or(path));
+            if self.buffers.contains_key(key) && self.path_moved(key) {
+                target_set.insert(key.to_path_buf());
+                continue;
+            }
             match self.store.resolve_rel_path(path) {
                 Ok(rel) => {
                     target_set.insert(rel);
@@ -1311,7 +1323,7 @@ impl<S: FileStore> Workspace<S> {
         let mut removed = Vec::new();
         let mut affected_set = BTreeSet::new();
         for rel in target_set {
-            if !self.store.exists(&rel) {
+            if !self.store.exists(&rel) || self.path_moved(&rel) {
                 if self.buffers.contains_key(&rel) {
                     affected_set.insert(rel.clone());
                     removed.push(rel);
