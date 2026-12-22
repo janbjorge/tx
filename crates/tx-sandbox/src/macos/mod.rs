@@ -137,7 +137,11 @@ impl Sandbox for MacosSandbox {
         overlay.stamp(&view_stamps(&root, &record, spec.files())?)?;
         let session = Session::start(Arc::new(overlay), &view)?;
         let inherited = std::env::var_os("CARGO_TARGET_DIR");
-        let code = supervisor::run(cmd, &view_cwd, &target_env(env, &cache, inherited));
+        let mut env = target_env(env, &cache, inherited);
+        // The inherited PWD names the repository, so a command would read and write
+        // the disk through it.
+        env.push(("PWD".into(), view_cwd.display().to_string()));
+        let code = supervisor::run(cmd, &view_cwd, &env);
         drop(session);
         Ok(code)
     }

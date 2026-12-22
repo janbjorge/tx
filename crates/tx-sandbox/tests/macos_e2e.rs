@@ -156,6 +156,19 @@ fn alive(pid: &str) -> bool {
         .success()
 }
 
+#[test]
+#[ignore = "mounts an NFS view: run through just run-e2e"]
+fn the_pwd_variable_names_the_view_not_the_repository() {
+    let repo = repo("pwd");
+    let out = repo.out.join("pwd.txt");
+    let program = format!("BEGIN {{ print ENVIRON[\"PWD\"] > \"{}\" }}", out.display());
+    let cmd = ["/usr/bin/awk".to_string(), program];
+    let env = [("PWD".to_string(), repo.root.display().to_string())];
+    let sandbox = MacosSandbox::new(&repo.root, "pwd", &repo.root);
+    assert_eq!(sandbox.run(&spec(&[]), &cmd, &env).unwrap(), 0);
+    assert!(read(&out).contains("/.tx/run/pwd/view"), "{}", read(&out));
+}
+
 const STAGED: [(&str, &str); 3] = [
     ("README.md", "staged readme\n"),
     ("docs/new.md", "new file\n"),
