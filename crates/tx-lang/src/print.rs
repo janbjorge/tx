@@ -92,11 +92,15 @@ fn print_verb(out: &mut Vec<String>, verb: &Verb) {
             print_place(out, place);
         }
         Verb::ReplaceMatches { files, find, new } => {
-            let mut paths = Vec::new();
-            for file in files {
-                paths.push(format!("\"{}\"", file.value));
+            if let [file] = files.as_slice() {
+                out.push(string("file", file));
+            } else {
+                let mut paths = Vec::new();
+                for file in files {
+                    paths.push(format!("\"{}\"", file.value));
+                }
+                out.push(format!("    files=[{}],", paths.join(", ")));
             }
-            out.push(format!("    files=[{}],", paths.join(", ")));
             out.push(line_argument("find", &find.value));
             out.push(line_argument("new", &new.value));
         }

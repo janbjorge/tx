@@ -13,7 +13,7 @@ pub(super) const SINGLE_QUOTES: &str = "'''";
 const VERBS: [&str; 5] = ["replace", "delete", "insert", "move", "create"];
 /// The help for a `replace` that does not fit one of its two forms.
 const REPLACE_FORMS: &str =
-    "write replace(file, old, new) for whole lines, or replace(files, find, new) for a pattern";
+    "write replace(file, old, new) for whole lines, or replace(file, find, new) for a pattern";
 /// The arguments that open a block, or a one-line raw string.
 const RAW_NAMES: [&str; 7] = ["old", "start", "end", "after", "before", "new", "find"];
 
@@ -370,6 +370,11 @@ impl<'text> Reader<'text> {
         // The first argument of a `replace` picks its form.
         if verb == "replace" && pattern && want.first() == Some(&"file") {
             *want = vec!["files", "find", "new"];
+        }
+        // `file` names the one file of a pattern call, as in every other call.
+        if verb == "replace" && key == "find" && want.first() == Some(&"old|start") {
+            *want = vec!["find", "new"];
+            args.files = args.file.take().map(|file| vec![file]);
         }
         // With no `to`, the lines stay in the same file.
         if want.first() == Some(&"to") && key != "to" {

@@ -1650,7 +1650,7 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
         "  insert(file, after, new) ",
         "  move(file, old, after) ",
         "  move(file, old, to, after) ",
-        "  replace(files, find, new) ",
+        "  replace(file, find, new) ",
         "  create(file, new)\n",
         "\nTX\n",
     ] {

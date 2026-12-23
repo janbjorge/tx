@@ -30,7 +30,8 @@ TX
 ```
 
 The calls are `replace`, `delete`, `insert`, `move`, and `create`.
-`replace(files, find, new)` replaces each match of a regular expression.
+`replace(file, find, new)` replaces each match of a regular expression.
+For several files, write `files=["a.py", "b.py"]` in place of `file`.
 Read `tx exec --help` before your first edit. Run `tx help <call>` for
 more about one call, or after a refusal.
 

@@ -27,7 +27,7 @@ agents, people, and scripts.
 
 ```text
 replace(file, old, new)
-replace(files, find, new)
+replace(file | files, find, new)
 delete(file, old)
 insert(file, after | before | at, new)
 move(file, old, [to,] after | before | at)
@@ -73,8 +73,8 @@ other cases.
 ### One replace
 
 `replace` has two forms. With `old`, or `start` and `end`, it changes whole
-lines in exactly one place of one file. With `files` and `find`, it changes
-each match of a regular expression. The verbs are `replace`, `delete`,
+lines in exactly one place of one file. With `find`, it changes each match
+of a regular expression. The verbs are `replace`, `delete`,
 `insert`, `move`, and `create`. A second verb `sub` had the pattern form
 until 2026-12-23. `tx` refuses it like any unknown call.
 
@@ -86,6 +86,12 @@ The raw data is on one machine and not in the repository.
 
 The cost: `replace` now has two sets of rules, and `tx` refuses a call that
 mixes them.
+
+At first `find` took only `files`, a list. In 1,000 Haiku tasks on real
+commits, 18 programs wrote `file="PATH"` with `find` and were refused. Every
+other call has `file`, so `find` now takes `file` too, and `files` for
+several files. A list with one path still works, and `tx` prints it as
+`file`.
 
 ### Why blocks keep the r
 

@@ -48,9 +48,11 @@ Whole lines, quoted from the file. They must be in exactly one place:
   last lines of the block. Both are part of it, also a closing }.
   Blank lines around a block move or go only if you quote them.
 
-Every match of a regular expression, in one or more files:
-  replace(files, find, new)        $1 in new is a group; the reply counts the
+Every match of a regular expression, in one file or several:
+  replace(file, find, new)         $1 in new is a group; the reply counts the
                                    matches in each file
+
+  Several files: write files=["a.py", "b.py"] in place of file.
 
 New file:
   create(file, new)

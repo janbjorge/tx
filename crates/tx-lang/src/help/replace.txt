@@ -20,7 +20,7 @@ Both are part of the block, so with a closing } as end, that } is part of it too
 new is exact: tx does not align or reindent it. To remove lines, use delete.
 If a line of the code itself starts with """, write r''' and ''' around the code.
 
-2. replace(files, find, new): every match of a regular expression
+2. replace(file, find, new): every match of a regular expression
 
 replace(
     files=["pipeline.py", "routes.py"],
@@ -28,6 +28,7 @@ replace(
     new=r"""from $1 import run, stop""",
 )
 
+For one file, write file="pipeline.py" in place of files.
 find reads one line at a time and is case-sensitive. \b is the edge of a word.
 In new, $1 and ${name} are groups, not \1. $$ is one dollar.
 Each file must have a match. A match in a comment or a string counts too.

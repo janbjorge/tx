@@ -72,8 +72,8 @@ mix them.
 
 ```text
 replace(file, old, new)          put new lines in the place of the old lines
-replace(files, find, new)        replace each match of a regular expression, in
-                                 one or more files; the reply says how many in each
+replace(file, find, new)         replace each match of a regular expression; the
+                                 reply says how many
 ```
 
 With `old`, you change whole lines that are in exactly one place. `start` and
@@ -93,6 +93,7 @@ replace(
 )
 ```
 
+- With `find`, `files=["a.py", "b.py"]` can take the place of `file`.
 - With `find`, `find` and `new` each stand on one line with their quotes.
 - `find` matches line by line, like `tx find`. Escape
   `. ( ) [ ] { } * + ? ^ $ | \` with a backslash for literal text.

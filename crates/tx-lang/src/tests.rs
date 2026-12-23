@@ -10,7 +10,7 @@ const SINGLE: &str = "'''";
 /// Each call form. `pattern` is the form of `replace` with `files`.
 const VERBS: [&str; 6] = ["replace", "delete", "insert", "move", "pattern", "create"];
 const FORMS: &str =
-    "write replace(file, old, new) for whole lines, or replace(files, find, new) for a pattern";
+    "write replace(file, old, new) for whole lines, or replace(file, find, new) for a pattern";
 
 fn block(name: &str, lines: &[&str]) -> String {
     format!("    {name}=r{TRIPLE}\n{}\n{TRIPLE},\n", lines.join("\n"))
@@ -139,6 +139,17 @@ fn a_program_has_lines_for_each_call_and_argument() {
         vec![arg(2, "a".to_string()), arg(3, "b".to_string())]
     );
     assert_eq!(new.value, "");
+}
+
+#[test]
+fn a_pattern_replace_names_one_file_as_file_or_in_a_list() {
+    let tail = "find=r\"\"\"x\"\"\", new=r\"\"\"y\"\"\")";
+    let one = verbs(&format!("replace(file=\"a\", {tail}"));
+    assert_eq!(one, verbs(&format!("replace(files=[\"a\"], {tail}")));
+    let printed = parse(&format!("replace(files=[\"a\"], {tail}"))
+        .unwrap()
+        .to_string();
+    assert!(printed.contains("    file=\"a\",\n    find="), "{printed}");
 }
 
 #[test]
@@ -492,7 +503,7 @@ fn arguments_of_the_two_replace_forms_do_not_mix() {
     let find = one("find", "x");
     let with = one("new", "y");
     for parts in [
-        vec![&file, &find, &with],
+        vec![&file, &find],
         vec![&files, &old, &new],
         vec![&files, &find, &with, &old],
         vec![&file, &files, &find, &with],
@@ -668,7 +679,7 @@ fn the_help_examples_parse() {
         count += 1;
     }
     assert_eq!(count, 1);
-    assert!(reference().contains("\n  replace(files, find, new) "));
+    assert!(reference().contains("\n  replace(file, find, new) "));
     for verb in VERBS {
         assert!(
             reference().contains(&format!("\n  {verb}(file")) || verb == "pattern",

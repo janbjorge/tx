@@ -2449,7 +2449,7 @@ fn a_hidden_control_character_is_named_and_pattern_can_edit_the_line() {
         &output,
         &[
             "note: line 2 holds a control character that `old` cannot show\n",
-            "help: quote other lines that do not hold that character, or replace the text with `files` and `find`\n",
+            "help: quote other lines that do not hold that character, or replace the text with `file` and `find`\n",
         ],
     );
     run_ok(&mut workspace, &one(pattern("f.txt", "class B", "class C")));

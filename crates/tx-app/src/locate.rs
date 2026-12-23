@@ -135,7 +135,7 @@ fn missing(have: &[String], want: &Arg<Lines>, name: &str, path: &str) -> Diagno
             at + 1
         );
         return absent.note(note).help(
-            "quote other lines that do not hold that character, or replace the text with `files` and `find`",
+            "quote other lines that do not hold that character, or replace the text with `file` and `find`",
         );
     }
     if let Some((at, differs)) = other_indent(have, lines) {
@@ -220,7 +220,7 @@ fn clip(line: &str) -> String {
 /// The help for printed lines. A cut line cannot be copied from the error.
 fn copy_help<'a>(shown: &[String], whole: &'a str) -> &'a str {
     if shown.iter().any(|line| clip(line) != *line) {
-        "a line is cut here; copy it whole from `tx peek`, or replace the text with `files` and `find`"
+        "a line is cut here; copy it whole from `tx peek`, or replace the text with `file` and `find`"
     } else {
         whole
     }
