@@ -33,7 +33,8 @@ The calls are `replace`, `delete`, `insert`, `move`, and `create`.
 `replace(file, find, new)` replaces each match of a regular expression.
 For several files, write `files=["a.py", "b.py"]` in place of `file`.
 Read `tx exec --help` before your first edit. Run `tx help <call>` for
-more about one call, or after a refusal.
+more about one call, or after a refusal. `tx --help` lists the commands,
+and `tx <command> --help` lists the flags of one.
 
 - Start the code on the line after `r"""`.
 - Write the closing `""",` at column 1.
@@ -74,13 +75,6 @@ more about one call, or after a refusal.
   `STALE`.
 - Before you edit a file that others touch, run `tx log <path>` to see
   who changed it and why.
-
-## Learning the CLI
-
-- `tx --help`: commands and workflow overview.
-- `tx exec --help`: the short notation page.
-- `tx help replace`, `delete`, `insert`, `move`, or `create`: one call.
-- `tx <command> --help`: flags for any command.
 
 ## References
 

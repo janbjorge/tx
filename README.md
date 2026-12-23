@@ -80,7 +80,7 @@ hooks.
 ## Start using tx
 
 Follow [install and try tx](docs/getting-started.md) to run a complete
-first edit in two minutes.
+first edit in five minutes.
 Read [edit programs](docs/exec.md) to see all five calls with visual
 examples.
 Read [review, test, and share changes](docs/workflow.md) for the daily

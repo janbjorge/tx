@@ -44,7 +44,7 @@ new version. Run `tx peek` before your next edit.
 A build cannot read staged text in `.tx/`. `tx run` shows it disk plus your
 staged edits. No other agent sees them. See the [run guide](run.md).
 If a test fails, stage a fix and run the test again. Then commit the files
-pass.
+that pass.
 
 ```sh
 tx run -- cargo test

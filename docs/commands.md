@@ -166,8 +166,8 @@ With several failures, the code is the first error's.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success. |
-| `1` | `tx find` found no match. |
-| `2` | Command-line error: unknown flag, bad argument or regex, path inside `.tx/`, no workspace, or a `.tx/` from a clone. `tx` ran no request. |
+| `1` | `tx find` found no match, or `tx ls` found no file. |
+| `2` | Command-line error: unknown flag, bad argument or regex, path inside `.tx/`, no workspace, or a `.tx/` from a clone or an older `tx`. `tx` ran no request. |
 | `3` | The program failed: bad syntax, a failed selection or check, or a missing file. Correct it and run it again. |
 | `4` | `CONFLICT` or `STALE`: something changed after your read. Read the file again and retry. |
 | `5` | I/O failure, such as a failed save or write: report it. |

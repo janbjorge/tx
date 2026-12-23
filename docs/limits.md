@@ -66,7 +66,7 @@ A file with staged edits never expires.
 ## Text files and size limits
 
 `tx` edits UTF-8 text lines and has no syntax tree.
-A substitution also changes the same text in a comment.
+A `replace` with `find` also changes the same text in a comment.
 
 - `tx` refuses a file that mixes CRLF and LF. Convert it to one style,
   then run `tx reload`.
@@ -77,7 +77,6 @@ A substitution also changes the same text in a comment.
   A missing result does not prove the text is absent.
 - `find` and `ls` skip invalid UTF-8 names and `.tx-PID-N.tx-tmp` files.
   `tx ls` lists 200 files by default.
-- `tx find` does not search a staged `create` file until you commit it.
 - `tx peek`, `tx exec`, and `tx reload` refuse files over 32 MiB with exit
   code 3 and stage nothing.
 

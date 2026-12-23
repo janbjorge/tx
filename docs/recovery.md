@@ -28,7 +28,7 @@ program line. It lists the line numbers or the closest lines. Copy the lines
 as they read now. Then submit the program again. The rules
 are in [targets and places](exec.md#targets-and-places).
 
-## A substitution fails
+## A pattern does not match
 
 A `replace` with `find` rejects the whole program when a file has no match,
 or when it changes nothing. The `OK` line gives the count in each file. If a

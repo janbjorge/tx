@@ -43,7 +43,7 @@ Workflow:
   2. tx peek path 40..80               # narrow span as LINE|TEXT
   3. tx exec <<'TX'                    # stage a program in memory as one transaction
      replace(
-         files=[\"a.rs\"],
+         file=\"a.rs\",
          find=r\"\"\"old_name\"\"\",
          new=r\"\"\"new_name\"\"\",
      )

@@ -44,7 +44,7 @@ one set of staged buffers (ADR-0003).
 | Rebuild | A cold `target/` for each copy. | A cache for each agent. (b) |
 
 (a) Clone probe of 2026-12-18, `research/tx-run/README.md`.
-(b) Spike 9 of 2026-12-20, `research/tx-run/plan-2026-12-20.md`.
+(b) Spike 9 of 2026-12-20. Its notes are not in the repository.
 
 ## Limits
 
@@ -54,7 +54,6 @@ one set of staged buffers (ADR-0003).
   that had staged edits the time of its last content change.
 - On a disk that ignores case, the macOS view does not. Write each name as
   the disk stores it.
-- A file that a staged edit deletes still shows in the view.
 - On macOS, the NFS server listens on loopback, so every local user can
   connect while a run is active. Do not use `tx run` on a Mac that you
   share with users you do not trust.

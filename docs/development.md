@@ -42,7 +42,7 @@ Run the complete local checks before you submit the change:
 just check
 ```
 
-This command runs five checks.
+This command runs six checks.
 Use individual commands while you work to get feedback on a specific part.
 
 | Command | Check |
@@ -51,6 +51,7 @@ Use individual commands while you work to get feedback on a specific part.
 | `just lint` | Clippy with warnings denied. |
 | `just layers` | Crate dependency boundaries. |
 | `just docs` | Skill sync, source links, book navigation, and doc tests. |
+| `just py-test` | Python tests for the benchmark and the layer check. |
 | `just test` | Rust workspace tests. |
 
 CI also runs `just audit` against the RustSec advisory database.

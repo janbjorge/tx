@@ -8,7 +8,7 @@ multiple agents share one workspace.
 | Code | Meaning |
 | --- | --- |
 | `0` | The command succeeded. |
-| `1` | `tx find` found no match. |
+| `1` | `tx find` found no match, or `tx ls` found no file. |
 | `2` | A command-line error: an unknown flag, a bad argument or regex, a path inside `.tx/`, no workspace, or a `.tx/` from a clone or an older `tx`. `tx` ran no request. |
 | `3` | The program failed: correct it and run it again. |
 | `4` | A `CONFLICT` or `STALE`: read the file again and retry. |
@@ -35,7 +35,7 @@ Follow these steps:
 
 ## External disk changes (exit 4)
 
-Exit code `4` means the file on disk changed outside `tx`.
+`STALE` with exit code `4` means the file on disk changed outside `tx`.
 Follow these steps to recover without losing staged work:
 
 1. Run `tx diff` to inspect and preserve needed staged edits.
