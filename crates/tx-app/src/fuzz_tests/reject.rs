@@ -21,7 +21,7 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use std::ops::Range;
 use tx_domain::protocol::Response;
-use tx_lang::calls::{self, Verb};
+use tx_lang::Verb;
 
 const OTHER: &str = "g.txt";
 
@@ -439,7 +439,7 @@ proptest! {
     fn old_must_be_in_exactly_one_place(file in pool_file(), old in pool_lines(1..3)) {
         let program = printed(vec![Verb::Delete {
             file: arg(PATH.to_string()),
-            target: calls::Target::Old(arg(old.clone())),
+            target: tx_lang::Target::Old(arg(old.clone())),
         }]);
         let (workspace, response) = exec_on(&file, &program);
         if let [only] = places(&file.lines, &old)[..] {
@@ -459,7 +459,7 @@ proptest! {
     ) {
         let program = printed(vec![Verb::Delete {
             file: arg(PATH.to_string()),
-            target: calls::Target::Span {
+            target: tx_lang::Target::Span {
                 start: arg(start.clone()),
                 end: arg(end.clone()),
             },

@@ -1,0 +1,10 @@
+delete(
+    file="f.txt",
+    start=r"""
+bravo
+""",
+    end=r"""
+delta
+""",
+)
+stage()

@@ -7,7 +7,7 @@
 )]
 
 use tx_lang::Diagnostic;
-use tx_lang::calls::{Arg, Lines, Place, Target};
+use tx_lang::{Arg, Lines, Place, Target};
 
 /// Most line numbers or file lines that an error prints.
 pub(crate) const LISTED_LINES_CAP: usize = 10;

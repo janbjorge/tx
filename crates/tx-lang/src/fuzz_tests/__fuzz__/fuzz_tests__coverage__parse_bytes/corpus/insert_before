@@ -1,10 +1,10 @@
-insert
-  file
-    | f.txt
-  place
-    | before line
-  where
-    | bravo
-  with
-    | new
-end
+insert(
+    file="f.txt",
+    before=r"""
+bravo
+""",
+    new=r"""
+new
+""",
+)
+stage()

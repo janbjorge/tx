@@ -24,7 +24,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use tx_domain::buffer::{Buffer, ConflictError};
 use tx_domain::protocol::{Event, Response};
-use tx_lang::calls::{Arg, Call, Place, Program, Target, Verb};
+use tx_lang::{Arg, Call, Place, Program, Target, Verb};
 use tx_lang::{Diagnostic, render_rejection};
 
 #[derive(Clone)]
@@ -209,7 +209,7 @@ fn files_of(call: &Call) -> Vec<&Arg<String>> {
 
 /// The paths that a program names, or `None` when it does not parse.
 pub(crate) fn program_paths(source: &str) -> Option<Vec<String>> {
-    let program = tx_lang::calls::parse(source).ok()?;
+    let program = tx_lang::parse(source).ok()?;
     let mut paths = Vec::new();
     for call in &program.calls {
         for file in files_of(call) {
@@ -221,7 +221,7 @@ pub(crate) fn program_paths(source: &str) -> Option<Vec<String>> {
 
 /// Whether the program has a `create`, which must see every staged new file.
 pub(crate) fn program_creates(source: &str) -> bool {
-    let Ok(program) = tx_lang::calls::parse(source) else {
+    let Ok(program) = tx_lang::parse(source) else {
         return false;
     };
     program
@@ -382,7 +382,7 @@ impl<S: FileStore> Workspace<S> {
         intent: &str,
         full_diff: bool,
     ) -> (Response, Vec<Event>) {
-        let program = match tx_lang::calls::parse(source) {
+        let program = match tx_lang::parse(source) {
             Ok(program) => program,
             Err(err) => {
                 let text = format!("{}\n", render_rejection(&[err]));

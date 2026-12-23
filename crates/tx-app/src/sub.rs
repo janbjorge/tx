@@ -7,7 +7,7 @@ use crate::exec::Failure;
 use regex::Regex;
 use std::fmt::Write as _;
 use tx_lang::Diagnostic;
-use tx_lang::calls::{Arg, line_argument};
+use tx_lang::{Arg, line_argument};
 
 /// One maximal run of consecutive lines that a `sub` call changes.
 pub(crate) struct SubRun {

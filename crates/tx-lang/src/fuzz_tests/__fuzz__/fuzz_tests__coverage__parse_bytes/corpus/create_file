@@ -1,7 +1,8 @@
-create
-  file
-    | g.txt
-  with
-    | hello
-    | world
-end
+create(
+    file="g.txt",
+    new=r"""
+hello
+world
+""",
+)
+stage()

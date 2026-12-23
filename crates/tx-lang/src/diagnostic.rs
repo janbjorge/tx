@@ -3,8 +3,6 @@
 
 use std::fmt;
 
-use crate::ast::Help;
-
 /// A `note:` or a `help:` of a diagnostic. `lines` print raw from column
 /// 0, so an agent can copy a suggested program line byte for byte.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,13 +23,8 @@ pub struct Diagnostic {
     pub label: Option<String>,
     pub notes: Vec<Note>,
     pub help: Option<Note>,
-    /// The closing note that a parse failure adds, when `help` has no lines.
-    /// `Help::None` is the default: a diagnostic is complete by itself.
-    pub form: Help,
     /// The text of the program line. `with_source` sets it.
     pub snippet: Option<String>,
-    /// Text that `with_source` searches in the line to set a missing span.
-    mark: Option<String>,
 }
 
 impl Diagnostic {
@@ -44,9 +37,7 @@ impl Diagnostic {
             label: None,
             notes: Vec::new(),
             help: None,
-            form: Help::None,
             snippet: None,
-            mark: None,
         }
     }
 
@@ -108,17 +99,6 @@ impl Diagnostic {
         self
     }
 
-    #[must_use]
-    pub fn with_form(mut self, form: Help) -> Self {
-        self.form = form;
-        self
-    }
-
-    pub(crate) fn at(mut self, text: impl Into<String>) -> Self {
-        self.mark = Some(text.into());
-        self
-    }
-
     /// Set the snippet from the program text. A line that the program
     /// does not have leaves no snippet.
     #[must_use]
@@ -129,18 +109,7 @@ impl Diagnostic {
         }
         let text = self.line.checked_sub(1).and_then(|index| lines.get(index));
         self.snippet = text.map(|text| (*text).to_string());
-        if let (None, Some(mark), Some(text)) = (self.span, &self.mark, text)
-            && let Some(byte) = text.find(mark.as_str())
-        {
-            self.span = Some((text[..byte].chars().count(), mark.chars().count()));
-        }
         self
-    }
-
-    pub(crate) fn has_help_lines(&self) -> bool {
-        self.help
-            .as_ref()
-            .is_some_and(|help| !help.lines.is_empty())
     }
 }
 
@@ -154,17 +123,10 @@ impl fmt::Display for Diagnostic {
 /// summary line. The text has no final line end.
 #[must_use]
 pub fn render_rejection(diagnostics: &[Diagnostic]) -> String {
-    render_with_notes(diagnostics, &[])
-}
-
-/// Like `render_rejection`, with closing notes before the summary. Each
-/// closing note is a complete `note:` block.
-pub fn render_with_notes(diagnostics: &[Diagnostic], closing: &[String]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for diagnostic in diagnostics {
         parts.push(render_diagnostic(diagnostic));
     }
-    parts.extend(closing.iter().cloned());
     let count = diagnostics.len();
     let noun = if count == 1 { "error" } else { "errors" };
     parts.push(format!(
@@ -178,7 +140,7 @@ const LINE_CAP: usize = 200;
 
 /// Cut a long line at `LINE_CAP` characters and mark the cut. The cut
 /// falls on a character boundary, so no character splits.
-pub(crate) fn clip_line(text: &str) -> String {
+fn clip_line(text: &str) -> String {
     let Some((cut, _)) = text.char_indices().nth(LINE_CAP) else {
         return text.to_string();
     };

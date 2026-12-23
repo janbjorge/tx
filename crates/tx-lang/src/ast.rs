@@ -1,185 +1,83 @@
 use std::fmt;
 
-use crate::diagnostic::{Diagnostic, render_with_notes};
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
-    pub statements: Vec<Statement>,
+    pub calls: Vec<Call>,
 }
 
-/// `line` is the 1-based program line of the statement's opening line.
+/// `line` is the 1-based program line of the call name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Statement {
+pub struct Call {
     pub line: usize,
     pub verb: Verb,
 }
 
+/// One argument with the 1-based program line of its name. For a path in
+/// `files`, it is the line of that path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arg<T> {
+    pub line: usize,
+    pub value: T,
+}
+
+/// The lines of one block, without line ends.
+pub type Lines = Vec<String>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verb {
     Replace {
-        files: Vec<FileRef>,
+        file: Arg<String>,
         target: Target,
-        with: Vec<String>,
+        new: Arg<Lines>,
     },
     Delete {
-        files: Vec<FileRef>,
+        file: Arg<String>,
         target: Target,
     },
     Insert {
-        files: Vec<FileRef>,
+        file: Arg<String>,
         place: Place,
-        with: Vec<String>,
+        new: Arg<Lines>,
     },
-    /// `files` holds exactly one path: the parser rejects several.
+    /// `to` is `None` for a move inside one file.
     Move {
-        files: Vec<FileRef>,
+        file: Arg<String>,
         target: Target,
-        to_file: FileRef,
-        to_place: Place,
+        to: Option<Arg<String>>,
+        place: Place,
     },
+    /// `files` holds at least one path, and no path twice.
     Sub {
-        files: Vec<FileRef>,
-        scope: Scope,
-        find: String,
-        with: String,
-        expect: usize,
+        files: Vec<Arg<String>>,
+        find: Arg<String>,
+        new: Arg<String>,
     },
-    /// `files` holds exactly one path: the parser rejects several.
     Create {
-        files: Vec<FileRef>,
-        with: Vec<String>,
+        file: Arg<String>,
+        new: Arg<Lines>,
     },
-}
-
-/// `version` is `Some(n)` when the path was written as `path@vN`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileRef {
-    pub path: String,
-    pub version: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// `first` and `last` are `None` only in a place of one line, as in
-    /// `place | after lines 7..7`: the version already names that line.
-    Lines {
-        start: usize,
-        end: usize,
-        first: Option<String>,
-        last: Option<String>,
-    },
-    Line {
-        where_text: String,
-    },
-    Block {
-        kind: BlockKind,
-        where_text: String,
-    },
-    /// The lines from the one line that contains `from` down to the line
-    /// above the first line below it that contains `until`.
-    Region {
-        from: String,
-        until: String,
+    Old(Arg<Lines>),
+    /// From `start` down to the first `end` below it, both included.
+    Span {
+        start: Arg<Lines>,
+        end: Arg<Lines>,
     },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
-    Before(Target),
-    After(Target),
-    BeforeFirstLine,
-    AfterLastLine,
+    Before(Arg<Lines>),
+    After(Arg<Lines>),
+    Top,
+    Bottom,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Scope {
-    AllLines,
-    /// `target | line` with no `where`: the one line that `find` matches.
-    MatchingLine,
-    Target(Target),
-}
-
-impl Place {
-    /// The target of a place, or `None` for an edge of the file.
-    #[must_use]
-    pub fn target(&self) -> Option<&Target> {
-        match self {
-            Self::Before(target) | Self::After(target) => Some(target),
-            Self::BeforeFirstLine | Self::AfterLastLine => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlockKind {
-    Indent,
-    Brace,
-    Bracket,
-    Paren,
-    Para,
-}
-
-impl BlockKind {
-    pub(crate) const KEYWORDS: &'static str = "indent, brace, bracket, paren or para";
-
-    pub(crate) fn keyword(self) -> &'static str {
-        match self {
-            Self::Indent => "indent",
-            Self::Brace => "brace",
-            Self::Bracket => "bracket",
-            Self::Paren => "paren",
-            Self::Para => "para",
-        }
-    }
-
-    pub(crate) fn from_keyword(word: &str) -> Option<Self> {
-        match word {
-            "indent" => Some(Self::Indent),
-            "brace" => Some(Self::Brace),
-            "bracket" => Some(Self::Bracket),
-            "paren" => Some(Self::Paren),
-            "para" => Some(Self::Para),
-            _ => None,
-        }
-    }
-}
-
-/// The closing note that a `ParseFailure` adds for a diagnostic that has
-/// no help lines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Help {
-    /// The form of this verb, with the part definitions that it uses.
-    Form(&'static str),
-    /// The list of verbs, for an error before the verb is known.
-    Verbs,
-    /// No closing note: the diagnostic is complete.
-    None,
-}
-
-/// Every error that the parser found, one for each bad statement, in
-/// program order. It is never empty.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseFailure {
-    pub errors: Vec<Diagnostic>,
-}
-
-impl fmt::Display for ParseFailure {
+impl fmt::Display for Program {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut forms: Vec<&str> = Vec::new();
-        let mut needs_verbs = false;
-        for error in &self.errors {
-            if error.has_help_lines() {
-                continue;
-            }
-            match error.form {
-                Help::Form(verb) if !forms.contains(&verb) => forms.push(verb),
-                Help::Verbs => needs_verbs = true,
-                Help::Form(_) | Help::None => {}
-            }
-        }
-        let notes = crate::reference::closing_notes(&forms, needs_verbs);
-        formatter.write_str(&render_with_notes(&self.errors, &notes))
+        formatter.write_str(&super::print_calls(self))
     }
 }
-
-impl std::error::Error for ParseFailure {}

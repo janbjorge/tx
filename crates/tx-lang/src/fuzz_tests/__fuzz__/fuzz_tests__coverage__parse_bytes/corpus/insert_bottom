@@ -1,8 +1,8 @@
-insert
-  file
-    | f.txt
-  place
-    | after last line
-  with
-    | end
+insert(
+    file="f.txt",
+    at="bottom",
+    new=r"""
 end
+""",
+)
+stage()

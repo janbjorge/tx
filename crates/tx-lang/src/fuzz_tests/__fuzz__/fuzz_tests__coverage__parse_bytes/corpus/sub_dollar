@@ -1,0 +1,6 @@
+sub(
+    files=["f.txt"],
+    find=r"""alpha""",
+    new=r"""$$""",
+)
+stage()

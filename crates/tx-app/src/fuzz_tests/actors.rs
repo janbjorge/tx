@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
-use tx_lang::calls::{self, Verb as CallVerb};
+use tx_lang::Verb as CallVerb;
 
 // ---- the steps ------------------------------------------------------------------
 
@@ -155,8 +155,8 @@ fn render(action: &Action, text_of: &BTreeMap<usize, String>) -> String {
     let file = arg(PATH.to_string());
     let lines = |ids: &[usize]| arg(ids.iter().map(|id| text_of[id].clone()).collect());
     let target = |target: &Target| match target {
-        Target::Old(ids) => calls::Target::Old(lines(ids)),
-        Target::Span(first, last) => calls::Target::Span {
+        Target::Old(ids) => tx_lang::Target::Old(lines(ids)),
+        Target::Span(first, last) => tx_lang::Target::Span {
             start: lines(&[*first]),
             end: lines(&[*last]),
         },
@@ -174,10 +174,10 @@ fn render(action: &Action, text_of: &BTreeMap<usize, String>) -> String {
         Action::Insert { place, with } => CallVerb::Insert {
             file,
             place: match place {
-                Place::Before(id) => calls::Place::Before(lines(&[*id])),
-                Place::After(id) => calls::Place::After(lines(&[*id])),
-                Place::Top => calls::Place::Top,
-                Place::Bottom => calls::Place::Bottom,
+                Place::Before(id) => tx_lang::Place::Before(lines(&[*id])),
+                Place::After(id) => tx_lang::Place::After(lines(&[*id])),
+                Place::Top => tx_lang::Place::Top,
+                Place::Bottom => tx_lang::Place::Bottom,
             },
             new: arg(with.clone()),
         },

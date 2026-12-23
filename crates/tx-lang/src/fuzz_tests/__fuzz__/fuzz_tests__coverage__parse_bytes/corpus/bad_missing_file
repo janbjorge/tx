@@ -1,10 +1,10 @@
-replace
-  file
-    | f.txt
-  target
-    | line
-  where
-    | nothing-here
-  with
-    | x
-end
+replace(
+    file="f.txt",
+    old=r"""
+nothing-here
+""",
+    new=r"""
+x
+""",
+)
+stage()

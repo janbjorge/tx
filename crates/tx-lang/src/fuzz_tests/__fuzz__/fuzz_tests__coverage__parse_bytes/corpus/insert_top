@@ -1,10 +1,10 @@
-insert
-  file
-    | f.txt
-  place
-    | before first line
-  with
-    | top
-    |
-    | more
-end
+insert(
+    file="f.txt",
+    at="top",
+    new=r"""
+top
+
+more
+""",
+)
+stage()

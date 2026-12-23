@@ -26,7 +26,7 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use std::cmp::Reverse;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use tx_lang::calls::{self, Lines, Verb};
+use tx_lang::{Lines, Verb};
 
 const PATHS: [&str; 2] = ["a.txt", "b c.txt"];
 const ABSENT: &str = "~absent~";
@@ -356,26 +356,26 @@ fn apply(files: &[File], mut splices: Vec<Splice>) -> Vec<String> {
 
 // ---- the notation ---------------------------------------------------------------
 
-fn path(file: usize) -> calls::Arg<String> {
+fn path(file: usize) -> tx_lang::Arg<String> {
     arg(PATHS[file].to_string())
 }
 
-fn render_target(tgt: &Tgt) -> calls::Target {
+fn render_target(tgt: &Tgt) -> tx_lang::Target {
     match tgt {
-        Tgt::Old(old) => calls::Target::Old(arg(old.clone())),
-        Tgt::Span { start, end } => calls::Target::Span {
+        Tgt::Old(old) => tx_lang::Target::Old(arg(old.clone())),
+        Tgt::Span { start, end } => tx_lang::Target::Span {
             start: arg(start.clone()),
             end: arg(end.clone()),
         },
     }
 }
 
-fn render_place(place: &Place) -> calls::Place {
+fn render_place(place: &Place) -> tx_lang::Place {
     match &place.anchor {
-        None if place.after => calls::Place::Bottom,
-        None => calls::Place::Top,
-        Some(anchor) if place.after => calls::Place::After(arg(anchor.clone())),
-        Some(anchor) => calls::Place::Before(arg(anchor.clone())),
+        None if place.after => tx_lang::Place::Bottom,
+        None => tx_lang::Place::Top,
+        Some(anchor) if place.after => tx_lang::Place::After(arg(anchor.clone())),
+        Some(anchor) => tx_lang::Place::Before(arg(anchor.clone())),
     }
 }
 

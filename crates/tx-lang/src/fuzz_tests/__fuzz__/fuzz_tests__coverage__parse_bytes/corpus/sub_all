@@ -1,12 +1,6 @@
-sub
-  file
-    | f.txt
-  target
-    | all lines
-  find
-    | a(l|n)
-  with
-    | ${1}X
-  expect
-    | 1
-end
+sub(
+    files=["f.txt"],
+    find=r"""a(l|n)""",
+    new=r"""${1}X""",
+)
+stage()

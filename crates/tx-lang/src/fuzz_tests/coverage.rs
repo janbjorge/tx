@@ -5,24 +5,22 @@
 //! mark and invalid UTF-8. Under `cargo test` it replays the seed files and
 //! random inputs. Under `just fuzz-cover` libFuzzer steers the inputs.
 
-use super::verbs;
-use crate::{parse, render_rejection};
+use super::unnumbered;
+use crate::{parse, print_calls, render_rejection};
 
 fn check_bytes(bytes: &[u8]) {
     let source = String::from_utf8_lossy(bytes);
     let first = match parse(&source) {
         Ok(first) => first,
-        Err(failure) => {
-            assert_ne!(failure.errors.len(), 0);
-            assert_ne!(render_rejection(&failure.errors), "");
+        Err(error) => {
+            assert_ne!(render_rejection(&[error]), "");
             return;
         }
     };
-    let printed = first.to_string();
+    let printed = print_calls(&first);
     let second = parse(&printed).expect("the canonical print parses");
-    assert_eq!(second.to_string(), printed);
-    assert_eq!(verbs(&second), verbs(&first));
-    assert_eq!(parse(&second.to_string()), Ok(second));
+    assert_eq!(print_calls(&second), printed);
+    assert_eq!(unnumbered(second), unnumbered(first));
 }
 
 #[test]

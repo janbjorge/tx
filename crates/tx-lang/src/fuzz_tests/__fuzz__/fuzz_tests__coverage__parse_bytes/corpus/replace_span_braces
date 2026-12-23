@@ -1,0 +1,13 @@
+replace(
+    file="f.txt",
+    start=r"""
+fn main() {
+""",
+    end=r"""
+}
+""",
+    new=r"""
+fn main() {}
+""",
+)
+stage()

@@ -21,7 +21,7 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use std::cmp::Reverse;
 use std::ops::Range;
 use tx_domain::protocol::Response;
-use tx_lang::calls::{self, Arg, Call, Program, Verb};
+use tx_lang::{Arg, Call, Program, Verb};
 
 const PATH: &str = "f.txt";
 /// Contains characters that no generated line holds, so it is in no place.
@@ -175,22 +175,22 @@ fn quoted(file: &File, start: usize, end: usize) -> Arg<Vec<String>> {
     arg(file.lines[start - 1..end].to_vec())
 }
 
-fn render_target(file: &File, target: Target) -> calls::Target {
+fn render_target(file: &File, target: Target) -> tx_lang::Target {
     match target {
-        Target::Old(start, end) => calls::Target::Old(quoted(file, start, end)),
-        Target::Span(start, end) => calls::Target::Span {
+        Target::Old(start, end) => tx_lang::Target::Old(quoted(file, start, end)),
+        Target::Span(start, end) => tx_lang::Target::Span {
             start: quoted(file, start, start),
             end: quoted(file, end, end),
         },
     }
 }
 
-fn render_place(file: &File, place: Place) -> calls::Place {
+fn render_place(file: &File, place: Place) -> tx_lang::Place {
     match place {
-        Place::Before(line) => calls::Place::Before(quoted(file, line, line)),
-        Place::After(line) => calls::Place::After(quoted(file, line, line)),
-        Place::Top => calls::Place::Top,
-        Place::Bottom => calls::Place::Bottom,
+        Place::Before(line) => tx_lang::Place::Before(quoted(file, line, line)),
+        Place::After(line) => tx_lang::Place::After(quoted(file, line, line)),
+        Place::Top => tx_lang::Place::Top,
+        Place::Bottom => tx_lang::Place::Bottom,
     }
 }
 
@@ -226,7 +226,7 @@ fn render_program(file: &File, edits: &[Edit]) -> String {
 fn delete_text(path: &str, line: &str) -> Verb {
     Verb::Delete {
         file: arg(path.to_string()),
-        target: calls::Target::Old(arg(vec![line.to_string()])),
+        target: tx_lang::Target::Old(arg(vec![line.to_string()])),
     }
 }
 

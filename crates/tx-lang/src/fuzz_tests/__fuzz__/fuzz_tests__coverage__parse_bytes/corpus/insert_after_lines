@@ -1,8 +1,11 @@
-insert
-  file
-    | f.txt
-  place
-    | after lines 2..2
-  with
-    | new
-end
+insert(
+    file="f.txt",
+    after=r"""
+alpha
+bravo
+""",
+    new=r"""
+new
+""",
+)
+stage()

@@ -1,0 +1,14 @@
+delete(
+    file="f.txt",
+    old=r"""
+alpha
+""",
+)
+insert(
+    file="f.txt",
+    at="bottom",
+    new=r"""
+tail
+""",
+)
+stage()

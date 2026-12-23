@@ -1,11 +1,6 @@
-replace
-  file
-    | f.txt
-    | g.txt
-  target
-    | line
-  where
-    | alpha
-  with
-    | A
-end
+sub(
+    files=["f.txt", "g.txt"],
+    find=r"""alpha""",
+    new=r"""A""",
+)
+stage()

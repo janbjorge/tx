@@ -1,4 +1,5 @@
-//! Syntax tree, parser, and canonical printer for the `tx exec` pipe notation.
+//! Syntax tree, parser, printer and help text of the call notation of
+//! `tx exec`. A program looks like Python, and nothing runs it.
 //!
 //! The crate is pure: it holds no I/O and no regular-expression engine.
 
@@ -8,35 +9,21 @@
 )]
 
 mod ast;
-pub mod calls;
-mod diagnose;
 mod diagnostic;
-mod lines;
 mod parse;
 mod print;
 mod reference;
-mod statement;
 
+#[cfg(test)]
+mod diagnostic_tests;
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
-mod pipe_parse_tests;
-#[cfg(test)]
-mod pipe_print_tests;
-
-#[cfg(test)]
 mod fuzz_tests;
 
-pub use ast::{BlockKind, FileRef, Place, Program, Scope, Statement, Target, Verb};
-pub use diagnostic::{Diagnostic, render_rejection, render_with_notes};
+pub use ast::{Arg, Call, Lines, Place, Program, Target, Verb};
+pub use diagnostic::{Diagnostic, render_rejection};
 pub use parse::parse;
-pub use print::print_pipe;
+pub use print::{block_lines, line_argument, print_calls};
 pub use reference::reference;
-
-/// The lines of one field of a statement, in the one spelling that the
-/// parser accepts. An error of another crate shows a field with it.
-#[must_use]
-pub fn field_lines(name: &str, values: &[&str]) -> Vec<String> {
-    print::pad_lines(print::field_lines(name, values))
-}

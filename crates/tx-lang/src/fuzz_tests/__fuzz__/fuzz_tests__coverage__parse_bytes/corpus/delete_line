@@ -1,8 +1,7 @@
-delete
-  file
-    | f.txt
-  target
-    | line
-  where
-    | delta
-end
+delete(
+    file="f.txt",
+    old=r"""
+delta
+""",
+)
+stage()

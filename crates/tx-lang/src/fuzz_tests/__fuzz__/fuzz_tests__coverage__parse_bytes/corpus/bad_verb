@@ -1,4 +1,4 @@
-rename
-  file
-    | f.txt
-end
+rename(
+    file="f.txt",
+)
+stage()

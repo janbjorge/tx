@@ -1,0 +1,8 @@
+delete(
+    file="f.txt",
+    old=r"""
+bravo
+charlie
+""",
+)
+stage()

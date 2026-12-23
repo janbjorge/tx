@@ -1,0 +1,11 @@
+replace(
+    file="f.txt",
+    old=r"""
+charlie
+delta
+""",
+    new=r"""
+D
+""",
+)
+stage()

@@ -1,10 +1,10 @@
-replace
-  file
-    | f.txt
-  target
-    | line
-  where
-    | alpha
-  with
-    | 	indented
-end
+replace(
+    file="f.txt",
+    old=r"""
+alpha
+""",
+    new=r"""
+	indented
+""",
+)
+stage()

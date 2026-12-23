@@ -1,10 +1,10 @@
-replace
-  file
-    | f.txt
-  target
-    | line
-  where
-    | bravo
-  with
-    | BRAVO
-end
+replace(
+    file="f.txt",
+    old=r"""
+bravo
+""",
+    new=r"""
+BRAVO
+""",
+)
+stage()

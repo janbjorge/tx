@@ -1,8 +1,0 @@
-delete
-  file
-    | f.txt
-  target
-    | block indent
-  where
-    | bravo
-end

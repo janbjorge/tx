@@ -19,7 +19,7 @@ pub use persist::{MAX_CLIENT_SESSIONS, OrderedSessions, PersistDelta};
 pub use run::{HIDDEN_NAMES, Sandbox, run};
 pub use service::{Handled, handle};
 pub use store::{FileStore, LogDetail, OsFileStore, Store, is_protected_path};
-pub use tx_lang::calls::reference as exec_reference;
+pub use tx_lang::reference as exec_reference;
 pub use workspace::{
     FINISHED_TX_LIMIT, InverseSplice, MAX_LOAD_BYTES, TxRecord, TxStatus, WorkspaceSnapshot,
 };
