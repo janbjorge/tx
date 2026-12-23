@@ -297,7 +297,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// Best of three runs that stage one change in each odd line of a file
-    /// of `2 * pairs` lines, as a `sub` that changes separate lines does.
+    /// of `2 * pairs` lines, as a pattern `replace` that changes separate lines does.
     fn stage_separate_lines(pairs: usize) -> Duration {
         let text = "word\nother\n".repeat(pairs);
         let rel = PathBuf::from("big.txt");

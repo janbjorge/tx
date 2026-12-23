@@ -46,8 +46,9 @@ pub enum Verb {
         to: Option<Arg<String>>,
         place: Place,
     },
-    /// `files` holds at least one path, and no path twice.
-    Sub {
+    /// The `replace` of a regular expression. `files` holds at least one path,
+    /// and no path twice.
+    ReplaceMatches {
         files: Vec<Arg<String>>,
         find: Arg<String>,
         new: Arg<String>,

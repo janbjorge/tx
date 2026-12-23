@@ -9,14 +9,14 @@ Every call sees the files as they were before the program.
 
 Calls. The arguments are always named, and always in this order:
   replace(file, old, new)          put new lines in the place of the old lines
+  replace(files, find, new)        replace each match of a regular expression, in
+                                   one or more files; the reply says how many in each
   delete(file, old)                remove the old lines
   insert(file, after, new)         add new lines after the quoted lines;
                                    before= in place of after= puts them above
   move(file, old, after)           take the old lines to another place in the same
                                    file; before= puts them above
   move(file, old, to, after)       take them to a place in the other file to
-  sub(files, find, new)            replace each match of a regular expression;
-                                   the reply says how many in each file
   create(file, new)                make a new file; no file has the path yet
 
 Code is always in a raw block, also for one line of code. The quotes stand on
@@ -29,7 +29,7 @@ closing quotes start at column 1. An empty line in the block is an empty line.
 A block ends only at a line that starts with the three quotes and a comma. All
 other quotes are code, with no backslash. If a line of the code itself starts with
 three double quotes and a comma, write r''' and ''' around the code.
-Only find and new of sub are on one line: find=r"""old_name""".
+Only find, and the new that goes with find, are on one line: find=r"""old_name""".
 
   file       a path, as in file="src/a.py", with no @vN
   to         the path of the other file. A move inside one file has no to.
@@ -51,7 +51,7 @@ Only find and new of sub are on one line: find=r"""old_name""".
   before     before=; or at="top" or at="bottom" for an edge of the file
   new        the new lines, exact: tx does not align or reindent them
   find       a regular expression, on one line with its quotes
-             in sub, new is on one line in the same way:
+             with find, new is on one line in the same way:
              $1 and ${name} are groups, not \1, and $$ is one dollar
              each file in files must have a match
 
@@ -77,7 +77,7 @@ def parse_kv_pairs(text):
     to="parsers.py",
     at="bottom",
 )
-sub(
+replace(
     files=["pipeline.py"],
     find=r"""^(from parsers import .*)$""",
     new=r"""$1, parse_kv_pairs""",

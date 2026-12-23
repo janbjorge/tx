@@ -82,11 +82,11 @@ fn place() -> impl Strategy<Value = Place> {
     ]
 }
 
-fn sub() -> impl Strategy<Value = Verb> {
+fn replace_matches() -> impl Strategy<Value = Verb> {
     let files = prop::collection::btree_set("[a-z0-9_./é -]{1,8}", 1..4);
     let find = one_line().prop_filter("find has text", |text| !text.is_empty());
     let new = one_line().prop_filter("no backslash group", |text| backslash_group(text).is_none());
-    (files, find, new).prop_map(|(files, find, new)| Verb::Sub {
+    (files, find, new).prop_map(|(files, find, new)| Verb::ReplaceMatches {
         files: files.into_iter().map(zero).collect(),
         find: zero(find),
         new: zero(new),
@@ -111,7 +111,7 @@ fn verb() -> impl Strategy<Value = Verb> {
                 to,
                 place
             }),
-        sub(),
+        replace_matches(),
         (path(), block()).prop_map(|(file, new)| Verb::Create { file, new }),
     ]
 }
@@ -177,7 +177,7 @@ fn unnumbered(mut program: Program) -> Program {
                 }
                 clear_place(place);
             }
-            Verb::Sub { files, find, new } => {
+            Verb::ReplaceMatches { files, find, new } => {
                 for file in files {
                     clear(file);
                 }
@@ -211,7 +211,7 @@ fn mutated_program() -> impl Strategy<Value = String> {
 fn source_text() -> impl Strategy<Value = String> {
     prop_oneof![
         "[\\PC\n\r\t]{0,80}",
-        "(replace|sub|stage|file|old|new|at|=|\\(|\\)|\\[|\\]|,|r|\"|\"\"\"|'''|#|x|[ \n]){0,40}",
+        "(replace|delete|stage|file|files|find|old|new|at|=|\\(|\\)|\\[|\\]|,|r|\"|\"\"\"|'''|#|x|[ \n]){0,40}",
         mutated_program(),
     ]
 }

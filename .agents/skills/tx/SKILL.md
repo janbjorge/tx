@@ -30,7 +30,8 @@ stage()
 TX
 ```
 
-The calls are `replace`, `delete`, `insert`, `move`, `sub`, and `create`.
+The calls are `replace`, `delete`, `insert`, `move`, and `create`.
+`replace(files, find, new)` replaces each match of a regular expression.
 Run `tx exec --help` for their arguments. `stage()` is the last line.
 
 - Start the code on the line after `r"""`.
@@ -77,7 +78,8 @@ Run `tx exec --help` for their arguments. `stage()` is the last line.
 
 - `tx --help`: commands and workflow overview.
 - `tx exec --help`: the full notation. Read it before your first
-  `move`, `sub`, or `insert`, or when `tx exec` rejects a program.
+  `move`, `insert`, or `replace` with `find`, or when `tx exec` rejects a
+  program.
 - `tx <command> --help`: flags for any command.
 
 ## References

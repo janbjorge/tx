@@ -7,7 +7,10 @@ use crate::diagnostic::Diagnostic;
 
 const TRIPLE: &str = "\"\"\"";
 const SINGLE: &str = "'''";
-const VERBS: [&str; 6] = ["replace", "delete", "insert", "move", "sub", "create"];
+/// Each call form. `pattern` is the form of `replace` with `files`.
+const VERBS: [&str; 6] = ["replace", "delete", "insert", "move", "pattern", "create"];
+const FORMS: &str =
+    "write replace(file, old, new) for whole lines, or replace(files, find, new) for a pattern";
 
 fn block(name: &str, lines: &[&str]) -> String {
     format!("    {name}=r{TRIPLE}\n{}\n{TRIPLE},\n", lines.join("\n"))
@@ -18,6 +21,7 @@ fn one(name: &str, text: &str) -> String {
 }
 
 fn call(verb: &str, arguments: &[String]) -> String {
+    let verb = if verb == "pattern" { "replace" } else { verb };
     format!("{verb}(\n{})\n", arguments.concat())
 }
 
@@ -36,7 +40,7 @@ fn arguments(verb: &str) -> Vec<(&'static str, String)> {
         "delete" => vec![file, old],
         "insert" => vec![file, after, new],
         "move" => vec![file, old, ("to", "    to=\"b.py\",\n".to_string()), after],
-        "sub" => vec![
+        "pattern" => vec![
             ("files", "    files=[\"a.py\"],\n".to_string()),
             ("find", one("find", "x")),
             ("new", one("new", "y")),
@@ -107,7 +111,7 @@ fn each_call_form_parses() {
 
 #[test]
 fn a_program_has_lines_for_each_call_and_argument() {
-    let source = done(&[valid("delete"), valid("sub")].concat());
+    let source = done(&[valid("delete"), valid("pattern")].concat());
     let program = parse(&source).unwrap();
     let delete = Call {
         line: 1,
@@ -116,9 +120,9 @@ fn a_program_has_lines_for_each_call_and_argument() {
             target: Target::Old(arg(3, lines(&["x = 1"]))),
         },
     };
-    let sub = Call {
+    let pattern = Call {
         line: 7,
-        verb: Verb::Sub {
+        verb: Verb::ReplaceMatches {
             files: vec![arg(8, "a.py".to_string())],
             find: arg(9, "x".to_string()),
             new: arg(10, "y".to_string()),
@@ -127,12 +131,13 @@ fn a_program_has_lines_for_each_call_and_argument() {
     assert_eq!(
         program,
         Program {
-            calls: vec![delete, sub]
+            calls: vec![delete, pattern]
         }
     );
-    let listed = "sub(files=[\n\"a\",\n\"b\"], find=r\"\"\"x\"\"\", new=r\"\"\"\"\"\")\nstage()";
-    let Verb::Sub { files, new, .. } = verbs(listed).remove(0) else {
-        panic!("not a sub");
+    let listed =
+        "replace(files=[\n\"a\",\n\"b\"], find=r\"\"\"x\"\"\", new=r\"\"\"\"\"\")\nstage()";
+    let Verb::ReplaceMatches { files, new, .. } = verbs(listed).remove(0) else {
+        panic!("not a pattern replace");
     };
     assert_eq!(
         files,
@@ -288,36 +293,38 @@ fn argument_value_refusals() {
             "delete(file=\"a.py@v1\")".to_string(),
             "file is a plain path, with no version",
         ),
-        ("sub(files=\"a\")".to_string(), "files takes a list"),
-        ("sub(files=[])".to_string(), "files has no path"),
-        ("sub(files=[\"a\" \"b\"])".to_string(), "expected `]`"),
+        ("replace(files=\"a\")".to_string(), "files takes a list"),
+        ("replace(files=[])".to_string(), "files has no path"),
+        ("replace(files=[\"a\" \"b\"])".to_string(), "expected `]`"),
         (
-            "sub(files=[\"a\", \"a\"])".to_string(),
+            "replace(files=[\"a\", \"a\"])".to_string(),
             "files names a twice",
         ),
-        ("sub(files=[\"a@v2\"])".to_string(), "with no version"),
+        ("replace(files=[\"a@v2\"])".to_string(), "with no version"),
         (
             format!("insert({file}, at=\"end\")"),
             "at is \"top\" or \"bottom\"",
         ),
         (
-            "sub(files=[\"a\"], find=\"x\")".to_string(),
+            "replace(files=[\"a\"], find=\"x\")".to_string(),
             "find takes a raw block",
         ),
         (
-            format!("sub(files=[\"a\"], find=r{TRIPLE}{TRIPLE},)"),
-            "of sub is one line",
+            format!("replace(files=[\"a\"], find=r{TRIPLE}{TRIPLE},)"),
+            "find is one line",
         ),
         (
-            format!("sub(files=[\"a\"], find=r{TRIPLE}\nx\n{TRIPLE},)"),
-            "of sub is one line",
+            format!("replace(files=[\"a\"], find=r{TRIPLE}\nx\n{TRIPLE},)"),
+            "find is one line",
         ),
         (
-            format!("sub(files=[\"a\"], find=r{TRIPLE}x{TRIPLE}, new=r{TRIPLE}\\1z{TRIPLE})"),
+            format!("replace(files=[\"a\"], find=r{TRIPLE}x{TRIPLE}, new=r{TRIPLE}\\1z{TRIPLE})"),
             "write $1 in",
         ),
         (
-            format!("sub(files=[\"a\"], find=r{TRIPLE}x{TRIPLE}, new=r{TRIPLE}\\g<n>z{TRIPLE})"),
+            format!(
+                "replace(files=[\"a\"], find=r{TRIPLE}x{TRIPLE}, new=r{TRIPLE}\\g<n>z{TRIPLE})"
+            ),
             "write ${n} in",
         ),
     ];
@@ -375,19 +382,19 @@ fn the_help_for_files_is_accepted() {
         "[\"a\" \"b\"]",
     ] {
         let rest = [one("find", "x"), one("new", "y")].concat();
-        let source = done(&format!("sub(files={value},\n{rest})\n"));
+        let source = done(&format!("replace(files={value},\n{rest})\n"));
         let help = refused(&source, "files").help.unwrap().text;
         assert_eq!(help, "write files=[\"PATH\"]", "{value}");
         let fixed = help.strip_prefix("write ").unwrap();
-        verbs(&done(&format!("sub({fixed},\n{rest})\n")));
+        verbs(&done(&format!("replace({fixed},\n{rest})\n")));
     }
-    let sub = |value: &str| {
+    let help_of = |value: &str| {
         let rest = [one("find", "x"), one("new", "y")].concat();
-        let source = done(&format!("sub(files={value},\n{rest})\n"));
+        let source = done(&format!("replace(files={value},\n{rest})\n"));
         refused(&source, "files").help.unwrap().text
     };
-    assert_eq!(sub("[\"a@v1\"]"), "write \"a\"");
-    assert_eq!(sub("[\"a\", \"a\"]"), "write each path once");
+    assert_eq!(help_of("[\"a@v1\"]"), "write \"a\"");
+    assert_eq!(help_of("[\"a\", \"a\"]"), "write each path once");
 }
 
 #[test]
@@ -439,11 +446,11 @@ fn a_long_program_reads_in_linear_time() {
     let create = format!("create(file=\"big\", new=r{TRIPLE}\n{big}{TRIPLE},)\n");
     let calls = valid("delete").repeat(5_000);
     let paths: Vec<String> = (0..20_000).map(|path| format!("\"{path}\"")).collect();
-    let sub = format!(
-        "sub(files=[{}], find=r{TRIPLE}x{TRIPLE}, new=r{TRIPLE}y{TRIPLE})\n",
+    let pattern = format!(
+        "replace(files=[{}], find=r{TRIPLE}x{TRIPLE}, new=r{TRIPLE}y{TRIPLE})\n",
         paths.join(",")
     );
-    let program = parse(&done(&[create, calls, sub].concat())).unwrap();
+    let program = parse(&done(&[create, calls, pattern].concat())).unwrap();
     assert_eq!(program.calls.len(), 5_002);
     // Below the 400,002 lines of `create`, each `delete` takes 6 lines.
     assert_eq!(program.calls[5_001].line, 400_003 + 5_000 * 6);
@@ -453,7 +460,7 @@ fn a_long_program_reads_in_linear_time() {
 fn a_lost_closing_line_never_takes_in_the_next_call() {
     let closing = format!("{TRIPLE},\n)");
     let mut checked = 0;
-    for first in VERBS.into_iter().filter(|verb| *verb != "sub") {
+    for first in VERBS.into_iter().filter(|verb| *verb != "pattern") {
         let whole = valid(first);
         let Some(head) = whole.strip_suffix(&format!("{closing}\n")) else {
             continue;
@@ -473,6 +480,77 @@ fn a_lost_closing_line_never_takes_in_the_next_call() {
         }
     }
     assert_eq!(checked, 5 * 6 * 2);
+}
+
+#[test]
+fn arguments_of_the_two_replace_forms_do_not_mix() {
+    let file = arguments("replace")[0].1.clone();
+    let old = block("old", &["x"]);
+    let new = block("new", &["y"]);
+    let files = arguments("pattern")[0].1.clone();
+    let find = one("find", "x");
+    let with = one("new", "y");
+    for parts in [
+        vec![&file, &find, &with],
+        vec![&files, &old, &new],
+        vec![&files, &find, &with, &old],
+        vec![&file, &files, &find, &with],
+        vec![&file, &old, &find, &new],
+        vec![&find, &with],
+        vec![&files, &with],
+    ] {
+        let parts: Vec<String> = parts.into_iter().cloned().collect();
+        let source = done(&call("replace", &parts));
+        let help = refused(&source, "replace has no argument").help.unwrap();
+        assert_eq!(help.text, FORMS, "{source}");
+    }
+    // A call that names no pattern also hears of `start` and `end`.
+    let help = refused(&done(&call("replace", &[file])), "argument old")
+        .help
+        .unwrap();
+    assert_eq!(help.text, format!("{FORMS}; write old, or start and end"));
+}
+
+#[test]
+fn sub_is_not_a_call() {
+    let source = done(&valid("pattern").replacen("replace(", "sub(", 1));
+    let error = refused(&source, "`sub` is not a call of tx");
+    let help = error.help.unwrap().text;
+    assert_eq!(
+        help,
+        "the calls are replace, delete, insert, move, create and stage"
+    );
+}
+
+#[test]
+fn code_in_a_block_does_not_change_the_form() {
+    let code = ["files=[\"a\"]", "find=1", "    find = x"];
+    let parts = [
+        arguments("replace")[0].1.clone(),
+        block("old", &code),
+        block("new", &code),
+    ];
+    let Verb::Replace { new, .. } = verbs(&done(&call("replace", &parts))).remove(0) else {
+        panic!("not a line replace");
+    };
+    assert_eq!(new.value, code);
+}
+
+#[test]
+fn both_replace_forms_print_and_parse_back() {
+    let source = done(&[valid("replace"), valid("pattern")].concat());
+    let program = parse(&source).unwrap();
+    let printed = program.to_string();
+    let again = parse(&printed).unwrap();
+    assert_eq!(again.to_string(), printed);
+    assert!(
+        matches!(again.calls[0].verb, Verb::Replace { .. }),
+        "{printed}"
+    );
+    assert!(
+        matches!(again.calls[1].verb, Verb::ReplaceMatches { .. }),
+        "{printed}"
+    );
 }
 
 #[test]
@@ -539,9 +617,9 @@ fn a_one_line_text_can_end_in_a_quote() {
     for text in ["\"2\"", "a\"", "\"", "\"\"\"x", "a) b,", "\\", "x\"\"\" y"] {
         let argument = line_argument("new", text);
         let source =
-            format!("sub(files=[\"a\"], find=r{TRIPLE}x{TRIPLE},\n{argument}\n)\nstage()\n");
-        let Verb::Sub { new, .. } = verbs(&source).remove(0) else {
-            panic!("not a sub");
+            format!("replace(files=[\"a\"], find=r{TRIPLE}x{TRIPLE},\n{argument}\n)\nstage()\n");
+        let Verb::ReplaceMatches { new, .. } = verbs(&source).remove(0) else {
+            panic!("not a pattern replace");
         };
         assert_eq!(new.value, text, "{source}");
     }
@@ -590,9 +668,10 @@ fn the_help_examples_parse() {
         count += 1;
     }
     assert_eq!(count, 2);
+    assert!(reference().contains("\n  replace(files, find, new) "));
     for verb in VERBS {
         assert!(
-            reference().contains(&format!("\n  {verb}(file")) || verb == "sub",
+            reference().contains(&format!("\n  {verb}(file")) || verb == "pattern",
             "{verb}"
         );
     }

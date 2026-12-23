@@ -133,10 +133,10 @@ fn create(file: &str, new: &str) -> String {
     call("create", &[named("file", file), block("new", new)])
 }
 
-fn sub(files: &str, find: &str, new: &str) -> String {
+fn pattern(files: &str, find: &str, new: &str) -> String {
     let paths: Vec<String> = files.split(' ').map(|path| format!("\"{path}\"")).collect();
     call(
-        "sub",
+        "replace",
         &[
             format!("    files=[{}],\n", paths.join(", ")),
             format!("    find=r\"\"\"{find}\"\"\",\n"),
@@ -252,7 +252,7 @@ const PIPELINE: &str = "from parsers import parse_csv\nimport os\n\ndef run(path
 const PARSERS: &str = "import csv\n\ndef parse_csv(path):\n    return []\n";
 
 #[test]
-fn a_move_to_another_file_and_a_sub_stage_together() {
+fn a_move_to_another_file_and_a_pattern_stage_together() {
     let (mut workspace, disk) = setup(&[("pipeline.py", PIPELINE), ("parsers.py", PARSERS)]);
     let source = program(&[
         call(
@@ -265,7 +265,7 @@ fn a_move_to_another_file_and_a_sub_stage_together() {
                 named("at", "bottom"),
             ],
         ),
-        sub(
+        pattern(
             "pipeline.py",
             "^(from parsers import .*)$",
             "$1, parse_kv_pairs",
@@ -650,12 +650,12 @@ fn an_insert_inside_a_deleted_span_is_refused() {
 }
 
 /// Best of three runs of a program that inserts above line 1 and has a
-/// `sub` that changes each of `pairs` separate lines.
-fn run_top_insert_with_sub(pairs: usize) -> std::time::Duration {
+/// A pattern `replace` that changes each of `pairs` separate lines.
+fn run_top_insert_with_pattern(pairs: usize) -> std::time::Duration {
     let body = "word\nother\n".repeat(pairs);
     let source = program(&[
         insert("f.txt", "before", "first", "top"),
-        sub("f.txt", "word", "changed"),
+        pattern("f.txt", "word", "changed"),
     ]);
     let mut best = std::time::Duration::MAX;
     for _ in 0..3 {
@@ -670,9 +670,9 @@ fn run_top_insert_with_sub(pairs: usize) -> std::time::Duration {
 }
 
 #[test]
-fn top_insert_with_a_large_sub_takes_linear_time() {
-    let small = run_top_insert_with_sub(2000);
-    let large = run_top_insert_with_sub(16000);
+fn top_insert_with_a_large_pattern_takes_linear_time() {
+    let small = run_top_insert_with_pattern(2000);
+    let large = run_top_insert_with_pattern(16000);
     let ratio = large.as_secs_f64() / small.as_secs_f64();
     assert!(ratio < 12.0, "8x the lines took {ratio:.1}x the time");
 }
@@ -727,7 +727,7 @@ fn several_failing_calls_give_one_block_each_and_one_event() {
     let source = program(&[
         delete("nope.txt", "x"),
         replace("f.txt", "zulu", "x"),
-        sub("f.txt", "(", "x"),
+        pattern("f.txt", "(", "x"),
     ]);
     let (response, events) = workspace.exec(&source, "agent", "three", false);
     assert_eq!(response.exit_code, 3, "{}", response.output);
@@ -970,40 +970,44 @@ fn own_earlier_edits_never_conflict() {
     assert_eq!(response.exit_code, 0, "{}", response.output);
 }
 
-// Sub.
+// Replace by a pattern.
 
 #[test]
-fn sub_counts_each_file() {
+fn pattern_counts_each_file() {
     let (mut workspace, _) = setup(&[("a.py", "x x\n"), ("b.py", "x\ny\n")]);
-    let response = run_ok(&mut workspace, &one(sub("a.py b.py", "x", "z")));
+    let response = run_ok(&mut workspace, &one(pattern("a.py b.py", "x", "z")));
     assert_eq!(
         response.output,
-        "OK tx#1 line 1: sub a.py@v2, b.py@v2: 3 substitutions (a.py 2, b.py 1)\n"
+        "OK tx#1 line 1: replace a.py@v2, b.py@v2: 3 matches (a.py 2, b.py 1)\n"
     );
     assert_eq!(text(&workspace, "a.py"), "z z\n");
     assert_eq!(text(&workspace, "b.py"), "z\ny\n");
-    let response = run_ok(&mut workspace, &one(sub("b.py", "y", "w")));
+    let response = run_ok(&mut workspace, &one(pattern("b.py", "y", "w")));
     assert_eq!(
         response.output,
-        "OK tx#2 line 1: sub b.py@v3: 1 substitution\n"
+        "OK tx#2 line 1: replace b.py@v3: 1 match\n"
     );
 }
 
 #[test]
-fn sub_named_group_and_dollar_escape() {
+fn pattern_named_group_and_dollar_escape() {
     let (mut workspace, _) = setup(&[("f.txt", "price 5\nname bob\n")]);
     let source = program(&[
-        sub("f.txt", "price", "$$"),
-        sub("f.txt", r"name (?P<who>\w+)", "${who}!"),
+        pattern("f.txt", "price", "$$"),
+        pattern("f.txt", r"name (?P<who>\w+)", "${who}!"),
     ]);
     run_ok(&mut workspace, &source);
     assert_eq!(text(&workspace, "f.txt"), "$ 5\nbob!\n");
 }
 
 #[test]
-fn a_file_with_no_match_fails_the_sub_and_is_named() {
+fn a_file_with_no_match_fails_the_pattern_and_is_named() {
     let (mut workspace, _) = setup(&[("a.txt", "x\n"), ("b.txt", "q\n"), ("c.txt", "x\n")]);
-    let output = assert_rejected(&mut workspace, &one(sub("a.txt b.txt c.txt", "x", "y")), 3);
+    let output = assert_rejected(
+        &mut workspace,
+        &one(pattern("a.txt b.txt c.txt", "x", "y")),
+        3,
+    );
     assert_has(
         &output,
         &[
@@ -1016,7 +1020,7 @@ fn a_file_with_no_match_fails_the_sub_and_is_named() {
 
 #[test]
 fn a_pattern_with_no_match_offers_the_literal_text() {
-    let output = refusal("x = a[0]\n", &one(sub("f.txt", "a[0]", "y")));
+    let output = refusal("x = a[0]\n", &one(pattern("f.txt", "a[0]", "y")));
     assert_eq!(
         output,
         reply(&[
@@ -1032,7 +1036,7 @@ fn a_pattern_with_no_match_offers_the_literal_text() {
             SUMMARY_ONE,
         ])
     );
-    let output = refusal(WORDS, &one(sub("f.txt", "zulu", "y")));
+    let output = refusal(WORDS, &one(pattern("f.txt", "zulu", "y")));
     assert_has(
         &output,
         &["note: `find` is a regular expression and is case-sensitive\n"],
@@ -1041,7 +1045,7 @@ fn a_pattern_with_no_match_offers_the_literal_text() {
 
 #[test]
 fn an_invalid_pattern_offers_the_literal_text() {
-    let output = refusal(WORDS, &one(sub("f.txt", "f() {", "y")));
+    let output = refusal(WORDS, &one(pattern("f.txt", "f() {", "y")));
     assert_has(
         &output,
         &["help: for literal text write\n    find=r\"\"\"f\\(\\) \\{\"\"\",\n"],
@@ -1049,22 +1053,26 @@ fn an_invalid_pattern_offers_the_literal_text() {
 }
 
 #[test]
-fn a_sub_that_changes_nothing_is_refused() {
+fn a_pattern_that_changes_nothing_is_refused() {
     let (mut workspace, _) = setup(&[("f.txt", "foo\nbar\n"), ("g.txt", "foo\n")]);
-    let output = assert_rejected(&mut workspace, &one(sub("f.txt g.txt", "foo", "foo")), 3);
+    let output = assert_rejected(
+        &mut workspace,
+        &one(pattern("f.txt g.txt", "foo", "foo")),
+        3,
+    );
     assert_has(
         &output,
         &[
-            "error: sub changes nothing in f.txt, g.txt\n",
+            "error: replace changes nothing in f.txt, g.txt\n",
             "note: every match is replaced by the same text\n",
         ],
     );
 }
 
 #[test]
-fn sub_stages_one_edit_for_each_run_of_changed_lines() {
+fn pattern_stages_one_edit_for_each_run_of_changed_lines() {
     let (mut workspace, _) = setup(&[("f.txt", "foo\nFOO\nbar\nFoo x\n")]);
-    run_ok(&mut workspace, &one(sub("f.txt", "(?i)foo", "foo")));
+    run_ok(&mut workspace, &one(pattern("f.txt", "(?i)foo", "foo")));
     assert_eq!(text(&workspace, "f.txt"), "foo\nfoo\nbar\nfoo x\n");
     assert_eq!(workspace.buffers[Path::new("f.txt")].history.len(), 2);
 }
@@ -1073,7 +1081,7 @@ fn sub_stages_one_edit_for_each_run_of_changed_lines() {
 fn a_match_without_change_still_claims_its_line() {
     let source = program(&[
         replace("f.txt", "foo2", "other"),
-        sub("f.txt", "(?i)foo", "foo"),
+        pattern("f.txt", "(?i)foo", "foo"),
     ]);
     let output = refusal("foo\nfoo2\nFOO\n", &source);
     assert_has(&output, &["change the same line, f.txt:2"]);
@@ -1083,7 +1091,7 @@ fn a_match_without_change_still_claims_its_line() {
 fn an_insert_between_two_substituted_lines_is_valid() {
     let (mut workspace, _) = setup(&[("f.txt", "x\nx\nz\n")]);
     let source = program(&[
-        sub("f.txt", "x", "y"),
+        pattern("f.txt", "x", "y"),
         insert("f.txt", "after", "z", "end"),
         insert_at("f.txt", "top", "top"),
     ]);
@@ -1092,9 +1100,9 @@ fn an_insert_between_two_substituted_lines_is_valid() {
 }
 
 #[test]
-fn sub_refuses_references_that_the_pattern_does_not_define() {
+fn pattern_refuses_references_that_the_pattern_does_not_define() {
     for (find, new) in [("(foo)", "$2_bar"), ("(foo)", "$name"), ("foo", "${1}")] {
-        let output = refusal("foo\n", &one(sub("f.txt", find, new)));
+        let output = refusal("foo\n", &one(pattern("f.txt", find, new)));
         assert_has(
             &output,
             &[
@@ -1107,7 +1115,7 @@ fn sub_refuses_references_that_the_pattern_does_not_define() {
 }
 
 #[test]
-fn sub_accepts_references_that_the_pattern_defines_and_plain_dollars() {
+fn pattern_accepts_references_that_the_pattern_defines_and_plain_dollars() {
     let cases = [
         ("(foo)", "${1}_bar", "foo_bar"),
         ("(foo)", "$1$1", "foofoo"),
@@ -1124,7 +1132,7 @@ fn sub_accepts_references_that_the_pattern_defines_and_plain_dollars() {
     ];
     for (find, new, expected) in cases {
         let (mut workspace, _) = setup(&[("f.txt", "foo\n")]);
-        run_ok(&mut workspace, &one(sub("f.txt", find, new)));
+        run_ok(&mut workspace, &one(pattern("f.txt", find, new)));
         assert_eq!(
             text(&workspace, "f.txt"),
             format!("{expected}\n"),
@@ -1134,9 +1142,9 @@ fn sub_accepts_references_that_the_pattern_defines_and_plain_dollars() {
 }
 
 #[test]
-fn sub_refuses_two_spellings_of_one_path() {
+fn pattern_refuses_two_spellings_of_one_path() {
     let (mut workspace, _) = logged(&[("f.txt", WORDS)], None);
-    let source = one(sub("f.txt ./f.txt", "alpha", "A"));
+    let source = one(pattern("f.txt ./f.txt", "alpha", "A"));
     let (response, _) = workspace.exec(&source, "agent", "", false);
     assert_eq!(response.exit_code, 3, "{}", response.output);
     assert_has(&response.output, &["path named twice"]);
@@ -1237,8 +1245,8 @@ fn exec_reads_each_distinct_file_once() {
         replace("f.txt", "alpha", "A"),
         delete("f.txt", "bravo"),
         insert("f.txt", "after", "charlie", "c2"),
-        sub("g.txt", "echo", "E"),
-        sub("f.txt g.txt", "golf", "G"),
+        pattern("g.txt", "echo", "E"),
+        pattern("f.txt g.txt", "golf", "G"),
     ]);
     let (response, _) = workspace.exec(&source, "agent", "", false);
     assert_eq!(response.exit_code, 0, "{}", response.output);
@@ -1417,17 +1425,17 @@ fn undo_of_a_create_leaves_no_file_to_write() {
 // Reports and diffs.
 
 #[test]
-fn report_for_move_and_sub_on_two_files() {
+fn report_for_move_and_pattern_on_two_files() {
     let (mut workspace, _) = setup(&[("a.txt", "one\ntwo\nthree\n"), ("b.txt", "x1\nx2\n")]);
     let source = program(&[
         move_to("a.txt", "two", "b.txt", named("at", "bottom")),
-        sub("b.txt", "x", "y"),
+        pattern("b.txt", "x", "y"),
     ]);
     let response = run_ok(&mut workspace, &source);
     assert_eq!(
         response.output,
         "OK tx#1 line 1: move 1 lines a.txt@v2 -> b.txt@v3 3..3\n2|y2\n3|two\n\
-         OK tx#1 line 9: sub b.txt@v3: 2 substitutions\n"
+         OK tx#1 line 9: replace b.txt@v3: 2 matches\n"
     );
     assert_eq!(text(&workspace, "a.txt"), "one\nthree\n");
     assert_eq!(text(&workspace, "b.txt"), "y1\ny2\ntwo\n");
@@ -1527,12 +1535,12 @@ fn recorded_diff_is_one_coherent_hunk_for_three_calls() {
 }
 
 #[test]
-fn a_large_sub_records_one_diff_and_prints_it_with_full_diff() {
+fn a_large_pattern_records_one_diff_and_prints_it_with_full_diff() {
     let (mut workspace, _) = setup(&[("f.txt", "x\nx\nx\nx\nx\n")]);
-    let source = one(sub("f.txt", "x", "y"));
+    let source = one(pattern("f.txt", "x", "y"));
     let (response, events) = workspace.exec(&source, "agent", "five", true);
     assert_eq!(response.exit_code, 0, "{}", response.output);
-    let heads = "OK tx#1 line 1: sub f.txt@v2: 5 substitutions\n";
+    let heads = "OK tx#1 line 1: replace f.txt@v2: 5 matches\n";
     let diff =
         "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,5 @@\n-x\n-x\n-x\n-x\n-x\n+y\n+y\n+y\n+y\n+y\n";
     assert_eq!(response.output, format!("{heads}{diff}"));
@@ -1749,31 +1757,31 @@ fn an_error_of_a_later_call_names_its_own_line() {
 }
 
 #[test]
-fn a_sub_error_marks_the_argument_it_is_about() {
+fn a_pattern_error_marks_the_argument_it_is_about() {
     let files = [("f.txt", FOUR), ("g.txt", "one\ntwo\n")];
     let cases = [
         (
-            one(sub("f.txt nope.txt", "a", "x")),
+            one(pattern("f.txt nope.txt", "a", "x")),
             "2 |     files=[\"f.txt\", \"nope.txt\"],\n",
         ),
         (
-            one(sub("f.txt g.txt", "alpha", "x")),
+            one(pattern("f.txt g.txt", "alpha", "x")),
             "2 |     files=[\"f.txt\", \"g.txt\"],\n",
         ),
         (
-            one(sub("f.txt", "(", "x")),
+            one(pattern("f.txt", "(", "x")),
             "3 |     find=r\"\"\"(\"\"\",\n",
         ),
         (
-            one(sub("f.txt", "bravo", "bravo")),
+            one(pattern("f.txt", "bravo", "bravo")),
             "3 |     find=r\"\"\"bravo\"\"\",\n",
         ),
         (
-            one(sub("f.txt", "alpha", "$1")),
+            one(pattern("f.txt", "alpha", "$1")),
             "4 |     new=r\"\"\"$1\"\"\",\n",
         ),
         (
-            program(&[delete("f.txt", "alpha"), sub("f.txt g.txt", "one", "x")]),
+            program(&[delete("f.txt", "alpha"), pattern("f.txt g.txt", "one", "x")]),
             "8 |     files=[\"f.txt\", \"g.txt\"],\n",
         ),
     ];
@@ -1786,7 +1794,7 @@ fn a_sub_error_marks_the_argument_it_is_about() {
 
 #[test]
 fn a_pattern_with_no_match_says_it_is_a_regular_expression() {
-    let output = refusal(FOUR, &one(sub("f.txt", "zulu", "x")));
+    let output = refusal(FOUR, &one(pattern("f.txt", "zulu", "x")));
     let want = one_error(
         "the pattern has no match in f.txt",
         3,
@@ -1795,14 +1803,14 @@ fn a_pattern_with_no_match_says_it_is_a_regular_expression() {
         &["note: `find` is a regular expression and is case-sensitive"],
     );
     assert_eq!(output, want);
-    let output = refusal("xyz\n", &one(sub("f.txt", "q.z", "x")));
+    let output = refusal("xyz\n", &one(pattern("f.txt", "q.z", "x")));
     assert!(!output.contains("literal"), "{output}");
 }
 
 #[test]
 fn the_literal_repair_counts_every_file_and_then_runs() {
     let (mut workspace, _) = setup(&[("a.txt", "f(x)\n"), ("b.txt", "f(x) f(x)\n")]);
-    let output = assert_rejected(&mut workspace, &one(sub("a.txt b.txt", "f(x)", "y")), 3);
+    let output = assert_rejected(&mut workspace, &one(pattern("a.txt b.txt", "f(x)", "y")), 3);
     let want = one_error(
         "the pattern has no match in a.txt, b.txt",
         3,
@@ -1815,13 +1823,13 @@ fn the_literal_repair_counts_every_file_and_then_runs() {
         ],
     );
     assert_eq!(output, want);
-    run_ok(&mut workspace, &one(sub("a.txt b.txt", r"f\(x\)", "y")));
+    run_ok(&mut workspace, &one(pattern("a.txt b.txt", r"f\(x\)", "y")));
     assert_eq!(text(&workspace, "b.txt"), "y y\n");
 }
 
 #[test]
 fn an_invalid_pattern_after_another_call_has_this_reply() {
-    let source = program(&[delete("f.txt", "alpha"), sub("f.txt", "(bravo", "x")]);
+    let source = program(&[delete("f.txt", "alpha"), pattern("f.txt", "(bravo", "x")]);
     let output = refusal(FOUR, &source);
     let want = one_error(
         "the pattern is not a valid regular expression",
@@ -1837,11 +1845,15 @@ fn an_invalid_pattern_after_another_call_has_this_reply() {
 }
 
 #[test]
-fn a_sub_that_changes_nothing_has_this_reply() {
+fn a_pattern_that_changes_nothing_has_this_reply() {
     let (mut workspace, _) = setup(&[("f.txt", "foo\nbar\n"), ("g.txt", "foo\n")]);
-    let output = assert_rejected(&mut workspace, &one(sub("f.txt g.txt", "foo", "foo")), 3);
+    let output = assert_rejected(
+        &mut workspace,
+        &one(pattern("f.txt g.txt", "foo", "foo")),
+        3,
+    );
     let want = one_error(
-        "sub changes nothing in f.txt, g.txt",
+        "replace changes nothing in f.txt, g.txt",
         3,
         "    find=r\"\"\"foo\"\"\",",
         "",
@@ -1856,7 +1868,11 @@ fn a_sub_that_changes_nothing_has_this_reply() {
 #[test]
 fn a_file_with_no_match_has_this_reply() {
     let (mut workspace, _) = setup(&[("a.txt", "x\n"), ("b.txt", "q\n"), ("c.txt", "x\n")]);
-    let output = assert_rejected(&mut workspace, &one(sub("a.txt b.txt c.txt", "x", "y")), 3);
+    let output = assert_rejected(
+        &mut workspace,
+        &one(pattern("a.txt b.txt c.txt", "x", "y")),
+        3,
+    );
     let want = one_error(
         "the pattern has no match in b.txt",
         2,
@@ -1873,7 +1889,7 @@ fn a_file_with_no_match_has_this_reply() {
 #[test]
 fn an_undefined_group_has_this_reply_and_changes_no_version() {
     let (mut workspace, _) = setup(&[("f.txt", "foo\n")]);
-    let output = assert_rejected(&mut workspace, &one(sub("f.txt", "(foo)", "$2_bar")), 3);
+    let output = assert_rejected(&mut workspace, &one(pattern("f.txt", "(foo)", "$2_bar")), 3);
     let want = one_error(
         "the replacement uses a group that the pattern does not define",
         4,
@@ -1884,7 +1900,7 @@ fn an_undefined_group_has_this_reply_and_changes_no_version() {
     assert_eq!(output, want);
     assert_eq!(workspace.buffers[Path::new("f.txt")].version, 1);
     for new in ["cost $5", "${1}_$2"] {
-        let output = refusal("foo\n", &one(sub("f.txt", "(foo)", new)));
+        let output = refusal("foo\n", &one(pattern("f.txt", "(foo)", new)));
         assert_has(&output, &["error: the replacement uses a group"]);
     }
 }
@@ -1930,13 +1946,16 @@ fn an_insert_inside_a_deleted_span_has_this_reply() {
 }
 
 #[test]
-fn a_sub_and_a_replace_on_one_line_are_refused() {
-    let source = program(&[replace("f.txt", "bravo", "x"), sub("f.txt", "bravo", "y")]);
+fn a_pattern_and_a_replace_on_one_line_are_refused() {
+    let source = program(&[
+        replace("f.txt", "bravo", "x"),
+        pattern("f.txt", "bravo", "y"),
+    ]);
     let output = refusal(WORDS, &source);
     let want = one_error(
-        "sub and replace change the same line, f.txt:2",
+        "replace and replace change the same line, f.txt:2",
         10,
-        "sub(",
+        "replace(",
         " this call",
         &[
             "note: the other call is the replace at program line 1",
@@ -1950,7 +1969,7 @@ fn a_sub_and_a_replace_on_one_line_are_refused() {
 fn several_failing_calls_give_the_blocks_in_program_order() {
     let source = program(&[
         replace("f.txt", "zulu", "x"),
-        sub("f.txt", "(", "x"),
+        pattern("f.txt", "(", "x"),
         delete("f.txt", "alpha"),
         delete("f.txt", "yankee"),
     ]);
@@ -2117,7 +2136,7 @@ fn an_empty_file_takes_one_insert_at_each_edge() {
 #[test]
 fn an_empty_new_is_one_empty_line_or_an_empty_replacement() {
     let (mut workspace, _) = setup(&[("f.txt", "ax\nb\n")]);
-    let source = program(&[insert("f.txt", "after", "b", ""), sub("f.txt", "x", "")]);
+    let source = program(&[insert("f.txt", "after", "b", ""), pattern("f.txt", "x", "")]);
     run_ok(&mut workspace, &source);
     assert_eq!(text(&workspace, "f.txt"), "a\nb\n\n");
 }
@@ -2251,10 +2270,10 @@ fn a_replace_and_a_move_keep_the_indent_as_written() {
     assert_eq!(text(&workspace, "f.txt"), "f() {\ntop\n    b()\n}\n");
 }
 
-// More of sub and reports.
+// More of pattern replace and reports.
 
 #[test]
-fn sub_over_several_files_keeps_to_word_boundaries() {
+fn pattern_over_several_files_keeps_to_word_boundaries() {
     let (mut workspace, _) = setup(&[
         ("normalize.py", "def normalize_slug(s):\n    return s\n"),
         (
@@ -2266,7 +2285,7 @@ fn sub_over_several_files_keeps_to_word_boundaries() {
             "normalize_slug_extra = 1\nz = normalize_slug(d)\n",
         ),
     ]);
-    let source = one(sub(
+    let source = one(pattern(
         "normalize.py catalog.py routes.py",
         r"\bnormalize_slug\b",
         "canonicalize_slug",
@@ -2285,14 +2304,14 @@ fn sub_over_several_files_keeps_to_word_boundaries() {
 #[test]
 fn a_group_is_replaced_for_each_match_on_a_line() {
     let (mut workspace, _) = setup(&[("f.txt", "x1 x2\nfoo\nx3\n")]);
-    run_ok(&mut workspace, &one(sub("f.txt", r"x(\d)", "y$1")));
+    run_ok(&mut workspace, &one(pattern("f.txt", r"x(\d)", "y$1")));
     assert_eq!(text(&workspace, "f.txt"), "y1 y2\nfoo\ny3\n");
 }
 
 #[test]
 fn a_run_of_changed_lines_is_one_edit() {
     let (mut workspace, _) = setup(&[("f.txt", "x\nx\nx\nx\nx\n")]);
-    run_ok(&mut workspace, &one(sub("f.txt", "x", "y")));
+    run_ok(&mut workspace, &one(pattern("f.txt", "x", "y")));
     let buffer = &workspace.buffers[Path::new("f.txt")];
     assert_eq!(buffer.version, 2);
     assert_eq!(buffer.history.len(), 1);
@@ -2421,17 +2440,17 @@ fn two_calls_on_one_program_line_collide_as_two_calls() {
 }
 
 #[test]
-fn a_hidden_control_character_is_named_and_sub_can_edit_the_line() {
+fn a_hidden_control_character_is_named_and_pattern_can_edit_the_line() {
     let (mut workspace, _) = setup(&[("f.txt", "class A:\n\x0cclass B:\n")]);
     let output = assert_rejected(&mut workspace, &one(delete("f.txt", "class B:")), 3);
     assert_has(
         &output,
         &[
             "note: line 2 holds a control character that `old` cannot show\n",
-            "help: quote other lines that do not hold that character, or edit the line with `sub`\n",
+            "help: quote other lines that do not hold that character, or replace the text with `files` and `find`\n",
         ],
     );
-    run_ok(&mut workspace, &one(sub("f.txt", "class B", "class C")));
+    run_ok(&mut workspace, &one(pattern("f.txt", "class B", "class C")));
     assert_eq!(text(&workspace, "f.txt"), "class A:\n\x0cclass C:\n");
 }
 

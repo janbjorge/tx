@@ -1,6 +1,6 @@
 # ADR-0002: Edits target quoted text with no AST
 
-Status: Accepted 2026-12-09; revised 2026-12-22
+Status: Accepted 2026-12-09; revised 2026-12-23
 
 ## Context
 
@@ -26,9 +26,10 @@ primitives that do not require language grammars:
 1. Quoted whole lines. The lines must be in exactly one place.
 2. A span from `start` lines down to the first `end` lines below them. `tx`
    checks the span for edits by other actors since the last read.
-3. A regex substitution (a `sub` call) replaces matches per line in one or
-   more files as one atomic staged transaction. A file with no match or an
-   unchanged result rejects the transaction. The reply gives the count.
+3. A regex substitution (`replace` with `find`) replaces matches per line in
+   one or more files as one atomic staged transaction. A file with no match
+   or an unchanged result rejects the transaction. The reply gives the
+   count.
 
 An edit program (ADR-0011) expresses these primitives. `tx exec` is the
 only edit interface.
@@ -60,7 +61,7 @@ Rejected alternatives:
 - Numbered spans with anchor lines, which edit programs had until
   2026-12-22: the agent needs line numbers from a read.
 - Whole-line replacement for renames: the agent repeats each changed
-  line. A `sub` call sends only the pattern and the replacement.
+  line. A pattern `replace` sends only the pattern and the replacement.
 
 ## Consequences
 
@@ -68,7 +69,7 @@ Rejected alternatives:
   Markdown, and invalid files during a refactor.
 - `tx` needs no C grammar dependencies.
 - `tx` does not apply syntax-based formatting to comments or blank lines.
-- A `sub` call replaces text. It does not do a type-aware semantic
+- A pattern `replace` changes text. It does not do a type-aware semantic
   rename. Users run their own linters or compilers after commit.
 
 [research]: https://github.com/janbjorge/tx/blob/main/research/EDIT_INTERFACES.md

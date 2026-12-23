@@ -30,7 +30,7 @@ pub fn block_lines(name: &str, lines: &[&str]) -> Vec<String> {
     out
 }
 
-/// A one-line argument of `sub`, with four spaces.
+/// A one-line argument of the pattern form of `replace`, with four spaces.
 pub fn line_argument(name: &str, text: &str) -> String {
     let quote = if line_fits(text, QUOTES) {
         QUOTES
@@ -55,11 +55,10 @@ pub(super) fn line_fits(text: &str, quote: &str) -> bool {
 
 fn print_verb(out: &mut Vec<String>, verb: &Verb) {
     let name = match verb {
-        Verb::Replace { .. } => "replace",
+        Verb::Replace { .. } | Verb::ReplaceMatches { .. } => "replace",
         Verb::Delete { .. } => "delete",
         Verb::Insert { .. } => "insert",
         Verb::Move { .. } => "move",
-        Verb::Sub { .. } => "sub",
         Verb::Create { .. } => "create",
     };
     out.push(format!("{name}("));
@@ -91,7 +90,7 @@ fn print_verb(out: &mut Vec<String>, verb: &Verb) {
             }
             print_place(out, place);
         }
-        Verb::Sub { files, find, new } => {
+        Verb::ReplaceMatches { files, find, new } => {
             let mut paths = Vec::new();
             for file in files {
                 paths.push(format!("\"{}\"", file.value));

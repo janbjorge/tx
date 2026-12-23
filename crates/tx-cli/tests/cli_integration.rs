@@ -864,16 +864,16 @@ fn find_exits_1_on_no_match_and_an_error_goes_to_stderr() {
 }
 
 #[test]
-fn sub_renames_across_three_files_in_one_transaction_and_commits() {
-    let repo = TestRepo::new("sub-rename");
+fn pattern_renames_across_three_files_in_one_transaction_and_commits() {
+    let repo = TestRepo::new("pattern-rename");
     repo.write("src/a.rs", "fn old_name() {}\nlet x = old_name();\n");
     repo.write("src/b.rs", "use a::old_name;\n");
     repo.write("src/c.rs", "// old_name old_name\nkeep\n");
 
-    let sub_out = repo.run(
+    let matches_out = repo.run(
         &["exec", "--intent", "rename"],
         Some(
-            r#"sub(
+            r#"replace(
     files=["src/a.rs", "src/b.rs", "src/c.rs"],
     find=r"""old_name""",
     new=r"""new_name""",
@@ -882,11 +882,11 @@ stage()
 "#,
         ),
     );
-    assert_eq!(sub_out.status.code(), Some(0));
-    let text = reply_str(&sub_out);
-    assert!(text.starts_with("OK tx#1 line 1: sub "), "{text}");
+    assert_eq!(matches_out.status.code(), Some(0));
+    let text = reply_str(&matches_out);
+    assert!(text.starts_with("OK tx#1 line 1: replace "), "{text}");
     assert!(
-        text.contains("5 substitutions (src/a.rs 2, src/b.rs 1, src/c.rs 2)"),
+        text.contains("5 matches (src/a.rs 2, src/b.rs 1, src/c.rs 2)"),
         "{text}"
     );
     assert_eq!(repo.read("src/b.rs"), "use a::old_name;\n");
@@ -905,8 +905,8 @@ stage()
 }
 
 #[test]
-fn sub_capture_groups_diff_flag_and_undo() {
-    let repo = TestRepo::new("sub-groups");
+fn pattern_capture_groups_diff_flag_and_undo() {
+    let repo = TestRepo::new("pattern-groups");
     let original = "get_a()\r\nget_b(get_c())\r\nget_d()\r\nlast";
     repo.write("api.txt", original);
 
@@ -920,10 +920,10 @@ fn sub_capture_groups_diff_flag_and_undo() {
     );
     assert_eq!(first.status.code(), Some(0));
 
-    let sub_out = repo.run(
+    let matches_out = repo.run(
         &["exec", "--diff"],
         Some(
-            r#"sub(
+            r#"replace(
     files=["api.txt"],
     find=r"""get_([bcd])""",
     new=r"""fetch_$1""",
@@ -932,21 +932,22 @@ stage()
 "#,
         ),
     );
-    assert_eq!(sub_out.status.code(), Some(0));
-    let sub_text = reply_str(&sub_out);
+    assert_eq!(matches_out.status.code(), Some(0));
+    let matches_text = reply_str(&matches_out);
     assert!(
-        sub_text.starts_with("OK tx#2 line 1: sub api.txt@v3: 3 substitutions\n"),
-        "{sub_text}"
+        matches_text.starts_with("OK tx#2 line 1: replace api.txt@v3: 3 matches\n"),
+        "{matches_text}"
     );
     assert!(
-        sub_text.contains("-get_b(get_c())\r\n-get_d()\r\n+fetch_b(fetch_c())\r\n+fetch_d()\r\n"),
-        "{sub_text}"
+        matches_text
+            .contains("-get_b(get_c())\r\n-get_d()\r\n+fetch_b(fetch_c())\r\n+fetch_d()\r\n"),
+        "{matches_text}"
     );
 
     let hyphen = repo.run(
         &["exec"],
         Some(
-            r#"sub(
+            r#"replace(
     files=["api.txt"],
     find=r"""^last$""",
     new=r"""-end""",
@@ -957,8 +958,8 @@ stage()
     );
     assert_eq!(hyphen.status.code(), Some(0));
     let text = reply_str(&hyphen);
-    assert!(text.starts_with("OK tx#3 line 1: sub "), "{text}");
-    assert!(text.contains(": 1 substitution\n"), "{text}");
+    assert!(text.starts_with("OK tx#3 line 1: replace "), "{text}");
+    assert!(text.contains(": 1 match\n"), "{text}");
 
     for _ in 0..3 {
         assert_eq!(repo.run(&["undo"], None).status.code(), Some(0));
@@ -966,7 +967,7 @@ stage()
     let retry = repo.run(
         &["exec"],
         Some(
-            r#"sub(
+            r#"replace(
     files=["api.txt"],
     find=r"""get_""",
     new=r"""fetch_""",
@@ -1396,7 +1397,7 @@ stage()
         ),
         (
             "substitute foo",
-            r#"sub(
+            r#"replace(
     files=["beta.txt"],
     find=r"""foo""",
     new=r"""baz""",
@@ -1467,7 +1468,7 @@ def parse_kv_pairs(text):
     to="parsers.py",
     at="bottom",
 )
-sub(
+replace(
     files=["pipeline.py"],
     find=r"""^(from parsers import .*)$""",
     new=r"""$1, parse_kv_pairs""",
@@ -1608,12 +1609,12 @@ stage()
 }
 
 #[test]
-fn exec_sub_without_a_match_in_one_file_stages_nothing() {
-    let repo = TestRepo::new("exec-sub-no-match");
+fn exec_pattern_without_a_match_in_one_file_stages_nothing() {
+    let repo = TestRepo::new("exec-pattern-no-match");
     repo.write("a.txt", "foo\n");
     repo.write("b.txt", "bar\n");
 
-    let program = r#"sub(
+    let program = r#"replace(
     files=["a.txt", "b.txt"],
     find=r"""foo""",
     new=r"""baz""",
@@ -1680,7 +1681,7 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
         "  insert(file, after, new) ",
         "  move(file, old, after) ",
         "  move(file, old, to, after) ",
-        "  sub(files, find, new) ",
+        "  replace(files, find, new) ",
         "  create(file, new) ",
         "\nstage()\nTX\n",
     ] {
@@ -1698,7 +1699,7 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
     assert!(top.contains("tx exec"), "{top}");
     assert!(
         top.contains(
-            "Program calls: replace, delete, insert, move, sub, create, stage. See tx exec --help.\n"
+            "Program calls: replace, delete, insert, move, create, stage. See tx exec --help.\n"
         ),
         "{top}"
     );

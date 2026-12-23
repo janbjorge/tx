@@ -72,7 +72,7 @@ impl Drop for TempRoot {
 
 fn exec_upper_beta() -> Request {
     Request::Exec {
-        program: r#"sub(
+        program: r#"replace(
     files=["src/a.txt"],
     find=r"""beta""",
     new=r"""BETA""",
@@ -138,7 +138,7 @@ fn diff_of_one_transaction_returns_its_diff() {
 fn net_diff_by_actor_counts_the_lines_of_that_actor() {
     let root = staged_root("full-net-diff");
     let other = Request::Exec {
-        program: r#"sub(
+        program: r#"replace(
     files=["src/a.txt"],
     find=r"""gamma""",
     new=r"""GAMMA""",
@@ -785,7 +785,7 @@ fn a_request_that_uses_the_workspace_loads_a_snapshot() {
     assert_eq!(store.snapshot_loads.get(), 1);
 }
 
-const ALL_THREE: &str = r#"sub(
+const ALL_THREE: &str = r#"replace(
     files=["src/a.txt", "src/b.txt", "src/c.txt"],
     find=r"""beta""",
     new=r"""BETA""",

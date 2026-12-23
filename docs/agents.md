@@ -67,7 +67,8 @@ The agent reads all targets first, then sends one `tx exec` program with
 one call per change.
 All calls apply together or not at all; see the
 [edit program guide](exec.md#plan-for-one-request).
-A `sub` call can update several files; see [`sub`](exec.md#sub).
+`replace` with `find` can update several files; see
+[`replace`](exec.md#replace).
 
 ## Review shared work and choose the commit step
 

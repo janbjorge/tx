@@ -41,7 +41,7 @@ Workflow:
   1. tx find 'pattern'                 # path@vN header, then LINE:TEXT hits
   2. tx peek path 40..80               # narrow span as LINE|TEXT
   3. tx exec <<'TX'                    # stage a program in memory as one transaction
-     sub(
+     replace(
          files=[\"a.rs\"],
          find=r\"\"\"old_name\"\"\",
          new=r\"\"\"new_name\"\"\",
@@ -51,7 +51,7 @@ Workflow:
   4. tx run -- cargo test              # test staged edits; disk stays unchanged
   5. tx commit                         # after the checks pass, write staged buffers to disk
 
-Program calls: replace, delete, insert, move, sub, create, stage. See tx exec --help.
+Program calls: replace, delete, insert, move, create, stage. See tx exec --help.
 A program quotes whole lines of a file, without the line numbers.
 Review on demand: tx diff, tx status.
 Overview of a file: tx outline path [line] (indent folds; a line opens its fold).

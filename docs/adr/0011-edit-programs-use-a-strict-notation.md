@@ -1,6 +1,6 @@
 # ADR-0011: Edit programs use a strict notation
 
-Status: Accepted 2026-12-10; revised 2026-12-22
+Status: Accepted 2026-12-10; revised 2026-12-23
 
 ## Context
 
@@ -27,10 +27,10 @@ agents, people, and scripts.
 
 ```text
 replace(file, old, new)
+replace(files, find, new)
 delete(file, old)
 insert(file, after | before | at, new)
 move(file, old, [to,] after | before | at)
-sub(files, find, new)
 create(file, new)
 stage()
 ```
@@ -64,13 +64,37 @@ stage()
 A block ends at the first line that starts with `""",`. All other quotes are
 code. Python ends a string at the first `"""`. `tx` does not, because code
 holds docstrings and quoted text, and no escape must be needed. Text is
-exact: `tx` does not align or reindent it. `find` and the `new` of `sub`
+exact: `tx` does not align or reindent it. `find`, and the `new` with it,
 stand on one line with their quotes. Code on the line of the opening quotes
 of a block is refused, because it hides the first line of the block.
 
 One second spelling exists. `r'''` and `'''` work as `r"""` does, for code
 that has a line that starts with `""",`. Help and errors show `r"""` in all
 other cases.
+
+### One replace
+
+`replace` has two forms. With `old`, or `start` and `end`, it changes whole
+lines in exactly one place of one file. With `files` and `find`, it changes
+each match of a regular expression. The verbs are `replace`, `delete`,
+`insert`, `move`, and `create`. A second verb `sub` had the pattern form
+until 2026-12-23. `tx` refuses it like any unknown call.
+
+The reason is one verb for one idea: the arguments name the form. In 90
+Haiku tasks for each arm (45 renames, 45 function bodies), one `replace` had
+87 right results and `sub` had 85. The first program was accepted and right
+in 84 tasks against 80, a gap that can be chance. No agent mixed the forms.
+The raw data is on one machine and not in the repository.
+
+The cost: `replace` now has two sets of rules, and `tx` refuses a call that
+mixes them.
+
+### Why blocks keep the r
+
+A backslash in a block is a backslash. Models still write `"""` as Python,
+where a backslash needs a second one. In 99 Haiku runs on code with
+backslashes, 28 runs doubled a backslash without the `r`, and 0 runs did
+with it. This raw data is not in the repository either.
 
 ### Targets
 
@@ -96,11 +120,12 @@ read another part of the file after the change.
 Every call sees the files as they were before the program. Calls that change
 the same line, or insert at the same place, reject the program. `create`
 names a path that no file has, and the same program cannot edit that file.
-An empty `new` is refused, except in `sub`: `delete` removes lines.
+An empty `new` is refused, except with `find`: `delete` removes lines.
 
-`sub` replaces each match on all lines of each file. Each file must have a
-match, and a `sub` that changes nothing is an error. The reply gives the
-count, so no call states one. `new` writes a group as `$1` or `${name}`.
+With `find`, `replace` changes each match on all lines of each file. Each
+file must have a match, and a pattern call that changes nothing is an error.
+The reply gives the count, so no call states one. `new` writes a group as
+`$1` or `${name}`.
 `\1` is refused.
 
 The parser lives in `tx-lang`, a pure crate with no dependencies. Only
@@ -117,8 +142,9 @@ it, or if the removed single-edit commands had it.
 
 The pipe notation had these, and call notation does not:
 
-- One edit over several files, except `sub`. Write one call for each file.
-- `sub` inside one function, block, or span.
+- One edit over several files, except with a pattern. Write one call for each
+  file.
+- A pattern inside one function, block, or span.
 - Blocks selected by their first line, and regions. Use `start` and `end`.
   `tx peek --block` still reads a block (ADR-0002).
 - Line numbers, versions in paths, and the `expect` count.
@@ -139,6 +165,8 @@ errors.
 - Calls that see earlier results: the meaning would depend on the order.
 - Versions on each call: quoted text already states what the agent expects
   to find.
+- A second verb `sub` for patterns: see One replace.
+- Blocks with no `r`: see Why blocks keep the r.
 - A repair that reads a slip as the likely meaning: see History.
 
 ## Consequences
@@ -148,11 +176,12 @@ errors.
 - Two limits are known. Code that needs both quote kinds cannot stand in one
   block. A path with a double quote or a backslash has no spelling.
 - A long target must be quoted in full, or given as `start` and `end`.
-- `tx` still reads a `sub` reference that names no group as text in three
+- `tx` still reads a group reference that names no group as text in three
   cases, and the reply has a note: `$name` or `${name}` when the pattern has
   no group, `${...}` with a text that is no name, and `$1text` when the
   pattern has group 1. Agents write `new` as plain text, and shell and PHP
   variables look like group names.
+- `replace` has two sets of rules, and a mixed call is refused.
 - The evidence does not cover several agents on one file, long tasks with
   many edits, or models of other vendors.
 
@@ -181,7 +210,8 @@ errors.
 | Quoted whole lines locate the target | Line numbers with anchors, or block selectors |
 | `start` and `end` for a long span | Quoting every line |
 | No versions; match plus a read check | `PATH@vN` on each call |
-| `sub` reports the count | A required `expect` argument |
+| A pattern call reports the count | A required `expect` argument |
+| One `replace` with two forms | A second verb `sub` |
 | `stage()` ends a program | A program that ends with its input |
 | Calls see the content before the program | Calls see earlier results |
 | Reads and `commit` as commands | Calls for them |
@@ -192,8 +222,9 @@ The row on reads is open. The owner asked on 2026-12-10 if `find` and
 ## History
 
 The owner adopted a strict notation on 2026-12-10, replaced its braces with
-pipes on 2026-12-15, and replaced pipes with calls on 2026-12-22. The older
-text of this record, with its measurements, is in the git history.
+pipes on 2026-12-15, replaced pipes with calls on 2026-12-22, and merged
+`sub` into `replace` on 2026-12-23. The older text of this record, with its
+measurements, is in the git history.
 
 Two lessons still hold. First, punctuation that is also target code makes
 slips that need repair rules. Braces did this. So block text is raw, and

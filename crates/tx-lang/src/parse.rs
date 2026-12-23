@@ -10,7 +10,10 @@ use crate::diagnostic::Diagnostic;
 pub(super) const QUOTES: &str = "\"\"\"";
 pub(super) const SINGLE_QUOTES: &str = "'''";
 
-const VERBS: [&str; 6] = ["replace", "delete", "insert", "move", "sub", "create"];
+const VERBS: [&str; 5] = ["replace", "delete", "insert", "move", "create"];
+/// The help for a `replace` that does not fit one of its two forms.
+const REPLACE_FORMS: &str =
+    "write replace(file, old, new) for whole lines, or replace(files, find, new) for a pattern";
 /// The arguments that open a block, or a one-line raw string.
 const RAW_NAMES: [&str; 7] = ["old", "start", "end", "after", "before", "new", "find"];
 
@@ -178,12 +181,19 @@ fn order(verb: &str) -> (&'static [&'static str], &'static str) {
             &["file", "old|start", "to", "after|before|at"],
             "file, old, to, after or before or at",
         ),
-        "sub" => (&["files", "find", "new"], "files, find, new"),
         _ => (&["file", "new"], "file, new"),
     }
 }
 
-fn form(verb: &str) -> String {
+/// The help for wrong arguments. `pattern` is true when the call names
+/// `files` or `find`, so that `old` has no place in it.
+fn form(verb: &str, pattern: bool) -> String {
+    if verb == "replace" && pattern {
+        return REPLACE_FORMS.to_string();
+    }
+    if verb == "replace" {
+        return format!("{REPLACE_FORMS}; write old, or start and end");
+    }
     let span = if order(verb).0.contains(&"old|start") {
         "; write old, or start and end"
     } else {
@@ -203,7 +213,7 @@ fn form(verb: &str) -> String {
 /// A span with a `start` and no `end`.
 fn no_end(verb: &str, line: usize) -> Diagnostic {
     Diagnostic::new(line, format!("{verb} has no argument end"))
-        .note(form(verb))
+        .note(form(verb, false))
         .help("write end after start")
         .help_lines(block_lines("end", &["CODE"]))
 }
@@ -366,10 +376,16 @@ impl<'text> Reader<'text> {
     ) -> Result<(), Diagnostic> {
         let line = self.line();
         let key = self.word()?;
+        let named = args.files.is_some() || args.find.is_some();
         let (Some(key), true) = (key, self.peek('=')?) else {
             let headline = format!("every argument of {verb} has a name");
-            return Err(Diagnostic::new(line, headline).help(form(verb)));
+            return Err(Diagnostic::new(line, headline).help(form(verb, named)));
         };
+        let pattern = named || key == "files" || key == "find";
+        // The first argument of a `replace` picks its form.
+        if verb == "replace" && pattern && want.first() == Some(&"file") {
+            *want = vec!["files", "find", "new"];
+        }
         // With no `to`, the lines stay in the same file.
         if want.first() == Some(&"to") && key != "to" {
             want.remove(0);
@@ -382,23 +398,17 @@ impl<'text> Reader<'text> {
             .is_some_and(|names| names.split('|').any(|name| name == key))
         {
             let headline = format!("{verb} has no argument {key} here");
-            return Err(Diagnostic::new(line, headline).help(form(verb)));
+            return Err(Diagnostic::new(line, headline).help(form(verb, pattern)));
         }
         want.remove(0);
         if key == "start" {
             want.insert(0, "end");
         }
         self.take('=', "`=`")?;
-        self.value(verb, key, line, args)
+        self.value(key, line, args)
     }
 
-    fn value(
-        &mut self,
-        verb: &str,
-        key: &str,
-        line: usize,
-        args: &mut Args,
-    ) -> Result<(), Diagnostic> {
+    fn value(&mut self, key: &str, line: usize, args: &mut Args) -> Result<(), Diagnostic> {
         match key {
             "file" => {
                 let value = self.path(key, "write file=\"...\"")?;
@@ -414,7 +424,7 @@ impl<'text> Reader<'text> {
                 let value = self.one_line(key)?;
                 args.find = Some(Arg { line, value });
             }
-            "new" if verb == "sub" => {
+            "new" if args.files.is_some() => {
                 args.replacement = Some(Arg {
                     line,
                     value: self.one_line(key)?,
@@ -522,7 +532,8 @@ impl<'text> Reader<'text> {
             .find(|quote| rest.starts_with(quote))
     }
 
-    /// `find` and `new` of `sub`: one line, with its quotes on that line.
+    /// `find`, and the `new` that goes with it: one line, with its quotes on
+    /// that line.
     fn one_line(&mut self, name: &str) -> Result<String, Diagnostic> {
         self.space()?;
         let line = self.line();
@@ -534,7 +545,12 @@ impl<'text> Reader<'text> {
         let body = &self.rest()[1 + quote.len()..];
         let end = line_end(body, quote).filter(|&end| end > 0 || name != "find");
         let Some(end) = end else {
-            let headline = format!("{name} of sub is one line, with its quotes on that line");
+            let what = if name == "new" {
+                "with find, new"
+            } else {
+                name
+            };
+            let headline = format!("{what} is one line, with its quotes on that line");
             return Err(Diagnostic::new(line, headline).help(help));
         };
         let text = &body[..end];
@@ -681,11 +697,12 @@ fn check_body(name: &str, line: usize, quote: &str, body: &[&str]) -> Result<(),
 
 /// The verb from its arguments. A missing one is an error at `line`.
 fn build(verb: &str, args: Args, line: usize) -> Result<Verb, Diagnostic> {
+    let pattern = args.files.is_some() || args.find.is_some();
     let missing = |name: &str| {
-        Diagnostic::new(line, format!("{verb} has no argument {name}")).help(form(verb))
+        Diagnostic::new(line, format!("{verb} has no argument {name}")).help(form(verb, pattern))
     };
-    if verb == "sub" {
-        return Ok(Verb::Sub {
+    if verb == "replace" && pattern {
+        return Ok(Verb::ReplaceMatches {
             files: args.files.ok_or_else(|| missing("files"))?,
             find: args.find.ok_or_else(|| missing("find"))?,
             new: args.replacement.ok_or_else(|| missing("new"))?,

@@ -55,6 +55,8 @@ FORMS = {
     "call span": r"""(?m:^ *start=r(?:\"\"\"|''')$)""",
     "call place lines": r"""(?m:^ *(?:before|after)=r(?:\"\"\"|''')$)""",
     "call file edge": r'(?m:^ *at="(?:top|bottom)",?$)',
+    # replace(files, find, new), and the sub call that older logs hold
+    "call pattern": r"""(?m:^ *find=r(?:\"\"\"|'''))""",
 }
 
 

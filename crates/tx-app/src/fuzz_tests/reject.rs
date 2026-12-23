@@ -576,19 +576,19 @@ proptest! {
 }
 
 #[test]
-fn a_file_named_twice_in_one_sub_is_a_bad_program() {
+fn a_file_named_twice_in_one_pattern_is_a_bad_program() {
     let file = File::from_text("k01 a\nk02 b\n");
-    let program = "sub(\n    files=[\"f.txt\", \"f.txt\"],\n    find=r\"\"\"k\"\"\",\n    new=r\"\"\"m\"\"\",\n)\nstage()\n";
+    let program = "replace(\n    files=[\"f.txt\", \"f.txt\"],\n    find=r\"\"\"k\"\"\",\n    new=r\"\"\"m\"\"\",\n)\nstage()\n";
     let (workspace, response) = exec_on(&file, program);
     assert_eq!(response.exit_code, 3, "{}", response.output);
     assert_nothing_staged(&workspace);
 }
 
-// ---- sub: every file and the groups ---------------------------------------------------
+// ---- pattern replace: every file and the groups ---------------------------------------
 
 /// Lines of the letters a and b (and one multi-byte letter), in either line end, so that short patterns match often. The first
 /// line always holds "ab", so every group case has a match.
-fn sub_file() -> impl Strategy<Value = File> {
+fn pattern_file() -> impl Strategy<Value = File> {
     let rows = prop::collection::vec(prop::collection::vec("[abé]{1,3}", 0..=3), 1..=8);
     (rows, any::<bool>(), any::<bool>()).prop_map(|(rows, final_eol, crlf)| {
         let mut lines = Vec::new();
@@ -609,9 +609,9 @@ fn sub_file() -> impl Strategy<Value = File> {
 
 const LITERALS: [&str; 6] = ["a", "b", "ab", "k0", "k", "é"];
 
-fn sub(paths: &[&str], find: &str, new: &str) -> String {
+fn matches_program(paths: &[&str], find: &str, new: &str) -> String {
     let files = paths.iter().map(|path| arg((*path).to_string()));
-    printed(vec![Verb::Sub {
+    printed(vec![Verb::ReplaceMatches {
         files: files.collect(),
         find: arg(find.to_string()),
         new: arg(new.to_string()),
@@ -640,16 +640,16 @@ proptest! {
 
     /// Each listed file must have a match, and the reply counts each file.
     #[test]
-    fn every_file_of_a_sub_needs_a_match(
-        first in sub_file(),
-        second in sub_file(),
+    fn every_file_of_a_pattern_needs_a_match(
+        first in pattern_file(),
+        second in pattern_file(),
         literal in 0usize..6,
     ) {
         let (mut workspace, _disk) = setup(&[(PATH, &first.bytes()), (OTHER, &second.bytes())]);
         let pattern = LITERALS[literal];
         let (first_text, first_count) = replaced(&first, pattern, "X");
         let (second_text, second_count) = replaced(&second, pattern, "X");
-        let program = sub(&[PATH, OTHER], pattern, "X");
+        let program = matches_program(&[PATH, OTHER], pattern, "X");
         let response = run(&mut workspace, &program);
         if first_count > 0 && second_count > 0 {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);
@@ -667,8 +667,8 @@ proptest! {
     /// A group the pattern lacks is a bad program. ${k} and $k name group k;
     /// $1_x reads as group 1 and the text "_x", so it needs group 1.
     #[test]
-    fn sub_groups_must_exist_in_the_pattern(
-        file in sub_file(),
+    fn pattern_groups_must_exist_in_the_pattern(
+        file in pattern_file(),
         shape in 0usize..3,
         form in 0usize..4,
         group in 0usize..4,
@@ -683,7 +683,7 @@ proptest! {
         };
         let wrapped = produced.map(|inner| format!("<{inner}>"));
         let (want, _) = replaced(&file, "ab", wrapped.as_deref().unwrap_or(""));
-        let program = sub(&[PATH], pattern, &template);
+        let program = matches_program(&[PATH], pattern, &template);
         let (workspace, response) = exec_on(&file, &program);
         if wrapped.is_some() {
             prop_assert_eq!(response.exit_code, 0, "{}\n{}", program, response.output);

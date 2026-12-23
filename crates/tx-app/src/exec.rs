@@ -16,8 +16,8 @@
 
 use crate::edit::{EditOp, StagedTx, format_conflict};
 use crate::locate;
+use crate::pattern::plan_matches;
 use crate::store::{FileStore, write_refusal};
-use crate::sub::plan_sub;
 use crate::workspace::Workspace;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -44,7 +44,7 @@ struct RangeEdit {
     start: usize,
     end: usize,
     lines: Vec<String>,
-    /// A `sub` line that has a match but no change. It claims the line for
+    /// A line of a pattern `replace` that has a match but no change. It claims the line for
     /// the overlap check and is never staged.
     claim_only: bool,
 }
@@ -64,9 +64,9 @@ struct GapEdit {
 struct Plan {
     ranges: Vec<RangeEdit>,
     gaps: Vec<GapEdit>,
-    /// Each `sub`: the index of its call, its files, and the text of its
+    /// Each pattern `replace`: the index of its call, its files, and the text of its
     /// `OK` line after the file names.
-    subs: Vec<(usize, Vec<Origin>, String)>,
+    matches: Vec<(usize, Vec<Origin>, String)>,
 }
 
 /// A call that tx refuses.
@@ -203,7 +203,7 @@ fn files_of(call: &Call) -> Vec<&Arg<String>> {
         | Verb::Insert { file, .. }
         | Verb::Create { file, .. } => vec![file],
         Verb::Move { file, to, .. } => std::iter::once(file).chain(to).collect(),
-        Verb::Sub { files, .. } => files.iter().collect(),
+        Verb::ReplaceMatches { files, .. } => files.iter().collect(),
     }
 }
 
@@ -616,7 +616,7 @@ impl<S: FileStore> Workspace<S> {
                 plan.ranges
                     .push(from.range_edit("move", (start, end), Vec::new()));
             }
-            Verb::Sub { files, find, new } => {
+            Verb::ReplaceMatches { files, find, new } => {
                 let mut sites = Vec::new();
                 let mut seen = BTreeSet::new();
                 for file in files {
@@ -630,17 +630,17 @@ impl<S: FileStore> Workspace<S> {
                     .iter()
                     .map(|site| (site.file, site.buf.lines.as_slice()))
                     .collect();
-                let planned = plan_sub(&texts, find, new)?;
+                let planned = plan_matches(&texts, find, new)?;
                 for (site, runs) in sites.iter().zip(planned.files) {
                     for (run, claim_only) in runs {
                         let span = (run.start, run.last_line());
-                        let mut edit = site.range_edit("sub", span, run.new_lines);
+                        let mut edit = site.range_edit("replace", span, run.new_lines);
                         edit.claim_only = claim_only;
                         plan.ranges.push(edit);
                     }
                 }
-                let origins = sites.iter().map(|site| site.origin("sub")).collect();
-                plan.subs.push((index, origins, planned.summary));
+                let origins = sites.iter().map(|site| site.origin("replace")).collect();
+                plan.matches.push((index, origins, planned.summary));
             }
         }
         Ok(())
@@ -813,13 +813,13 @@ impl<S: FileStore> Workspace<S> {
         let mut ranges = plan.ranges.iter().filter(|edit| edit.origin.call == index);
         let mut gaps = plan.gaps.iter().filter(|edit| edit.origin.call == index);
         match &call.verb {
-            Verb::Sub { .. } => plan
-                .subs
+            Verb::ReplaceMatches { .. } => plan
+                .matches
                 .iter()
                 .filter(|(of, _, _)| *of == index)
                 .map(|(_, origins, summary)| {
                     let tags: Vec<_> = origins.iter().map(|origin| self.tag(origin)).collect();
-                    let header = format!("sub {}: {summary}", tags.join(", "));
+                    let header = format!("replace {}: {summary}", tags.join(", "));
                     (header, String::new())
                 })
                 .collect(),

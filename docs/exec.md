@@ -66,10 +66,41 @@ Arguments are always named, and always in the order shown.
 
 ### replace
 
-`replace(file, old, new)` puts the new lines in the place of the old lines.
-The first program above is a `replace`.
+`replace` has two forms. The arguments name the form, and one call cannot
+mix them.
+
+```text
+replace(file, old, new)          put new lines in the place of the old lines
+replace(files, find, new)        replace each match of a regular expression, in
+                                 one or more files; the reply says how many in each
+```
+
+With `old`, you change whole lines that are in exactly one place. `start` and
+`end` can take the place of `old`. The first program above uses this form.
+With `find`, you change every match of a pattern. `$1` is a group only with
+`find`. With `old`, it is plain text.
 
 ![replace swaps a target span with new lines](images/verb-replace.svg)
+
+![replace with find changes every match across files](images/verb-replace-matches.svg)
+
+```text
+replace(
+    files=["normalize.py", "routes.py"],
+    find=r"""\bnormalize_slug\b""",
+    new=r"""canonicalize_slug""",
+)
+stage()
+```
+
+- With `find`, `find` and `new` each stand on one line with their quotes.
+- `find` matches line by line, like `tx find`. Escape
+  `. ( ) [ ] { } * + ? ^ $ | \` with a backslash for literal text.
+- In `new`, use `$1` or `${name}` for groups and `$$` for a dollar sign.
+  Write `${1}_x` to end a group number before text. `\1` is refused.
+- Each file must have a match. The reply gives the count in each file, so
+  check it.
+- A pattern is textual. It also matches inside comments and strings.
 
 ### delete
 
@@ -136,31 +167,6 @@ stage()
 ```
 
 Blank lines move only if a block holds them.
-
-### sub
-
-`sub(files, find, new)` replaces each match of a regular expression in all
-lines of each file.
-
-![sub replaces regex matches across files](images/verb-sub.svg)
-
-```text
-sub(
-    files=["normalize.py", "routes.py"],
-    find=r"""\bnormalize_slug\b""",
-    new=r"""canonicalize_slug""",
-)
-stage()
-```
-
-- `find` and `new` each stand on one line with their quotes.
-- `find` matches line by line, like `tx find`. Escape
-  `. ( ) [ ] { } * + ? ^ $ | \` with a backslash for literal text.
-- In `new`, use `$1` or `${name}` for groups and `$$` for a dollar sign.
-  Write `${1}_x` to end a group number before text. `\1` is refused.
-- Each file must have a match. The reply gives the count in each file, so
-  check it.
-- `sub` is textual. It also matches inside comments and strings.
 
 ### create
 
@@ -236,6 +242,9 @@ OK tx#1 line 1: replace pricing.py@v2 2..4 (+3 -2)
 5|def format_usd(amount):
 ```
 
+A `replace` with `find` gives the count in its `OK` line, such as
+`replace a.py@v2: 1 match` or `3 matches (a.py 2, b.py 1)`.
+
 If a call fails, `tx` stages nothing. Errors point to the program lines and
 say what to write. `tx` stops at the first syntax error. In a program with
 correct syntax, it reports every failing call at once.
@@ -245,9 +254,10 @@ conflict. [Exit codes](commands.md#exit-codes) lists every case.
 
 ## What version 0 leaves out
 
-One call cannot edit several files, except `sub`. `sub` cannot stay inside
-one function. No call selects a block by its first line. `tx` cannot rename
-or delete a whole file: [Limits](limits.md#delete-or-rename-a-whole-file)
-has the steps. The [decision record][adr] explains the design.
+One call cannot edit several files, except `replace` with `files`. A pattern
+cannot stay inside one function. No call selects a block by its first line.
+`tx` cannot rename or delete a whole file:
+[Limits](limits.md#delete-or-rename-a-whole-file) has the steps. The
+[decision record][adr] explains the design.
 
 [adr]: https://github.com/janbjorge/tx/blob/main/docs/adr/0011-edit-programs-use-a-strict-notation.md

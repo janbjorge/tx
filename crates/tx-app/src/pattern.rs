@@ -9,14 +9,14 @@ use std::fmt::Write as _;
 use tx_lang::Diagnostic;
 use tx_lang::{Arg, line_argument};
 
-/// One maximal run of consecutive lines that a `sub` call changes.
-pub(crate) struct SubRun {
+/// One maximal run of consecutive lines that a pattern `replace` changes.
+pub(crate) struct MatchRun {
     /// 1-based line number of the first changed line.
     pub(crate) start: usize,
     pub(crate) new_lines: Vec<String>,
 }
 
-impl SubRun {
+impl MatchRun {
     pub(crate) fn last_line(&self) -> usize {
         self.start + self.new_lines.len() - 1
     }
@@ -30,7 +30,7 @@ pub(crate) struct Template {
     pub(crate) notes: Vec<String>,
 }
 
-/// Read the `new` of a `sub` as a regex replacement template. The scan
+/// Read the `new` of a pattern `replace` as a regex replacement template. The scan
 /// follows `find_cap_ref` in regex-automata `util/interpolate.rs`: `$$` is
 /// one dollar sign, an unbraced name is the longest run of `[0-9A-Za-z_]`,
 /// and a `$` with no name is plain text. The regex crate expands a group
@@ -99,12 +99,12 @@ pub(crate) fn read_replacement(regex: &Regex, replacement: &str) -> Result<Templ
     Ok(Template { text, notes })
 }
 
-/// The changes of one `sub`.
-pub(crate) struct SubPlan {
+/// The changes of one pattern `replace`.
+pub(crate) struct MatchPlan {
     /// For each file, the runs of its lines with a match. `true` marks a run
     /// that the replacement leaves as it is: it claims its lines for the
     /// overlap check and is never staged.
-    pub(crate) files: Vec<Vec<(SubRun, bool)>>,
+    pub(crate) files: Vec<Vec<(MatchRun, bool)>>,
     /// The text of the `OK` line after the file names, with a line for
     /// each note.
     pub(crate) summary: String,
@@ -118,12 +118,12 @@ struct FileCount<'a> {
     literal: usize,
 }
 
-/// Plan a `sub` over all lines of each file. Each file must have a match.
-pub(crate) fn plan_sub(
+/// Plan a pattern `replace` over all lines of each file. Each file must have a match.
+pub(crate) fn plan_matches(
     texts: &[(&Arg<String>, &[String])],
     find: &Arg<String>,
     new: &Arg<String>,
-) -> Result<SubPlan, Failure> {
+) -> Result<MatchPlan, Failure> {
     let regex = Regex::new(&find.value).map_err(|err| invalid_pattern(find, &err))?;
     let template = read_replacement(&regex, &new.value)
         .map_err(|reference| undefined_group(new.line, &reference))?;
@@ -151,7 +151,7 @@ pub(crate) fn plan_sub(
                 push_changed_line(&mut changed, index + 1, replaced.into_owned());
             }
         }
-        let mut runs: Vec<(SubRun, bool)> = Vec::new();
+        let mut runs: Vec<(MatchRun, bool)> = Vec::new();
         runs.extend(changed.into_iter().map(|run| (run, false)));
         runs.extend(claimed.into_iter().map(|run| (run, true)));
         files.push(runs);
@@ -162,13 +162,13 @@ pub(crate) fn plan_sub(
     for note in template.notes {
         let _ = write!(summary, "\nnote: {note}");
     }
-    Ok(SubPlan { files, summary })
+    Ok(MatchPlan { files, summary })
 }
 
 fn check_counts(
     find: &Arg<String>,
     counts: &[FileCount<'_>],
-    files: &[Vec<(SubRun, bool)>],
+    files: &[Vec<(MatchRun, bool)>],
 ) -> Result<(), Failure> {
     let first = counts.first().map_or("", |found| found.file.value.as_str());
     if counts.iter().all(|found| found.count == 0) {
@@ -178,7 +178,7 @@ fn check_counts(
         return Err(absent_failure(counts, absent));
     }
     if files.iter().flatten().all(|(_, claim_only)| *claim_only) {
-        let headline = format!("sub changes nothing in {}", paths_of(counts));
+        let headline = format!("replace changes nothing in {}", paths_of(counts));
         let diagnostic = Diagnostic::new(find.line, headline)
             .note("every match is replaced by the same text")
             .help("write a `new` that differs from the match, or remove this call");
@@ -204,14 +204,10 @@ fn counts_of(counts: &[FileCount<'_>]) -> String {
     parts.join(", ")
 }
 
-/// `3 substitutions`, with a count for each file when there is more than one.
+/// `3 matches`, with a count for each file when there is more than one.
 fn summary_line(counts: &[FileCount<'_>]) -> String {
     let total: usize = counts.iter().map(|found| found.count).sum();
-    let noun = if total == 1 {
-        "substitution"
-    } else {
-        "substitutions"
-    };
+    let noun = if total == 1 { "match" } else { "matches" };
     let mut summary = format!("{total} {noun}");
     if counts.len() > 1 {
         let _ = write!(summary, " ({})", counts_of(counts));
@@ -306,10 +302,10 @@ fn group_is_defined(regex: &Regex, name: &str) -> bool {
 
 /// Add a changed line to `runs`. A line that follows the last run joins it.
 /// This is the one place that merges changed lines.
-pub(crate) fn push_changed_line(runs: &mut Vec<SubRun>, line_number: usize, line: String) {
+pub(crate) fn push_changed_line(runs: &mut Vec<MatchRun>, line_number: usize, line: String) {
     match runs.last_mut() {
         Some(run) if run.last_line() + 1 == line_number => run.new_lines.push(line),
-        _ => runs.push(SubRun {
+        _ => runs.push(MatchRun {
             start: line_number,
             new_lines: vec![line],
         }),
@@ -317,5 +313,5 @@ pub(crate) fn push_changed_line(runs: &mut Vec<SubRun>, line_number: usize, line
 }
 
 #[cfg(test)]
-#[path = "sub_tests.rs"]
+#[path = "pattern_tests.rs"]
 mod tests;

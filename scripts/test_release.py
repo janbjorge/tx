@@ -84,7 +84,7 @@ def check_workflow(binary: Path, directory: Path, environment: dict[str, str]) -
 
     def substitute(pattern: str, success: bool = True) -> str:
         program = (
-            "sub(\n"
+            "replace(\n"
             '    files=["greeting.txt"],\n'
             f'    find=r"""{pattern}""",\n'
             '    new=r"""Hello from tx.""",\n'

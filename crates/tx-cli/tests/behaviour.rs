@@ -282,7 +282,7 @@ fn external_write_under_a_dirty_buffer_is_stale_with_exit_4_and_stages_nothing()
 }
 
 #[test]
-fn failing_sub_exits_3_and_changes_no_buffer() {
+fn failing_pattern_exits_3_and_changes_no_buffer() {
     let repo = Repo::new("check-fails");
     repo.write("a.txt", "alpha\nbeta\n");
     repo.write("b.txt", "gamma\n");
@@ -295,7 +295,7 @@ alpha
 ALPHA
 """,
 )
-sub(
+replace(
     files=["b.txt"],
     find=r"""delta""",
     new=r"""GAMMA""",
@@ -592,7 +592,7 @@ fn fixture_repo() -> Repo {
         "bob",
         &["exec", "--intent", "bump"],
         Some(
-            r#"sub(
+            r#"replace(
     files=["src/a.rs"],
     find=r"""1""",
     new=r"""2""",

@@ -5,12 +5,12 @@ mod find;
 mod fuzz_tests;
 mod locate;
 mod ls;
+mod pattern;
 mod pending;
 mod persist;
 mod run;
 mod service;
 mod store;
-mod sub;
 #[cfg(test)]
 mod test_support;
 mod workspace;

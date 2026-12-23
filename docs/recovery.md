@@ -30,9 +30,9 @@ are in [targets and places](exec.md#targets-and-places).
 
 ## A substitution fails
 
-A `sub` call rejects the whole program when a file has no match, or when it
-changes nothing. The `OK` line gives the count in each file. If a count is
-not what you expect, run `tx undo`.
+A `replace` with `find` rejects the whole program when a file has no match,
+or when it changes nothing. The `OK` line gives the count in each file. If a
+count is not what you expect, run `tx undo`.
 
 ## A file changed on disk
 

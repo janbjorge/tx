@@ -26,7 +26,7 @@ TX = BENCH_DIR.parent / "target" / "release" / "tx"
 OLD_WS = "/private/var/folders/old-ws"
 REJECTED = "Exit code 3\nerror: expected `where`"
 PROGRAM = '''tx exec --intent "two to 2" <<'TX'
-sub(
+replace(
     files=["a.txt"],
     find=r"""two""",
     new=r"""2""",
@@ -63,7 +63,7 @@ class ReadTranscriptTest(unittest.TestCase):
             use("d", "tx exec <<'TX'\nx\nTX"), res("d", "This command requires approval", err=True),
             use("v", PROGRAM, intent="x"), res("v", "<tool_use_error>InputValidationError: unexpected parameter", err=True),
             use("r", PROGRAM), res("r", REJECTED, err=True),
-            use("a", f"cd {OLD_WS} && {PROGRAM}"), res("a", "OK tx#1 line 1: sub 1 substitution in a.txt@v1"),
+            use("a", f"cd {OLD_WS} && {PROGRAM}"), res("a", "OK tx#1 line 1: replace 1 match in a.txt@v1"),
             use("c", "tx commit"), res("c", "COMMITTED 1 files: a.txt"),
         ]
         t = replay.read_transcript(run.Patterns(), lines)
@@ -145,7 +145,7 @@ class ReplayTaskTest(unittest.TestCase):
             return replay.replay_task(s, {"task": "demo-abc1234567", "round": 1, "pass": passed})
 
     def test_accepted_first_program_still_passes(self) -> None:
-        o = self.outcome("OK tx#1 line 1: sub 1 substitution in a.txt@v1", False, True)
+        o = self.outcome("OK tx#1 line 1: replace 1 match in a.txt@v1", False, True)
         self.assertEqual((o.group, o.outcome), ("first_ok", "pass"))
 
     def test_a_program_rejected_before_and_right_now_is_a_gain(self) -> None:
@@ -155,7 +155,7 @@ class ReplayTaskTest(unittest.TestCase):
     def test_a_command_with_a_tail_is_not_run_and_counts_as_unsupported(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pwned = Path(tmp, "pwned")
-            o = self.outcome("OK tx#1 line 1: sub 1 substitution in a.txt@v1", False, True, f"tx commit; touch {pwned}")
+            o = self.outcome("OK tx#1 line 1: replace 1 match in a.txt@v1", False, True, f"tx commit; touch {pwned}")
             self.assertFalse(pwned.exists())
         self.assertEqual((o.group, o.outcome), ("harness", "unsupported"))
 
