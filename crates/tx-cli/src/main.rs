@@ -18,7 +18,7 @@ A staging area between coding agents and your files.
 
 Edits stay in memory, and your disk stays unchanged, until you accept them.
 Review them with tx diff and test them with tx run. Then write them to disk
-with tx commit, or drop the latest transaction with tx undo.";
+with tx commit, or drop your latest transaction with tx undo.";
 
 const TOP_AFTER_HELP: &str = "\
 Commands:
@@ -177,10 +177,10 @@ enum Cmd {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Undo latest (or specified) staged transaction in memory
+    /// Undo your latest (or the specified) staged transaction in memory
     ///
-    /// A bare undo refuses when another actor staged the latest transaction.
-    /// Pass its id to undo it.
+    /// Refused when a newer transaction edits one of the same files. Pass an
+    /// id to undo an older transaction, or one of another actor.
     Undo { tx_id: Option<u64> },
     /// Write staged buffers to disk, each file atomically
     ///

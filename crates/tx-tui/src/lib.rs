@@ -370,12 +370,12 @@ impl WatchState {
     }
 
     fn ask_undo(&mut self) {
-        // A filter can hide the newest staged tx, which is the only one undo takes.
+        // The key undoes the newest staged tx, and a filter can hide it.
         if self.filter.is_some() {
             self.status_msg = "undo needs the newest staged tx; clear the filter".into();
             return;
         }
-        // Undo takes only the newest staged tx, so skip committed and reverted rows.
+        // Undo takes only a staged tx, so skip committed and reverted rows.
         let Some(tx) = self.txs.iter().find(|tx| tx.status == "staged") else {
             self.status_msg = "no staged tx to undo".into();
             return;

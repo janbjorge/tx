@@ -1,6 +1,6 @@
 # ADR-0003: Shared staged buffers rebase concurrent edits
 
-Status: Accepted 2026-12-09; revised 2026-12-22
+Status: Accepted 2026-12-09; revised 2026-12-23
 
 ## Context
 
@@ -59,7 +59,10 @@ Rejected alternatives:
 - Concurrent agents can share a workspace and file. Overlapping stale
   edits cause conflicts instead of silently overwriting staged changes.
 - Edits of other lines need no retry, also when the lines moved.
-- `tx undo` reverts only the latest staged transaction.
+- `tx undo` reverts the latest staged transaction of its actor, or the one
+  that its ID names. It refuses if a newer transaction edits one of the same
+  files, because the inverse edits hold line numbers. Until 2026-12-23 any
+  newer staged transaction blocked it, also in another file.
   It applies inverse edits to the buffers; it is not a constant-time
   operation.
 - A request that replies has saved its change. A crash loses only the

@@ -47,12 +47,12 @@ A multi-file staged transaction requires all its files in the reload command.
 
 ## Undo (`tx undo [tx_id]`)
 
-`tx undo [tx_id]` reverses only the latest staged transaction.
-Transactions undo in LIFO order across all files in the workspace.
-Undo newer staged transactions first, even when they touch separate files.
+A bare `tx undo` undoes your latest staged transaction.
+`tx undo <tx_id>` undoes any staged transaction.
+It refuses when a newer transaction edits one of the same files, and names it.
+Undo that one first.
 
-A bare `tx undo` refuses when another actor staged the latest transaction.
-Pass `tx_id` only when you mean to undo that actor's work.
+Undo a transaction of another actor only when you mean to drop that work.
 
 Undo cannot reverse committed writes.
 Reloads or newer committed changes on the same file can also block undo.

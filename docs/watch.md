@@ -40,8 +40,8 @@ tx watch --follow worker-a --session review
 ## Undo and commit from the view
 
 With an agent filter, `U` only shows a message, because the filter can
-hide the newest transaction. If an agent stages a newer one first, the
-undo fails and the status line shows why.
+hide the newest transaction. If an agent first stages a newer one in the
+same file, the undo fails and the status line shows why.
 
 The agent filter does not limit `c`. It commits the staged buffers of
 every agent. To commit one file, run `tx commit src/main.rs` outside the

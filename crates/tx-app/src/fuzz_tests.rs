@@ -12,6 +12,7 @@ mod actors;
 mod coverage;
 mod realistic;
 mod reject;
+mod undo;
 
 use crate::test_support::{MemStore, assert_nothing_staged, run, setup, text};
 use crate::workspace::Workspace;

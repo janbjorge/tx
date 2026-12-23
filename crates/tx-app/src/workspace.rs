@@ -392,18 +392,23 @@ impl<S: FileStore> Workspace<S> {
 
     fn check_undo_safe(&self, idx: usize) -> Result<(), Response> {
         let target = &self.tx_log[idx];
+        // The inverse splices hold line numbers from right after the edit, so a
+        // later edit of the same file makes them wrong.
         for newer in &self.tx_log[idx + 1..] {
-            if newer.status != TxStatus::Committed {
-                continue;
-            }
+            let status = match newer.status {
+                TxStatus::Committed => "committed",
+                TxStatus::Staged => "staged",
+                TxStatus::Reverted => continue,
+            };
             for file in &target.files {
                 if newer.files.contains(file) {
                     return Err(Response::err(
                         3,
                         format!(
-                            "cannot undo tx#{}: newer committed tx#{} modified {}\n",
+                            "cannot undo tx#{}: newer {status} tx#{} by {} modified {}\n",
                             target.id,
                             newer.id,
+                            newer.actor,
                             file.display()
                         ),
                     ));
@@ -453,33 +458,19 @@ impl<S: FileStore> Workspace<S> {
             None => self
                 .tx_log
                 .iter()
-                .rposition(|tx| tx.status == TxStatus::Staged),
+                .rposition(|tx| tx.status == TxStatus::Staged && tx.actor == actor),
         };
         let Some(idx) = idx else {
-            return (Response::err(3, "no staged transaction to undo\n"), vec![]);
-        };
-        let latest = &self.tx_log[idx];
-        if tx_id.is_none() && latest.actor != actor {
-            let reason = format!(
-                "latest staged tx#{} is by {}; pass its id to undo it\n",
-                latest.id, latest.actor
-            );
+            let any_staged = self.tx_log.iter().any(|tx| tx.status == TxStatus::Staged);
+            let reason = if tx_id.is_none() && any_staged {
+                format!(
+                    "no staged transaction by {actor} to undo; pass an id to undo one of another actor\n"
+                )
+            } else {
+                "no staged transaction to undo\n".to_string()
+            };
             return (Response::err(3, reason), vec![]);
-        }
-
-        let latest_staged = self
-            .tx_log
-            .iter()
-            .rposition(|tx| tx.status == TxStatus::Staged);
-        if latest_staged != Some(idx) {
-            return (
-                Response::err(
-                    3,
-                    "v0 undo takes the latest staged tx first; undo newer staged txs before older ones\n",
-                ),
-                vec![],
-            );
-        }
+        };
 
         if let Err(resp) = self.check_undo_safe(idx) {
             return (resp, vec![]);

@@ -1180,6 +1180,10 @@ fn out_of_order_undo_rejected_and_leaves_buffers_untouched() {
     let (undo_resp, _) = ws.undo(Some(1), "human");
     assert_eq!(undo_resp.exit_code, 3);
     assert_eq!(
+        undo_resp.output,
+        "cannot undo tx#1: newer staged tx#2 by agent-b modified notes.txt\n"
+    );
+    assert_eq!(
         ws.buffers[Path::new("notes.txt")].lines,
         vec!["FIRST", "SECOND"]
     );
@@ -1995,15 +1999,25 @@ fn two_actor_workspace() -> Workspace<MemFileStore> {
 }
 
 #[test]
-fn bare_undo_refuses_latest_tx_of_another_actor() {
+fn bare_undo_takes_the_latest_tx_of_its_actor() {
     let mut ws = two_actor_workspace();
-    let (resp, events) = ws.undo(None, "alice");
+    let (resp, _) = ws.undo(None, "alice");
+    assert_eq!(resp.exit_code, 0, "{}", resp.output);
+    assert_eq!(ws.tx_log[0].status, TxStatus::Reverted);
+    assert_eq!(ws.tx_log[1].status, TxStatus::Staged);
+    assert_eq!(ws.buffers[Path::new("a.txt")].lines, vec!["a"]);
+    assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["B"]);
+}
+
+#[test]
+fn bare_undo_never_takes_the_tx_of_another_actor() {
+    let mut ws = two_actor_workspace();
+    let (resp, events) = ws.undo(None, "carol");
     assert_eq!(resp.exit_code, 3);
-    let want = "latest staged tx#2 is by bob; pass its id to undo it";
+    let want = "no staged transaction by carol to undo; pass an id";
     assert!(resp.output.contains(want), "{}", resp.output);
     assert!(events.is_empty());
-    assert_eq!(ws.tx_log[1].status, TxStatus::Staged);
-    assert_eq!(ws.buffers[Path::new("b.txt")].lines, vec!["B"]);
+    assert!(ws.tx_log.iter().all(|tx| tx.status == TxStatus::Staged));
 }
 
 #[test]

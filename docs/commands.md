@@ -111,8 +111,10 @@ tx commit [path...] [--all] [--json]
 tx reload [path...]
 ```
 
-**Undo** affects only the latest staged transaction, even with an ID.
-A bare `tx undo` refuses when another actor staged it; pass its ID.
+**Undo** takes your latest staged transaction, or the one with the given ID.
+Pass an ID to undo a transaction of another actor.
+It refuses when a newer transaction edits one of the same files. The error
+names that transaction. Undo that one first.
 It also refuses when a commit already wrote one of its files.
 The file gets a new version; see
 [versions](exec.md#versions-and-conflicts).

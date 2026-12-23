@@ -22,7 +22,7 @@ If you like it, write it. If not, drop it:
 
 ```sh
 tx commit                # write the staged files to disk
-tx undo                  # or undo the latest transaction
+tx undo                  # or undo your latest transaction
 ```
 
 After the commit, your compiler, tests, and Git see normal files.

@@ -45,7 +45,7 @@ intent, files, and program text.
 
 ## Why undo and commit have different boundaries
 
-`tx undo` undoes the latest staged transaction. Its rules are in
+`tx undo` undoes one staged transaction. Its rules are in
 [finish or recover](commands.md#finish-or-recover). `tx commit` writes the
 current text of the selected dirty buffers, not one version per
 transaction. A filtered review therefore does not mean a filtered commit.

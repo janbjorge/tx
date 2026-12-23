@@ -13,7 +13,8 @@
 //! - quoted lines need no other check: they match the file as it is now;
 //! - a `start`/`end` span is refused (exit 4) when another actor changed its
 //!   lines after the last read of the actor;
-//! - undo reverts the newest staged tx and only for its own actor;
+//! - undo reverts the newest staged tx of its own actor, and refuses when a newer
+//!   staged tx is in the file; the model has one file, so that is any newer tx;
 //! - commit writes the whole file, and refuses it when another actor has staged
 //!   edits in it, unless `--all`;
 //! - reload discards the staged edits.

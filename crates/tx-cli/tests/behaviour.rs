@@ -343,7 +343,7 @@ fn bad_notation_exits_3_and_stages_nothing() {
 }
 
 #[test]
-fn undo_reverts_own_latest_and_a_bare_undo_refuses_another_actors() {
+fn a_bare_undo_takes_the_latest_of_its_actor() {
     let repo = Repo::new("undo");
     repo.write("a.txt", "alpha\n");
     repo.write("b.txt", "beta\n");
@@ -353,11 +353,11 @@ fn undo_reverts_own_latest_and_a_bare_undo_refuses_another_actors() {
     assert_eq!(second.status.code(), Some(0), "{}", text(&second));
 
     // A refusal exits 3, the request-failure code, not 2.
-    let refused = repo.run("alice", &["undo"], None);
+    let refused = repo.run("carol", &["undo"], None);
     assert_eq!(refused.status.code(), Some(3), "{}", text(&refused));
     assert_eq!(
         text(&refused),
-        "latest staged tx#2 is by bob; pass its id to undo it\n"
+        "no staged transaction by carol to undo; pass an id to undo one of another actor\n"
     );
     assert_eq!(
         masked(&repo.ok("alice", &["log"])),
@@ -365,8 +365,9 @@ fn undo_reverts_own_latest_and_a_bare_undo_refuses_another_actors() {
         "#2 [staged] <time> bob (+1 -1) b.txt - \n#1 [staged] <time> alice (+1 -1) a.txt - \n"
     );
 
-    assert_eq!(repo.ok("bob", &["undo"]), "UNDONE tx#2\n");
+    // The later tx of bob is in another file, so it does not block alice.
     assert_eq!(repo.ok("alice", &["undo"]), "UNDONE tx#1\n");
+    assert_eq!(repo.ok("bob", &["undo"]), "UNDONE tx#2\n");
     assert_eq!(repo.ok("alice", &["diff"]), "");
     assert_eq!(
         repo.ok("alice", &["peek", "a.txt", "1..1"]),

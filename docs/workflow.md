@@ -32,8 +32,8 @@ tx undo
 tx undo 12
 ```
 
-Undo affects only the latest staged transaction. Pass its ID when another
-actor staged it. The rules are in
+A bare undo takes your latest staged transaction. Pass an ID to undo another
+one. Undo refuses if a newer transaction edits the same file. The rules are in
 [finish or recover](commands.md#finish-or-recover). Undo gives the file a
 new version. Run `tx peek` before your next edit.
 
