@@ -42,8 +42,7 @@ Copy the lines to change from the read into your edit.
 
 ```text
 tx find <regex> [path...] [--max N]
-tx peek <path> [N | start..end]
-tx peek <path> --block <kind>:<line>
+tx peek <path> [N | start..end | <kind>:<line>]
 tx outline <path> [line]
 tx ls [path...] [--match REGEX] [--max N]
 ```
@@ -51,6 +50,7 @@ tx ls [path...] [--match REGEX] [--max N]
 `find` returns 50 matches by default.
 `find` trims its output, so do not copy it as file content.
 Ranges are one-based and include both ends.
+`tx peek src/lib.rs brace:42` reads the brace block at line 42.
 The [buffer model](concepts.md#how-blocks-select-a-larger-piece-of-text) lists
 the block kinds.
 

@@ -173,7 +173,7 @@ The pipe notation had these, and call notation does not:
   file.
 - A pattern inside one function, block, or span.
 - Blocks selected by their first line, and regions. Use `start` and `end`.
-  `tx peek --block` still reads a block (ADR-0002).
+  `tx peek` still reads a block (ADR-0002).
 - Line numbers, versions in paths, and the `expect` count.
 
 No compatibility layer and no converter exist. The project is pre-alpha, and

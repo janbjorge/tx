@@ -130,17 +130,7 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
     assert_eq!(find_out.status.code(), Some(0));
     assert_eq!(reply_str(&find_out), "src/lib.rs@v1\n5:fn beta() {\n");
 
-    let peek_out = repo.run(
-        &[
-            "--agent",
-            "alice",
-            "peek",
-            "src/lib.rs",
-            "--block",
-            "brace:5",
-        ],
-        None,
-    );
+    let peek_out = repo.run(&["--agent", "alice", "peek", "src/lib.rs", "brace:5"], None);
     assert_eq!(peek_out.status.code(), Some(0));
     assert!(reply_str(&peek_out).contains("fn beta()"));
 
@@ -165,6 +155,24 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
     let commit_out = repo.run(&["--agent", "alice", "commit"], None);
     assert_eq!(commit_out.status.code(), Some(0));
     assert!(repo.read("src/lib.rs").contains("    42\n"));
+}
+
+#[test]
+fn a_refused_read_flag_names_the_tx_way() {
+    let repo = TestRepo::new("flag-hints");
+    repo.write("a.py", "x\n");
+    for (args, hint) in [
+        (
+            vec!["peek", "a.py", "--block", "brace:1"],
+            "tx peek PATH brace:40",
+        ),
+        (vec!["peek", "a.py", "brce:1"], "a block such as brace:40"),
+    ] {
+        let out = repo.run(&args, None);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(hint), "{args:?}: {stderr}");
+    }
 }
 
 #[test]

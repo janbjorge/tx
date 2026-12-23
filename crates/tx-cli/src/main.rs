@@ -3,7 +3,7 @@ mod hook;
 mod run;
 
 use anyhow::{Result, anyhow};
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, Subcommand};
 use std::borrow::Cow;
 use std::io::{self, IsTerminal as _, Read, Write};
@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process;
 use std::sync::mpsc;
 use std::time::Duration;
+use tx_domain::block::BlockKind;
 use tx_domain::protocol::Request;
 
 const TOP_ABOUT: &str = "\
@@ -72,8 +73,8 @@ Exit codes: 0 ok, 1 no match, 2 usage error, 3 program failed, 4 conflict or sta
 const PEEK_AFTER_HELP: &str = "\
 Examples:
   tx peek src/lib.rs 1..40
-  tx peek src/lib.rs --block brace:42
-  tx peek app.py --block indent:15";
+  tx peek src/lib.rs brace:42
+  tx peek app.py indent:15";
 
 #[derive(Parser)]
 #[command(
@@ -126,11 +127,8 @@ enum Cmd {
     Peek {
         /// File path relative to workspace root
         path: String,
-        /// Line range (start..end) or single line (N)
+        /// Lines (start..end), one line (N), or the block at line N: indent:N, brace:N, bracket:N, paren:N, para:N
         span: Option<String>,
-        /// Structural block selector: indent:N, brace:N, bracket:N, paren:N, or para:N
-        #[arg(long)]
-        block: Option<String>,
     },
     /// Show a file as closed indent folds: top-level lines, deeper runs as "... (N lines)"
     Outline {
@@ -236,9 +234,11 @@ fn parse_span(raw: &str) -> Result<(usize, usize)> {
             .map_err(|_| anyhow!("invalid end line '{right}'"))?;
         Ok((start, end))
     } else {
-        let line: usize = raw
-            .parse()
-            .map_err(|_| anyhow!("invalid span '{raw}', expected start..end or line"))?;
+        let line: usize = raw.parse().map_err(|_| {
+            anyhow!(
+                "invalid span '{raw}', expected start..end, a line, or a block such as brace:40"
+            )
+        })?;
         Ok((line, line))
     }
 }
@@ -363,14 +363,37 @@ fn call_page(error: &clap::Error) -> Option<&'static str> {
     }
 }
 
-fn run() -> Result<()> {
-    let cli = Cli::try_parse().unwrap_or_else(|error| {
-        let Some(page) = call_page(&error) else {
-            error.exit();
-        };
+/// The tx way to do what a flag of an older tx did.
+fn flag_hint(error: &clap::Error) -> Option<&'static str> {
+    if error.kind() != ErrorKind::UnknownArgument {
+        return None;
+    }
+    let Some(ContextValue::String(flag)) = error.get(ContextKind::InvalidArg) else {
+        return None;
+    };
+    let command = std::env::args().find(|arg| arg == "peek")?;
+    match (command.as_str(), flag.as_str()) {
+        ("peek", "--block") => Some("the block is the span: tx peek PATH brace:40"),
+        _ => None,
+    }
+}
+
+/// Print the page of `tx help <call>`, or the error of clap with its hint.
+fn exit_unparsed(error: &clap::Error) -> ! {
+    if let Some(page) = call_page(error) {
         print_reply(page, 0);
         process::exit(0);
-    });
+    }
+    if let Some(hint) = flag_hint(error) {
+        let _ = error.print();
+        eprintln!("\nhint: {hint}");
+        process::exit(2);
+    }
+    error.exit();
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::try_parse().unwrap_or_else(|error| exit_unparsed(&error));
 
     if let Cmd::Hook { enforce } = cli.cmd {
         let actor = resolve_actor(cli.agent);
@@ -450,9 +473,7 @@ fn chained_requests(cmd: &Cmd, actor: &str) -> Option<Result<Vec<Request>>> {
             paths,
             max,
         } if *paths == ["-"] => Some(chain_find(pattern, *max, actor)),
-        Cmd::Peek { path, span, block } if path == "-" => {
-            Some(chain_peek(span.is_some() || block.is_some(), actor))
-        }
+        Cmd::Peek { path, span } if path == "-" => Some(chain_peek(span.is_some(), actor)),
         Cmd::Outline { path, line } if path == "-" => Some(chain_outline(line.is_some(), actor)),
         _ => None,
     }
@@ -496,9 +517,7 @@ fn chain_find(pattern: &str, max: usize, actor: &str) -> Result<Vec<Request>> {
 
 fn chain_peek(narrowed: bool, actor: &str) -> Result<Vec<Request>> {
     if narrowed {
-        return Err(anyhow!(
-            "peek - takes its lines from stdin: pass no span or --block"
-        ));
+        return Err(anyhow!("peek - takes its lines from stdin: pass no span"));
     }
     let addresses = read_addresses()?;
     let mut requests = Vec::new();
@@ -537,6 +556,24 @@ fn chain_outline(narrowed: bool, actor: &str) -> Result<Vec<Request>> {
     }
     Ok(requests)
 }
+
+fn build_peek(path: String, span: Option<String>, actor: String) -> Result<Request> {
+    let is_block = |raw: &String| BlockKind::parse_spec(raw).is_ok();
+    let (block, span) = if span.as_ref().is_some_and(is_block) {
+        (span, None)
+    } else {
+        (None, span)
+    };
+    let (start, end) = parse_opt_span(span)?;
+    Ok(Request::Peek {
+        path,
+        start,
+        end,
+        block,
+        actor,
+    })
+}
+
 fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
     match cmd {
         Cmd::Find {
@@ -549,16 +586,7 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             max,
             actor,
         }),
-        Cmd::Peek { path, span, block } => {
-            let (start, end) = parse_opt_span(span)?;
-            Ok(Request::Peek {
-                path,
-                start,
-                end,
-                block,
-                actor,
-            })
-        }
+        Cmd::Peek { path, span } => build_peek(path, span, actor),
         Cmd::Ls {
             paths,
             pattern,
