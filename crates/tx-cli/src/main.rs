@@ -13,6 +13,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 use tx_domain::protocol::Request;
 
+const TOP_ABOUT: &str = "\
+A staging area between coding agents and your files.
+
+Edits stay in memory, and your disk stays unchanged, until you accept them.
+Review them with tx diff and test them with tx run. Then write them to disk
+with tx commit, or drop the latest transaction with tx undo.";
+
 const TOP_AFTER_HELP: &str = "\
 Commands:
   Read
@@ -72,7 +79,7 @@ Examples:
 #[command(
     name = "tx",
     version,
-    about = "File-agnostic transactional editor for agents & humans (memory-first, verified spans, live watch)",
+    about = TOP_ABOUT,
     after_help = TOP_AFTER_HELP,
     help_template = "{about}\n\n{usage-heading} {usage}\n\nOptions:\n{options}\n{after-help}"
 )]
