@@ -2,20 +2,20 @@
 
 Base: tx 0.3.0, 2026-12-10. Decisions: 2026-12-11. Team: one maintainer with agents.
 
-Goal A: agents write correct txn programs on the first try. Goal H: humans can read the result of agent work. Size: S is less than 1 day, M is 1 to 3 days, L is more than 3 days. [I] marks an inference.
+Goal A: agents write correct edit programs on the first try. Goal H: humans can read the result of agent work. Size: S is less than 1 day, M is 1 to 3 days, L is more than 3 days. [I] marks an inference.
 
 The Evidence column names five research reports in /tmp/txroadmap. They are not in the repo. CLS is about classic tools, LND about other projects, AUD is the audit of tx 0.3.0, and LANG and POS are the two draft roadmaps.
 
 ## Status
 
-Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and small test programs. Updated on 2026-12-15 on tx 0.7.2 (7054dbc): a sentence with a date is from that date. The numbers of the Haiku XL run come from [its summary](research/bench/2026-12-13-haiku-xl-350b8d1/summary.md) and from one-off scripts over its transcripts.
+Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and small test programs. Updated on 2026-12-15 on tx 0.7.2 (7054dbc): a sentence with a date is from that date. The numbers of the Haiku XL run come from [its summary](research/bench/2026-12-13-haiku-xl-350b8d1/summary.md) and from one-off scripts over its transcripts. Updated on 2026-12-23 for the call notation (c8dfd3a, [ADR-0011](docs/adr/0011-edit-programs-use-a-strict-notation.md)). Rates with an older date are for older notations.
 
 | ID | Status | Evidence or gap |
 |---|---|---|
-| T1 | Decided | D3 records the name. The help text and `docs/exec.md` do not use the name txn yet. |
-| T2 | Started | `replace` aligns its lines to the first target line (3fe94d5). A one-line value can hold braces, and tx refuses a value with two readings (3b08452). `insert` adds the target indent and a note when the first new line has no indent (31ce50a). Gaps: tx stages a `\n` in the `with` of a `sub` as two characters and exits 0. The D4 note for `insert` and `move` is not built. There is no D5 module and no rule id. 2026-12-15: tx reads a program slip that has one reading and prints a note (D13). txn has no way to change the final newline or the line endings of a file (T26). |
+| T1 | Done | 2026-12-23: the name is call notation. The name txn is dropped. |
+| T2 | Closed | 2026-12-23: the call notation replaced the text rules. Text is exact, and tx does not align or reindent it. tx refuses a program that does not fit the notation, and no slip is read as its likely meaning. A backslash in a block is a backslash. The final newline and the line endings are T26. |
 | T3 | Started | `tx peek FILE --block brace:N` works, but `tx peek FILE brace:N` fails with `invalid span`. `tx find` has only `--max`. It removes the indent and gives no hit count. |
-| T4 | Started | A program with 3 parse errors gets the 3 errors in one reply, each with a `help:` line. The errors of a run also come in one reply. A missing file gets a `note:` line but no `help:` line. |
+| T4 | Started | 2026-12-23: the parser stops at the first syntax error and says what to write. When the syntax is right, one reply holds the error of each call that fails. A missing file gets a `note:` line but no `help:` line. |
 | T5 | Not started | A rejected program does not show in `tx log` or `tx agents`. `tx log` has no `--all` option. |
 | T6 | Done | 2026-12-20: the store stamps `staged_at_ms` and `done_at_ms` on each transaction. `tx log` shows the staged time in UTC, and `--json` gives both. `tx agents` gives the first and last time of each agent. Rows from before the change have 0. |
 | T7 | Done | `bench/corpus.py check` passes. `bench/run.py` runs mode A for the tx arm. The A/B runs use 20 tasks from 12 repos. Their old arm (328714e) is the 0.3.0 baseline. 2026-12-15: the corpus has 10,097 tasks from 35 repos (350b8d1), and 6 of the 20 tasks are no longer in it. `bench/replay.py` runs the saved programs of a run on the current build (4ac4590). |
@@ -25,11 +25,12 @@ Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and s
 | T9 | Not started | There is no catalogue test. 2026-12-15: the notes of the reading rules have no rule id, and `bench/run.py` does not save the notes. |
 | T10 | Done | 2026-12-20: tx uses the D7 codes. A failed selection or check exits 3, a CONFLICT exits 4 like STALE, and a failed save or write exits 5. `tx find` exits 1 on no match. Errors print to stderr. |
 | T11 | Done | 2026-12-13: `create` makes a new file in the same transaction as other edits. It refuses a path that has a file, on disk or in a staged `create`. 2026-12-15: the Haiku XL run has 49 `create` tasks: final pass 91.8% (45) and first-try 87.8% (43). |
-| T12 | Started | 2026-12-15: there is no full `]p` rule. tx drops a block-margin slip in a file with tabs (cd4440d). It moves an `insert` that is 2 spaces too deep in a file that indents by 4 (633fc1f, baaaeac). First-try in files with tabs was 70.7% (1427/2017) in the Haiku XL run. A replay at a524158 gave 86.8% (1750/2017) there, and 93.9% (2444/2602) in files with no special property. |
+| T12 | Closed | 2026-12-23: tx does not change the indent of text (see T2). T25 can still give the rate for files with tabs. |
 | T13 | Not started | An `insert` with no blank line between two functions gives no note. 2026-12-15: 51 of the 247 wrong results of the Haiku XL run differ from the commit only in blank lines. |
 | T14 | Not started | There is no `tx report`. |
-| T23 | Started | There is no `tx txn`. A refusal prints the form of its verb. |
-| T17 | Blocked | D2 is not met. 2026-12-15: a replay gives 90.5% first-try, but D2 needs a live run (T25). |
+| T23 | Done | 2026-12-23: `tx help replace`, `delete`, `insert`, `move` and `create` print one page each. A live run measured the shorter `tx exec --help` before it landed. |
+| T27 | Not started | There is no call that deletes a file. |
+| T17 | Blocked | D2 is not met. It needs a live run of the corpus on the call notation (T25). 2026-12-23: on 100 tasks in words, not in diffs, Haiku had 94 right with the first program accepted, and 99 right at the end. |
 | T18 | Not started | There is no man page and no completion script. The help shows the value of `TX_AGENT`, for example `[env: TX_AGENT=alice]`. |
 | T20 to T22 | Not started | T21 needs a new export, because 328714e removed `tx export`. |
 
@@ -54,9 +55,9 @@ D1. Goal A comes first. When time is short, we keep T8 and T17, and we cut goal 
 
 D2. T8 passes at 90% first-try success. Below 90%, we do not freeze the grammar. We change the grammar or the help, and we run T8 again.
 
-D3. The edit language is txn. Program files use the suffix `.txn`. `tx txn <topic>` gives help for one verb, target or field. Each refusal names its topic. Docs write "txn" in full, because TXL is a different language.
+D3. The edit language is txn. Program files use the suffix `.txn`. `tx txn <topic>` gives help for one verb, target or field. Each refusal names its topic. Docs write "txn" in full, because TXL is a different language. Replaced on 2026-12-22: the notation is the call notation, and the help command is `tx help <call>`.
 
-D4. tx keeps the style of the file: line endings, byte order mark and final newline. When tx is in doubt, it refuses. tx changes agent text only by the same amount on each line, and then it prints a note. In `replace`, tx aligns the block to the indent of the first target line. In `insert` and `move`, tx prints a note when the first new line matches neither neighbour line. tx refuses a literal `\n` in `sub`. Tabs in a file with spaces give a note, and a missing blank line gives a note. Trailing spaces get no rule. Formatters stay outside tx.
+D4. tx keeps the style of the file: line endings, byte order mark and final newline. When tx is in doubt, it refuses. tx changes agent text only by the same amount on each line, and then it prints a note. In `replace`, tx aligns the block to the indent of the first target line. In `insert` and `move`, tx prints a note when the first new line matches neither neighbour line. tx refuses a literal `\n` in `sub`. Tabs in a file with spaces give a note, and a missing blank line gives a note. Trailing spaces get no rule. Formatters stay outside tx. Changed on 2026-12-22: tx does not change agent text, so it does not align it either.
 
 D5. Each text rule has an id, a description, one pure function and a table of test cases. The function returns keep, adjust with a note, or refuse with a help line. All rules are in one module with no IO, as a plain enum and match. A catalogue test checks that each rule has docs and a test case, and that each refusal has a help line. The log and the benchmark record the rules that fired.
 
@@ -74,14 +75,13 @@ D11. Review time of the maintainer is the limit. T20 to T22 move to after the 6 
 
 D12. The benchmark corpus comes from real commits in permissive repos (T7). Each task stores the before and after files, the commit message, the licence and the date. Mode A gives the agent the real diff, and it measures only the edit language. D2 uses mode A. Mode B gives the agent only the commit message, and we report it. Filters remove bots, merges, reverts, agent commits, unclear licences and messages that contain the answer. A model gets a score only on tasks after its training cutoff. Benchmark runs never clone, and the runner works in one sandbox. Prior art: /tmp/txroadmap/6-bench-prior-art.md.
 
-D13 (2026-12-14). tx reads a program slip when the slip has one reading, and the reply has a note. tx refuses a slip with two readings, as D4 says. [ADR-0011](docs/adr/0011-edit-programs-use-a-strict-notation.md) lists the rules. A rule ships only when the replay shows no regression and no misread from that rule. The property-test models must state the same rule. The replay did not show the YAML fault that baaaeac fixed.
+D13 (2026-12-14). tx reads a program slip when the slip has one reading, and the reply has a note. tx refuses a slip with two readings, as D4 says. [ADR-0011](docs/adr/0011-edit-programs-use-a-strict-notation.md) lists the rules. A rule ships only when the replay shows no regression and no misread from that rule. The property-test models must state the same rule. The replay did not show the YAML fault that baaaeac fixed. Replaced on 2026-12-22: the call notation has no reading rules.
 
 Open:
 
 - ADR-0002 (no AST) stays valid until T8 gives data.
 - D2 names no model. It does not say if the measured rate or the lower limit of its interval must reach 90%. It sets no floor for final pass.
-- Are the reading rules of D13 a part of txn v1 (T17)?
-- Does txn get a way to change the final newline and the line endings, or do these tasks leave the D2 count (T26)?
+- Does the notation get a way to change the final newline and the line endings, or do these tasks leave the D2 count (T26)?
 - Which harness gets the other T8 arms: `bench/run.py` or `bench/run_ab.py`?
 - Does `exec` commit by default (T24)?
 
@@ -113,7 +113,7 @@ T2 comes first, because today tx can stage broken code and exit 0. T5 comes earl
 | T13 | Blank-line note | A | S | none | A `move` or `insert` with no blank line gives a note. | AUD 1.5 |
 | T14 | End-of-task report (D8) | H | M | T5, T6 | The Stop hook and `tx report` print the files, a summary of each transaction, the intents, rejects, conflicts and fired rules. The text goes into a PR with no edits and no ANSI codes. | D8 |
 | T25 | Live run for D2 | A | M | T9 first step | A live run of the corpus on the current build gives first-try, final pass and the notes that fired. A page in `research/` compares it with the Haiku XL run, task by task. | D2; D13 |
-| T26 | Final newline and line endings | A | S | none | The open question is decided. Then txn can change them, or the tasks that need a change are not in the D2 count. | Haiku XL run: 44 wrong results differ only in the final newline, and 0 of 6 CRLF tasks pass |
+| T26 | Final newline and line endings | A | S | none | The open question is decided. Then the notation can change them, or the tasks that need a change are not in the D2 count. | Haiku XL run: 44 wrong results differ only in the final newline, and 0 of 6 CRLF tasks pass |
 
 T8 tests the main claim and decides the freeze (D2). It runs after the M1 fixes, so it does not measure faults that we know. T9, T10 and T11 change what agents see, so they land before the freeze.
 
@@ -123,7 +123,7 @@ Changes on 2026-12-15: we add no reading rule before T25. The replay already sho
 
 | ID | Item | Goal | Size | Needs | Done when | Evidence |
 |---|---|---|---|---|---|---|
-| T17 | Freeze txn v1 | A | M | T8 to T12, T25, T26 | CI parses each example in `docs/exec.md` and prints it back with no change. A grammar change fails CI unless `docs/notation-v1.md` changes. `tx --version` shows the txn version. | CLS |
+| T17 | Freeze the call notation | A | M | T8 to T12, T25, T26 | CI parses each example in `docs/exec.md` and prints it back with no change. A grammar change fails CI unless `docs/notation-v1.md` changes. `tx --version` shows the notation version. | CLS |
 | T18 | Man page, completions, install page | H | M | T8, T9 | `man tx` and `tx completions zsh` work from a release build. Each option has help text. Help does not show `TX_AGENT` as a default. | AUD 2.8 |
 
 If T8 is below 90%, T17 waits and the grammar work continues. When time is short, T14 becomes only the Stop hook text. We never cut T8 or T17.
@@ -135,13 +135,14 @@ If T8 is below 90%, T17 waits and the grammar work continues. When time is short
 | T20 | Benchmark with concurrent agents | 2, 4 and 8 scripted agents lose no edits silently, or the page lists each failure. |
 | T21 | Agent Trace export | A transaction exports a record that the Agent Trace schema accepts. |
 | T22 | Host recipes | Claude Code and Codex pass a smoke script, and the T14 report shows the work. |
-| T23 | Topic help (D3) | `tx txn <topic>` prints the purpose, the layout, 2 examples and common refusals. A live run measures a shorter `tx exec --help` before it ships. T8 counts the help calls. |
+| T23 | Topic help (D3) | `tx help <call>` prints the purpose, the layout, 2 examples and common refusals. A live run measures a shorter `tx exec --help` before it ships. T8 counts the help calls. |
+| T27 | Delete a file | A call deletes a file in the same transaction as other edits, and `tx undo` brings it back. |
 
 T15 is part of T14. T19 (review verdicts) is dropped (D8).
 
 ## Position
 
-Goal A: txn is one canonical edit language with measured results (LND niche 1). Nobody has measured this yet, so the T8 result is the deliverable, good or bad.
+Goal A: the call notation is one canonical edit language with measured results (LND niche 1). Nobody has measured this yet, so the T8 result is the deliverable, good or bad.
 
 Goal H: a readable report of agent work (LND niche 4). tx already stores the actor, intent, script and diff of each transaction. The gaps are summaries and rejects.
 
