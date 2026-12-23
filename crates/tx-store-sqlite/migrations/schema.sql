@@ -11,7 +11,8 @@ INSERT INTO counters (id, next_tx_id, state_seq) VALUES (1, 1, 0);
 
 -- One row per open file. lines_json is NULL when the lines equal the base
 -- lines. at_ms is when a request last saved the row; an idle clean row is
--- dropped. deleted is 1 when the next commit removes the file.
+-- dropped. deleted is 1 when the next commit removes the file. mode holds
+-- the permission bits that a staged rename brings to this path.
 CREATE TABLE buffers (
     rel_path TEXT PRIMARY KEY,
     disk_hash TEXT NOT NULL,
@@ -24,7 +25,8 @@ CREATE TABLE buffers (
     lines_json TEXT,
     history_json TEXT NOT NULL,
     at_ms INTEGER NOT NULL,
-    deleted INTEGER NOT NULL DEFAULT 0
+    deleted INTEGER NOT NULL DEFAULT 0,
+    mode INTEGER
 );
 CREATE INDEX buffers_at_ms ON buffers (at_ms);
 

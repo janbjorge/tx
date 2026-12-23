@@ -20,8 +20,8 @@ source files.
 `tx commit [path...]` writes selected dirty buffers to disk.
 It first writes a hidden temporary file for each file in its directory.
 It then replaces each target through an atomic rename. Last, it removes the
-files that a staged edit deletes, so a failure can leave a file too many
-and loses no text.
+files that a staged edit deletes or renames, so a failure can leave a file
+too many and loses no text.
 `tx diff` prints the staged changes as a unified patch.
 
 Commit is atomic per file, not across all selected files. If a later

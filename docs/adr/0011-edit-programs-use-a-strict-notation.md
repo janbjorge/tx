@@ -33,6 +33,7 @@ insert(file, after | before | at, new)
 move(file, old, [to,] after | before | at)
 create(file, new)
 delete_file(file)
+rename_file(file, to)
 ```
 
 Arguments are always named and always in this order. `to` is only for a
@@ -95,19 +96,24 @@ several files. A list with one path still works, and `tx` prints it as
 
 ### Whole files
 
-`delete_file` removes a file. In the 35 repositories of the corpus, 3.6% of
-the commits (3,054 of 84,653) delete a file or rename it with no change.
-Before 2026-12-23 an agent used `rm` or `git mv` on the disk, so `tx run`
-could not test the change and `tx undo` could not take it back. The count
-script is not in the repository.
+`delete_file` removes a file and `rename_file` gives it another path. In the
+35 repositories of the corpus, 3.6% of the commits (3,054 of 84,653) delete
+a file or rename it with no change. Before 2026-12-23 an agent used `rm` or
+`git mv` on the disk, so `tx run` could not test the change and `tx undo`
+could not take it back. The count script is not in the repository.
 
 - A separate name is safer than `delete(file)` with no `old`. That is the
   error for a forgotten argument, and it must not delete a file.
-- A program has no other edit of a file that it deletes. Nobody would see
-  those lines.
+- A program has no other edit of a file that it deletes or renames. The edit
+  would have two paths to name, or lines that nobody sees.
+- A rename is a deletion and a new file with the same bytes and mode. A
+  commit can write the new path alone. `tx` refuses to commit the old path
+  alone: that removes the file while its only copy is staged.
 - A deletion drops lines that the program does not quote. `tx` therefore
   refuses it while another actor has staged edits in the file, and checks
   the whole file for changes since the last read.
+
+The cost: a rename with an edit takes two programs.
 
 ### Why blocks keep the r
 

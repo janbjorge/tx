@@ -1,7 +1,8 @@
 //! Undo by several actors over several files, against a model: an undo takes a
 //! staged tx unless a later staged tx has one of its files. It then restores the
 //! text that those files had before the tx, and no other file changes. A staged
-//! `delete_file` is a tx like the others, and its file is gone until its undo.
+//! `delete_file` or `rename_file` is a tx like the others, and the old path is
+//! gone until its undo.
 
 use super::{arg, printed};
 use crate::test_support::{setup, text};
@@ -9,7 +10,9 @@ use proptest::prelude::*;
 use std::path::Path;
 use tx_lang::{Place, Target, Verb};
 
-const FILES: [&str; 4] = ["a.txt", "b.txt", "c.txt", "d.txt"];
+const FILES: [&str; 6] = ["a.txt", "b.txt", "c.txt", "d.txt", "new1.txt", "new2.txt"];
+/// The first files are on disk. Only a rename brings a file to the others.
+const ON_DISK: usize = 4;
 const ACTORS: [&str; 3] = ["alice", "bob", "carol"];
 
 #[derive(Clone, Debug)]
@@ -25,6 +28,11 @@ enum Step {
         actor: usize,
         file: usize,
     },
+    RenameFile {
+        actor: usize,
+        file: usize,
+        to: usize,
+    },
     UndoOwn(usize),
     /// Undo the staged tx at this index, modulo the number of them.
     UndoAny(usize),
@@ -36,7 +44,7 @@ struct Staged {
     before: Vec<(usize, Lines)>,
 }
 
-/// The lines of a file, or `None` when a staged tx deletes it.
+/// The lines of a file, or `None` when there is no file at the path.
 type Lines = Option<Vec<String>>;
 
 fn step() -> impl Strategy<Value = Step> {
@@ -47,6 +55,8 @@ fn step() -> impl Strategy<Value = Step> {
         ),
         1 => (0..ACTORS.len(), 0..FILES.len())
             .prop_map(|(actor, file)| Step::DeleteFile { actor, file }),
+        2 => (0..ACTORS.len(), 0..FILES.len(), 0..FILES.len())
+            .prop_map(|(actor, file, to)| Step::RenameFile { actor, file, to }),
         2 => (0..ACTORS.len()).prop_map(Step::UndoOwn),
         1 => any::<usize>().prop_map(Step::UndoAny),
     ]
@@ -91,9 +101,11 @@ proptest! {
 
     #[test]
     fn undo_agrees_with_the_model(steps in prop::collection::vec(step(), 1..16)) {
-        let entries: Vec<(&str, &str)> = FILES.iter().map(|path| (*path, "start\n")).collect();
+        let entries: Vec<(&str, &str)> =
+            FILES[..ON_DISK].iter().map(|path| (*path, "start\n")).collect();
         let (mut workspace, disk) = setup(&entries);
-        let mut model: Vec<Lines> = vec![Some(vec!["start".to_string()]); FILES.len()];
+        let mut model: Vec<Lines> = vec![Some(vec!["start".to_string()]); ON_DISK];
+        model.resize(FILES.len(), None);
         let mut staged: Vec<Staged> = Vec::new();
         for (number, step) in steps.into_iter().enumerate() {
             let (at, id, actor) = match step {
@@ -129,6 +141,24 @@ proptest! {
                     }
                     continue;
                 }
+                Step::RenameFile { actor, file, to } => {
+                    let verb = Verb::RenameFile {
+                        file: arg(FILES[file].to_string()),
+                        to: arg(FILES[to].to_string()),
+                    };
+                    let (response, _) = workspace.exec(&printed(vec![verb]), ACTORS[actor], "", false);
+                    // A path with a staged deletion is still on disk.
+                    let free = to >= ON_DISK && model[to].is_none();
+                    let allowed = free && deletable(&model, &staged, file, actor);
+                    prop_assert_eq!(response.exit_code == 0, allowed, "{}", response.output);
+                    if allowed {
+                        let id = workspace.tx_log.last().unwrap().id;
+                        let lines = model[file].take();
+                        staged.push(Staged { id, actor, before: vec![(file, lines.clone()), (to, None)] });
+                        model[to] = lines;
+                    }
+                    continue;
+                }
                 Step::UndoOwn(actor) => {
                     (staged.iter().rposition(|tx| tx.actor == actor), None, actor)
                 }
@@ -145,9 +175,10 @@ proptest! {
                     model[file] = lines;
                 }
             }
-            for (path, lines) in FILES.iter().zip(&model) {
+            for (file, (path, lines)) in FILES.iter().zip(&model).enumerate() {
                 let Some(buf) = workspace.buffers.get(Path::new(path)) else { continue };
-                prop_assert_eq!(buf.deleted, lines.is_none());
+                prop_assert_eq!(buf.deleted, lines.is_none() && file < ON_DISK);
+                prop_assert_eq!(buf.is_new() && buf.is_dirty(), lines.is_some() && file >= ON_DISK);
                 if let Some(lines) = lines {
                     prop_assert_eq!(text(&workspace, path), format!("{}\n", lines.join("\n")));
                 }

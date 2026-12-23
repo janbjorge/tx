@@ -229,6 +229,17 @@ fn a_removed_file_is_absent_in_the_view_only() {
 
 #[test]
 #[ignore = "run through scripts/run_e2e_linux.sh"]
+fn a_renamed_script_stays_executable() {
+    let dir = repo("renamed");
+    let files = vec![(PathBuf::from("bin/new.sh"), b"#!/bin/sh\nexit 7\n".to_vec())];
+    let view = ViewSpec::new(files, vec!["a.txt".into()], vec![".tx".into()]).expect("spec");
+    let view = view.with_modes([(PathBuf::from("bin/new.sh"), 0o755)].into());
+    let code = sandbox(&dir.0, "a").run(&view, &sh("test ! -e a.txt && bin/new.sh"), &[]);
+    assert_eq!(code, Ok(7));
+}
+
+#[test]
+#[ignore = "run through scripts/run_e2e_linux.sh"]
 fn view_is_disk_plus_staged_without_target_and_tx() {
     let dir = repo("view");
     let staged = spec(&[("a.txt", "A-staged\n"), ("new/c.txt", "C\n")]);

@@ -41,7 +41,7 @@ Rules:
 - Stage all planned edits across files in one tx exec program and keep them staged. Shared disk changes only at tx commit.
 - Build or test your staged edits with: tx run -- <cmd>. It sees disk plus your staged edits only, and keeps no output. If it fails, fix the staged edits and run it again.
 - Run tx commit [path...] only after your checks pass, or when a tool needs the real disk. Do not commit just to test: other agents build from disk.
-- Run `tx exec --help` for the calls (replace, delete, insert, move, create, delete_file). If tx rejects an edit, fix the program or report the error instead of bypassing tx.";
+- Run `tx exec --help` for the calls (replace, delete, insert, move, create, delete_file, rename_file). If tx rejects an edit, fix the program or report the error instead of bypassing tx.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum HookDecision {

@@ -1,7 +1,7 @@
 //! The files that a command sees on top of the repository: the view of one
 //! agent. It is pure data. A backend in another crate builds the view.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, PathBuf};
 
 /// Staged files to show over the repository, files that the view must not
@@ -11,6 +11,7 @@ pub struct ViewSpec {
     files: Vec<(PathBuf, Vec<u8>)>,
     removed: Vec<PathBuf>,
     hidden: Vec<String>,
+    modes: BTreeMap<PathBuf, u32>,
 }
 
 impl ViewSpec {
@@ -49,7 +50,20 @@ impl ViewSpec {
             files,
             removed,
             hidden,
+            modes: BTreeMap::new(),
         })
+    }
+
+    /// Give renamed files the mode that they had at their old path.
+    #[must_use]
+    pub fn with_modes(mut self, modes: BTreeMap<PathBuf, u32>) -> Self {
+        self.modes = modes;
+        self
+    }
+
+    #[must_use]
+    pub fn modes(&self) -> &BTreeMap<PathBuf, u32> {
+        &self.modes
     }
 
     #[must_use]

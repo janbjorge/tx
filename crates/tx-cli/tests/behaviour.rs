@@ -587,6 +587,34 @@ fn delete_file_refuses_a_symlink_and_a_protected_path() {
     assert_eq!(repo.read("real.txt"), "one\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn rename_file_keeps_the_mode_across_processes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let repo = Repo::new("rename-file");
+    repo.write("run.sh", "#!/bin/sh\necho hi\n");
+    let mode = fs::Permissions::from_mode(0o750);
+    fs::set_permissions(repo.dir.join("run.sh"), mode).expect("chmod");
+    let rename = |from: &str, to: &str| {
+        let program = format!("rename_file(\n    file=\"{from}\",\n    to=\"{to}\",\n)\n");
+        let out = repo.exec("bot-a", &program);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    };
+    rename("run.sh", "a.sh");
+    rename("a.sh", "bin/b.sh");
+    let undone = repo.ok("bot-a", &["undo"]);
+    assert_eq!(undone, "UNDONE tx#2\n");
+    rename("a.sh", "bin/c.sh");
+    let found = repo.run("bot-b", &["find", "echo"], None);
+    assert_eq!(text(&found), "bin/c.sh@v2\n2:echo hi\n");
+    repo.ok("bot-a", &["commit"]);
+    assert_eq!(repo.read("bin/c.sh"), "#!/bin/sh\necho hi\n");
+    let meta = fs::metadata(repo.dir.join("bin/c.sh")).expect("metadata");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o750);
+    assert!(!repo.dir.join("run.sh").exists() && !repo.dir.join("a.sh").exists());
+}
+
 #[test]
 fn find_from_stdin_says_when_its_input_was_cut() {
     let repo = Repo::new("cut-input");

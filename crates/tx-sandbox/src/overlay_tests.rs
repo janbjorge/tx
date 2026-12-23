@@ -273,6 +273,18 @@ fn a_removed_file_is_absent_and_can_be_made_again() {
 }
 
 #[test]
+fn a_renamed_file_has_the_mode_of_the_view() {
+    let lower = tmp();
+    small_lower(&lower.0);
+    let files = ["run.sh", "plain.sh"].map(|path| (PathBuf::from(path), b"x".to_vec()));
+    let modes = [(PathBuf::from("run.sh"), 0o750)].into();
+    let view = ViewSpec::new(files.to_vec(), Vec::new(), Vec::new()).unwrap();
+    let overlay = Overlay::new(&lower.0, &view.with_modes(modes)).unwrap();
+    assert_eq!(overlay.getattr("run.sh").unwrap().mode & 0o777, 0o750);
+    assert_eq!(overlay.getattr("plain.sh").unwrap().mode & 0o777, 0o644);
+}
+
+#[test]
 fn hidden_names_are_absent_at_the_top_level() {
     let lower = tmp();
     small_lower(&lower.0);

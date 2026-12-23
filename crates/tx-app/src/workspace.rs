@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tx_domain::block::{BlockKind, OutlineEntry, outline_block, outline_entries, select_block_in};
-use tx_domain::buffer::{Buffer, diff_deadline, sha256_hex};
+use tx_domain::buffer::{Buffer, FileStyle, diff_deadline, sha256_hex};
 use tx_domain::protocol::{Event, FileSummary, Response, TxSummary, WorkspaceView};
 use tx_domain::time::utc_text;
 
@@ -24,6 +24,9 @@ pub struct InverseSplice {
     pub start: usize,
     pub inserted_len: usize,
     pub removed_lines: Vec<String>,
+    /// The style of the file before a call that changed the whole file.
+    #[serde(default)]
+    pub style: Option<FileStyle>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -502,6 +505,9 @@ impl<S: FileStore> Workspace<S> {
                     actor,
                     target_id,
                 );
+                if let Some(style) = inv.style {
+                    buf.set_style(style);
+                }
             }
         }
         self.tx_log[idx].status = TxStatus::Reverted;
@@ -1003,6 +1009,44 @@ impl<S: FileStore> Workspace<S> {
         Ok(())
     }
 
+    /// Removing the old file of a rename while its new path stays staged
+    /// would leave the only copy in the state, and a reload drops that copy.
+    /// A path that is clean in between was renamed again, so follow it.
+    fn check_renames_whole(&self, targets: &[PathBuf]) -> Result<(), Response> {
+        let mut moved: BTreeSet<&PathBuf> = targets
+            .iter()
+            .filter(|rel| self.buffers.get(*rel).is_some_and(|buf| buf.deleted))
+            .collect();
+        for tx in &self.tx_log {
+            let Some(old) = tx.files.iter().find(|file| moved.contains(file)) else {
+                continue;
+            };
+            if tx.status != TxStatus::Staged {
+                continue;
+            }
+            for file in &tx.files {
+                match self.buffers.get(file) {
+                    Some(buf) if buf.is_dirty() => {
+                        if buf.mode.is_some() && !targets.contains(file) {
+                            return Err(Response::err(
+                                3,
+                                format!(
+                                    "{} is renamed to {}, which this commit leaves out; name both paths; nothing written\n",
+                                    old.display(),
+                                    file.display()
+                                ),
+                            ));
+                        }
+                    }
+                    _ => {
+                        moved.insert(file);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn staged_txs_on<'a>(
         &'a self,
         rel: &'a PathBuf,
@@ -1111,6 +1155,9 @@ impl<S: FileStore> Workspace<S> {
             if buf.deleted {
                 changes.removed.push(rel);
             } else if buf.is_dirty() {
+                if let Some(mode) = buf.mode {
+                    changes.modes.insert(rel.clone(), mode);
+                }
                 changes.files.push((rel, buf.to_bytes()));
             }
         }
@@ -1120,7 +1167,8 @@ impl<S: FileStore> Workspace<S> {
     /// Write the files, then remove the deleted ones. A failure between the
     /// two leaves a file too many and loses no text.
     fn write_changes(&self, changes: &Changes) -> Result<(), WriteAllError> {
-        self.store.write_all_atomic(&changes.files)?;
+        self.store
+            .write_all_atomic(&changes.files, &changes.modes)?;
         let mut written: Vec<PathBuf> = changes.files.iter().map(|(rel, _)| rel.clone()).collect();
         for rel in &changes.removed {
             if let Err(message) = self.store.remove(rel) {
@@ -1143,6 +1191,7 @@ impl<S: FileStore> Workspace<S> {
         let (added, removed) = buf.diff_line_counts(deadline);
         buf.disk_hash = disk_hash;
         buf.deleted = false;
+        buf.mode = None;
         buf.base_lines = std::sync::Arc::new(buf.lines.clone());
         buf.base_version = buf.version;
         buf.prune_history();
@@ -1197,12 +1246,12 @@ impl<S: FileStore> Workspace<S> {
             return self.nothing_to_commit(actor, json);
         }
 
-        if let Err(resp) = self.check_targets_contained(&targets) {
+        let checked = self
+            .check_targets_contained(&targets)
+            .and_then(|()| self.check_renames_whole(&targets))
+            .and_then(|()| self.check_targets_fresh(&targets));
+        if let Err(resp) = checked {
             return (resp, vec![]);
-        }
-
-        if let Err(stale_resp) = self.check_targets_fresh(&targets) {
-            return (stale_resp, vec![]);
         }
 
         let mut written = Vec::new();
@@ -1535,6 +1584,8 @@ fn json_response(payload: serde_json::Value) -> Response {
 #[derive(Default)]
 pub(crate) struct Changes {
     pub(crate) files: Vec<(PathBuf, Vec<u8>)>,
+    /// The mode of each renamed file.
+    pub(crate) modes: BTreeMap<PathBuf, u32>,
     pub(crate) removed: Vec<PathBuf>,
 }
 

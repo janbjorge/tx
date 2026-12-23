@@ -1668,6 +1668,195 @@ fn the_diff_of_a_deleted_file_ends_in_dev_null_for_each_filter() {
     }
 }
 
+// rename_file.
+
+fn rename_file(file: &str, to: &str) -> String {
+    call("rename_file", &[named("file", file), named("to", to)])
+}
+
+#[test]
+fn rename_file_stages_a_new_path_that_commit_writes() {
+    let (mut workspace, disk) = setup(&[("old.txt", "one\ntwo\n"), ("f.txt", WORDS)]);
+    let source = program(&[
+        rename_file("old.txt", "sub/new.txt"),
+        replace("f.txt", "alpha", "ALPHA"),
+    ]);
+    let response = run_ok(&mut workspace, &source);
+    let report = "OK tx#1 line 1: rename_file old.txt -> sub/new.txt@v2 (2 lines)\n";
+    assert!(response.output.starts_with(report), "{}", response.output);
+    let status = workspace.status(false).output;
+    assert_has(&status, &["  D old.txt@v2\n", "  M sub/new.txt@v2\n"]);
+    let listed = workspace.ls(&[], None, 10).output;
+    assert_eq!(listed, "f.txt@v2 dirty\nsub/new.txt@v2 new\n");
+    assert_eq!(disk.lock().unwrap().len(), 2);
+    // The new path takes edits like any other file.
+    run_ok(&mut workspace, &one(replace("sub/new.txt", "two", "TWO")));
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let disk = disk.lock().unwrap();
+    assert!(!disk.contains_key(Path::new("old.txt")));
+    assert_eq!(disk[Path::new("sub/new.txt")], b"one\nTWO\n");
+}
+
+#[test]
+fn rename_file_keeps_the_exact_bytes_and_undo_brings_the_file_back() {
+    let contents = [
+        "one\ntwo\n",
+        "no newline",
+        "a\r\nb\r\n",
+        "\u{feff}x\n",
+        "\u{feff}",
+        "",
+    ];
+    for content in contents {
+        let (mut workspace, disk) = setup(&[("old.txt", content)]);
+        for _ in 0..2 {
+            run_ok(&mut workspace, &one(rename_file("old.txt", "new.txt")));
+            assert_eq!(text(&workspace, "new.txt"), content);
+            let (undone, _) = workspace.undo(None, "agent");
+            assert_eq!(undone.exit_code, 0, "{}", undone.output);
+            assert_eq!(text(&workspace, "old.txt"), content);
+            for buf in workspace.buffers.values() {
+                assert!(!buf.is_dirty(), "{}", buf.rel_path.display());
+            }
+        }
+        run_ok(&mut workspace, &one(rename_file("old.txt", "new.txt")));
+        // The undone rename left no style behind for a new file.
+        run_ok(&mut workspace, &one(create("made.txt", "x")));
+        assert_eq!(text(&workspace, "made.txt"), "x\n");
+        let (response, _) = workspace.commit(&[], "agent", false, false);
+        assert_eq!(response.exit_code, 0, "{}", response.output);
+        let disk = disk.lock().unwrap();
+        assert_eq!(disk.len(), 2);
+        assert_eq!(disk[Path::new("new.txt")], content.as_bytes());
+        assert!(!workspace.buffers[Path::new("new.txt")].is_dirty());
+    }
+}
+
+#[test]
+fn a_create_after_an_undone_rename_has_the_style_of_a_new_file() {
+    let (mut workspace, _) = setup(&[("old.txt", "\u{feff}a\r\nb")]);
+    run_ok(&mut workspace, &one(rename_file("old.txt", "new.txt")));
+    assert_eq!(workspace.undo(None, "agent").0.exit_code, 0);
+    run_ok(&mut workspace, &one(create("new.txt", "x\ny")));
+    assert_eq!(text(&workspace, "new.txt"), "x\ny\n");
+}
+
+#[test]
+fn a_renamed_file_is_renamed_again_and_each_undo_steps_back() {
+    let (mut workspace, disk) = setup(&[("a.txt", "\u{feff}1\r\n2")]);
+    run_ok(&mut workspace, &one(rename_file("a.txt", "b.txt")));
+    run_ok(&mut workspace, &one(rename_file("b.txt", "c.txt")));
+    assert_eq!(workspace.ls(&[], None, 10).output, "c.txt@v2 new\n");
+    // Another file at the middle path does not change what the undo restores.
+    run_ok(&mut workspace, &one(create("b.txt", "x")));
+    assert_eq!(workspace.undo(None, "agent").0.exit_code, 0);
+    assert_eq!(workspace.undo(None, "agent").0.exit_code, 0);
+    assert_eq!(text(&workspace, "b.txt"), "\u{feff}1\r\n2");
+    run_ok(&mut workspace, &one(rename_file("b.txt", "c.txt")));
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    let disk = disk.lock().unwrap();
+    assert_eq!(disk.len(), 1);
+    assert_eq!(disk[Path::new("c.txt")], "\u{feff}1\r\n2".as_bytes());
+}
+
+#[test]
+fn a_commit_never_removes_the_old_file_without_the_new_one() {
+    let commit = |workspace: &mut Workspace<_>, paths: &[&str]| {
+        let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+        workspace.commit(&paths, "agent", false, false).0
+    };
+    let files = [("a.txt", "1\n"), ("gone.txt", "x\n")];
+    let (mut workspace, disk) = setup(&files);
+    run_ok(&mut workspace, &one(rename_file("a.txt", "b.txt")));
+    let refused = commit(&mut workspace, &["a.txt"]);
+    assert_eq!(refused.exit_code, 3, "{}", refused.output);
+    assert_has(
+        &refused.output,
+        &["a.txt is renamed to b.txt", "nothing written"],
+    );
+    // The new path can be renamed again, and the check follows it.
+    run_ok(&mut workspace, &one(rename_file("b.txt", "c.txt")));
+    let refused = commit(&mut workspace, &["a.txt"]);
+    assert_eq!(refused.exit_code, 3, "{}", refused.output);
+    assert_has(&refused.output, &["c.txt, which this commit leaves out"]);
+    assert_eq!(disk.lock().unwrap().len(), 2);
+    // A plain deletion commits alone, and so does the new half.
+    run_ok(
+        &mut workspace,
+        &one(call("delete_file", &[named("file", "gone.txt")])),
+    );
+    assert_eq!(commit(&mut workspace, &["gone.txt"]).exit_code, 0);
+    assert_eq!(commit(&mut workspace, &["c.txt"]).exit_code, 0);
+    assert_eq!(commit(&mut workspace, &["a.txt"]).exit_code, 0);
+    let disk = disk.lock().unwrap();
+    assert_eq!(disk.len(), 1);
+    assert_eq!(disk[Path::new("c.txt")], b"1\n");
+}
+
+#[test]
+fn rename_file_refuses_a_path_that_is_taken() {
+    let files = [("f.txt", WORDS), ("g.txt", "q\n")];
+    for (to, want) in [
+        ("g.txt", "g.txt exists"),
+        ("f.txt", "f.txt exists"),
+        ("F.txt", "F.txt exists"),
+        ("f.txt/sub", "f.txt/sub exists"),
+        (".git/x", "tx does not write"),
+    ] {
+        let (mut workspace, _) = setup(&files);
+        let output = assert_rejected(&mut workspace, &one(rename_file("f.txt", to)), 3);
+        assert_has(&output, &[want]);
+    }
+    let (mut workspace, _) = setup(&files);
+    let output = assert_rejected(&mut workspace, &one(rename_file("none", "to")), 3);
+    assert_has(&output, &["file none does not exist"]);
+    run_ok(&mut workspace, &one(delete_file("g.txt")));
+    let gone = run(&mut workspace, &one(rename_file("f.txt", "g.txt")));
+    assert_has(&gone.output, &["g.txt is deleted in staged tx#1 by agent"]);
+}
+
+#[test]
+fn rename_file_refuses_a_file_that_the_program_edits() {
+    let rename = rename_file("f.txt", "n.txt");
+    let edits = [
+        replace("f.txt", "alpha", "ALPHA"),
+        delete_file("f.txt"),
+        rename_file("f.txt", "m.txt"),
+    ];
+    for edit in edits {
+        for calls in [[edit.clone(), rename.clone()], [rename.clone(), edit]] {
+            let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+            let output = assert_rejected(&mut workspace, &program(&calls), 3);
+            assert_has(&output, &["change the same file, f.txt", "second program"]);
+        }
+    }
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let after = program(&[rename, replace("n.txt", "alpha", "ALPHA")]);
+    let output = assert_rejected(&mut workspace, &after, 3);
+    assert_has(
+        &output,
+        &[
+            "this program creates n.txt",
+            "edit a renamed file in a second program",
+        ],
+    );
+}
+
+#[test]
+fn rename_file_refuses_the_staged_work_of_another_actor() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let edit = one(replace("f.txt", "alpha", "ALPHA"));
+    assert_eq!(workspace.exec(&edit, "bob", "", false).0.exit_code, 0);
+    let response = run(&mut workspace, &one(rename_file("f.txt", "n.txt")));
+    assert_eq!(response.exit_code, 3, "{}", response.output);
+    assert_has(
+        &response.output,
+        &["f.txt has staged edits from tx#1 by bob"],
+    );
+}
+
 // Reports and diffs.
 
 #[test]

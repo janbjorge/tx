@@ -456,7 +456,7 @@ fn load_counters(conn: &Connection) -> Result<(u64, u64)> {
 /// Every buffer, or only the buffers of `paths`.
 fn load_buffers(conn: &Connection, paths: Option<&[PathBuf]>) -> Result<Vec<Buffer>> {
     const COLUMNS: &str = "SELECT rel_path, disk_hash, base_version, version, trailing_newline,
-                crlf, base_lines_json, lines_json, history_json, bom, deleted
+                crlf, base_lines_json, lines_json, history_json, bom, deleted, mode
          FROM buffers";
     let mut buffers = Vec::new();
     let Some(paths) = paths else {
@@ -504,6 +504,7 @@ fn buffer_from_row(row: &rusqlite::Row<'_>) -> Result<Buffer> {
         crlf: crlf != 0,
         bom: bom != 0,
         deleted: deleted != 0,
+        mode: row.get(11)?,
         disk_hash,
         base_version: u64::try_from(base_version_raw).unwrap_or(1),
         version: u64::try_from(version_raw).unwrap_or(1),
@@ -693,8 +694,8 @@ fn upsert_reads(
 
 const UPSERT_BUFFER: &str = "INSERT INTO buffers (
         rel_path, disk_hash, base_version, version, trailing_newline, crlf,
-        base_lines_json, lines_json, history_json, bom, at_ms, deleted
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        base_lines_json, lines_json, history_json, bom, at_ms, deleted, mode
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
      ON CONFLICT(rel_path) DO UPDATE SET
         disk_hash = excluded.disk_hash,
         base_version = excluded.base_version,
@@ -706,13 +707,14 @@ const UPSERT_BUFFER: &str = "INSERT INTO buffers (
         history_json = excluded.history_json,
         bom = excluded.bom,
         at_ms = excluded.at_ms,
-        deleted = excluded.deleted";
+        deleted = excluded.deleted,
+        mode = excluded.mode";
 
 /// The disk hash and the base version fix the base lines. A row with both
 /// unchanged keeps its stored base lines, so an edit skips that write.
 const UPDATE_BUFFER_KEEP_BASE: &str = "UPDATE buffers SET
         version = ?4, trailing_newline = ?5, crlf = ?6, lines_json = ?7,
-        history_json = ?8, at_ms = ?9, deleted = ?10
+        history_json = ?8, at_ms = ?9, deleted = ?10, bom = ?11, mode = ?12
      WHERE rel_path = ?1 AND disk_hash = ?2 AND base_version = ?3";
 
 fn upsert_buffers<'a, Iter>(conn: &Connection, buffers: Iter) -> Result<()>
@@ -752,6 +754,8 @@ where
             history_json,
             at_ms,
             deleted,
+            bom,
+            buf.mode,
         ])?;
         if updated == 1 {
             continue;
@@ -770,6 +774,7 @@ where
             bom,
             at_ms,
             deleted,
+            buf.mode,
         ])?;
     }
     Ok(())

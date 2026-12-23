@@ -29,6 +29,23 @@ pub struct ConflictError {
     pub viewport: String,
 }
 
+/// What a file has besides its lines. A rename keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStyle {
+    pub trailing_newline: bool,
+    pub crlf: bool,
+    pub bom: bool,
+    pub mode: Option<u32>,
+}
+
+/// The style of the file of a `create`.
+const NEW_STYLE: FileStyle = FileStyle {
+    trailing_newline: true,
+    crlf: false,
+    bom: false,
+    mode: None,
+};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -51,6 +68,10 @@ pub struct Buffer {
     /// with no lines is not deleted. No edit goes to such a buffer.
     #[serde(default)]
     pub deleted: bool,
+    /// The mode of the file that a staged rename brings to this path. Only
+    /// such a buffer has one, so a renamed file with no lines is dirty too.
+    #[serde(default)]
+    pub mode: Option<u32>,
     #[serde(default = "default_base_version")]
     pub base_version: u64,
     pub version: u64,
@@ -183,6 +204,7 @@ impl Buffer {
             bom,
             disk_hash: sha256_hex(bytes),
             deleted: false,
+            mode: None,
             base_version: 1,
             version: 1,
             history: Vec::new(),
@@ -196,11 +218,12 @@ impl Buffer {
             rel_path,
             base_lines: Arc::new(Vec::new()),
             lines: Vec::new(),
-            trailing_newline: true,
-            crlf: false,
-            bom: false,
+            trailing_newline: NEW_STYLE.trailing_newline,
+            crlf: NEW_STYLE.crlf,
+            bom: NEW_STYLE.bom,
             disk_hash: String::new(),
             deleted: false,
+            mode: NEW_STYLE.mode,
             base_version: 1,
             version: 1,
             history: Vec::new(),
@@ -213,7 +236,23 @@ impl Buffer {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.deleted || self.lines != *self.base_lines
+        self.deleted || self.mode.is_some() || self.lines != *self.base_lines
+    }
+
+    pub fn style(&self) -> FileStyle {
+        FileStyle {
+            trailing_newline: self.trailing_newline,
+            crlf: self.crlf,
+            bom: self.bom,
+            mode: self.mode,
+        }
+    }
+
+    pub fn set_style(&mut self, style: FileStyle) {
+        self.trailing_newline = style.trailing_newline;
+        self.crlf = style.crlf;
+        self.bom = style.bom;
+        self.mode = style.mode;
     }
 
     /// True when the history holds a delta of tx `tx_id`.
@@ -224,7 +263,7 @@ impl Buffer {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = String::new();
         // A file that holds only a BOM keeps it. Deleting all lines drops it.
-        if self.bom && !(self.lines.is_empty() && self.is_dirty()) {
+        if self.bom && (self.base_lines.is_empty() || !self.lines.is_empty()) {
             out.push(BOM);
         }
         out.push_str(&join_lines(&self.lines, self.trailing_newline, self.crlf));
@@ -674,7 +713,16 @@ impl Buffer {
     pub fn delete_file(&mut self, actor: &str, tx_id: u64) -> Vec<String> {
         let removed = self.apply_splice(1, self.lines.len(), Vec::new(), actor, tx_id);
         self.deleted = !self.is_new();
+        if self.is_new() {
+            self.set_style(NEW_STYLE);
+        }
         removed
+    }
+
+    /// Stage the file that a rename brings to this new path.
+    pub fn receive_file(&mut self, lines: Vec<String>, style: FileStyle, actor: &str, tx_id: u64) {
+        self.apply_splice(1, 0, lines, actor, tx_id);
+        self.set_style(style);
     }
 
     /// Undo tx `tx_id` by the splice of its inverse. Its delta is marked, so a
@@ -735,14 +783,15 @@ impl Buffer {
             self.crlf,
             deadline,
         );
+        let rel = self.rel_path.display();
+        // Only the extended form of git can name a file with no lines. The
+        // empty line ends its header, or git reads the next file into it.
+        if diff.is_empty() && (self.deleted || self.mode.is_some()) {
+            let change = if self.deleted { "deleted" } else { "new" };
+            return format!("diff --git a/{rel} b/{rel}\n{change} file mode 100644\n\n");
+        }
         if !self.deleted {
             return diff;
-        }
-        let rel = self.rel_path.display();
-        if diff.is_empty() {
-            // Only the extended form of git can name a file with no lines. The
-            // empty line ends its header, or git reads the next file into it.
-            return format!("diff --git a/{rel} b/{rel}\ndeleted file mode 100644\n\n");
         }
         diff.replacen(&format!("+++ b/{rel}\n"), "+++ /dev/null\n", 1)
     }

@@ -118,6 +118,7 @@ fn snapshot_roundtrip_preserves_buffers_and_log() {
                 start: 1,
                 inserted_len: 1,
                 removed_lines: vec!["alpha".into()],
+                style: None,
             }],
         }],
         reads: Vec::new(),
@@ -801,16 +802,19 @@ fn a_version_14_database_loads_its_buffers_as_not_deleted() {
         loaded.expect("snapshot exists").buffers.remove(0)
     };
     let mut buf = load(&store);
-    assert!(!buf.deleted && buf.lines.is_empty());
-    // The mark survives a save, on a row that exists and back again.
-    for deleted in [true, false] {
+    assert!(!buf.deleted && buf.mode.is_none() && buf.lines.is_empty());
+    // The marks survive a save, on a row that exists and back again.
+    for (deleted, mode) in [(true, None), (false, Some(0o755)), (false, None)] {
         buf.deleted = deleted;
+        buf.mode = mode;
+        buf.bom = mode.is_some();
         let mut delta = PersistDelta::default();
         delta
             .upsert_buffers
             .insert(buf.rel_path.clone(), buf.clone());
         store.apply_delta(&delta).expect("save");
-        assert_eq!(load(&store).deleted, deleted);
+        let saved = load(&store);
+        assert_eq!((saved.deleted, saved.style()), (deleted, buf.style()));
     }
     let _ = std::fs::remove_file(&path);
 }

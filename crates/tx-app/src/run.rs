@@ -58,7 +58,7 @@ pub fn run<F: FileStore, S: Store, B: Sandbox>(
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    let spec = ViewSpec::new(staged.files, staged.removed, hidden)?;
+    let spec = ViewSpec::new(staged.files, staged.removed, hidden)?.with_modes(staged.modes);
     let code = sandbox.run(&spec, cmd, env)?;
     record_run(store, actor, cmd, code);
     Ok(code)

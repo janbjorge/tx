@@ -29,7 +29,7 @@ Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and s
 | T13 | Not started | An `insert` with no blank line between two functions gives no note. 2026-12-15: 51 of the 247 wrong results of the Haiku XL run differ from the commit only in blank lines. |
 | T14 | Not started | There is no `tx report`. |
 | T23 | Done | 2026-12-23: `tx help replace`, `delete`, `insert`, `move` and `create` print one page each. A live run measured the shorter `tx exec --help` before it landed. |
-| T27 | Not started | There is no call that deletes a file. |
+| T27 | Started | 2026-12-23: `delete_file` and `rename_file` stage with the other edits of a program, and `tx undo` brings the file back. Not done: the live run of 30 corpus commits. |
 | T17 | Blocked | D2 is not met. It needs a live run of the full corpus on the call notation (T25). 2026-12-23: in [samples](research/bench/2026-12-23-xl-call/README.md), first-try was 89.9% (899/1000) for Haiku and 96.5% (193/200) for Sonnet. 2026-12-23: on 100 tasks in words, not in diffs, Haiku had 94 right with the first program accepted, and 99 right at the end. |
 | T18 | Not started | There is no man page and no completion script. The help shows the value of `TX_AGENT`, for example `[env: TX_AGENT=alice]`. |
 | T20 to T22 | Not started | T21 needs a new export, because 328714e removed `tx export`. |

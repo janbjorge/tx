@@ -59,8 +59,8 @@ Workflow:
   4. tx run -- cargo test              # test staged edits; disk stays unchanged
   5. tx commit                         # after the checks pass, write staged buffers to disk
 
-Program calls: replace, delete, insert, move, create, delete_file. See tx exec
---help, and tx help replace for more about one call.
+Program calls: replace, delete, insert, move, create, delete_file, rename_file.
+See tx exec --help, and tx help replace for more about one call.
 A program quotes whole lines of a file, without the line numbers.
 Review on demand: tx diff, tx status.
 Overview of a file: tx outline path [line] (indent folds; a line opens its fold).

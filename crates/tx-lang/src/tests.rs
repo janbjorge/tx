@@ -8,7 +8,7 @@ use crate::diagnostic::Diagnostic;
 const TRIPLE: &str = "\"\"\"";
 const SINGLE: &str = "'''";
 /// Each call form. `pattern` is the form of `replace` with `files`.
-const VERBS: [&str; 7] = [
+const VERBS: [&str; 8] = [
     "replace",
     "delete",
     "insert",
@@ -16,6 +16,7 @@ const VERBS: [&str; 7] = [
     "pattern",
     "create",
     "delete_file",
+    "rename_file",
 ];
 const FORMS: &str =
     "write replace(file, old, new) for whole lines, or replace(file, find, new) for a pattern";
@@ -38,13 +39,15 @@ fn arguments(verb: &str) -> Vec<(&'static str, String)> {
     let file = ("file", "    file=\"a.py\",\n".to_string());
     let old = ("old", block("old", &["x = 1"]));
     let new = ("new", block("new", &["x = 2"]));
+    let to = ("to", "    to=\"b.py\",\n".to_string());
     let after = ("after", block("after", &["import os"]));
     match verb {
         "replace" => vec![file, old, new],
         "delete" => vec![file, old],
         "delete_file" => vec![file],
         "insert" => vec![file, after, new],
-        "move" => vec![file, old, ("to", "    to=\"b.py\",\n".to_string()), after],
+        "move" => vec![file, old, to, after],
+        "rename_file" => vec![file, to],
         "pattern" => vec![
             ("files", "    files=[\"a.py\"],\n".to_string()),
             ("find", one("find", "x")),
@@ -504,7 +507,7 @@ fn a_lost_closing_line_never_takes_in_the_next_call() {
             }
         }
     }
-    assert_eq!(checked, 5 * 7 * 2);
+    assert_eq!(checked, 5 * 8 * 2);
 }
 
 #[test]
@@ -543,7 +546,7 @@ fn sub_is_not_a_call() {
     let help = error.help.unwrap().text;
     assert_eq!(
         help,
-        "the calls are replace, delete, insert, move, create and delete_file"
+        "the calls are replace, delete, insert, move, create, delete_file and rename_file"
     );
 }
 

@@ -114,6 +114,7 @@ fn verb() -> impl Strategy<Value = Verb> {
         replace_matches(),
         (path(), block()).prop_map(|(file, new)| Verb::Create { file, new }),
         path().prop_map(|file| Verb::DeleteFile { file }),
+        (path(), path()).prop_map(|(file, to)| Verb::RenameFile { file, to }),
     ]
 }
 
@@ -190,6 +191,10 @@ fn unnumbered(mut program: Program) -> Program {
                 clear(new);
             }
             Verb::DeleteFile { file } => clear(file),
+            Verb::RenameFile { file, to } => {
+                clear(file);
+                clear(to);
+            }
         }
     }
     program

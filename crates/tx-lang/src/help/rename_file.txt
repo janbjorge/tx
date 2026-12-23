@@ -1,0 +1,12 @@
+rename_file(file, to): give a whole file another path
+
+rename_file(
+    file="old_name.py",
+    to="pkg/new_name.py",
+)
+
+No file has the path in to yet. The file keeps its text and its mode, and tx makes
+the directories. tx commit writes the new path and removes the old one, and tx undo
+takes both back before that. No other call of the program may name the two paths:
+edit the file in a second program.
+Uses of the old name do not follow. Fix them with replace in the same program.

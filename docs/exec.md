@@ -185,22 +185,28 @@ Until the commit, the new file is a staged buffer. `tx peek` and later
 programs see it. The same program cannot edit it, so put all lines in the
 `create`.
 
-### delete_file
+### delete_file and rename_file
 
-`delete_file(file)` removes a whole file.
+`delete_file(file)` removes a whole file. `rename_file(file, to)` gives a
+file another path, and no file can have that path yet.
 
 ```text
 delete_file(
     file="src/old_slug.py",
 )
+rename_file(
+    file="src/text.py",
+    to="src/text/case.py",
+)
 ```
 
 The disk changes at `tx commit`, which writes new files before it removes
 old ones. Until then, `tx undo` takes the call back, and `tx run` shows the
-tree with the change.
+tree with the change. A renamed file keeps its bytes and its mode.
 
-No other call of the program can edit that file. Imports of the file do not
-follow; fix them with `replace` in the same program.
+No other call of the program can edit that file. To rename and edit a file,
+send two programs. Uses of the old name do not follow; fix them with
+`replace` in the same program.
 
 `tx` refuses the call if another agent has staged edits in the file, or if
 the path is a symlink.
@@ -273,8 +279,7 @@ conflict. [Exit codes](commands.md#exit-codes) lists every case.
 
 One call cannot edit several files, except `replace` with `files`. A pattern
 cannot stay inside one function. No call selects a block by its first line.
-`tx` cannot rename a file:
-[Limits](limits.md#delete-or-rename-a-whole-file) has the steps. The
-[decision record][adr] explains the design.
+No call renames or deletes a directory. The [decision record][adr] explains
+the design.
 
 [adr]: https://github.com/janbjorge/tx/blob/main/docs/adr/0011-edit-programs-use-a-strict-notation.md

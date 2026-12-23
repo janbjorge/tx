@@ -78,6 +78,7 @@ fn record(id: u64, path: &str) -> TxRecord {
             start: 1,
             inserted_len: 1,
             removed_lines: vec!["old".into()],
+            style: None,
         }],
     }
 }

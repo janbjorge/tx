@@ -60,6 +60,10 @@ pub enum Verb {
     DeleteFile {
         file: Arg<String>,
     },
+    RenameFile {
+        file: Arg<String>,
+        to: Arg<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

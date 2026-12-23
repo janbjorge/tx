@@ -57,13 +57,14 @@ Every match of a regular expression, in one file or several:
 Whole file:
   create(file, new)                make a new file
   delete_file(file)                remove the file
+  rename_file(file, to)            give the file the path in to
 
 The arguments are named, and in this order. Every call sees the files as they were
 before the program. It looks like Python, but tx only reads it: there are no
 variables, loops or comments.
 
-More about one call, with examples: tx help replace, delete, insert, move, create
-or delete_file
+More about one call, with examples: tx help replace, delete, insert, move, create,
+delete_file or rename_file
 
 Quote the heredoc delimiter (<<'TX'), or the shell changes $ and backslashes.
 Exit codes: 0 staged, 2 usage error, 3 program failed, 4 conflict, 5 I/O failure.

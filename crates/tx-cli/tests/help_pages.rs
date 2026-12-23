@@ -6,18 +6,20 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-const CALLS: [&str; 6] = [
+const CALLS: [&str; 7] = [
     "replace",
     "delete",
     "insert",
     "move",
     "create",
     "delete_file",
+    "rename_file",
 ];
 
 /// The files that the samples edit.
-const FILES: [(&str, &str); 7] = [
+const FILES: [(&str, &str); 8] = [
     ("old.py", "x = 1\n"),
+    ("old_name.py", "x = 1\n"),
     (
         "client.rs",
         "use std::fmt;\nfn unused() {\n}\n\nfn timeout(secs: u64) -> u64 {\n    secs\n}\n",

@@ -1,7 +1,7 @@
 use crate::persist::PersistDelta;
 use crate::workspace::WorkspaceSnapshot;
 use ignore::{WalkBuilder, WalkState};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Read as _, Write as _};
@@ -254,8 +254,14 @@ pub trait FileStore: Send + Sync {
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String>;
     /// Write all files, each atomically. An implementation may stage every
     /// file before it replaces any target, so a failed staging step changes
-    /// nothing. The default writes the files one by one, in order.
-    fn write_all_atomic(&self, files: &[(PathBuf, Vec<u8>)]) -> Result<(), WriteAllError> {
+    /// nothing. The default writes the files one by one, in order, and has
+    /// no modes. `modes` holds the mode of each renamed file; any other file
+    /// keeps the mode that it has.
+    fn write_all_atomic(
+        &self,
+        files: &[(PathBuf, Vec<u8>)],
+        _modes: &BTreeMap<PathBuf, u32>,
+    ) -> Result<(), WriteAllError> {
         let mut written = Vec::new();
         for (rel, bytes) in files {
             if let Err(message) = self.write_atomic(rel, bytes) {
@@ -271,6 +277,10 @@ pub trait FileStore: Send + Sync {
     /// resolved path of a link names its target.
     fn is_symlink(&self, _raw: &str) -> bool {
         false
+    }
+    /// The permission bits of a file on disk.
+    fn mode(&self, _rel: &Path) -> u32 {
+        0o644
     }
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf>;
 }
@@ -338,7 +348,12 @@ impl OsFileStore {
 
     /// Write a hidden temp file next to the target. The caller must pass it to
     /// `finish` or delete it.
-    fn write_temp(&self, rel: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    fn write_temp(
+        &self,
+        rel: &Path,
+        bytes: &[u8],
+        renamed_mode: Option<u32>,
+    ) -> Result<PathBuf, String> {
         let abs = self.root.join(rel);
         let pid = std::process::id();
         let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -347,7 +362,8 @@ impl OsFileStore {
         let tmp_name = format!(".tx-{pid}-{seq}.tx-tmp");
         let tmp_path = abs.with_file_name(tmp_name);
         // Create the temp file private, so a 0600 file never has a wider copy.
-        let mode = fs::metadata(&abs).map_or(0o666, |meta| meta.permissions().mode());
+        let mode = renamed_mode
+            .unwrap_or_else(|| fs::metadata(&abs).map_or(0o666, |meta| meta.permissions().mode()));
         let write_err =
             |err: std::io::Error| format!("failed writing temp file for {}: {err}", rel.display());
         // The file of a `create` can be in a directory that does not exist yet.
@@ -369,8 +385,11 @@ impl OsFileStore {
         if let Ok(meta) = fs::metadata(&abs) {
             let _ = std::os::unix::fs::chown(&tmp_path, Some(meta.uid()), Some(meta.gid()));
         }
-        if let Ok(meta) = fs::metadata(&abs)
-            && let Err(err) = fs::set_permissions(&tmp_path, meta.permissions())
+        let kept = renamed_mode
+            .map(fs::Permissions::from_mode)
+            .or_else(|| fs::metadata(&abs).ok().map(|meta| meta.permissions()));
+        if let Some(kept) = kept
+            && let Err(err) = fs::set_permissions(&tmp_path, kept)
         {
             let _ = fs::remove_file(&tmp_path);
             return Err(format!(
@@ -482,14 +501,18 @@ impl FileStore for OsFileStore {
     }
 
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
-        let tmp_path = self.write_temp(rel, bytes)?;
+        let tmp_path = self.write_temp(rel, bytes, None)?;
         self.finish(rel, &tmp_path)
     }
 
-    fn write_all_atomic(&self, files: &[(PathBuf, Vec<u8>)]) -> Result<(), WriteAllError> {
+    fn write_all_atomic(
+        &self,
+        files: &[(PathBuf, Vec<u8>)],
+        modes: &BTreeMap<PathBuf, u32>,
+    ) -> Result<(), WriteAllError> {
         let mut temps = Vec::new();
         for (rel, bytes) in files {
-            match self.write_temp(rel, bytes) {
+            match self.write_temp(rel, bytes, modes.get(rel).copied()) {
                 Ok(tmp_path) => temps.push(tmp_path),
                 Err(message) => {
                     for tmp_path in &temps {
@@ -546,6 +569,10 @@ impl FileStore for OsFileStore {
         fs::symlink_metadata(self.root.join(raw)).is_ok_and(|meta| meta.is_symlink())
     }
 
+    fn mode(&self, rel: &Path) -> u32 {
+        fs::metadata(self.root.join(rel)).map_or(0o644, |meta| meta.permissions().mode() & 0o7777)
+    }
+
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
         let roots: Vec<PathBuf> = if search_roots.is_empty() {
             vec![self.root.clone()]
@@ -574,7 +601,9 @@ impl FileStore for OsFileStore {
 #[cfg(test)]
 mod tests {
     use super::{FileStore, OsFileStore, TMP_COUNTER};
+    use std::collections::BTreeMap;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
 
@@ -607,7 +636,7 @@ mod tests {
         let dir = TempDir::new("new-parents");
         let store = OsFileStore::new(dir.path()).expect("init store");
         let files = vec![(PathBuf::from("a/b/new.txt"), b"one\n".to_vec())];
-        assert!(store.write_all_atomic(&files).is_ok());
+        assert!(store.write_all_atomic(&files, &BTreeMap::new()).is_ok());
         assert_eq!(
             fs::read(dir.path().join("a/b/new.txt")).expect("read"),
             b"one\n"
@@ -628,13 +657,31 @@ mod tests {
     }
 
     #[test]
+    fn write_all_atomic_gives_a_renamed_file_its_old_mode() {
+        let dir = TempDir::new("renamed-mode");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        for mode in [0o600, 0o755, 0o775] {
+            let old = PathBuf::from("old.sh");
+            fs::write(dir.path().join(&old), b"x\n").expect("write");
+            let permissions = fs::Permissions::from_mode(mode);
+            fs::set_permissions(dir.path().join(&old), permissions).expect("chmod");
+            assert_eq!(store.mode(&old), mode);
+            let new = PathBuf::from(format!("sub/{mode}.sh"));
+            let modes = BTreeMap::from([(new.clone(), mode)]);
+            let files = vec![(new.clone(), b"x\n".to_vec())];
+            assert!(store.write_all_atomic(&files, &modes).is_ok());
+            assert_eq!(store.mode(&new), mode);
+        }
+    }
+
+    #[test]
     fn write_all_atomic_accepts_a_file_name_near_the_limit() {
         let dir = TempDir::new("long-name");
         let store = OsFileStore::new(dir.path()).expect("init store");
         let name = format!("{}.txt", "n".repeat(246));
         assert_eq!(name.len(), 250);
         let files = vec![(PathBuf::from(&name), b"one\n".to_vec())];
-        assert!(store.write_all_atomic(&files).is_ok());
+        assert!(store.write_all_atomic(&files, &BTreeMap::new()).is_ok());
         assert_eq!(fs::read(dir.path().join(&name)).expect("read"), b"one\n");
     }
 
@@ -1116,7 +1163,9 @@ mod tests {
             (composed.clone(), b"one\n".to_vec()),
             (PathBuf::from("e\u{301}.txt"), b"two\n".to_vec()),
         ];
-        let err = store.write_all_atomic(&files).expect_err("twin must fail");
+        let err = store
+            .write_all_atomic(&files, &BTreeMap::new())
+            .expect_err("twin must fail");
         assert_eq!(err.written, vec![composed.clone()]);
         assert_eq!(fs::read(dir.path().join(composed)).expect("read"), b"one\n");
     }

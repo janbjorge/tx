@@ -69,6 +69,8 @@ struct Plan {
     matches: Vec<(usize, Vec<Origin>, String)>,
     /// Each `delete_file`, with the line count of its file.
     deletes: Vec<(Origin, usize)>,
+    /// Each `rename_file`: its old path and its new path.
+    renames: Vec<(Origin, Origin)>,
 }
 
 /// A call that tx refuses.
@@ -205,6 +207,7 @@ fn files_of(call: &Call) -> Vec<&Arg<String>> {
         | Verb::Insert { file, .. }
         | Verb::Create { file, .. }
         | Verb::DeleteFile { file } => vec![file],
+        Verb::RenameFile { file, to } => vec![file, to],
         Verb::Move { file, to, .. } => std::iter::once(file).chain(to).collect(),
         Verb::ReplaceMatches { files, .. } => files.iter().collect(),
     }
@@ -222,7 +225,7 @@ pub(crate) fn program_paths(source: &str) -> Option<Vec<String>> {
     Some(paths)
 }
 
-/// Whether the program has a `create`, which must see every staged new file.
+/// Whether the program makes a file, which must see every staged new file.
 pub(crate) fn program_creates(source: &str) -> bool {
     let Ok(program) = tx_lang::parse(source) else {
         return false;
@@ -230,7 +233,16 @@ pub(crate) fn program_creates(source: &str) -> bool {
     program
         .calls
         .iter()
-        .any(|call| matches!(call.verb, Verb::Create { .. }))
+        .any(|call| new_path(&call.verb).is_some())
+}
+
+/// The path at which a call makes a file.
+fn new_path(verb: &Verb) -> Option<&Arg<String>> {
+    match verb {
+        Verb::Create { file, .. } => Some(file),
+        Verb::RenameFile { to, .. } => Some(to),
+        _ => None,
+    }
 }
 
 /// A move whose `to` resolves to the path of its `file`.
@@ -240,10 +252,10 @@ fn to_is_file(to: &Arg<String>) -> Failure {
     Failure::new(3, Some(&to.value), diagnostic)
 }
 
-/// A call that edits the file that a `create` of the same program makes.
+/// A call that edits a file that an earlier call of the program makes.
 fn edits_new_file(file: &Arg<String>) -> Failure {
     let diagnostic = Diagnostic::new(file.line, format!("this program creates {}", file.value))
-        .help("write all lines of the new file in its `create`");
+        .help("write all lines of the new file in its `create`, or edit a renamed file in a second program");
     Failure::new(3, Some(&file.value), diagnostic)
 }
 
@@ -352,14 +364,17 @@ fn check_overlaps(plan: &mut Plan) -> Result<(), Failure> {
     Ok(())
 }
 
-/// No other call of the program may change a file that a call deletes: the
-/// deletion would drop its lines.
+/// No other call of the program may change a file that a call deletes or
+/// renames: the deletion would drop its lines.
 fn check_deletes(plan: &Plan) -> Result<(), Failure> {
-    for (deleted, _) in &plan.deletes {
+    let whole_files = || {
+        let deletes = plan.deletes.iter().map(|(origin, _)| origin);
+        deletes.chain(plan.renames.iter().map(|(from, _)| from))
+    };
+    for deleted in whole_files() {
         let ranges = plan.ranges.iter().map(|edit| &edit.origin);
         let gaps = plan.gaps.iter().map(|edit| &edit.origin);
-        let deletes = plan.deletes.iter().map(|(origin, _)| origin);
-        for other in ranges.chain(gaps).chain(deletes) {
+        for other in ranges.chain(gaps).chain(whole_files()) {
             if other.rel != deleted.rel || other.call == deleted.call {
                 continue;
             }
@@ -368,8 +383,11 @@ fn check_deletes(plan: &Plan) -> Result<(), Failure> {
                 "{} and {} change the same file, {}",
                 later.verb, earlier.verb, later.path
             );
-            let help = "stage the other call first, then delete the file in a second program";
-            return Err(collision(later, earlier, headline, help));
+            let help = format!(
+                "stage the other call first, then write {} in a second program",
+                deleted.verb
+            );
+            return Err(collision(later, earlier, headline, &help));
         }
     }
     Ok(())
@@ -464,7 +482,6 @@ impl<S: FileStore> Workspace<S> {
     }
 
     fn load_call_files(&mut self, call: &Call, loaded: &mut BTreeSet<PathBuf>) -> Option<Failure> {
-        let creates = matches!(call.verb, Verb::Create { .. });
         for file in files_of(call) {
             let rel = match self.store.resolve_rel_path(&file.value) {
                 Ok(rel) => rel,
@@ -473,7 +490,8 @@ impl<S: FileStore> Workspace<S> {
             if let Some(refusal) = write_refusal(&rel, &file.value) {
                 return Some(Failure::new(3, None, Diagnostic::new(file.line, refusal)));
             }
-            if creates {
+            // The new path is the last one that such a call names.
+            if new_path(&call.verb).is_some_and(|path| std::ptr::eq(path, file)) {
                 return self.open_new_file(rel, file, loaded);
             }
             if loaded.contains(&rel) {
@@ -502,9 +520,9 @@ impl<S: FileStore> Workspace<S> {
         None
     }
 
-    /// Give a `create` an empty buffer for its file. The file must exist
-    /// neither on disk nor in a staged `create`, and no other call of
-    /// the program may name it before.
+    /// Give a `create` or a `rename_file` an empty buffer for its new file. The
+    /// file must exist neither on disk nor in a staged tx, and no other
+    /// call of the program may name it before.
     fn open_new_file(
         &mut self,
         rel: PathBuf,
@@ -637,6 +655,13 @@ impl<S: FileStore> Workspace<S> {
                 plan.deletes
                     .push((site.origin("delete_file"), site.buf.lines.len()));
             }
+            Verb::RenameFile { file, to } => {
+                let from = self.site(at, file)?;
+                self.check_deletable(&from, actor)?;
+                let dest = self.site(at, to)?;
+                plan.renames
+                    .push((from.origin("rename_file"), dest.origin("rename_file")));
+            }
             Verb::Move {
                 file,
                 target,
@@ -729,7 +754,7 @@ impl<S: FileStore> Workspace<S> {
         if let Some(tx) = other {
             let headline = format!("{path} has staged edits from tx#{} by {}", tx.id, tx.actor);
             let diagnostic = Diagnostic::new(site.file.line, headline)
-                .help("let them commit or undo first, then delete the file");
+                .help("let them commit or undo first, then write the call again");
             return Err(site.reject(diagnostic));
         }
         if site.buf.lines.is_empty() {
@@ -791,6 +816,20 @@ impl<S: FileStore> Workspace<S> {
         }
         for (origin, _) in &plan.deletes {
             let rel = origin.rel.clone();
+            ops.push(EditOp::DeleteFile { rel });
+        }
+        for (from, to) in &plan.renames {
+            let buf = &self.buffers[&from.rel];
+            let mut style = buf.style();
+            if !buf.is_new() {
+                style.mode = Some(self.store.mode(&from.rel));
+            }
+            ops.push(EditOp::ReceiveFile {
+                rel: to.rel.clone(),
+                lines: buf.lines.clone(),
+                style,
+            });
+            let rel = from.rel.clone();
             ops.push(EditOp::DeleteFile { rel });
         }
         ops
@@ -922,6 +961,20 @@ impl<S: FileStore> Workspace<S> {
                 .filter(|(origin, _)| origin.call == index)
                 .map(|(origin, count)| {
                     let header = format!("delete_file {} (-{count})", self.tag(origin));
+                    (header, String::new())
+                })
+                .collect(),
+            Verb::RenameFile { .. } => plan
+                .renames
+                .iter()
+                .filter(|(from, _)| from.call == index)
+                .map(|(from, to)| {
+                    let count = self.buffers[&to.rel].lines.len();
+                    let header = format!(
+                        "rename_file {} -> {} ({count} lines)",
+                        from.path,
+                        self.tag(to)
+                    );
                     (header, String::new())
                 })
                 .collect(),

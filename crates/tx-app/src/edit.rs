@@ -2,7 +2,7 @@ use crate::store::FileStore;
 use crate::workspace::{InverseSplice, TxRecord, TxStatus, Workspace};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use tx_domain::buffer::{Buffer, ConflictError, diff_deadline};
+use tx_domain::buffer::{Buffer, ConflictError, FileStyle, diff_deadline};
 use tx_domain::protocol::{Event, Response, TxSummary};
 
 pub(crate) type OpErr = (i32, String, Option<String>);
@@ -32,12 +32,21 @@ pub(crate) enum EditOp {
     DeleteFile {
         rel: PathBuf,
     },
+    /// The file of a rename arrives at its new path.
+    ReceiveFile {
+        rel: PathBuf,
+        lines: Vec<String>,
+        style: FileStyle,
+    },
 }
 
 impl EditOp {
     fn rel(&self) -> &Path {
         match self {
-            Self::Splice { rel, .. } | Self::Insert { rel, .. } | Self::DeleteFile { rel } => rel,
+            Self::Splice { rel, .. }
+            | Self::Insert { rel, .. }
+            | Self::DeleteFile { rel }
+            | Self::ReceiveFile { rel, .. } => rel,
         }
     }
 }
@@ -207,8 +216,20 @@ impl<S: FileStore> Workspace<S> {
                     path: rel.to_path_buf(),
                     start: 1,
                     inserted_len: 0,
+                    style: Some(buf.style()),
                     removed_lines: buf.delete_file(actor, tx_id),
                 },
+                EditOp::ReceiveFile { lines, style, .. } => {
+                    let before = buf.style();
+                    buf.receive_file(lines.clone(), *style, actor, tx_id);
+                    InverseSplice {
+                        path: rel.to_path_buf(),
+                        start: 1,
+                        inserted_len: lines.len(),
+                        removed_lines: Vec::new(),
+                        style: Some(before),
+                    }
+                }
             };
             mark.1 = mark
                 .1
@@ -241,6 +262,7 @@ fn stage_splice(
         start,
         inserted_len,
         removed_lines,
+        style: None,
     })
 }
 
@@ -273,6 +295,7 @@ fn stage_insert(
         start: insert_at,
         inserted_len,
         removed_lines: Vec::new(),
+        style: None,
     })
 }
 

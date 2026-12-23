@@ -103,6 +103,10 @@ impl Sandbox for LinuxSandbox {
         let cache = self.root.join(".tx/cache").join(agent).join("target");
         let stamps = view_stamps(&self.root, &cache.with_file_name("view-mtimes"), spec)?;
         write_stage(&self.root, &stage, spec.files())?;
+        for (path, mode) in spec.modes() {
+            fs::set_permissions(stage.join(path), Permissions::from_mode(*mode))
+                .map_err(|error| format!("cannot set the mode of {}: {error}", path.display()))?;
+        }
 
         stamp_stage(&self.root, &stage, &stamps)?;
         let inherited = std::env::var_os("CARGO_TARGET_DIR");

@@ -1473,7 +1473,15 @@ fn the_diff_of_deleted_files_passes_git_apply() {
         ("empty.sh", ""),
         ("keep.txt", "one\n"),
     ];
+    let renamed = [
+        ("mv.txt", "sub/mv.txt", "a\r\nb"),
+        ("init.py", "sub/init.py", ""),
+    ];
     let mut program = String::new();
+    for (path, to, content) in renamed {
+        repo.write(path, content);
+        program.push_str(&["rename_file(file=\"", path, "\", to=\"", to, "\")\n"].concat());
+    }
     for (path, content) in files {
         repo.write(path, content);
         if ["run.sh", "empty.sh"].contains(&path) {
@@ -1497,6 +1505,10 @@ fn the_diff_of_deleted_files_passes_git_apply() {
     );
     for (path, _) in files {
         assert_eq!(repo.dir.join(path).exists(), path == "keep.txt", "{path}");
+    }
+    for (path, to, content) in renamed {
+        assert!(!repo.dir.join(path).exists(), "{path}");
+        assert_eq!(repo.read(to), content);
     }
 }
 
@@ -1721,6 +1733,7 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
         "  replace(file, find, new) ",
         "  create(file, new) ",
         "  delete_file(file) ",
+        "  rename_file(file, to) ",
         "\nTX\n",
     ] {
         assert!(help.contains(form), "{form}\n{help}");
@@ -1737,7 +1750,7 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
     assert!(top.contains("tx exec"), "{top}");
     assert!(
         top.contains(
-            "Program calls: replace, delete, insert, move, create, delete_file. See tx exec\n--help, and tx help replace for more about one call.\n"
+            "Program calls: replace, delete, insert, move, create, delete_file, rename_file.\nSee tx exec --help, and tx help replace for more about one call.\n"
         ),
         "{top}"
     );

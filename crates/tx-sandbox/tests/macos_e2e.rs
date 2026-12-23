@@ -274,6 +274,17 @@ fn a_removed_file_is_absent_in_the_view_only() {
 
 #[test]
 #[ignore = "mounts an NFS view: run through just run-e2e"]
+fn a_renamed_script_stays_executable() {
+    let repo = repo("renamed");
+    let files = vec![(PathBuf::from("bin/new.sh"), b"#!/bin/sh\nexit 7\n".to_vec())];
+    let view = ViewSpec::new(files, vec!["docs/guide.md".into()], Vec::new()).unwrap();
+    let view = view.with_modes([(PathBuf::from("bin/new.sh"), 0o755)].into());
+    let script = "! test -e docs/guide.md && bin/new.sh";
+    assert_eq!(run_view(&repo, "renamed", &view, script), Ok(7));
+}
+
+#[test]
+#[ignore = "mounts an NFS view: run through just run-e2e"]
 fn the_exit_code_passes_through() {
     let repo = repo("exit");
     assert_eq!(run_view(&repo, "exit", &spec(&[]), "exit 7").unwrap(), 7);

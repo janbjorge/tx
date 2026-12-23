@@ -10,13 +10,14 @@ use crate::diagnostic::Diagnostic;
 pub(super) const QUOTES: &str = "\"\"\"";
 pub(super) const SINGLE_QUOTES: &str = "'''";
 
-const VERBS: [&str; 6] = [
+const VERBS: [&str; 7] = [
     "replace",
     "delete",
     "insert",
     "move",
     "create",
     "delete_file",
+    "rename_file",
 ];
 /// The help for a `replace` that does not fit one of its two forms.
 const REPLACE_FORMS: &str =
@@ -189,6 +190,7 @@ fn order(verb: &str) -> (&'static [&'static str], &'static str) {
             "file, old, to, after or before or at",
         ),
         "delete_file" => (&["file"], "file"),
+        "rename_file" => (&["file", "to"], "file, to"),
         _ => (&["file", "new"], "file, new"),
     }
 }
@@ -718,6 +720,10 @@ fn build(verb: &str, args: Args, line: usize) -> Result<Verb, Diagnostic> {
     let file = args.file.ok_or_else(|| missing("file"))?;
     if verb == "delete_file" {
         return Ok(Verb::DeleteFile { file });
+    }
+    if verb == "rename_file" {
+        let to = args.to.ok_or_else(|| missing("to"))?;
+        return Ok(Verb::RenameFile { file, to });
     }
     if verb == "create" {
         let new = args.new.ok_or_else(|| missing("new"))?;

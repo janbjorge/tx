@@ -350,6 +350,11 @@ impl Overlay {
             for (path, data) in spec.files() {
                 overlay.stage(&mut state, &utf8(path)?, data)?;
             }
+            for (path, mode) in spec.modes() {
+                if let Some(Upper::File { attr, .. }) = state.upper.get_mut(&utf8(path)?) {
+                    attr.mode = *mode;
+                }
+            }
         }
         Ok(overlay)
     }
