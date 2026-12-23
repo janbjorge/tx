@@ -28,6 +28,7 @@ impl<S: FileStore> Workspace<S> {
         }
 
         let mut files = self.store.list_files(&roots);
+        files.retain(|rel| !self.buffers.get(rel).is_some_and(|buf| buf.deleted));
         let listed = files.len();
         for (rel, buf) in &self.buffers {
             let wanted = roots.is_empty() || roots.iter().any(|root| rel.starts_with(root));

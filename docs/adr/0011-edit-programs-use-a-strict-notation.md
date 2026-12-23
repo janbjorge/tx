@@ -32,6 +32,7 @@ delete(file, old)
 insert(file, after | before | at, new)
 move(file, old, [to,] after | before | at)
 create(file, new)
+delete_file(file)
 ```
 
 Arguments are always named and always in this order. `to` is only for a
@@ -74,8 +75,7 @@ other cases.
 
 `replace` has two forms. With `old`, or `start` and `end`, it changes whole
 lines in exactly one place of one file. With `find`, it changes each match
-of a regular expression. The verbs are `replace`, `delete`,
-`insert`, `move`, and `create`. A second verb `sub` had the pattern form
+of a regular expression. A second verb `sub` had the pattern form
 until 2026-12-23. `tx` refuses it like any unknown call.
 
 The reason is one verb for one idea: the arguments name the form. In 90
@@ -92,6 +92,22 @@ commits, 18 programs wrote `file="PATH"` with `find` and were refused. Every
 other call has `file`, so `find` now takes `file` too, and `files` for
 several files. A list with one path still works, and `tx` prints it as
 `file`.
+
+### Whole files
+
+`delete_file` removes a file. In the 35 repositories of the corpus, 3.6% of
+the commits (3,054 of 84,653) delete a file or rename it with no change.
+Before 2026-12-23 an agent used `rm` or `git mv` on the disk, so `tx run`
+could not test the change and `tx undo` could not take it back. The count
+script is not in the repository.
+
+- A separate name is safer than `delete(file)` with no `old`. That is the
+  error for a forgotten argument, and it must not delete a file.
+- A program has no other edit of a file that it deletes. Nobody would see
+  those lines.
+- A deletion drops lines that the program does not quote. `tx` therefore
+  refuses it while another actor has staged edits in the file, and checks
+  the whole file for changes since the last read.
 
 ### Why blocks keep the r
 

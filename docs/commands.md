@@ -62,6 +62,7 @@ the block kinds.
 
 `ls` prints one `path@vN` line per file and exits `1` on none.
 The suffix `dirty` marks staged edits, and `new` marks a staged new file.
+A file with a staged deletion is absent. `tx status` marks it with `D`.
 
 A path of `-` reads the lines that `find` and `ls` print:
 

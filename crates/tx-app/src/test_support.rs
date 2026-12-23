@@ -46,6 +46,11 @@ impl FileStore for MemStore {
         Ok(())
     }
 
+    fn remove(&self, rel: &Path) -> Result<(), String> {
+        self.files.lock().unwrap().remove(rel);
+        Ok(())
+    }
+
     fn list_files(&self, _search_roots: &[PathBuf]) -> Vec<PathBuf> {
         self.files.lock().unwrap().keys().cloned().collect()
     }

@@ -15,8 +15,9 @@ pub const HIDDEN_NAMES: [&str; 2] = ["target", ".tx"];
 
 /// Port: run a command on a view of the repository and return its exit
 /// code. An implementation shows `spec.files()` over the repository, hides
-/// `spec.hidden()`, and discards at exit every write that the command makes
-/// through the view. A write to a path outside the view is not blocked: the
+/// `spec.removed()` and `spec.hidden()`, and discards at exit every write
+/// that the command makes through the view. The command can create a removed
+/// file again. A write to a path outside the view is not blocked: the
 /// Linux view keeps the cargo home writable, and the macOS command is not
 /// confined.
 pub trait Sandbox {
@@ -48,17 +49,17 @@ pub fn run<F: FileStore, S: Store, B: Sandbox>(
     if let Some(snapshot) = loaded? {
         ws.restore_snapshot(snapshot);
     }
-    let staged: Vec<_> = ws
-        .view_files(actor)
-        .into_iter()
-        .filter(|(path, _)| !is_hidden(path))
-        .collect();
-    eprintln!("tx run: actor={actor}, staged={}", staged.len());
+    let mut staged = ws.view_changes(actor);
+    staged.files.retain(|(path, _)| !is_hidden(path));
+    staged.removed.retain(|path| !is_hidden(path));
+    let count = staged.files.len() + staged.removed.len();
+    eprintln!("tx run: actor={actor}, staged={count}");
     let hidden = HIDDEN_NAMES
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    let code = sandbox.run(&ViewSpec::new(staged, hidden)?, cmd, env)?;
+    let spec = ViewSpec::new(staged.files, staged.removed, hidden)?;
+    let code = sandbox.run(&spec, cmd, env)?;
     record_run(store, actor, cmd, code);
     Ok(code)
 }

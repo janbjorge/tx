@@ -1030,6 +1030,9 @@ impl FileStore for WalkSpy {
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
         self.inner.write_atomic(rel, bytes)
     }
+    fn remove(&self, rel: &Path) -> Result<(), String> {
+        self.inner.remove(rel)
+    }
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
         let conn = Connection::open(&self.db).expect("spy open");
         conn.busy_timeout(Duration::ZERO).expect("spy timeout");

@@ -10,7 +10,14 @@ use crate::diagnostic::Diagnostic;
 pub(super) const QUOTES: &str = "\"\"\"";
 pub(super) const SINGLE_QUOTES: &str = "'''";
 
-const VERBS: [&str; 5] = ["replace", "delete", "insert", "move", "create"];
+const VERBS: [&str; 6] = [
+    "replace",
+    "delete",
+    "insert",
+    "move",
+    "create",
+    "delete_file",
+];
 /// The help for a `replace` that does not fit one of its two forms.
 const REPLACE_FORMS: &str =
     "write replace(file, old, new) for whole lines, or replace(file, find, new) for a pattern";
@@ -181,6 +188,7 @@ fn order(verb: &str) -> (&'static [&'static str], &'static str) {
             &["file", "old|start", "to", "after|before|at"],
             "file, old, to, after or before or at",
         ),
+        "delete_file" => (&["file"], "file"),
         _ => (&["file", "new"], "file, new"),
     }
 }
@@ -204,8 +212,13 @@ fn form(verb: &str, pattern: bool) -> String {
     } else {
         ""
     };
+    let whole = if verb == "delete" {
+        "; to delete the whole file, write delete_file(file)"
+    } else {
+        ""
+    };
     format!(
-        "the arguments are {verb}({}), named and in this order{only}{span}",
+        "the arguments are {verb}({}), named and in this order{only}{span}{whole}",
         order(verb).1
     )
 }
@@ -703,6 +716,9 @@ fn build(verb: &str, args: Args, line: usize) -> Result<Verb, Diagnostic> {
         });
     }
     let file = args.file.ok_or_else(|| missing("file"))?;
+    if verb == "delete_file" {
+        return Ok(Verb::DeleteFile { file });
+    }
     if verb == "create" {
         let new = args.new.ok_or_else(|| missing("new"))?;
         return Ok(Verb::Create { file, new });

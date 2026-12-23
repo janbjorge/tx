@@ -8,7 +8,15 @@ use crate::diagnostic::Diagnostic;
 const TRIPLE: &str = "\"\"\"";
 const SINGLE: &str = "'''";
 /// Each call form. `pattern` is the form of `replace` with `files`.
-const VERBS: [&str; 6] = ["replace", "delete", "insert", "move", "pattern", "create"];
+const VERBS: [&str; 7] = [
+    "replace",
+    "delete",
+    "insert",
+    "move",
+    "pattern",
+    "create",
+    "delete_file",
+];
 const FORMS: &str =
     "write replace(file, old, new) for whole lines, or replace(file, find, new) for a pattern";
 
@@ -34,6 +42,7 @@ fn arguments(verb: &str) -> Vec<(&'static str, String)> {
     match verb {
         "replace" => vec![file, old, new],
         "delete" => vec![file, old],
+        "delete_file" => vec![file],
         "insert" => vec![file, after, new],
         "move" => vec![file, old, ("to", "    to=\"b.py\",\n".to_string()), after],
         "pattern" => vec![
@@ -185,6 +194,10 @@ fn a_missing_argument_is_refused() {
     }
     let start = [arguments("delete")[0].1.clone(), block("start", &["a"])];
     refused(&call("delete", &start), "delete has no argument end");
+    // A forgotten old must not delete the file.
+    let bare = refused(&call("delete", &start[..1]), "delete has no argument old");
+    let text = bare.to_string();
+    assert!(text.contains("write delete_file(file)"), "{text}");
 }
 
 #[test]
@@ -491,7 +504,7 @@ fn a_lost_closing_line_never_takes_in_the_next_call() {
             }
         }
     }
-    assert_eq!(checked, 5 * 6 * 2);
+    assert_eq!(checked, 5 * 7 * 2);
 }
 
 #[test]
@@ -530,7 +543,7 @@ fn sub_is_not_a_call() {
     let help = error.help.unwrap().text;
     assert_eq!(
         help,
-        "the calls are replace, delete, insert, move and create"
+        "the calls are replace, delete, insert, move, create and delete_file"
     );
 }
 

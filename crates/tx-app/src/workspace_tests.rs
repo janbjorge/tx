@@ -58,6 +58,11 @@ impl FileStore for MemFileStore {
         Ok(())
     }
 
+    fn remove(&self, rel: &Path) -> Result<(), String> {
+        self.files.lock().unwrap().remove(rel);
+        Ok(())
+    }
+
     fn list_files(&self, _search_roots: &[PathBuf]) -> Vec<PathBuf> {
         self.files.lock().unwrap().keys().cloned().collect()
     }
@@ -1382,6 +1387,13 @@ impl FileStore for FailingWriteStore {
         self.inner.write_atomic(rel, bytes)
     }
 
+    fn remove(&self, rel: &Path) -> Result<(), String> {
+        if self.fail_paths.contains(rel) {
+            return Err(self.error_message.clone());
+        }
+        self.inner.remove(rel)
+    }
+
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
         self.inner.list_files(search_roots)
     }
@@ -2228,6 +2240,10 @@ impl FileStore for RetargetStore {
 
     fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
         self.inner.write_atomic(rel, bytes)
+    }
+
+    fn remove(&self, rel: &Path) -> Result<(), String> {
+        self.inner.remove(rel)
     }
 
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {

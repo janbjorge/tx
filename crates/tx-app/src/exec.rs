@@ -67,6 +67,8 @@ struct Plan {
     /// Each pattern `replace`: the index of its call, its files, and the text of its
     /// `OK` line after the file names.
     matches: Vec<(usize, Vec<Origin>, String)>,
+    /// Each `delete_file`, with the line count of its file.
+    deletes: Vec<(Origin, usize)>,
 }
 
 /// A call that tx refuses.
@@ -201,7 +203,8 @@ fn files_of(call: &Call) -> Vec<&Arg<String>> {
         Verb::Replace { file, .. }
         | Verb::Delete { file, .. }
         | Verb::Insert { file, .. }
-        | Verb::Create { file, .. } => vec![file],
+        | Verb::Create { file, .. }
+        | Verb::DeleteFile { file } => vec![file],
         Verb::Move { file, to, .. } => std::iter::once(file).chain(to).collect(),
         Verb::ReplaceMatches { files, .. } => files.iter().collect(),
     }
@@ -349,6 +352,29 @@ fn check_overlaps(plan: &mut Plan) -> Result<(), Failure> {
     Ok(())
 }
 
+/// No other call of the program may change a file that a call deletes: the
+/// deletion would drop its lines.
+fn check_deletes(plan: &Plan) -> Result<(), Failure> {
+    for (deleted, _) in &plan.deletes {
+        let ranges = plan.ranges.iter().map(|edit| &edit.origin);
+        let gaps = plan.gaps.iter().map(|edit| &edit.origin);
+        let deletes = plan.deletes.iter().map(|(origin, _)| origin);
+        for other in ranges.chain(gaps).chain(deletes) {
+            if other.rel != deleted.rel || other.call == deleted.call {
+                continue;
+            }
+            let (later, earlier) = order(deleted, other);
+            let headline = format!(
+                "{} and {} change the same file, {}",
+                later.verb, earlier.verb, later.path
+            );
+            let help = "stage the other call first, then delete the file in a second program";
+            return Err(collision(later, earlier, headline, help));
+        }
+    }
+    Ok(())
+}
+
 fn gap_inside(gap: &GapEdit, range: &RangeEdit) -> Failure {
     let path = &gap.origin.path;
     let (start, end, at) = (range.start, range.end, gap.at);
@@ -485,13 +511,19 @@ impl<S: FileStore> Workspace<S> {
         file: &Arg<String>,
         loaded: &mut BTreeSet<PathBuf>,
     ) -> Option<Failure> {
+        if let Some(reason) = self.deleted_reason(&rel) {
+            let diagnostic = Diagnostic::new(file.line, reason)
+                .help("commit the deletion first, or undo it and edit the file");
+            return Some(Failure::new(3, Some(&file.value), diagnostic));
+        }
         let staged = self.buffers.get(&rel).is_some_and(Buffer::is_dirty);
         // A case-insensitive disk would map both paths to one file, so a case twin counts as taken.
         let key = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        // A deleted file is on disk until its commit, so it still takes its path.
         let new_paths = self
             .buffers
             .iter()
-            .filter(|(_, buf)| buf.is_new() && buf.is_dirty())
+            .filter(|(_, buf)| buf.is_new() && buf.is_dirty() || buf.deleted)
             .map(|(path, _)| path);
         let wanted = key(&rel);
         let mut twin = false;
@@ -541,7 +573,9 @@ impl<S: FileStore> Workspace<S> {
         if !failures.is_empty() {
             return Err(failures);
         }
-        check_overlaps(&mut plan).map_err(|failure| vec![failure])?;
+        check_deletes(&plan)
+            .and_then(|()| check_overlaps(&mut plan))
+            .map_err(|failure| vec![failure])?;
         Ok(plan)
     }
 
@@ -597,6 +631,12 @@ impl<S: FileStore> Workspace<S> {
                 plan.gaps
                     .push(site.gap_edit("create", 1, new.value.clone()));
             }
+            Verb::DeleteFile { file } => {
+                let site = self.site(at, file)?;
+                self.check_deletable(&site, actor)?;
+                plan.deletes
+                    .push((site.origin("delete_file"), site.buf.lines.len()));
+            }
             Verb::Move {
                 file,
                 target,
@@ -617,32 +657,43 @@ impl<S: FileStore> Workspace<S> {
                     .push(from.range_edit("move", (start, end), Vec::new()));
             }
             Verb::ReplaceMatches { files, find, new } => {
-                let mut sites = Vec::new();
-                let mut seen = BTreeSet::new();
-                for file in files {
-                    let site = self.site(at, file)?;
-                    if !seen.insert(site.rel.clone()) {
-                        return Err(path_twice(file));
-                    }
-                    sites.push(site);
-                }
-                let texts: Vec<_> = sites
-                    .iter()
-                    .map(|site| (site.file, site.buf.lines.as_slice()))
-                    .collect();
-                let planned = plan_matches(&texts, find, new)?;
-                for (site, runs) in sites.iter().zip(planned.files) {
-                    for (run, claim_only) in runs {
-                        let span = (run.start, run.last_line());
-                        let mut edit = site.range_edit("replace", span, run.new_lines);
-                        edit.claim_only = claim_only;
-                        plan.ranges.push(edit);
-                    }
-                }
-                let origins = sites.iter().map(|site| site.origin("replace")).collect();
-                plan.matches.push((index, origins, planned.summary));
+                self.plan_pattern(at, files, (find, new), plan)?;
             }
         }
+        Ok(())
+    }
+
+    fn plan_pattern(
+        &self,
+        at: (usize, usize),
+        files: &[Arg<String>],
+        (find, new): (&Arg<String>, &Arg<String>),
+        plan: &mut Plan,
+    ) -> Result<(), Failure> {
+        let mut sites = Vec::new();
+        let mut seen = BTreeSet::new();
+        for file in files {
+            let site = self.site(at, file)?;
+            if !seen.insert(site.rel.clone()) {
+                return Err(path_twice(file));
+            }
+            sites.push(site);
+        }
+        let texts: Vec<_> = sites
+            .iter()
+            .map(|site| (site.file, site.buf.lines.as_slice()))
+            .collect();
+        let planned = plan_matches(&texts, find, new)?;
+        for (site, runs) in sites.iter().zip(planned.files) {
+            for (run, claim_only) in runs {
+                let span = (run.start, run.last_line());
+                let mut edit = site.range_edit("replace", span, run.new_lines);
+                edit.claim_only = claim_only;
+                plan.ranges.push(edit);
+            }
+        }
+        let origins = sites.iter().map(|site| site.origin("replace")).collect();
+        plan.matches.push((at.0, origins, planned.summary));
         Ok(())
     }
 
@@ -658,9 +709,42 @@ impl<S: FileStore> Workspace<S> {
     ) -> Result<(usize, usize), Failure> {
         let (start, end) = locate::span(&site.buf.lines, target, verb, &site.file.value)
             .map_err(|diagnostic| site.reject(diagnostic))?;
-        if matches!(target, Target::Old(_)) {
-            return Ok((start, end));
+        if matches!(target, Target::Span { .. }) {
+            self.check_seen(site, (start, end), actor)?;
         }
+        Ok((start, end))
+    }
+
+    /// Refuse to delete the staged work of another actor, or lines that
+    /// another actor changed since the actor read the file. A symlink
+    /// resolves to its target, and that is not the file that the call names.
+    fn check_deletable(&self, site: &Site<'_>, actor: &str) -> Result<(), Failure> {
+        let path = &site.file.value;
+        if self.store.is_symlink(path) {
+            let diagnostic = Diagnostic::new(site.file.line, format!("{path} is a symlink"))
+                .help("write the path of the file that the link names");
+            return Err(site.reject(diagnostic));
+        }
+        let other = self.staged_txs_on(&site.rel).find(|tx| tx.actor != actor);
+        if let Some(tx) = other {
+            let headline = format!("{path} has staged edits from tx#{} by {}", tx.id, tx.actor);
+            let diagnostic = Diagnostic::new(site.file.line, headline)
+                .help("let them commit or undo first, then delete the file");
+            return Err(site.reject(diagnostic));
+        }
+        if site.buf.lines.is_empty() {
+            return Ok(());
+        }
+        self.check_seen(site, (1, site.buf.lines.len()), actor)
+    }
+
+    /// Refuse lines that another actor changed since the actor read them.
+    fn check_seen(
+        &self,
+        site: &Site<'_>,
+        (start, end): (usize, usize),
+        actor: &str,
+    ) -> Result<(), Failure> {
         let (seen, since) = if let Some(read) = self.last_read(actor, &site.rel) {
             (read, format!("your last read at v{read}"))
         } else {
@@ -675,8 +759,7 @@ impl<S: FileStore> Workspace<S> {
                 conflict.reason =
                     format!("{reason} since {since}; read the lines again before you write them");
                 site.conflict(conflict)
-            })?;
-        Ok((start, end))
+            })
     }
 
     /// Ops go bottom-up in one order for the whole file, so the first
@@ -705,6 +788,10 @@ impl<S: FileStore> Workspace<S> {
                     ops.push(self.range_op(range));
                 }
             }
+        }
+        for (origin, _) in &plan.deletes {
+            let rel = origin.rel.clone();
+            ops.push(EditOp::DeleteFile { rel });
         }
         ops
     }
@@ -829,6 +916,15 @@ impl<S: FileStore> Workspace<S> {
             Verb::Insert { .. } | Verb::Create { .. } => {
                 gaps.map(|gap| self.gap_report(plan, gap, None)).collect()
             }
+            Verb::DeleteFile { .. } => plan
+                .deletes
+                .iter()
+                .filter(|(origin, _)| origin.call == index)
+                .map(|(origin, count)| {
+                    let header = format!("delete_file {} (-{count})", self.tag(origin));
+                    (header, String::new())
+                })
+                .collect(),
             Verb::Move { .. } => {
                 let (Some(gap), Some(range)) = (gaps.next(), ranges.next()) else {
                     return Vec::new();

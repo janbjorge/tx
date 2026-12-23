@@ -531,6 +531,63 @@ x
 }
 
 #[test]
+fn delete_file_lives_across_processes_until_its_commit() {
+    let repo = Repo::new("delete-file");
+    repo.write("src/old.rs", "fn old() {}\n");
+    repo.write("empty.txt", "");
+    let program =
+        "delete_file(\n    file=\"src/old.rs\",\n)\ndelete_file(\n    file=\"empty.txt\",\n)\n";
+    let staged = repo.exec("bot-a", program);
+    assert_eq!(
+        text(&staged),
+        "OK tx#1 line 1: delete_file src/old.rs@v2 (-1)\nOK tx#1 line 4: delete_file empty.txt@v2 (-0)\n"
+    );
+    assert_eq!(repo.read("src/old.rs"), "fn old() {}\n");
+    let listed = repo.run("bot-b", &["ls"], None);
+    assert_eq!(text(&listed), "0 files\n");
+    let found = repo.run("bot-b", &["find", "old"], None);
+    assert_eq!(text(&found), "0 matches\n");
+    let peek = repo.run("bot-b", &["peek", "src/old.rs"], None);
+    assert_eq!(peek.status.code(), Some(3));
+    assert_eq!(
+        text(&peek),
+        "src/old.rs is deleted in staged tx#1 by bot-a\n"
+    );
+
+    repo.ok("bot-a", &["undo"]);
+    let back = repo.ok("bot-b", &["peek", "src/old.rs"]);
+    assert!(back.contains("1|fn old() {}\n"), "{back}");
+
+    assert_eq!(repo.exec("bot-a", program).status.code(), Some(0));
+    let committed = repo.ok("bot-a", &["commit"]);
+    assert!(committed.starts_with("COMMITTED 2 files: "), "{committed}");
+    assert!(!repo.dir.join("src/old.rs").exists());
+    assert!(!repo.dir.join("empty.txt").exists());
+    let again = repo.exec("bot-a", program);
+    assert!(text(&again).contains("file src/old.rs does not exist"));
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_file_refuses_a_symlink_and_a_protected_path() {
+    let repo = Repo::new("delete-refused");
+    repo.write("real.txt", "one\n");
+    repo.write(".git/config", "x\n");
+    std::os::unix::fs::symlink("real.txt", repo.dir.join("link.txt")).expect("symlink");
+    for (path, want) in [
+        ("link.txt", "link.txt is a symlink"),
+        (".git/config", "tx does not write '.git/config'"),
+        (".tx/state.db", "is inside .tx/"),
+        ("../x", "escapes workspace root"),
+    ] {
+        let out = repo.exec("bot-a", &format!("delete_file(\n    file=\"{path}\",\n)\n"));
+        assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+        assert!(text(&out).contains(want), "{}", text(&out));
+    }
+    assert_eq!(repo.read("real.txt"), "one\n");
+}
+
+#[test]
 fn find_from_stdin_says_when_its_input_was_cut() {
     let repo = Repo::new("cut-input");
     repo.write("a.txt", "hay\n");

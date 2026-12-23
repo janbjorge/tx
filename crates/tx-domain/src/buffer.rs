@@ -30,6 +30,10 @@ pub struct ConflictError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent fact about the file"
+)]
 pub struct Buffer {
     pub rel_path: PathBuf,
     /// Shared, because an edit never changes it: staging and persistence
@@ -43,6 +47,10 @@ pub struct Buffer {
     #[serde(default)]
     pub bom: bool,
     pub disk_hash: String,
+    /// The next commit removes the file. It has no lines then, but a file
+    /// with no lines is not deleted. No edit goes to such a buffer.
+    #[serde(default)]
+    pub deleted: bool,
     #[serde(default = "default_base_version")]
     pub base_version: u64,
     pub version: u64,
@@ -174,6 +182,7 @@ impl Buffer {
             crlf,
             bom,
             disk_hash: sha256_hex(bytes),
+            deleted: false,
             base_version: 1,
             version: 1,
             history: Vec::new(),
@@ -191,6 +200,7 @@ impl Buffer {
             crlf: false,
             bom: false,
             disk_hash: String::new(),
+            deleted: false,
             base_version: 1,
             version: 1,
             history: Vec::new(),
@@ -203,7 +213,7 @@ impl Buffer {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.lines != *self.base_lines
+        self.deleted || self.lines != *self.base_lines
     }
 
     /// True when the history holds a delta of tx `tx_id`.
@@ -659,6 +669,14 @@ impl Buffer {
         old_slice
     }
 
+    /// Stage the deletion of the file and return its lines. A file that is
+    /// not on disk yet needs no removal: with no lines it is clean again.
+    pub fn delete_file(&mut self, actor: &str, tx_id: u64) -> Vec<String> {
+        let removed = self.apply_splice(1, self.lines.len(), Vec::new(), actor, tx_id);
+        self.deleted = !self.is_new();
+        removed
+    }
+
     /// Undo tx `tx_id` by the splice of its inverse. Its delta is marked, so a
     /// rebase from a version before the edit passes through the pair unchanged.
     pub fn undo_splice(
@@ -670,6 +688,8 @@ impl Buffer {
         tx_id: u64,
     ) {
         self.apply_splice(start_1based, old_len, new_lines, actor, tx_id);
+        // No edit follows a deletion, so the first undo is the undo of it.
+        self.deleted = false;
         if let Some(delta) = self.history.last_mut() {
             delta.undo = true;
         }
@@ -707,14 +727,24 @@ impl Buffer {
         } else {
             (before.to_vec(), self.lines.clone())
         };
-        unified_line_diff(
+        let diff = unified_line_diff(
             &self.rel_path,
             &before,
             &after,
             self.trailing_newline,
             self.crlf,
             deadline,
-        )
+        );
+        if !self.deleted {
+            return diff;
+        }
+        let rel = self.rel_path.display();
+        if diff.is_empty() {
+            // Only the extended form of git can name a file with no lines. The
+            // empty line ends its header, or git reads the next file into it.
+            return format!("diff --git a/{rel} b/{rel}\ndeleted file mode 100644\n\n");
+        }
+        diff.replacen(&format!("+++ b/{rel}\n"), "+++ /dev/null\n", 1)
     }
 }
 

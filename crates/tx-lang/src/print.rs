@@ -61,6 +61,7 @@ fn print_verb(out: &mut Vec<String>, verb: &Verb) {
         Verb::Insert { .. } => "insert",
         Verb::Move { .. } => "move",
         Verb::Create { .. } => "create",
+        Verb::DeleteFile { .. } => "delete_file",
     };
     out.push(format!("{name}("));
     match verb {
@@ -108,6 +109,7 @@ fn print_verb(out: &mut Vec<String>, verb: &Verb) {
             out.push(string("file", file));
             block(out, "new", new);
         }
+        Verb::DeleteFile { file } => out.push(string("file", file)),
     }
     out.push(")".to_string());
 }

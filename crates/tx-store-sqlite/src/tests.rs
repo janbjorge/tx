@@ -780,6 +780,41 @@ fn reads_roundtrip_and_outlive_their_buffer() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[test]
+fn a_version_14_database_loads_its_buffers_as_not_deleted() {
+    let path = temp_db_path("upgrade_v14");
+    let conn = Connection::open(&path).expect("open raw");
+    conn.execute_batch(include_str!("../tests/fixtures/v13_schema.sql"))
+        .expect("build v13");
+    conn.execute_batch(V14_READ_HASH).expect("build v14");
+    conn.execute_batch(
+        "PRAGMA user_version = 14;
+        INSERT INTO buffers VALUES
+            ('a.rs', 'h', 1, 2, 1, 0, 0, '[\"x\"]', '[]', '[]', 5);",
+    )
+    .expect("seed v14 rows");
+    drop(conn);
+
+    let mut store = SqliteStore::open(&path).expect("upgrade");
+    let load = |store: &SqliteStore| {
+        let loaded = store.load_snapshot(LogDetail::Summary).expect("load");
+        loaded.expect("snapshot exists").buffers.remove(0)
+    };
+    let mut buf = load(&store);
+    assert!(!buf.deleted && buf.lines.is_empty());
+    // The mark survives a save, on a row that exists and back again.
+    for deleted in [true, false] {
+        buf.deleted = deleted;
+        let mut delta = PersistDelta::default();
+        delta
+            .upsert_buffers
+            .insert(buf.rel_path.clone(), buf.clone());
+        store.apply_delta(&delta).expect("save");
+        assert_eq!(load(&store).deleted, deleted);
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 /// The first tx that stored a read disk hash. A read of an older database
 /// has an empty hash, which means that it has none to compare.
 #[test]

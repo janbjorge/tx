@@ -1,0 +1,10 @@
+delete_file(file): remove a whole file
+
+delete_file(
+    file="old.py",
+)
+
+tx commit removes the file from disk, and tx undo brings it back before that. tx run
+shows the tree without the file. The call must be the only one in the program for
+that file. To remove some lines of a file, use delete(file, old).
+Imports of the file do not follow. Fix them with replace in the same program.

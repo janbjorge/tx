@@ -14,6 +14,7 @@ pub fn call_page(name: &str) -> Option<&'static str> {
         "insert" => include_str!("help/insert.txt"),
         "move" => include_str!("help/move.txt"),
         "create" => include_str!("help/create.txt"),
+        "delete_file" => include_str!("help/delete_file.txt"),
         _ => return None,
     })
 }

@@ -265,6 +265,13 @@ pub trait FileStore: Send + Sync {
         }
         Ok(())
     }
+    /// Remove a file. A file that is gone already is not an error.
+    fn remove(&self, rel: &Path) -> Result<(), String>;
+    /// True when the last name of the user path `raw` is a symlink. The
+    /// resolved path of a link names its target.
+    fn is_symlink(&self, _raw: &str) -> bool {
+        false
+    }
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf>;
 }
 
@@ -520,6 +527,25 @@ impl FileStore for OsFileStore {
         Ok(())
     }
 
+    fn remove(&self, rel: &Path) -> Result<(), String> {
+        let abs = self.root.join(rel);
+        match fs::remove_file(&abs) {
+            Err(err) if err.kind() != ErrorKind::NotFound => {
+                return Err(format!("cannot remove {}: {err}", rel.display()));
+            }
+            _ => {}
+        }
+        // Best effort: the file is gone, so a failed sync must not report a failure.
+        if let Some(dir) = abs.parent() {
+            let _ = fs::File::open(dir).and_then(|handle| handle.sync_all());
+        }
+        Ok(())
+    }
+
+    fn is_symlink(&self, raw: &str) -> bool {
+        fs::symlink_metadata(self.root.join(raw)).is_ok_and(|meta| meta.is_symlink())
+    }
+
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
         let roots: Vec<PathBuf> = if search_roots.is_empty() {
             vec![self.root.clone()]
@@ -586,6 +612,19 @@ mod tests {
             fs::read(dir.path().join("a/b/new.txt")).expect("read"),
             b"one\n"
         );
+    }
+
+    #[test]
+    fn remove_deletes_the_file_and_accepts_a_missing_one() {
+        let dir = TempDir::new("remove");
+        let store = OsFileStore::new(dir.path()).expect("init store");
+        fs::write(dir.path().join("a.txt"), b"one\n").expect("write");
+        fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        assert_eq!(store.remove(Path::new("a.txt")), Ok(()));
+        assert!(!dir.path().join("a.txt").exists());
+        assert_eq!(store.remove(Path::new("a.txt")), Ok(()));
+        let err = store.remove(Path::new("sub")).expect_err("a directory");
+        assert!(err.starts_with("cannot remove sub"), "{err}");
     }
 
     #[test]

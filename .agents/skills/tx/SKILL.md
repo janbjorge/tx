@@ -29,7 +29,8 @@ timeout = 60
 TX
 ```
 
-The calls are `replace`, `delete`, `insert`, `move`, and `create`.
+The calls are `replace`, `delete`, `insert`, `move`, `create`,
+and `delete_file`.
 `replace(file, find, new)` replaces each match of a regular expression.
 For several files, write `files=["a.py", "b.py"]` in place of `file`.
 Read `tx exec --help` before your first edit. Run `tx help <call>` for
@@ -71,9 +72,9 @@ and `tx <command> --help` lists the flags of one.
   program, and run `tx exec` again.
 - For parallel agents, share one `.tx/` root and set `TX_AGENT=<name>` on
   each command. Never use `git worktree`.
-- `tx exec` cannot delete or rename a whole file. Commit first, then use
-  `git rm` or `git mv`. Run `tx reload <path>` if `tx commit` says
-  `STALE`.
+- Delete a whole file with `delete_file(file)`, not with `rm`. To
+  rename one, commit first, then use `git mv`. Run `tx reload <path>`
+  if `tx commit` says `STALE`.
 - Before you edit a file that others touch, run `tx log <path>` to see
   who changed it and why.
 

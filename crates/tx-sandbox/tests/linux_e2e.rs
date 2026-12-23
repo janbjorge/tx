@@ -57,7 +57,7 @@ fn spec(files: &[(&str, &str)]) -> ViewSpec {
         .iter()
         .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()))
         .collect();
-    ViewSpec::new(staged, vec!["target".into(), ".tx".into()]).expect("spec")
+    ViewSpec::new(staged, Vec::new(), vec!["target".into(), ".tx".into()]).expect("spec")
 }
 
 fn sandbox(root: &Path, agent: &str) -> LinuxSandbox {
@@ -203,6 +203,28 @@ fn exit_code_passes_through() {
         sandbox(&dir.0, "a").run(&spec(&[]), &sh("exit 7"), &[]),
         Ok(7)
     );
+}
+
+#[test]
+#[ignore = "run through scripts/run_e2e_linux.sh"]
+fn a_removed_file_is_absent_in_the_view_only() {
+    let dir = repo("removed");
+    let before = snapshot(&dir.0);
+    let view = |removed: &[&str]| {
+        let removed = removed.iter().map(PathBuf::from).collect();
+        ViewSpec::new(Vec::new(), removed, vec![".tx".into()]).expect("spec")
+    };
+    let gone = view(&["a.txt", "sub/b.txt"]);
+    let script =
+        "test ! -e a.txt && test -z \"$(ls sub)\" && echo again > a.txt && cat a.txt && exit 7";
+    // The second run reads the mtime record that the first one wrote.
+    for _ in 0..2 {
+        assert_eq!(sandbox(&dir.0, "a").run(&gone, &sh(script), &[]), Ok(7));
+    }
+    let back = sandbox(&dir.0, "a").run(&view(&[]), &sh("cat a.txt sub/b.txt"), &[]);
+    assert_eq!(back, Ok(0));
+    assert_eq!(snapshot(&dir.0), before);
+    assert!(!stage_dir(&dir.0, "a").exists());
 }
 
 #[test]

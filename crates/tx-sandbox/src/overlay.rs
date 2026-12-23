@@ -316,7 +316,8 @@ fn is_dir(attr: &Attr) -> bool {
 }
 
 impl Overlay {
-    /// Staged files of the spec load into the upper layer; its hidden names are absent.
+    /// Staged files of the spec load into the upper layer; its removed files and hidden
+    /// names are absent.
     pub fn new(lower: &Path, spec: &ViewSpec) -> io::Result<Self> {
         let meta = fs::metadata(lower)?;
         if !meta.is_dir() {
@@ -336,13 +337,18 @@ impl Overlay {
             owner: (meta.uid(), meta.gid()),
             state: Mutex::new(state),
         };
+        let utf8 = |path: &'_ Path| {
+            path.to_str()
+                .map(str::to_string)
+                .ok_or_else(|| io::Error::other("view path is not UTF-8"))
+        };
         {
             let mut state = overlay.lock();
+            for path in spec.removed() {
+                overlay.drop_entry(&mut state, &utf8(path)?);
+            }
             for (path, data) in spec.files() {
-                let rel = path
-                    .to_str()
-                    .ok_or_else(|| io::Error::other("view path is not UTF-8"))?;
-                overlay.stage(&mut state, rel, data)?;
+                overlay.stage(&mut state, &utf8(path)?, data)?;
             }
         }
         Ok(overlay)

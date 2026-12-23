@@ -25,15 +25,20 @@ impl<S: FileStore> Workspace<S> {
 pub(crate) fn filter_diff_for_path(diff: &str, rel: &Path) -> String {
     let target_header = format!("--- a/{}\n", rel.display());
     let target_plus_header = format!("+++ b/{}\n", rel.display());
+    // The header of a deleted file with no lines, which has no hunk.
+    let target_git_header = format!("diff --git a/{0} b/{0}\n", rel.display());
     let mut out = String::new();
     let mut keep = false;
     let mut lines = diff.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
         if line.starts_with("--- a/")
             && let Some(next_line) = lines.peek()
-            && next_line.starts_with("+++ b/")
+            && (next_line.starts_with("+++ b/") || *next_line == "+++ /dev/null\n")
         {
-            keep = line == target_header && *next_line == target_plus_header;
+            keep = line == target_header
+                && (*next_line == target_plus_header || *next_line == "+++ /dev/null\n");
+        } else if line.starts_with("diff --git a/") {
+            keep = line == target_git_header;
         }
         if keep {
             out.push_str(line);

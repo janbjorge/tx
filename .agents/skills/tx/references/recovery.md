@@ -92,11 +92,14 @@ Do not `touch` the path first.
 
 ## Delete or rename a whole file
 
-`tx exec` cannot delete or rename a whole file.
-Run `tx commit` for the file first, then use `git rm`, `git mv`,
-`rm`, or `mv`.
-A file that is gone but has staged edits fails `tx commit` with exit
-`4` and `STALE`.
+Delete a file with `delete_file(file)` in `tx exec`.
+The disk changes at `tx commit`, and `tx undo` takes the call back before
+that.
+To rename a file, run `tx commit` for it first, then use `git mv` or
+`mv`.
+For a binary file or a directory, use `git rm` or `rm`.
+If something else removed a file with staged edits, `tx commit` fails
+with exit `4` and `STALE`.
 Run `tx reload <path>` to drop those edits, then stage them again at
 the new path.
 

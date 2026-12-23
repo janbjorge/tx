@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tx_domain::view::ViewSpec;
 
 /// The agent name becomes a path part, so it must stay one.
 pub(crate) fn check_agent(agent: &str) -> Result<(), String> {
@@ -82,17 +83,21 @@ pub(crate) fn chosen_target(
 /// Build tools skip a source whose mtime is not newer than their output. A view
 /// shows staged content that can go away again, so the disk mtime alone is too
 /// old then. The record keeps, for each path ever staged, its last content in a
-/// view and when that content changed. Returns the mtimes that the view must
-/// show instead of the disk mtimes.
+/// view and when that content changed. A removed file has no content. Returns
+/// the mtimes that the view must show instead of the disk mtimes.
 pub(crate) fn view_stamps(
     root: &Path,
     record: &Path,
-    files: &[(PathBuf, Vec<u8>)],
+    spec: &ViewSpec,
 ) -> Result<Vec<(PathBuf, SystemTime)>, String> {
     let mut seen = read_record(record);
     let mut staged = BTreeMap::new();
-    for (path, data) in files {
-        staged.insert(path.as_path(), data);
+    for (path, data) in spec.files() {
+        staged.insert(path.as_path(), Some(data));
+        seen.entry(path.clone()).or_default();
+    }
+    for path in spec.removed() {
+        staged.insert(path.as_path(), None);
         seen.entry(path.clone()).or_default();
     }
     let now = SystemTime::now()
@@ -103,7 +108,7 @@ pub(crate) fn view_stamps(
     for (path, (hash, changed)) in seen {
         let disk = root.join(&path);
         let content = match staged.get(path.as_path()) {
-            Some(data) => Some((*data).clone()),
+            Some(data) => data.cloned(),
             // The read of a FIFO blocks until a writer comes.
             None if disk.is_file() => fs::read(&disk).ok(),
             None => None,
@@ -116,7 +121,7 @@ pub(crate) fn view_stamps(
         let disk_is_older = fs::metadata(&disk)
             .and_then(|meta| meta.modified())
             .is_ok_and(|modified| modified < shown);
-        if staged.contains_key(path.as_path()) || content.is_some() && disk_is_older {
+        if content.is_some() && (staged.contains_key(path.as_path()) || disk_is_older) {
             stamps.push((path.clone(), shown));
         }
         if let Some(path) = path.to_str() {
@@ -176,6 +181,12 @@ mod tests {
         dir
     }
 
+    fn spec(files: &[&str], removed: &[&str]) -> ViewSpec {
+        let files = files.iter().map(|path| (path.into(), b"staged".to_vec()));
+        let removed = removed.iter().map(PathBuf::from);
+        ViewSpec::new(files.collect(), removed.collect(), Vec::new()).unwrap()
+    }
+
     #[test]
     fn an_agent_name_must_stay_one_path_part() {
         assert!(check_agent("w4").is_ok());
@@ -226,14 +237,29 @@ mod tests {
     fn a_file_that_left_the_staged_set_still_looks_changed() {
         let dir = scratch("stamps");
         let record = dir.join("view-mtimes");
-        let path = PathBuf::from("a.rs");
-        fs::write(dir.join(&path), "disk").unwrap();
-        let staged = [(path.clone(), b"staged".to_vec())];
+        fs::write(dir.join("a.rs"), "disk").unwrap();
+        let staged = spec(&["a.rs"], &[]);
         let first = view_stamps(&dir, &record, &staged).unwrap();
         assert_eq!(view_stamps(&dir, &record, &staged).unwrap(), first);
-        let undone = view_stamps(&dir, &record, &[]).unwrap();
+        let undone = view_stamps(&dir, &record, &spec(&[], &[])).unwrap();
         assert!(undone[0].1 > first[0].1, "{undone:?} {first:?}");
-        assert_eq!(view_stamps(&dir, &record, &[]).unwrap(), undone);
+        assert_eq!(view_stamps(&dir, &record, &spec(&[], &[])).unwrap(), undone);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_removed_file_has_no_stamp_and_looks_changed_when_it_comes_back() {
+        let dir = scratch("stamp-removed");
+        let record = dir.join("view-mtimes");
+        fs::write(dir.join("a.rs"), "disk").unwrap();
+        let first = view_stamps(&dir, &record, &spec(&["a.rs"], &[])).unwrap();
+        // A stamp would put the disk file back into the Linux view.
+        assert_eq!(
+            view_stamps(&dir, &record, &spec(&[], &["a.rs"])),
+            Ok(vec![])
+        );
+        let back = view_stamps(&dir, &record, &spec(&[], &[])).unwrap();
+        assert!(back[0].1 > first[0].1, "{back:?} {first:?}");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -241,8 +267,7 @@ mod tests {
     fn a_recorded_path_that_became_a_fifo_does_not_block_the_run() {
         let dir = scratch("stamp-fifo");
         let record = dir.join("view-mtimes");
-        let staged = [(PathBuf::from("pipe"), b"staged".to_vec())];
-        view_stamps(&dir, &record, &staged).unwrap();
+        view_stamps(&dir, &record, &spec(&["pipe"], &[])).unwrap();
         let made = std::process::Command::new("mkfifo")
             .arg(dir.join("pipe"))
             .status()
@@ -251,7 +276,7 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let root = dir.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(view_stamps(&root, &record, &[]));
+            let _ = sender.send(view_stamps(&root, &record, &spec(&[], &[])));
         });
         let stamps = receiver.recv_timeout(Duration::from_secs(5));
         assert_eq!(stamps.expect("must not block").unwrap(), []);

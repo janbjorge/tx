@@ -27,7 +27,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 const IDLE_ROW_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// The schema version that `schema.sql` creates.
-const SCHEMA_VERSION: u32 = 14;
+const SCHEMA_VERSION: u32 = 15;
 
 const SCHEMA: &str = include_str!("../migrations/schema.sql");
 
@@ -35,6 +35,7 @@ const V11_TX_TIME: &str = include_str!("../migrations/v11_tx_time.sql");
 const V12_RENAME: &str = include_str!("../migrations/v12_rename.sql");
 const V12_COPY: &str = include_str!("../migrations/v12_copy.sql");
 const V14_READ_HASH: &str = include_str!("../migrations/v14_read_hash.sql");
+const V15_DELETED: &str = include_str!("../migrations/v15_deleted.sql");
 
 /// A saved read: actor, file, version, and the disk hash it showed.
 type ReadRow = (String, PathBuf, u64, String);
@@ -414,7 +415,8 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             // new schema, and copy their rows across.
             11 => &[V11_TX_TIME, V12_RENAME, SCHEMA, V12_COPY],
             12 => &[V12_RENAME, SCHEMA, V12_COPY],
-            13 => &[V14_READ_HASH],
+            13 => &[V14_READ_HASH, V15_DELETED],
+            14 => &[V15_DELETED],
             current if current > SCHEMA_VERSION => bail!(
                 "sqlite state has schema version {current}, but this tx knows version {SCHEMA_VERSION}; upgrade tx"
             ),
@@ -454,7 +456,7 @@ fn load_counters(conn: &Connection) -> Result<(u64, u64)> {
 /// Every buffer, or only the buffers of `paths`.
 fn load_buffers(conn: &Connection, paths: Option<&[PathBuf]>) -> Result<Vec<Buffer>> {
     const COLUMNS: &str = "SELECT rel_path, disk_hash, base_version, version, trailing_newline,
-                crlf, base_lines_json, lines_json, history_json, bom
+                crlf, base_lines_json, lines_json, history_json, bom, deleted
          FROM buffers";
     let mut buffers = Vec::new();
     let Some(paths) = paths else {
@@ -486,6 +488,7 @@ fn buffer_from_row(row: &rusqlite::Row<'_>) -> Result<Buffer> {
     let lines_json: Option<String> = row.get(7)?;
     let history_json: String = row.get(8)?;
     let bom: i64 = row.get(9)?;
+    let deleted: i64 = row.get(10)?;
     let base_lines: Vec<String> = serde_json::from_str(&base_lines_json)?;
     // A clean buffer stores no lines: they equal its base lines.
     let lines: Vec<String> = match lines_json {
@@ -500,6 +503,7 @@ fn buffer_from_row(row: &rusqlite::Row<'_>) -> Result<Buffer> {
         trailing_newline: trailing_newline != 0,
         crlf: crlf != 0,
         bom: bom != 0,
+        deleted: deleted != 0,
         disk_hash,
         base_version: u64::try_from(base_version_raw).unwrap_or(1),
         version: u64::try_from(version_raw).unwrap_or(1),
@@ -687,34 +691,36 @@ fn upsert_reads(
     Ok(())
 }
 
+const UPSERT_BUFFER: &str = "INSERT INTO buffers (
+        rel_path, disk_hash, base_version, version, trailing_newline, crlf,
+        base_lines_json, lines_json, history_json, bom, at_ms, deleted
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+     ON CONFLICT(rel_path) DO UPDATE SET
+        disk_hash = excluded.disk_hash,
+        base_version = excluded.base_version,
+        version = excluded.version,
+        trailing_newline = excluded.trailing_newline,
+        crlf = excluded.crlf,
+        base_lines_json = excluded.base_lines_json,
+        lines_json = excluded.lines_json,
+        history_json = excluded.history_json,
+        bom = excluded.bom,
+        at_ms = excluded.at_ms,
+        deleted = excluded.deleted";
+
+/// The disk hash and the base version fix the base lines. A row with both
+/// unchanged keeps its stored base lines, so an edit skips that write.
+const UPDATE_BUFFER_KEEP_BASE: &str = "UPDATE buffers SET
+        version = ?4, trailing_newline = ?5, crlf = ?6, lines_json = ?7,
+        history_json = ?8, at_ms = ?9, deleted = ?10
+     WHERE rel_path = ?1 AND disk_hash = ?2 AND base_version = ?3";
+
 fn upsert_buffers<'a, Iter>(conn: &Connection, buffers: Iter) -> Result<()>
 where
     Iter: IntoIterator<Item = &'a Buffer>,
 {
-    let mut stmt = conn.prepare_cached(
-        "INSERT INTO buffers (
-            rel_path, disk_hash, base_version, version, trailing_newline, crlf,
-            base_lines_json, lines_json, history_json, bom, at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT(rel_path) DO UPDATE SET
-            disk_hash = excluded.disk_hash,
-            base_version = excluded.base_version,
-            version = excluded.version,
-            trailing_newline = excluded.trailing_newline,
-            crlf = excluded.crlf,
-            base_lines_json = excluded.base_lines_json,
-            lines_json = excluded.lines_json,
-            history_json = excluded.history_json,
-            bom = excluded.bom,
-            at_ms = excluded.at_ms",
-    )?;
-    // The disk hash and the base version fix the base lines. A row with
-    // both unchanged keeps its stored base lines, so an edit skips that write.
-    let mut keep_base = conn.prepare_cached(
-        "UPDATE buffers SET
-            version = ?4, trailing_newline = ?5, crlf = ?6, lines_json = ?7, history_json = ?8, at_ms = ?9
-         WHERE rel_path = ?1 AND disk_hash = ?2 AND base_version = ?3",
-    )?;
+    let mut stmt = conn.prepare_cached(UPSERT_BUFFER)?;
+    let mut keep_base = conn.prepare_cached(UPDATE_BUFFER_KEEP_BASE)?;
     let at_ms = now_ms();
     for buf in buffers {
         debug_assert!(
@@ -727,6 +733,7 @@ where
         let trailing_newline = i64::from(buf.trailing_newline);
         let crlf = i64::from(buf.crlf);
         let bom = i64::from(buf.bom);
+        let deleted = i64::from(buf.deleted);
         // A clean buffer stores no lines: they equal its base lines.
         let lines_json = if buf.is_dirty() {
             Some(serde_json::to_string(&buf.lines)?)
@@ -744,6 +751,7 @@ where
             lines_json,
             history_json,
             at_ms,
+            deleted,
         ])?;
         if updated == 1 {
             continue;
@@ -761,6 +769,7 @@ where
             history_json,
             bom,
             at_ms,
+            deleted,
         ])?;
     }
     Ok(())

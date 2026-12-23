@@ -185,6 +185,26 @@ Until the commit, the new file is a staged buffer. `tx peek` and later
 programs see it. The same program cannot edit it, so put all lines in the
 `create`.
 
+### delete_file
+
+`delete_file(file)` removes a whole file.
+
+```text
+delete_file(
+    file="src/old_slug.py",
+)
+```
+
+The disk changes at `tx commit`, which writes new files before it removes
+old ones. Until then, `tx undo` takes the call back, and `tx run` shows the
+tree with the change.
+
+No other call of the program can edit that file. Imports of the file do not
+follow; fix them with `replace` in the same program.
+
+`tx` refuses the call if another agent has staged edits in the file, or if
+the path is a symlink.
+
 ## Targets and places
 
 | Argument | Selects |
@@ -253,7 +273,7 @@ conflict. [Exit codes](commands.md#exit-codes) lists every case.
 
 One call cannot edit several files, except `replace` with `files`. A pattern
 cannot stay inside one function. No call selects a block by its first line.
-`tx` cannot rename or delete a whole file:
+`tx` cannot rename a file:
 [Limits](limits.md#delete-or-rename-a-whole-file) has the steps. The
 [decision record][adr] explains the design.
 

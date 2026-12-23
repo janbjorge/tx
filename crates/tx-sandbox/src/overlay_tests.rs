@@ -36,7 +36,7 @@ fn spec(files: &[(&str, &str)]) -> ViewSpec {
         .iter()
         .map(|(path, data)| (PathBuf::from(path), data.as_bytes().to_vec()))
         .collect();
-    ViewSpec::new(files, vec!["target".into(), ".tx".into()]).unwrap()
+    ViewSpec::new(files, Vec::new(), vec!["target".into(), ".tx".into()]).unwrap()
 }
 
 fn open(lower: &Path, files: &[(&str, &str)]) -> Overlay {
@@ -248,6 +248,24 @@ fn a_staged_file_shadows_the_lower_one_and_creates_parents() {
     assert_eq!(text(&overlay, "new/dir/f.txt"), "fresh");
     assert_eq!(names(&overlay, "new"), ["dir"]);
     assert_eq!(names(&overlay, "src"), ["deep", "lib.rs", "main.rs", "up"]);
+    assert_eq!(
+        fs::read_to_string(lower.0.join("src/lib.rs")).unwrap(),
+        "// lib\n"
+    );
+}
+
+#[test]
+fn a_removed_file_is_absent_and_can_be_made_again() {
+    let lower = tmp();
+    small_lower(&lower.0);
+    let removed = ["src/lib.rs", "gone/before.rs"].map(PathBuf::from).to_vec();
+    let view = ViewSpec::new(Vec::new(), removed, Vec::new()).unwrap();
+    let overlay = Overlay::new(&lower.0, &view).unwrap();
+    assert_eq!(overlay.getattr("src/lib.rs"), Err(Error::NotFound));
+    assert_eq!(names(&overlay, "src"), ["deep", "main.rs", "up"]);
+    assert_eq!(overlay.getattr("gone"), Err(Error::NotFound));
+    overlay.create("src/lib.rs", 0o644).unwrap();
+    assert_eq!(text(&overlay, "src/lib.rs"), "");
     assert_eq!(
         fs::read_to_string(lower.0.join("src/lib.rs")).unwrap(),
         "// lib\n"

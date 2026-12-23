@@ -103,7 +103,7 @@ fn spec(files: &[(&str, &str)]) -> ViewSpec {
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    ViewSpec::new(files, hidden).unwrap()
+    ViewSpec::new(files, Vec::new(), hidden).unwrap()
 }
 
 fn command(script: &str) -> Vec<String> {
@@ -250,6 +250,26 @@ fn writes_in_the_view_never_reach_the_disk() {
     assert_eq!(snapshot(&repo.root), before);
     assert!(!repo.root.join("created.txt").exists());
     assert!(!repo.root.join("made").exists());
+}
+
+#[test]
+#[ignore = "mounts an NFS view: run through just run-e2e"]
+fn a_removed_file_is_absent_in_the_view_only() {
+    let repo = repo("removed");
+    let view = |removed: &[&str]| {
+        let removed = removed.iter().map(PathBuf::from).collect();
+        ViewSpec::new(Vec::new(), removed, Vec::new()).unwrap()
+    };
+    let gone = view(&["docs/guide.md"]);
+    let script = "! test -e docs/guide.md && test -z \"$(ls docs)\" && \
+                  git status --porcelain docs | grep -q '^ D docs/guide.md$'";
+    // The second run reads the mtime record that the first one wrote.
+    for _ in 0..2 {
+        assert_eq!(run_view(&repo, "removed", &gone, script), Ok(0));
+    }
+    let back = run_view(&repo, "removed", &view(&[]), "test -e docs/guide.md");
+    assert_eq!(back, Ok(0));
+    assert_eq!(read(&repo.root.join("docs/guide.md")), "guide\n");
 }
 
 #[test]

@@ -1,4 +1,4 @@
--- The state schema, version 14. Times are Unix milliseconds.
+-- The state schema, version 15. Times are Unix milliseconds.
 
 -- The ids that tx hands out. They only grow, so no id comes back after
 -- its rows are pruned.
@@ -11,7 +11,7 @@ INSERT INTO counters (id, next_tx_id, state_seq) VALUES (1, 1, 0);
 
 -- One row per open file. lines_json is NULL when the lines equal the base
 -- lines. at_ms is when a request last saved the row; an idle clean row is
--- dropped.
+-- dropped. deleted is 1 when the next commit removes the file.
 CREATE TABLE buffers (
     rel_path TEXT PRIMARY KEY,
     disk_hash TEXT NOT NULL,
@@ -23,7 +23,8 @@ CREATE TABLE buffers (
     base_lines_json TEXT NOT NULL,
     lines_json TEXT,
     history_json TEXT NOT NULL,
-    at_ms INTEGER NOT NULL
+    at_ms INTEGER NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX buffers_at_ms ON buffers (at_ms);
 

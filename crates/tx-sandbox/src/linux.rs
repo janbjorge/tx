@@ -101,12 +101,9 @@ impl Sandbox for LinuxSandbox {
         let _ = fs::remove_dir_all(&stage);
         let _guard = StageGuard(stage.clone());
         let cache = self.root.join(".tx/cache").join(agent).join("target");
-        let stamps = view_stamps(
-            &self.root,
-            &cache.with_file_name("view-mtimes"),
-            spec.files(),
-        )?;
+        let stamps = view_stamps(&self.root, &cache.with_file_name("view-mtimes"), spec)?;
         write_stage(&self.root, &stage, spec.files())?;
+
         stamp_stage(&self.root, &stage, &stamps)?;
         let inherited = std::env::var_os("CARGO_TARGET_DIR");
         // Outside the repository the view is read-only, so the cache dir is bound writable.
@@ -127,6 +124,7 @@ impl Sandbox for LinuxSandbox {
             with_proc,
             cargo_home().as_deref(),
         ));
+        command.extend(remove_first(&self.root, spec.removed()));
         command.extend(cmd.iter().cloned());
         let env = target_env(env, &cache, inherited);
         Ok(supervisor::run(&command, &self.root, &env))
@@ -318,10 +316,37 @@ fn write_stage(root: &Path, stage: &Path, files: &[(PathBuf, Vec<u8>)]) -> Resul
     Ok(())
 }
 
+/// A shell that removes the files in the view and then becomes the command.
+/// The stage cannot hold the whiteouts: in a container the temp dir is often
+/// an overlay, and an overlay refuses to make one.
+fn remove_first(root: &Path, removed: &[PathBuf]) -> Vec<String> {
+    if removed.is_empty() {
+        return Vec::new();
+    }
+    let mut script = String::from("rm -f --");
+    for path in removed {
+        let path = root.join(path).display().to_string();
+        script.push_str(" '");
+        script.push_str(&path.replace('\'', r"'\''"));
+        script.push('\'');
+    }
+    script.push_str(" && exec \"$@\"");
+    ["/bin/sh", "-c", &script, "sh"].map(String::from).to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn removed_files_go_before_the_command_with_quoted_names() {
+        let root = Path::new("/r");
+        assert_eq!(remove_first(root, &[]), Vec::<String>::new());
+        let command = remove_first(root, &["a b".into(), "it's".into()]);
+        let script = r#"rm -f -- '/r/a b' '/r/it'\''s' && exec "$@""#;
+        assert_eq!(command, ["/bin/sh", "-c", script, "sh"]);
+    }
 
     struct TempDir(PathBuf);
 

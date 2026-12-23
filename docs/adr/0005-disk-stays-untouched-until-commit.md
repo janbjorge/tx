@@ -1,6 +1,6 @@
 # ADR-0005: Commit writes source files
 
-Status: Accepted 2026-12-09; revised 2026-12-17
+Status: Accepted 2026-12-09; revised 2026-12-23
 
 ## Context
 
@@ -19,7 +19,9 @@ source files.
 
 `tx commit [path...]` writes selected dirty buffers to disk.
 It first writes a hidden temporary file for each file in its directory.
-It then replaces each target through an atomic rename.
+It then replaces each target through an atomic rename. Last, it removes the
+files that a staged edit deletes, so a failure can leave a file too many
+and loses no text.
 `tx diff` prints the staged changes as a unified patch.
 
 Commit is atomic per file, not across all selected files. If a later

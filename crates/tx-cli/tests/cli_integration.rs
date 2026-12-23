@@ -1457,6 +1457,49 @@ fn diff_output_passes_git_apply() {
     assert_eq!(repo.read("empty.txt"), "hello\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn the_diff_of_deleted_files_passes_git_apply() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let repo = TestRepo::new("diff-deleted");
+    let files = [
+        ("text.txt", "one\ntwo\n"),
+        ("open.txt", "no newline"),
+        ("crlf.txt", "a\r\nb\r\n"),
+        ("bom.txt", "\u{feff}x\n"),
+        ("empty.txt", ""),
+        ("run.sh", "echo\n"),
+        ("empty.sh", ""),
+        ("keep.txt", "one\n"),
+    ];
+    let mut program = String::new();
+    for (path, content) in files {
+        repo.write(path, content);
+        if ["run.sh", "empty.sh"].contains(&path) {
+            let mode = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(repo.dir.join(path), mode).expect("chmod");
+        }
+        if path != "keep.txt" {
+            program.push_str(&["delete_file(\n    file=\"", path, "\",\n)\n"].concat());
+        }
+    }
+    init_git_repo(&repo);
+    let staged = repo.run(&["exec"], Some(&program));
+    assert_eq!(staged.status.code(), Some(0), "{}", reply_str(&staged));
+    let diff = repo.run(&["diff"], None);
+    fs::write(repo.dir.join(".git/staged.patch"), reply_str(&diff)).expect("write patch");
+    let apply = run_git(&repo.dir, &["apply", ".git/staged.patch"]);
+    assert!(
+        apply.status.success(),
+        "git apply failed: {}",
+        String::from_utf8_lossy(&apply.stderr)
+    );
+    for (path, _) in files {
+        assert_eq!(repo.dir.join(path).exists(), path == "keep.txt", "{path}");
+    }
+}
+
 const MOVE_AND_IMPORT_PROGRAM: &str = r#"move(
     file="pipeline.py",
     start=r"""
@@ -1676,7 +1719,8 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
         "  move(file, old, after) ",
         "  move(file, old, to, after) ",
         "  replace(file, find, new) ",
-        "  create(file, new)\n",
+        "  create(file, new) ",
+        "  delete_file(file) ",
         "\nTX\n",
     ] {
         assert!(help.contains(form), "{form}\n{help}");
@@ -1693,7 +1737,7 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
     assert!(top.contains("tx exec"), "{top}");
     assert!(
         top.contains(
-            "Program calls: replace, delete, insert, move, create. See tx exec --help, and\ntx help replace for more about one call.\n"
+            "Program calls: replace, delete, insert, move, create, delete_file. See tx exec\n--help, and tx help replace for more about one call.\n"
         ),
         "{top}"
     );

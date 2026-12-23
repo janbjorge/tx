@@ -1,6 +1,7 @@
 use super::*;
 use crate::store::FileStore;
 use crate::test_support::{MemStore, assert_nothing_staged, run, setup, text};
+use crate::workspace::TxStatus;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -1202,6 +1203,10 @@ impl FileStore for ReadLogStore {
         self.inner.write_atomic(rel, bytes)
     }
 
+    fn remove(&self, rel: &Path) -> Result<(), String> {
+        self.inner.remove(rel)
+    }
+
     fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
         self.inner.list_files(search_roots)
     }
@@ -1422,6 +1427,245 @@ fn undo_of_a_create_leaves_no_file_to_write() {
     assert!(!disk.lock().unwrap().contains_key(Path::new("src/new.txt")));
     run_ok(&mut workspace, &one(new_file()));
     assert_eq!(text(&workspace, "src/new.txt"), "one\ntwo\n");
+}
+
+// delete_file.
+
+fn delete_file(file: &str) -> String {
+    call("delete_file", &[named("file", file)])
+}
+
+#[test]
+fn delete_file_stages_a_deletion_that_commit_writes() {
+    let (mut workspace, disk) = setup(&[("old.txt", "one\ntwo\n"), ("f.txt", WORDS)]);
+    let source = program(&[delete_file("old.txt"), replace("f.txt", "alpha", "ALPHA")]);
+    let response = run_ok(&mut workspace, &source);
+    assert!(
+        response
+            .output
+            .starts_with("OK tx#1 line 1: delete_file old.txt@v2 (-2)\n"),
+        "{}",
+        response.output
+    );
+    assert!(disk.lock().unwrap().contains_key(Path::new("old.txt")));
+    let listed = workspace.ls(&[], None, 10).output;
+    assert_eq!(listed, "f.txt@v2 dirty\n");
+    let (found, _) = workspace.find("one|ALPHA", &[], 10, "agent", &[], 0);
+    assert_eq!(found.output, "f.txt@v2\n1:ALPHA\n");
+    let status = workspace.status(false).output;
+    assert_has(&status, &["  D old.txt@v2\n", "  M f.txt@v2\n"]);
+    let (response, _) = workspace.commit(&[], "agent", false, true);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    assert_has(&response.output, &["\"lines_removed\": 3"]);
+    assert_eq!(disk.lock().unwrap().len(), 1);
+    assert_eq!(workspace.tx_log[0].status, TxStatus::Committed);
+    // The path is free again, and no old version comes back.
+    run_ok(&mut workspace, &one(create("old.txt", "new")));
+    assert!(workspace.buffers[Path::new("old.txt")].base_version > 1);
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    assert_eq!(disk.lock().unwrap()[Path::new("old.txt")], b"new\n");
+}
+
+#[test]
+fn undo_of_delete_file_brings_the_exact_file_back() {
+    for content in ["one\ntwo\n", "no newline", "a\r\nb\r\n", "\u{feff}x\n", ""] {
+        let (mut workspace, disk) = setup(&[("old.txt", content)]);
+        run_ok(&mut workspace, &one(delete_file("old.txt")));
+        assert!(workspace.buffers[Path::new("old.txt")].is_dirty());
+        let (undone, _) = workspace.undo(None, "agent");
+        assert_eq!(undone.exit_code, 0, "{}", undone.output);
+        assert_eq!(text(&workspace, "old.txt"), content);
+        assert!(!workspace.buffers[Path::new("old.txt")].is_dirty());
+        let (peeked, _) = workspace.peek("old.txt", None, None, None, "agent");
+        assert_eq!(peeked.exit_code, 0, "{}", peeked.output);
+        assert_eq!(
+            disk.lock().unwrap()[Path::new("old.txt")],
+            content.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn commit_removes_an_empty_file() {
+    let (mut workspace, disk) = setup(&[("old.txt", "")]);
+    run_ok(&mut workspace, &one(delete_file("old.txt")));
+    assert_eq!(
+        workspace.diff(None, None, None).output,
+        "diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n\n"
+    );
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.output, "COMMITTED 1 files: old.txt\n");
+    assert!(disk.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_deleted_file_takes_no_read_edit_or_create() {
+    let (mut workspace, _) = setup(&[("old.txt", "one\n")]);
+    run_ok(&mut workspace, &one(delete_file("old.txt")));
+    let want = "old.txt is deleted in staged tx#1 by agent";
+    let (peeked, _) = workspace.peek("old.txt", None, None, None, "bob");
+    assert_eq!((peeked.exit_code, peeked.output), (3, format!("{want}\n")));
+    let calls = [
+        replace("old.txt", "one", "two"),
+        delete_file("old.txt"),
+        create("old.txt", "new"),
+    ];
+    for call in calls {
+        let response = run(&mut workspace, &one(call));
+        assert_eq!(response.exit_code, 3, "{}", response.output);
+        assert_has(&response.output, &[want]);
+    }
+    // A disk that ignores case holds the old name until the commit.
+    let twin = run(&mut workspace, &one(create("OLD.txt", "new")));
+    assert_has(&twin.output, &["OLD.txt exists"]);
+}
+
+#[test]
+fn delete_file_refuses_a_missing_file_and_a_file_that_the_program_edits() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS), ("g.txt", "q\n")]);
+    let output = assert_rejected(&mut workspace, &one(delete_file("none.txt")), 3);
+    assert_has(&output, &["file none.txt does not exist"]);
+    let others = [
+        replace("f.txt", "alpha", "ALPHA"),
+        insert_at("f.txt", "top", "x"),
+        move_to("f.txt", "golf", "g.txt", named("at", "bottom")),
+        pattern("f.txt", "alpha", "ALPHA"),
+        delete_file("f.txt"),
+    ];
+    for other in others {
+        for calls in [
+            [other.clone(), delete_file("f.txt")],
+            [delete_file("f.txt"), other],
+        ] {
+            let (mut workspace, _) = setup(&[("f.txt", WORDS), ("g.txt", "q\n")]);
+            let output = assert_rejected(&mut workspace, &program(&calls), 3);
+            assert_has(&output, &["change the same file, f.txt", "second program"]);
+        }
+    }
+}
+
+#[test]
+fn delete_file_refuses_the_staged_or_unseen_work_of_another_actor() {
+    let (mut workspace, _) = setup(&[("f.txt", WORDS)]);
+    let (peeked, _) = workspace.peek("f.txt", None, None, None, "agent");
+    assert_eq!(peeked.exit_code, 0);
+    let edit = one(replace("f.txt", "alpha", "ALPHA"));
+    assert_eq!(workspace.exec(&edit, "bob", "", false).0.exit_code, 0);
+    let staged = run(&mut workspace, &one(delete_file("f.txt")));
+    assert_has(&staged.output, &["f.txt has staged edits from tx#1 by bob"]);
+    assert_eq!(workspace.commit(&[], "bob", false, false).0.exit_code, 0);
+    let unseen = run(&mut workspace, &one(delete_file("f.txt")));
+    assert_eq!(unseen.exit_code, 4, "{}", unseen.output);
+    workspace.peek("f.txt", None, None, None, "agent");
+    run_ok(&mut workspace, &one(delete_file("f.txt")));
+}
+
+#[test]
+fn delete_file_of_a_staged_new_file_leaves_nothing_to_write() {
+    let (mut workspace, disk) = setup(&[]);
+    run_ok(&mut workspace, &one(new_file()));
+    run_ok(&mut workspace, &one(delete_file("src/new.txt")));
+    assert_eq!(workspace.ls(&[], None, 10).output, "0 files\n");
+    assert!(!workspace.buffers[Path::new("src/new.txt")].is_dirty());
+    let (undone, _) = workspace.undo(None, "agent");
+    assert_eq!(undone.exit_code, 0, "{}", undone.output);
+    assert_eq!(text(&workspace, "src/new.txt"), "one\ntwo\n");
+    run_ok(&mut workspace, &one(delete_file("src/new.txt")));
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.output, "nothing to commit\n");
+    assert!(disk.lock().unwrap().is_empty());
+}
+
+#[test]
+fn commit_checks_the_disk_before_it_removes_a_file() {
+    let (mut workspace, disk) = setup(&[("old.txt", "one\n")]);
+    run_ok(&mut workspace, &one(delete_file("old.txt")));
+    let path = PathBuf::from("old.txt");
+    disk.lock()
+        .unwrap()
+        .insert(path.clone(), b"other\n".to_vec());
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 4, "{}", response.output);
+    assert_eq!(disk.lock().unwrap()[&path], b"other\n");
+    // A file that something else removed is as the commit wants it.
+    disk.lock().unwrap().remove(&path);
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+}
+
+#[test]
+fn a_commit_that_cannot_remove_a_file_keeps_its_deletion_staged() {
+    /// A disk that refuses each removal.
+    struct NoRemove(MemStore);
+    impl FileStore for NoRemove {
+        fn root_display(&self) -> String {
+            self.0.root_display()
+        }
+        fn resolve_rel_path(&self, raw: &str) -> Result<PathBuf, String> {
+            self.0.resolve_rel_path(raw)
+        }
+        fn exists(&self, rel: &Path) -> bool {
+            self.0.exists(rel)
+        }
+        fn read_bytes(&self, rel: &Path) -> Result<Vec<u8>, String> {
+            self.0.read_bytes(rel)
+        }
+        fn write_atomic(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
+            self.0.write_atomic(rel, bytes)
+        }
+        fn remove(&self, _rel: &Path) -> Result<(), String> {
+            Err("disk refuses".into())
+        }
+        fn list_files(&self, search_roots: &[PathBuf]) -> Vec<PathBuf> {
+            self.0.list_files(search_roots)
+        }
+    }
+    let (inner, disk) = setup(&[("old.txt", "one\n"), ("f.txt", WORDS)]);
+    let mut workspace = Workspace::new(NoRemove(inner.into_store()));
+    let source = program(&[delete_file("old.txt"), replace("f.txt", "alpha", "ALPHA")]);
+    assert_eq!(workspace.exec(&source, "agent", "", false).0.exit_code, 0);
+    let (response, _) = workspace.commit(&[], "agent", false, false);
+    assert_eq!(response.exit_code, 5, "{}", response.output);
+    assert_eq!(response.output, "disk refuses; already written: f.txt\n");
+    assert!(workspace.buffers[Path::new("old.txt")].deleted);
+    assert!(!workspace.buffers[Path::new("f.txt")].is_dirty());
+    assert_eq!(workspace.tx_log[0].status, TxStatus::Staged);
+    assert_eq!(disk.lock().unwrap()[Path::new("old.txt")], b"one\n");
+}
+
+#[test]
+fn reload_drops_a_staged_deletion() {
+    let (mut workspace, _) = setup(&[("old.txt", "one\n")]);
+    run_ok(&mut workspace, &one(delete_file("old.txt")));
+    let (response, _) = workspace.reload(&[]);
+    assert_eq!(response.exit_code, 0, "{}", response.output);
+    assert_eq!(workspace.tx_log[0].status, TxStatus::Reverted);
+    assert_eq!(text(&workspace, "old.txt"), "one\n");
+}
+
+#[test]
+fn the_diff_of_a_deleted_file_ends_in_dev_null_for_each_filter() {
+    let (mut workspace, _) = setup(&[("a.txt", "one\n"), ("e.txt", ""), ("f.txt", WORDS)]);
+    let source = program(&[
+        delete_file("a.txt"),
+        delete_file("e.txt"),
+        replace("f.txt", "alpha", "ALPHA"),
+    ]);
+    run_ok(&mut workspace, &source);
+    let gone = "--- a/a.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n";
+    let empty = "diff --git a/e.txt b/e.txt\ndeleted file mode 100644\n\n";
+    let all = workspace.diff(None, None, None).output;
+    assert!(
+        all.starts_with(&format!("{gone}{empty}--- a/f.txt\n")),
+        "{all}"
+    );
+    assert_eq!(workspace.diff(None, Some(1), None).output, all);
+    for (path, want) in [("a.txt", gone), ("e.txt", empty)] {
+        assert_eq!(workspace.diff(Some(path), None, None).output, want);
+        let by = workspace.diff(Some(path), None, Some("agent")).output;
+        assert_eq!(by, format!("# tx#1 agent - test intent\n{want}"));
+    }
 }
 
 // Reports and diffs.

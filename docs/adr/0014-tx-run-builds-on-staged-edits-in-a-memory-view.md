@@ -1,6 +1,6 @@
 # ADR-0014: tx run builds on staged edits in a memory view
 
-Status: Accepted 2026-12-20; revised 2026-12-22
+Status: Accepted 2026-12-20; revised 2026-12-23
 
 ## Context
 
@@ -23,7 +23,8 @@ repository. The exit code, stdout and stderr are the result.
   of every dirty buffer that holds a staged transaction of A. This is the
   filter of a bare `tx commit` without its check for foreign edits. A
   file that also holds edits of another agent shows its full buffer
-  content. `tx run` does not refuse in that case.
+  content. `tx run` does not refuse in that case. A file with a staged
+  deletion is absent.
 - D2. Nothing comes back from the view. There is no write-back and no
   manifest.
 - D3. `tx run` reads the staged edits once, in a read transaction, before
@@ -64,7 +65,10 @@ repository. The exit code, stdout and stderr are the result.
 On Linux, `tx` starts bubblewrap with a tmpfs overlay over the
 repository. The staged files form a second lower layer. The kernel frees
 the overlay when the sandbox exits, also after SIGKILL of `tx`. Both
-`--unshare-pid` and `--die-with-parent` are required.
+`--unshare-pid` and `--die-with-parent` are required. A staged deletion is
+an `rm` inside the view, before the command. A whiteout in the second layer
+fails in a container, where the temp dir is often an overlay: the kernel
+refuses to make a whiteout there.
 
 On macOS, `tx` runs an NFSv3 server on loopback. A copy-on-write overlay
 in the `tx` heap backs it, with the repository as the read-only lower

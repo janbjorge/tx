@@ -4,19 +4,25 @@
 use std::collections::HashSet;
 use std::path::{Component, PathBuf};
 
-/// Staged files to show over the repository, and top-level names to hide.
+/// Staged files to show over the repository, files that the view must not
+/// show, and top-level names to hide.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewSpec {
     files: Vec<(PathBuf, Vec<u8>)>,
+    removed: Vec<PathBuf>,
     hidden: Vec<String>,
 }
 
 impl ViewSpec {
     /// Refuse a path that is empty, absolute, or not plain (`..`, `.`), a
     /// path that two files share, and a file under a hidden name.
-    pub fn new(files: Vec<(PathBuf, Vec<u8>)>, hidden: Vec<String>) -> Result<Self, String> {
+    pub fn new(
+        files: Vec<(PathBuf, Vec<u8>)>,
+        removed: Vec<PathBuf>,
+        hidden: Vec<String>,
+    ) -> Result<Self, String> {
         let mut seen = HashSet::new();
-        for (path, _) in &files {
+        for path in files.iter().map(|(path, _)| path).chain(&removed) {
             let shown = path.display();
             if path.as_os_str().is_empty() {
                 return Err("view path is empty".into());
@@ -39,12 +45,21 @@ impl ViewSpec {
                 return Err(format!("view path {shown} is under a hidden name"));
             }
         }
-        Ok(Self { files, hidden })
+        Ok(Self {
+            files,
+            removed,
+            hidden,
+        })
     }
 
     #[must_use]
     pub fn files(&self) -> &[(PathBuf, Vec<u8>)] {
         &self.files
+    }
+
+    #[must_use]
+    pub fn removed(&self) -> &[PathBuf] {
+        &self.removed
     }
 
     #[must_use]
@@ -63,7 +78,19 @@ mod tests {
             .iter()
             .map(|path| (PathBuf::from(path), b"x".to_vec()))
             .collect();
-        ViewSpec::new(files, vec!["target".into(), ".tx".into()])
+        ViewSpec::new(files, Vec::new(), vec!["target".into(), ".tx".into()])
+    }
+
+    #[test]
+    fn a_removed_path_follows_the_rules_of_a_file() {
+        let remove = |path: &str| {
+            let files = vec![(PathBuf::from("a"), b"x".to_vec())];
+            ViewSpec::new(files, vec![path.into()], vec!["target".into()])
+        };
+        assert_eq!(remove("b").unwrap().removed(), [PathBuf::from("b")]);
+        assert!(remove("a").unwrap_err().contains("twice"));
+        assert!(remove("../b").unwrap_err().contains("plain names"));
+        assert!(remove("target/x").unwrap_err().contains("hidden"));
     }
 
     #[test]

@@ -29,12 +29,15 @@ pub(crate) enum EditOp {
         after: bool,
         text: String,
     },
+    DeleteFile {
+        rel: PathBuf,
+    },
 }
 
 impl EditOp {
     fn rel(&self) -> &Path {
         match self {
-            Self::Splice { rel, .. } | Self::Insert { rel, .. } => rel,
+            Self::Splice { rel, .. } | Self::Insert { rel, .. } | Self::DeleteFile { rel } => rel,
         }
     }
 }
@@ -200,6 +203,12 @@ impl<S: FileStore> Workspace<S> {
                     let base = (*version, *mark);
                     stage_insert(rel, buf, base, (*anchor, *after), text, actor, tx_id)?
                 }
+                EditOp::DeleteFile { .. } => InverseSplice {
+                    path: rel.to_path_buf(),
+                    start: 1,
+                    inserted_len: 0,
+                    removed_lines: buf.delete_file(actor, tx_id),
+                },
             };
             mark.1 = mark
                 .1

@@ -147,6 +147,9 @@ impl<S: FileStore> Workspace<S> {
     }
 
     pub(crate) fn ensure_loaded(&mut self, rel: &Path) -> Result<&mut Buffer, (i32, String)> {
+        if let Some(reason) = self.deleted_reason(rel) {
+            return Err((3, format!("{reason}\n")));
+        }
         if self.buffers.contains_key(rel) {
             match read_loadable(&self.store, rel) {
                 Ok(bytes) => {
@@ -195,6 +198,18 @@ impl<S: FileStore> Workspace<S> {
         self.jump_past_stale_reads(&mut buf);
         self.buffers.insert(rel.to_path_buf(), buf);
         Ok(self.buffers.get_mut(rel).expect("just inserted"))
+    }
+
+    /// Why no request can read or edit `rel`, when a staged tx deletes it.
+    pub(crate) fn deleted_reason(&self, rel: &Path) -> Option<String> {
+        let buf = self.buffers.get(rel).filter(|buf| buf.deleted)?;
+        let delta = buf.history.last()?;
+        Some(format!(
+            "{} is deleted in staged tx#{} by {}",
+            rel.display(),
+            delta.tx_id,
+            delta.actor
+        ))
     }
 
     /// A file with no stored buffer loads as v1. A saved read of other disk
@@ -503,9 +518,13 @@ impl<S: FileStore> Workspace<S> {
     pub(crate) fn status(&self, json: bool) -> Response {
         let open = self.open_rows.unwrap_or(self.buffers.len());
         let mut dirty_files = BTreeMap::new();
+        let mut deleted = BTreeSet::new();
         for (path, buf) in &self.buffers {
             if buf.is_dirty() {
                 dirty_files.insert(path.display().to_string(), buf.version);
+            }
+            if buf.deleted {
+                deleted.insert(path.display().to_string());
             }
         }
         let staged_count = self
@@ -533,7 +552,8 @@ impl<S: FileStore> Workspace<S> {
             dirty_files.len()
         );
         for (path, ver) in &dirty_files {
-            let _ = writeln!(out, "  M {path}@v{ver}");
+            let mark = if deleted.contains(path) { 'D' } else { 'M' };
+            let _ = writeln!(out, "  {mark} {path}@v{ver}");
         }
         Response::ok_with_data(out, payload)
     }
@@ -933,6 +953,8 @@ impl<S: FileStore> Workspace<S> {
                     ));
                 }
                 Err(_) if buf.is_new() => {}
+                // The file is gone already, as the commit wants it.
+                Err(_) if buf.deleted && !self.store.exists(rel) => {}
                 Err(_) => {
                     return Err(Response::err(
                         4,
@@ -981,7 +1003,10 @@ impl<S: FileStore> Workspace<S> {
         Ok(())
     }
 
-    fn staged_txs_on<'a>(&'a self, rel: &'a PathBuf) -> impl Iterator<Item = &'a TxRecord> {
+    pub(crate) fn staged_txs_on<'a>(
+        &'a self,
+        rel: &'a PathBuf,
+    ) -> impl Iterator<Item = &'a TxRecord> {
         self.tx_log
             .iter()
             // A file that a partial commit wrote holds no edits of the tx.
@@ -1077,17 +1102,57 @@ impl<S: FileStore> Workspace<S> {
         });
     }
 
-    fn dirty_writes(&self, targets: Vec<PathBuf>) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut pending = Vec::new();
+    fn dirty_changes(&self, targets: Vec<PathBuf>) -> Changes {
+        let mut changes = Changes::default();
         for rel in targets {
             let Some(buf) = self.buffers.get(&rel) else {
                 continue;
             };
-            if buf.is_dirty() {
-                pending.push((rel, buf.to_bytes()));
+            if buf.deleted {
+                changes.removed.push(rel);
+            } else if buf.is_dirty() {
+                changes.files.push((rel, buf.to_bytes()));
             }
         }
-        pending
+        changes
+    }
+
+    /// Write the files, then remove the deleted ones. A failure between the
+    /// two leaves a file too many and loses no text.
+    fn write_changes(&self, changes: &Changes) -> Result<(), WriteAllError> {
+        self.store.write_all_atomic(&changes.files)?;
+        let mut written: Vec<PathBuf> = changes.files.iter().map(|(rel, _)| rel.clone()).collect();
+        for rel in &changes.removed {
+            if let Err(message) = self.store.remove(rel) {
+                return Err(WriteAllError { message, written });
+            }
+            written.push(rel.clone());
+        }
+        Ok(())
+    }
+
+    /// Make the buffer of `rel` clean after its lines reached the disk. An
+    /// empty `disk_hash` means that the commit removed the file.
+    fn settle_buffer(
+        &mut self,
+        rel: &Path,
+        disk_hash: String,
+        deadline: Option<Instant>,
+    ) -> Option<CommittedFileStat> {
+        let buf = self.buffers.get_mut(rel)?;
+        let (added, removed) = buf.diff_line_counts(deadline);
+        buf.disk_hash = disk_hash;
+        buf.deleted = false;
+        buf.base_lines = std::sync::Arc::new(buf.lines.clone());
+        buf.base_version = buf.version;
+        buf.prune_history();
+        // The written bytes of an empty file hold no BOM, as a fresh load would see.
+        buf.bom &= !buf.lines.is_empty();
+        Some(CommittedFileStat {
+            path: rel.display().to_string(),
+            lines_added: added,
+            lines_removed: removed,
+        })
     }
 
     /// The dirty buffers, or with `own` only those that hold a staged tx
@@ -1107,10 +1172,10 @@ impl<S: FileStore> Workspace<S> {
     /// content of each dirty buffer that holds a staged tx of the actor.
     /// It is the filter of a bare `commit` without the foreign-edit
     /// refusal, so a shared buffer shows its whole content. Reads only.
-    pub(crate) fn view_files(&self, actor: &str) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut files = self.dirty_writes(self.dirty_targets(Some(actor)));
-        files.sort_by(|left, right| left.0.cmp(&right.0));
-        files
+    pub(crate) fn view_changes(&self, actor: &str) -> Changes {
+        let mut targets = self.dirty_targets(Some(actor));
+        targets.sort();
+        self.dirty_changes(targets)
     }
 
     /// Without `all`, commit only the actor's own work: a bare commit takes
@@ -1144,34 +1209,27 @@ impl<S: FileStore> Workspace<S> {
         let mut file_stats = Vec::new();
         let (mut total_added, mut total_removed) = (0u64, 0u64);
         let deadline = diff_deadline();
-        let pending = self.dirty_writes(targets);
-        let failure = self.store.write_all_atomic(&pending).err();
-        for (rel, bytes) in &pending {
+        let changes = self.dirty_changes(targets);
+        let failure = self.write_changes(&changes).err();
+        let files = changes
+            .files
+            .iter()
+            .map(|(rel, bytes)| (rel, sha256_hex(bytes)));
+        let removed = changes.removed.iter().map(|rel| (rel, String::new()));
+        for (rel, disk_hash) in files.chain(removed) {
             if failure
                 .as_ref()
                 .is_some_and(|err| !err.written.contains(rel))
             {
                 continue;
             }
-            let Some(buf) = self.buffers.get_mut(rel) else {
+            let Some(stat) = self.settle_buffer(rel, disk_hash, deadline) else {
                 continue;
             };
-            let (added, removed) = buf.diff_line_counts(deadline);
-            buf.disk_hash = sha256_hex(bytes);
-            buf.base_lines = std::sync::Arc::new(buf.lines.clone());
-            buf.base_version = buf.version;
-            buf.prune_history();
-            // The written bytes of an empty file hold no BOM, as a fresh load would see.
-            buf.bom &= !buf.lines.is_empty();
-            let rel_str = rel.display().to_string();
-            total_added = total_added.saturating_add(added);
-            total_removed = total_removed.saturating_add(removed);
-            file_stats.push(CommittedFileStat {
-                path: rel_str.clone(),
-                lines_added: added,
-                lines_removed: removed,
-            });
-            written.push(rel_str);
+            total_added = total_added.saturating_add(stat.lines_added);
+            total_removed = total_removed.saturating_add(stat.lines_removed);
+            written.push(stat.path.clone());
+            file_stats.push(stat);
         }
         if let Some(err) = failure {
             let message = write_failure_message(&err);
@@ -1471,6 +1529,13 @@ fn count_diff_lines(diff: &str) -> (u64, u64) {
 fn json_response(payload: serde_json::Value) -> Response {
     let text = serde_json::to_string_pretty(&payload).unwrap_or_default() + "\n";
     Response::ok_with_data(text, payload)
+}
+
+/// What a commit does to the disk, and what a view shows over it.
+#[derive(Default)]
+pub(crate) struct Changes {
+    pub(crate) files: Vec<(PathBuf, Vec<u8>)>,
+    pub(crate) removed: Vec<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]

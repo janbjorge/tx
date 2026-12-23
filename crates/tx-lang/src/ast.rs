@@ -57,6 +57,9 @@ pub enum Verb {
         file: Arg<String>,
         new: Arg<Lines>,
     },
+    DeleteFile {
+        file: Arg<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
