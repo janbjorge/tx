@@ -14,7 +14,7 @@ Checked on 2026-12-11 (week 1) on tx 0.4.0 (af7122c), with a release build and s
 |---|---|---|
 | T1 | Done | 2026-12-23: the name is call notation. The name txn is dropped. |
 | T2 | Closed | 2026-12-23: the call notation replaced the text rules. Text is exact, and tx does not align or reindent it. tx refuses a program that does not fit the notation, and no slip is read as its likely meaning. A backslash in a block is a backslash. The final newline and the line endings are T26. |
-| T3 | Started | `tx peek FILE --block brace:N` works, but `tx peek FILE brace:N` fails with `invalid span`. `tx find` has only `--max`. It removes the indent and gives no hit count. |
+| T3 | Done | 2026-12-23: `tx find` has `-i`, `-g` and `-A N`, and `tx peek FILE brace:N` works. In [a live run](research/bench/2026-12-23-read-flags/README.md), refused calls fell from 30 to 1 in 120 runs for each build. Dropped: smart case, `-C N` and the hit count. |
 | T4 | Started | 2026-12-23: the parser stops at the first syntax error and says what to write. When the syntax is right, one reply holds the error of each call that fails. A missing file gets a `note:` line but no `help:` line. |
 | T5 | Not started | A rejected program does not show in `tx log` or `tx agents`. `tx log` has no `--all` option. |
 | T6 | Done | 2026-12-20: the store stamps `staged_at_ms` and `done_at_ms` on each transaction. `tx log` shows the staged time in UTC, and `--json` gives both. `tx agents` gives the first and last time of each agent. Rows from before the change have 0. |
