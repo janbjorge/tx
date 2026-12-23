@@ -909,7 +909,9 @@ fn find_for(actor: &str, pattern: &str) -> Request {
     Request::Find {
         pattern: pattern.into(),
         paths: Vec::new(),
+        globs: Vec::new(),
         max: 10,
+        after: 0,
         actor: actor.into(),
     }
 }

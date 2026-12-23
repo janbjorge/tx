@@ -1,6 +1,6 @@
 # ADR-0013: Read commands print addresses and read them back
 
-Status: Accepted 2026-12-20
+Status: Accepted 2026-12-20; revised 2026-12-23
 
 ## Context
 
@@ -29,6 +29,12 @@ or `tx ls` is valid input. With no address, the command prints
 `0 addresses` and exits 1. `tx peek -` with files but no hit lines exits 2.
 A span, a block, or a line next to `-` exits 2.
 
+`tx find` takes `-i`, `-g GLOB` and `-A N`, because agents typed these flags
+of other tools and lost a call to each refusal. The lines that `-A` adds print
+as `LINE|TEXT`, the gutter of `tx peek`. They are not addresses, so a chain
+ignores them. There is no `-C`: `tx peek -` shows both sides of a hit, and
+the refusal says so.
+
 The `-` is explicit. A command that read stdin on its own would hang when
 a caller leaves stdin open, as many agent harnesses do.
 
@@ -40,7 +46,7 @@ repository.
 ## Consequences
 
 - A chain such as `tx find 'fn main' | tx peek -` needs no copied text.
-- There is no JSON mode and no new flag. Callers read the plain text.
+- There is no JSON mode. Callers read the plain text.
 - `peek -` and `outline -` send one request for each span or file.
   All requests of a chain use one open state database. Each request
   still runs in its own transaction, because a read saves a read mark

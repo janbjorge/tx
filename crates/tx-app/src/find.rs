@@ -1,5 +1,6 @@
 use crate::store::{FileStore, resolve_user_path};
 use crate::workspace::{Workspace, reloaded_buffer};
+use ignore::overrides::{Override, OverrideBuilder};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -19,6 +20,34 @@ const FIND_WAVE_FILES: usize = 1024;
 /// A wave of fewer files scans on one thread: a thread costs more than it saves.
 const FIND_SERIAL_BELOW: usize = 64;
 const FIND_MAX_THREADS: usize = 8;
+
+/// What to look for in each file, and how many lines to show after a hit.
+struct Query {
+    regex: Regex,
+    after: usize,
+}
+
+fn parse_globs(globs: &[String]) -> Result<Override, String> {
+    let mut builder = OverrideBuilder::new(".");
+    for glob in globs {
+        builder
+            .add(glob)
+            .map_err(|err| format!("invalid glob '{glob}': {err}\n"))?;
+    }
+    builder
+        .build()
+        .map_err(|err| format!("invalid glob: {err}\n"))
+}
+
+/// A `!GLOB` that names a directory drops every file below it.
+fn passes_globs(globs: &Override, rel: &Path) -> bool {
+    let in_dropped_dir = rel
+        .ancestors()
+        .skip(1)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .any(|dir| globs.matched(dir, true).is_ignore());
+    !in_dropped_dir && !globs.matched(rel, false).is_ignore()
+}
 
 impl<S: FileStore> Workspace<S> {
     // A failed refresh keeps the stale buffer: a later load then reloads it
@@ -41,8 +70,8 @@ impl<S: FileStore> Workspace<S> {
     /// them before their commit. Return `true` when the hit limit cut the scan.
     fn find_in_staged_new_files(
         &mut self,
-        re: &Regex,
-        roots: &[PathBuf],
+        query: &Query,
+        (roots, globs): (&[PathBuf], &Override),
         remaining: &mut usize,
         out: &mut String,
         actor: &str,
@@ -50,7 +79,7 @@ impl<S: FileStore> Workspace<S> {
         let mut staged = Vec::new();
         for (rel, buf) in &self.buffers {
             let wanted = roots.is_empty() || roots.iter().any(|root| rel.starts_with(root));
-            if buf.is_new() && buf.is_dirty() && wanted {
+            if buf.is_new() && buf.is_dirty() && wanted && passes_globs(globs, rel) {
                 staged.push(rel.clone());
             }
         }
@@ -59,7 +88,7 @@ impl<S: FileStore> Workspace<S> {
             let buf = &self.buffers[&rel];
             let header = format!("{}@v{}", rel.display(), buf.version);
             let version = buf.version;
-            let (cut, hits) = scan_lines(&header, &buf.lines, re, remaining, out);
+            let (cut, hits) = scan_lines(&header, &buf.lines, query, remaining, out);
             self.note_hit(actor, &rel, version, &hits);
             if cut {
                 return true;
@@ -81,8 +110,10 @@ impl<S: FileStore> Workspace<S> {
         paths: &[String],
         max: usize,
         actor: &str,
+        globs: &[String],
+        after: usize,
     ) -> (Response, Vec<Event>) {
-        let re = match Regex::new(pattern) {
+        let regex = match Regex::new(pattern) {
             Ok(compiled) => compiled,
             Err(err) => {
                 return (
@@ -90,6 +121,12 @@ impl<S: FileStore> Workspace<S> {
                     vec![],
                 );
             }
+        };
+
+        let query = Query { regex, after };
+        let globs = match parse_globs(globs) {
+            Ok(globs) => globs,
+            Err(message) => return (Response::err(2, message), vec![]),
         };
 
         let mut roots = Vec::new();
@@ -103,10 +140,13 @@ impl<S: FileStore> Workspace<S> {
 
         let mut out = String::new();
         let mut remaining = max;
-        let files = self.store.list_files(&roots);
-        let mut truncated = self.find_in_files(&files, &re, &mut remaining, &mut out, actor);
+        let mut files = self.store.list_files(&roots);
+        files.retain(|rel| passes_globs(&globs, rel));
+        let mut truncated = self.find_in_files(&files, &query, &mut remaining, &mut out, actor);
         if !truncated {
-            truncated = self.find_in_staged_new_files(&re, &roots, &mut remaining, &mut out, actor);
+            let scope = (roots.as_slice(), &globs);
+            truncated =
+                self.find_in_staged_new_files(&query, scope, &mut remaining, &mut out, actor);
         }
         let matched = !out.is_empty();
         if truncated && max > 0 {
@@ -127,15 +167,15 @@ impl<S: FileStore> Workspace<S> {
     fn find_in_files(
         &mut self,
         files: &[PathBuf],
-        re: &Regex,
+        query: &Query,
         remaining: &mut usize,
         out: &mut String,
         actor: &str,
     ) -> bool {
         for wave in files.chunks(FIND_WAVE_FILES) {
-            let probed = scan_wave(&self.store, &self.buffers, wave, re, *remaining);
+            let probed = scan_wave(&self.store, &self.buffers, wave, query, *remaining);
             for (rel, probed) in wave.iter().zip(probed) {
-                if self.find_in_file(rel, probed, re, remaining, out, actor) {
+                if self.find_in_file(rel, probed, query, remaining, out, actor) {
                     return true;
                 }
             }
@@ -149,7 +189,7 @@ impl<S: FileStore> Workspace<S> {
         &mut self,
         rel: &Path,
         probed: Probed,
-        re: &Regex,
+        query: &Query,
         remaining: &mut usize,
         out: &mut String,
         actor: &str,
@@ -158,9 +198,11 @@ impl<S: FileStore> Workspace<S> {
             Probed::Dirty | Probed::Clean(Some(true)) => true,
             Probed::Clean(Some(false)) => self.refresh_clean_buffer_for_find(rel),
             Probed::Clean(None) => false,
-            Probed::Disk(scan) => return self.find_on_disk(rel, scan, re, remaining, out, actor),
+            Probed::Disk(scan) => {
+                return self.find_on_disk(rel, scan, query, remaining, out, actor);
+            }
         };
-        usable && self.find_in_buffer(rel, re, remaining, out, actor)
+        usable && self.find_in_buffer(rel, query, remaining, out, actor)
     }
 
     /// Scan the lines of the buffer of `rel`. Return `true` when the hit
@@ -168,7 +210,7 @@ impl<S: FileStore> Workspace<S> {
     fn find_in_buffer(
         &mut self,
         rel: &Path,
-        re: &Regex,
+        query: &Query,
         remaining: &mut usize,
         out: &mut String,
         actor: &str,
@@ -176,7 +218,7 @@ impl<S: FileStore> Workspace<S> {
         let buf = &self.buffers[rel];
         let header = format!("{}@v{}", rel.display(), buf.version);
         let version = buf.version;
-        let (cut, hits) = scan_lines(&header, &buf.lines, re, remaining, out);
+        let (cut, hits) = scan_lines(&header, &buf.lines, query, remaining, out);
         self.note_hit(actor, rel, version, &hits);
         cut
     }
@@ -187,7 +229,7 @@ impl<S: FileStore> Workspace<S> {
         &mut self,
         rel: &Path,
         scan: Option<FileScan>,
-        re: &Regex,
+        query: &Query,
         remaining: &mut usize,
         out: &mut String,
         actor: &str,
@@ -198,7 +240,7 @@ impl<S: FileStore> Workspace<S> {
         // The wave scanned with a budget from its start. Scan again with the
         // budget that is left when this file hits more than that.
         if scan.cut || scan.count > *remaining {
-            let Some(rescan) = scan_unloaded(&self.store, rel, re, *remaining) else {
+            let Some(rescan) = scan_unloaded(&self.store, rel, query, *remaining) else {
                 return false;
             };
             scan = rescan;
@@ -263,7 +305,7 @@ fn read_for_find<S: FileStore>(store: &S, rel: &Path) -> Option<Vec<u8>> {
 fn scan_unloaded<S: FileStore>(
     store: &S,
     rel: &Path,
-    re: &Regex,
+    query: &Query,
     budget: usize,
 ) -> Option<FileScan> {
     let bytes = read_for_find(store, rel)?;
@@ -273,7 +315,7 @@ fn scan_unloaded<S: FileStore>(
     let header = format!("{}@v1", rel.display());
     let mut left = budget;
     let mut out = String::new();
-    let (cut, hits) = scan_lines(&header, text.lines(), re, &mut left, &mut out);
+    let (cut, hits) = scan_lines(&header, text.lines(), query, &mut left, &mut out);
     Some(FileScan {
         out,
         hits,
@@ -289,11 +331,11 @@ fn scan_wave<S: FileStore>(
     store: &S,
     buffers: &HashMap<PathBuf, Buffer>,
     wave: &[PathBuf],
-    re: &Regex,
+    query: &Query,
     budget: usize,
 ) -> Vec<Probed> {
     let scan_one = |rel: &PathBuf| match buffers.get(rel) {
-        None => Probed::Disk(scan_unloaded(store, rel, re, budget)),
+        None => Probed::Disk(scan_unloaded(store, rel, query, budget)),
         Some(buf) if buf.is_dirty() => Probed::Dirty,
         Some(buf) => Probed::Clean(
             read_for_find(store, rel).map(|bytes| sha256_hex(&bytes) == buf.disk_hash),
@@ -323,11 +365,13 @@ fn scan_wave<S: FileStore>(
 }
 /// Append the hits of one file to `out` below a single `header` line.
 /// Return `true` when a hit exists beyond the `remaining` budget, and the
-/// line ranges of the hits.
+/// line ranges that the reply shows. The lines after a hit print as
+/// `LINE|TEXT`, so `tx peek -` does not take them for hits. They do not count
+/// toward the budget.
 fn scan_lines<Lines>(
     header: &str,
     lines: Lines,
-    regex: &Regex,
+    query: &Query,
     remaining: &mut usize,
     out: &mut String,
 ) -> (bool, Vec<(usize, usize)>)
@@ -335,27 +379,44 @@ where
     Lines: IntoIterator,
     Lines::Item: AsRef<str>,
 {
-    let mut hits = Vec::new();
+    let mut shown = Vec::new();
+    let mut context_left = 0;
     for (idx, line) in lines.into_iter().enumerate() {
         let line = line.as_ref();
-        let Some(found) = regex.find(line) else {
+        let Some(found) = query.regex.find(line) else {
+            if context_left > 0 {
+                context_left -= 1;
+                let text = clip_hit_text(line.trim_end(), 0);
+                let _ = writeln!(out, "{}|{text}", idx + 1);
+                // A cut line can hide a change, so it does not count as read.
+                if text == line.trim_end() {
+                    push_shown(&mut shown, idx + 1);
+                }
+            }
             continue;
         };
         if *remaining == 0 {
-            return (true, hits);
+            return (true, shown);
         }
         *remaining -= 1;
-        if hits.is_empty() {
+        context_left = query.after;
+        if shown.is_empty() {
             let _ = writeln!(out, "{header}");
         }
         let text = clip_hit_text(line.trim_end(), found.start());
         let _ = writeln!(out, "{}:{text}", idx + 1);
-        match hits.last_mut() {
-            Some((_, end)) if *end == idx => *end = idx + 1,
-            _ => hits.push((idx + 1, idx + 1)),
-        }
+        push_shown(&mut shown, idx + 1);
     }
-    (false, hits)
+    (false, shown)
+}
+
+/// Add `line` to the ranges, which are in order. It extends the last range
+/// when it is the next line.
+fn push_shown(shown: &mut Vec<(usize, usize)>, line: usize) {
+    match shown.last_mut() {
+        Some((_, end)) if *end + 1 == line => *end = line,
+        _ => shown.push((line, line)),
+    }
 }
 
 /// Cap `text` at `FIND_TEXT_CAP` chars and keep the byte offset

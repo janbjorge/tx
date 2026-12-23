@@ -6,7 +6,13 @@ pub enum Request {
     Find {
         pattern: String,
         paths: Vec<String>,
+        /// Keep only files that match a glob; `!GLOB` drops the files that match.
+        #[serde(default)]
+        globs: Vec<String>,
         max: usize,
+        /// Lines to show after each hit.
+        #[serde(default)]
+        after: usize,
         actor: String,
     },
     Peek {

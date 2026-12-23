@@ -781,7 +781,7 @@ fn insert_into_empty_file_writes_lf_lines_and_undo_restores_it() {
 fn find_output(files: &[(&str, &str)], pattern: &str, max: usize) -> String {
     let (store, _) = MemFileStore::with_files(files);
     let mut ws = Workspace::new(store);
-    let (resp, _) = ws.find(pattern, &[], max, "agent-a");
+    let (resp, _) = ws.find(pattern, &[], max, "agent-a", &[], 0);
     assert_eq!(
         resp.exit_code,
         i32::from(resp.output == "0 matches\n"),
@@ -809,6 +809,70 @@ fn find_groups_hits_under_one_header_per_file() {
 }
 
 #[test]
+fn find_shows_the_lines_after_a_hit_without_counting_them() {
+    let text = "hit 1\na\nb\nc\nhit 2\nhit 3\nd\n";
+    let mut ws = workspace_with_files(&[("f.txt", text)]);
+    let (all, _) = ws.find("hit", &[], 3, "agent-a", &[], 2);
+    assert_eq!(
+        all.output,
+        "f.txt@v1\n1:hit 1\n2|a\n3|b\n5:hit 2\n6:hit 3\n7|d\n"
+    );
+    let (cut, _) = ws.find("hit", &[], 1, "agent-a", &[], 2);
+    assert_eq!(
+        cut.output,
+        "f.txt@v1\n1:hit 1\n2|a\n3|b\n... (more matches truncated; pass --max to see more)\n"
+    );
+}
+
+#[test]
+fn find_keeps_and_drops_files_by_glob() {
+    let files = [
+        ("src/a.rs", "hit\n"),
+        ("src/gen/b.rs", "hit\n"),
+        ("notes.md", "hit\n"),
+    ];
+    let mut ws = workspace_with_files(&files);
+    let new = one_call("create", "src/new.rs", &block("new", "hit"));
+    assert_eq!(ws.exec(&new, "agent-a", "new", false).0.exit_code, 0);
+    for (globs, want) in [
+        (vec!["*.rs"], vec!["src/a.rs", "src/gen/b.rs", "src/new.rs"]),
+        (vec!["!*.rs"], vec!["notes.md"]),
+        (vec!["*.rs", "!gen"], vec!["src/a.rs", "src/new.rs"]),
+        (vec!["src/*.rs"], vec!["src/a.rs", "src/new.rs"]),
+    ] {
+        let globs: Vec<String> = globs.into_iter().map(String::from).collect();
+        let (resp, _) = ws.find("hit", &[], 20, "agent-a", &globs, 0);
+        let headers = resp.output.lines().filter_map(|line| line.split_once("@v"));
+        let paths: Vec<&str> = headers.map(|(path, _)| path).collect();
+        assert_eq!(paths, want, "{globs:?}");
+    }
+    let (bad, _) = ws.find("hit", &[], 20, "agent-a", &["a[".to_string()], 0);
+    assert_eq!(bad.exit_code, 2);
+    assert!(
+        bad.output.starts_with("invalid glob 'a['"),
+        "{}",
+        bad.output
+    );
+}
+
+/// carol read the file before bob changed line 3. Her span over it stages only
+/// if a later reply showed her the whole new line.
+#[test]
+fn a_line_after_a_hit_counts_as_read_unless_it_is_cut() {
+    let long = "x".repeat(FIND_TEXT_CAP + 1);
+    for (new, after, exit_code) in [("B3", 0, 4), ("B3", 1, 0), (long.as_str(), 1, 4)] {
+        let mut ws = workspace_with_files(&[("f.txt", "l1\nl2\nl3\nl4\n")]);
+        let _ = ws.peek("f.txt", Some(1), Some(4), None, "carol");
+        let edit = replace_line("f.txt", "l3", new);
+        assert_eq!(ws.exec(&edit, "bob", "", false).0.exit_code, 0);
+        let _ = ws.find("l2", &[], 20, "carol", &[], after);
+        let span = format!("{}{}", block("start", "l2"), block("end", "l4"));
+        let (resp, _) = ws.exec(&one_call("delete", "f.txt", &span), "carol", "", false);
+        assert_eq!(resp.exit_code, exit_code, "{after}: {}", resp.output);
+    }
+}
+
+#[test]
 fn find_header_shows_staged_buffer_version() {
     let (store, _) = MemFileStore::with_files(&[("a.txt", "one\ntwo\n"), ("b.txt", "two\n")]);
     let mut ws = Workspace::new(store);
@@ -820,7 +884,7 @@ fn find_header_shows_staged_buffer_version() {
         edit_resp.output
     );
 
-    let (resp, _) = ws.find("two|zero", &[], 20, "agent-a");
+    let (resp, _) = ws.find("two|zero", &[], 20, "agent-a", &[], 0);
     assert_eq!(resp.output, "a.txt@v2\n1:zero\n3:two\nb.txt@v1\n1:two\n");
 }
 
@@ -836,14 +900,14 @@ fn find_lists_a_staged_new_file_under_the_requested_path() {
     let (staged, _) = ws.exec(&source, "agent-a", "stage", false);
     assert_eq!(staged.exit_code, 0, "create failed: {}", staged.output);
 
-    let (all, _) = ws.find("hello_staged_text", &[], 20, "agent-a");
+    let (all, _) = ws.find("hello_staged_text", &[], 20, "agent-a", &[], 0);
     assert_eq!(
         all.output,
         "other/new.txt@v2\n1:hello_staged_text\nsub/new.txt@v2\n1:hello_staged_text\n"
     );
-    let (under, _) = ws.find("hello_staged_text", &["sub".into()], 20, "agent-a");
+    let (under, _) = ws.find("hello_staged_text", &["sub".into()], 20, "agent-a", &[], 0);
     assert_eq!(under.output, "sub/new.txt@v2\n1:hello_staged_text\n");
-    let (capped, _) = ws.find("hello_staged_text", &[], 1, "agent-a");
+    let (capped, _) = ws.find("hello_staged_text", &[], 1, "agent-a", &[], 0);
     assert!(
         capped.output.contains("more matches truncated"),
         "{}",
@@ -897,7 +961,7 @@ fn find_keeps_the_version_of_a_clean_buffer_that_matches_disk() {
     assert_eq!(ws.exec(&edit, "agent-a", "uno", false).0.exit_code, 0);
     assert_eq!(ws.commit(&[], "agent-a", false, false).0.exit_code, 0);
 
-    let (found, _) = ws.find("uno", &[], 20, "agent-b");
+    let (found, _) = ws.find("uno", &[], 20, "agent-b", &[], 0);
     assert_eq!(found.output, "f.txt@v2\n1:uno\n");
 }
 
@@ -922,7 +986,7 @@ fn find_probes_many_clean_buffers_in_one_wave() {
         guard.insert(PathBuf::from("f06.txt"), b"bin\0needle\n".to_vec());
     }
 
-    let (resp, _) = ws.find("needle|second", &[], 200, "agent-a");
+    let (resp, _) = ws.find("needle|second", &[], 200, "agent-a", &[], 0);
     assert!(
         resp.output.contains("f05.txt@v3\n1:needle\n2:second\n"),
         "{}",
@@ -1036,7 +1100,7 @@ fn find_strips_bom_from_line_one_of_staged_file() {
     let (edit, _) = ws.exec(&op, "agent-a", "stage", false);
     assert_eq!(edit.exit_code, 0, "{}", edit.output);
 
-    let (resp, _) = ws.find("^foo|\u{FEFF}", &[], 20, "agent-a");
+    let (resp, _) = ws.find("^foo|\u{FEFF}", &[], 20, "agent-a", &[], 0);
     assert_eq!(resp.output, "a.txt@v2\n1:foo=1\n");
 }
 
@@ -1431,10 +1495,10 @@ fn find_refreshes_clean_cached_buffer_after_external_disk_edit() {
         .unwrap()
         .insert(PathBuf::from("notes.txt"), b"new_token\n".to_vec());
 
-    let (new_resp, _) = ws.find("new_token", &[], 20, "agent-a");
+    let (new_resp, _) = ws.find("new_token", &[], 20, "agent-a", &[], 0);
     assert_eq!(new_resp.output, "notes.txt@v3\n1:new_token\n");
 
-    let (old_resp, _) = ws.find("old_token", &[], 20, "agent-a");
+    let (old_resp, _) = ws.find("old_token", &[], 20, "agent-a", &[], 0);
     assert_eq!(old_resp.output, "0 matches\n");
 }
 
@@ -1452,7 +1516,7 @@ fn find_skips_oversized_and_binary_files() {
     }
     let mut ws = Workspace::new(store);
 
-    let (resp, _) = ws.find("needle", &[], 20, "agent-a");
+    let (resp, _) = ws.find("needle", &[], 20, "agent-a", &[], 0);
     assert_eq!(resp.output, "small.txt@v1\n1:needle\n");
 }
 
@@ -2259,7 +2323,7 @@ fn find_after_an_external_edit_keeps_the_version_rising() {
         .unwrap()
         .insert(PathBuf::from("f.txt"), b"b1\nl2\nl3\nl4\n".to_vec());
 
-    let (found, _) = ws.find("l4", &[], 20, "carol");
+    let (found, _) = ws.find("l4", &[], 20, "carol", &[], 0);
     assert!(!found.output.contains("f.txt@v1"), "{}", found.output);
     let bob_l3 = replace_line("f.txt", "l3", "B3");
     assert_eq!(ws.exec(&bob_l3, "bob", "B3", false).0.exit_code, 0);
@@ -2299,7 +2363,7 @@ fn bare_commits_ignore_a_staged_tx_whose_file_is_already_written() {
 fn a_partial_read_does_not_vouch_for_lines_it_did_not_show() {
     let (store, _) = MemFileStore::with_files(&[("f.txt", "l1\nl2\nl3\nfoo = 1\n")]);
     let mut ws = Workspace::new(store);
-    let (found, _) = ws.find("foo", &[], 20, "alice");
+    let (found, _) = ws.find("foo", &[], 20, "alice", &[], 0);
     assert!(found.output.contains("4:foo = 1"), "{}", found.output);
     let bob = replace_line("f.txt", "foo = 1", "foo = 2");
     assert_eq!(ws.exec(&bob, "bob", "foo 2", false).0.exit_code, 0);

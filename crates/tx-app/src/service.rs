@@ -595,9 +595,11 @@ fn apply_read_request<F: FileStore>(
         Request::Find {
             pattern,
             paths,
+            globs,
             max,
+            after,
             actor,
-        } => ws.find(&pattern, &paths, max, &actor),
+        } => ws.find(&pattern, &paths, max, &actor, &globs, after),
         Request::Peek {
             path,
             start,

@@ -924,7 +924,7 @@ fn a_span_without_a_read_checks_from_the_loaded_version() {
 #[test]
 fn a_find_hit_counts_as_a_read() {
     let mut workspace = after_bob(replace("f.rs", "    let a = 1;", "    let a = 10;"));
-    let (found, _) = workspace.find("let", &[], 50, "alice");
+    let (found, _) = workspace.find("let", &[], 50, "alice", &[], 0);
     assert_has(&found.output, &["f.rs@v2"]);
     assert_eq!(alice(&mut workspace, whole_query()).exit_code, 0);
 }

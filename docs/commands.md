@@ -41,13 +41,16 @@ Use `find` to locate text and `peek` to read it.
 Copy the lines to change from the read into your edit.
 
 ```text
-tx find <regex> [path...] [--max N]
+tx find <regex> [path...] [-i] [-g GLOB] [-A N] [--max N]
 tx peek <path> [N | start..end | <kind>:<line>]
 tx outline <path> [line]
 tx ls [path...] [--match REGEX] [--max N]
 ```
 
 `find` returns 50 matches by default.
+`-i` ignores case.
+`-g '*.rs'` keeps the files that match the glob, and `-g '!*.rs'` drops them.
+`-A 3` also shows the 3 lines after each match, as `LINE|TEXT`.
 `find` trims its output, so do not copy it as file content.
 Ranges are one-based and include both ends.
 `tx peek src/lib.rs brace:42` reads the brace block at line 42.

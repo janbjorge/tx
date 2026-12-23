@@ -97,7 +97,7 @@ struct Cli {
     cmd: Cmd,
 }
 
-#[derive(Subcommand)]
+#[derive(Clone, Subcommand)]
 enum Cmd {
     /// Make the current directory (or --root) a workspace: create .tx/ for its state
     Init,
@@ -107,6 +107,15 @@ enum Cmd {
         pattern: String,
         /// Optional file or directory paths to narrow search
         paths: Vec<String>,
+        /// Ignore case
+        #[arg(short, long)]
+        ignore_case: bool,
+        /// Keep only files that match this glob; !GLOB drops them (repeatable)
+        #[arg(short, long)]
+        glob: Vec<String>,
+        /// Also show N lines after each match, as LINE|TEXT
+        #[arg(short = 'A', long = "after", value_name = "N", default_value_t = 0)]
+        after: usize,
         /// Maximum number of matches to return
         #[arg(long, default_value_t = 50, value_parser = nonzero)]
         max: usize,
@@ -363,7 +372,7 @@ fn call_page(error: &clap::Error) -> Option<&'static str> {
     }
 }
 
-/// The tx way to do what a flag of an older tx did.
+/// The tx way to do what a flag of another tool, or of an older tx, does.
 fn flag_hint(error: &clap::Error) -> Option<&'static str> {
     if error.kind() != ErrorKind::UnknownArgument {
         return None;
@@ -371,8 +380,12 @@ fn flag_hint(error: &clap::Error) -> Option<&'static str> {
     let Some(ContextValue::String(flag)) = error.get(ContextKind::InvalidArg) else {
         return None;
     };
-    let command = std::env::args().find(|arg| arg == "peek")?;
+    let command = std::env::args().find(|arg| arg == "find" || arg == "peek")?;
     match (command.as_str(), flag.as_str()) {
+        ("find", "-C" | "-B") => {
+            Some("for lines on both sides of each match: tx find PATTERN | tx peek -")
+        }
+        ("find", "-n") => Some("each match already has its line number"),
         ("peek", "--block") => Some("the block is the span: tx peek PATH brace:40"),
         _ => None,
     }
@@ -468,11 +481,7 @@ fn run() -> Result<()> {
 /// `tx find` and `tx ls` print. No requests means no addresses.
 fn chained_requests(cmd: &Cmd, actor: &str) -> Option<Result<Vec<Request>>> {
     match cmd {
-        Cmd::Find {
-            pattern,
-            paths,
-            max,
-        } if *paths == ["-"] => Some(chain_find(pattern, *max, actor)),
+        Cmd::Find { paths, .. } if *paths == ["-"] => Some(chain_find(cmd, actor)),
         Cmd::Peek { path, span } if path == "-" => Some(chain_peek(span.is_some(), actor)),
         Cmd::Outline { path, line } if path == "-" => Some(chain_outline(line.is_some(), actor)),
         _ => None,
@@ -499,20 +508,19 @@ fn read_addresses() -> Result<Vec<chain::Address>> {
     Ok(chain::parse_addresses(&text))
 }
 
-fn chain_find(pattern: &str, max: usize, actor: &str) -> Result<Vec<Request>> {
-    let paths: Vec<String> = read_addresses()?
+fn chain_find(cmd: &Cmd, actor: &str) -> Result<Vec<Request>> {
+    let found: Vec<String> = read_addresses()?
         .into_iter()
         .map(|address| address.path)
         .collect();
-    if paths.is_empty() {
+    if found.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(vec![Request::Find {
-        pattern: pattern.to_string(),
-        paths,
-        max,
-        actor: actor.to_string(),
-    }])
+    let mut request = build_request(cmd.clone(), actor.to_string())?;
+    if let Request::Find { paths, .. } = &mut request {
+        *paths = found;
+    }
+    Ok(vec![request])
 }
 
 fn chain_peek(narrowed: bool, actor: &str) -> Result<Vec<Request>> {
@@ -579,11 +587,20 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
         Cmd::Find {
             pattern,
             paths,
+            ignore_case,
+            glob,
+            after,
             max,
         } => Ok(Request::Find {
-            pattern,
+            pattern: if ignore_case {
+                format!("(?i){pattern}")
+            } else {
+                pattern
+            },
             paths,
+            globs: glob,
             max,
+            after,
             actor,
         }),
         Cmd::Peek { path, span } => build_peek(path, span, actor),

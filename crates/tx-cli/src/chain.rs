@@ -17,6 +17,10 @@ pub(crate) fn parse_addresses(text: &str) -> Vec<Address> {
     let mut found: Vec<Address> = Vec::new();
     let mut current: Option<usize> = None;
     for line in text.lines() {
+        // A line after a hit, from `tx find -A`. Its text can end like a header.
+        if is_context_line(line) {
+            continue;
+        }
         if let Some(number) = hit_line(line) {
             if let Some(index) = current {
                 found[index].lines.push(number);
@@ -40,6 +44,11 @@ pub(crate) fn parse_addresses(text: &str) -> Vec<Address> {
         address.lines.dedup();
     }
     found
+}
+
+fn is_context_line(line: &str) -> bool {
+    line.split_once('|')
+        .is_some_and(|(number, _)| number.parse::<usize>().is_ok())
 }
 
 /// `path` of a `path@vN` line, with the `dirty` or `new` mark of `tx ls` cut.

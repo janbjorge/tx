@@ -158,10 +158,27 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
 }
 
 #[test]
+fn find_takes_the_flags_that_agents_type() {
+    let repo = TestRepo::new("find-flags");
+    repo.write("a.py", "Alpha\nb.py@v7\nomega\n");
+    repo.write("b.md", "alpha\n");
+
+    let found = repo.run(&["find", "-i", "ALPHA", "-A1", "--glob", "!*.md"], None);
+    assert_eq!(found.status.code(), Some(0));
+    assert_eq!(reply_str(&found), "a.py@v1\n1:Alpha\n2|b.py@v7\n");
+
+    // The line after the hit looks like a header, and the chain must not read it.
+    let narrowed = repo.run(&["find", "-i", "PHA|EGA", "-"], Some(&reply_str(&found)));
+    assert_eq!(reply_str(&narrowed), "a.py@v1\n1:Alpha\n3:omega\n");
+}
+
+#[test]
 fn a_refused_read_flag_names_the_tx_way() {
     let repo = TestRepo::new("flag-hints");
     repo.write("a.py", "x\n");
     for (args, hint) in [
+        (vec!["find", "-C", "2", "x"], "tx find PATTERN | tx peek -"),
+        (vec!["find", "-n", "x"], "already has its line number"),
         (
             vec!["peek", "a.py", "--block", "brace:1"],
             "tx peek PATH brace:40",
