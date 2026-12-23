@@ -77,7 +77,6 @@ fn exec_upper_beta() -> Request {
     find=r"""beta""",
     new=r"""BETA""",
 )
-stage()
 "#
         .into(),
         actor: ACTOR.into(),
@@ -143,7 +142,6 @@ fn net_diff_by_actor_counts_the_lines_of_that_actor() {
     find=r"""gamma""",
     new=r"""GAMMA""",
 )
-stage()
 "#
         .into(),
         actor: "bot-b".into(),
@@ -446,7 +444,7 @@ fn replace_line(actor: &str, find: &str, with: &str) -> Request {
     exec(
         actor,
         format!(
-            "replace(\n    file=\"src/a.txt\",\n    old=r\"\"\"\n{find}\n\"\"\",\n    new=r\"\"\"\n{with}\n\"\"\",\n)\nstage()\n"
+            "replace(\n    file=\"src/a.txt\",\n    old=r\"\"\"\n{find}\n\"\"\",\n    new=r\"\"\"\n{with}\n\"\"\",\n)\n"
         ),
     )
 }
@@ -457,7 +455,7 @@ fn replace_span(actor: &str, middle: &str) -> Request {
     exec(
         actor,
         format!(
-            "replace(\n    file=\"src/a.txt\",\n    start=r\"\"\"\nalpha\n\"\"\",\n    end=r\"\"\"\ngamma\n\"\"\",\n    new=r\"\"\"\nalpha\n{middle}\ngamma\n\"\"\",\n)\nstage()\n"
+            "replace(\n    file=\"src/a.txt\",\n    start=r\"\"\"\nalpha\n\"\"\",\n    end=r\"\"\"\ngamma\n\"\"\",\n    new=r\"\"\"\nalpha\n{middle}\ngamma\n\"\"\",\n)\n"
         ),
     )
 }
@@ -790,7 +788,6 @@ const ALL_THREE: &str = r#"replace(
     find=r"""beta""",
     new=r"""BETA""",
 )
-stage()
 "#;
 
 #[test]

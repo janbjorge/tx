@@ -59,7 +59,7 @@ fn call(verb: &str, arguments: &[String]) -> String {
 }
 
 fn program(calls: &[String]) -> String {
-    format!("{}stage()\n", calls.concat())
+    calls.concat()
 }
 
 fn replace(file: &str, old: &str, new: &str) -> String {
@@ -216,7 +216,7 @@ fn text_is_staged_exactly_in_old_and_new() {
 fn a_block_of_single_quotes_holds_a_line_that_would_close_the_other() {
     let code = "x = f(\n\"\"\",\n)\n";
     let (mut workspace, _) = setup(&[("f.py", code)]);
-    let source = "replace(\n    file=\"f.py\",\n    old=r'''\n\"\"\",\n''',\n    new=r'''\n\"\"\", 1\n''',\n)\nstage()\n";
+    let source = "replace(\n    file=\"f.py\",\n    old=r'''\n\"\"\",\n''',\n    new=r'''\n\"\"\", 1\n''',\n)\n";
     run_ok(&mut workspace, source);
     assert_eq!(text(&workspace, "f.py"), "x = f(\n\"\"\", 1\n)\n");
 }
@@ -681,15 +681,17 @@ fn top_insert_with_a_large_pattern_takes_linear_time() {
 
 #[test]
 fn parse_error_is_exit_three_and_stages_nothing() {
-    let output = refusal(WORDS, "frobnicate()\nstage()\n");
+    let output = refusal(WORDS, "frobnicate()\n");
     assert!(output.starts_with("error: "), "{output}");
     assert_has(
         &output,
         &[" --> program:1\n", "program rejected with 1 error"],
     );
+    // A program that is cut inside a block stages nothing.
     let cut = delete("f.txt", "alpha");
-    assert_has(&refusal(WORDS, &cut), &["stage()"]);
-    let output = refusal(WORDS, "frobnicate()\nstage()\n");
+    let cut = &cut[..cut.find("alpha").expect("the quoted line")];
+    assert_has(&refusal(WORDS, cut), &["has no closing line"]);
+    let output = refusal(WORDS, "frobnicate()\n");
     assert!(output.ends_with('\n'));
 }
 

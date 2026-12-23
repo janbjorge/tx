@@ -88,7 +88,7 @@ fn reply_str(out: &Output) -> String {
 fn replace_line_program(file: &str, old: &str, new_lines: &[&str]) -> String {
     let new = new_lines.join("\n");
     format!(
-        "replace(\n    file=\"{file}\",\n    old=r\"\"\"\n{old}\n\"\"\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\nstage()\n"
+        "replace(\n    file=\"{file}\",\n    old=r\"\"\"\n{old}\n\"\"\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\n"
     )
 }
 
@@ -108,7 +108,6 @@ fn beta() {
 }
 """,
 )
-stage()
 "#;
 
 const RETURN_42: &str = r#"replace(
@@ -120,7 +119,6 @@ const RETURN_42: &str = r#"replace(
     42
 """,
 )
-stage()
 "#;
 
 #[test]
@@ -204,7 +202,6 @@ EXTRA
 line3
 """,
 )
-stage()
 "#;
     let conflict = repo.run(&["--agent", "bot-c", "exec"], Some(span));
     assert_eq!(conflict.status.code(), Some(4));
@@ -261,7 +258,6 @@ l1
 l3
 """,
 )
-stage()
 "#;
     let stale = repo.run(&["exec"], Some(span));
     assert_eq!(stale.status.code(), Some(4), "{}", reply_str(&stale));
@@ -291,7 +287,6 @@ one
 inserted
 """,
 )
-stage()
 "#,
         ),
         &[("TX_AGENT", "env-bot")],
@@ -319,7 +314,6 @@ inserted
 header
 """,
 )
-stage()
 "#,
         ),
     );
@@ -334,7 +328,6 @@ stage()
 three
 """,
 )
-stage()
 "#,
         ),
     );
@@ -368,7 +361,6 @@ C
 D
 """,
 )
-stage()
 "#,
         ),
     );
@@ -390,7 +382,6 @@ C
 D
 """,
 )
-stage()
 "#,
         ),
     );
@@ -432,7 +423,6 @@ row-051;
 row-250;
 """,
 )
-stage()
 "#;
     let conflict = repo.run(&["--agent", "alice", "exec"], Some(span));
     assert_eq!(conflict.status.code(), Some(4), "{}", reply_str(&conflict));
@@ -458,7 +448,6 @@ two
 TWO
 """,
 )
-stage()
 "#;
 
 const DIFF_INSERT: &str = r#"insert(
@@ -470,7 +459,6 @@ one
 new
 """,
 )
-stage()
 "#;
 
 const DIFF_MOVE: &str = r#"move(
@@ -483,7 +471,6 @@ new
 header
 """,
 )
-stage()
 "#;
 
 const DIFF_DELETE: &str = r#"delete(
@@ -492,7 +479,6 @@ const DIFF_DELETE: &str = r#"delete(
 three
 """,
 )
-stage()
 "#;
 
 #[test]
@@ -558,7 +544,6 @@ WRONG
 BBB
 """,
 )
-stage()
 "#;
     let failed = repo.run(&["exec"], Some(bad_program));
     assert_eq!(failed.status.code(), Some(3));
@@ -698,7 +683,6 @@ a
 A
 """,
 )
-stage()
 "#;
     assert_eq!(repo.run(&["exec"], Some(edit)).status.code(), Some(0));
     let create = r#"create(
@@ -707,7 +691,6 @@ stage()
 x
 """,
 )
-stage()
 "#;
     assert_eq!(repo.run(&["exec"], Some(create)).status.code(), Some(0));
     let staged = repo.run(&["ls"], None);
@@ -878,7 +861,6 @@ fn pattern_renames_across_three_files_in_one_transaction_and_commits() {
     find=r"""old_name""",
     new=r"""new_name""",
 )
-stage()
 "#,
         ),
     );
@@ -928,7 +910,6 @@ fn pattern_capture_groups_diff_flag_and_undo() {
     find=r"""get_([bcd])""",
     new=r"""fetch_$1""",
 )
-stage()
 "#,
         ),
     );
@@ -952,7 +933,6 @@ stage()
     find=r"""^last$""",
     new=r"""-end""",
 )
-stage()
 "#,
         ),
     );
@@ -972,7 +952,6 @@ stage()
     find=r"""get_""",
     new=r"""fetch_""",
 )
-stage()
 "#,
         ),
     );
@@ -1379,7 +1358,6 @@ fn stage_sample_transactions(repo: &TestRepo) {
 five
 """,
 )
-stage()
 "#
             .to_string(),
         ),
@@ -1391,7 +1369,6 @@ stage()
 one
 """,
 )
-stage()
 "#
             .to_string(),
         ),
@@ -1402,7 +1379,6 @@ stage()
     find=r"""foo""",
     new=r"""baz""",
 )
-stage()
 "#
             .to_string(),
         ),
@@ -1415,7 +1391,6 @@ stage()
 hello
 """,
 )
-stage()
 "#
             .to_string(),
         ),
@@ -1473,7 +1448,6 @@ replace(
     find=r"""^(from parsers import .*)$""",
     new=r"""$1, parse_kv_pairs""",
 )
-stage()
 "#;
 
 #[test]
@@ -1544,7 +1518,6 @@ two
 TWO
 """,
 )
-stage()
 "#;
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(0), "{}", reply_str(&out));
@@ -1569,7 +1542,6 @@ fn exec_broken_program_exits_3_with_line_message_and_stages_nothing() {
     file="a.txt",
     target="Line",
 )
-stage()
 "#,
         ),
     );
@@ -1586,7 +1558,6 @@ stage()
 x
 """,
 )
-stage()
 "#;
     let out = repo.run(&["exec"], Some(missing));
     assert_eq!(out.status.code(), Some(3));
@@ -1619,7 +1590,6 @@ fn exec_pattern_without_a_match_in_one_file_stages_nothing() {
     find=r"""foo""",
     new=r"""baz""",
 )
-stage()
 "#;
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(3), "{}", reply_str(&out));
@@ -1651,7 +1621,6 @@ delete(
 green
 """,
 )
-stage()
 "#;
     assert_eq!(repo.run(&["exec"], Some(program)).status.code(), Some(0));
     let staged = reply_str(&repo.run(&["status"], None));
@@ -1682,8 +1651,8 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
         "  move(file, old, after) ",
         "  move(file, old, to, after) ",
         "  replace(files, find, new) ",
-        "  create(file, new) ",
-        "\nstage()\nTX\n",
+        "  create(file, new)\n",
+        "\nTX\n",
     ] {
         assert!(help.contains(form), "{form}\n{help}");
     }
@@ -1699,7 +1668,7 @@ fn exec_help_prints_synopsis_and_top_help_lists_it() {
     assert!(top.contains("tx exec"), "{top}");
     assert!(
         top.contains(
-            "Program calls: replace, delete, insert, move, create, stage. See tx exec --help.\n"
+            "Program calls: replace, delete, insert, move, create. See tx exec --help, and\ntx help replace for more about one call.\n"
         ),
         "{top}"
     );
@@ -1713,7 +1682,8 @@ fn help_texts_list_every_exit_code() {
     let exec = reply_str(&repo.run(&["exec", "--help"], None));
     let top_line = "Exit codes: 0 ok, 1 no match, 2 usage error, 3 program failed, 4 conflict or stale, 5 I/O failure";
     assert!(top.contains(top_line), "{top}");
-    let exec_line = "Exit codes: 0 staged, 2 usage error, 3 program failed, 4 conflict or stale,\n5 I/O failure.\n";
+    let exec_line =
+        "Exit codes: 0 staged, 2 usage error, 3 program failed, 4 conflict, 5 I/O failure.\n";
     assert!(exec.contains(exec_line), "{exec}");
 }
 
@@ -1792,7 +1762,6 @@ delete(
 yankee
 """,
 )
-stage()
 "#;
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(3), "{}", reply_str(&out));
@@ -2024,7 +1993,6 @@ two
 stage()
 """,
 )
-stage()
 "#;
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(0), "{}", reply_str(&out));
@@ -2095,7 +2063,6 @@ fn commands_refuse_paths_inside_the_state_directory() {
 x
 """,
 )
-stage()
 "#;
     let runs: [(&[&str], Option<&str>); 4] = [
         (&["peek", ".tx/.gitignore"], None),
@@ -2181,7 +2148,6 @@ fn exec_refused_program_names_the_line_and_what_to_write() {
 two
 """,
 )
-stage()
 "#;
     let out = repo.run(&["exec"], Some(program));
     assert_eq!(out.status.code(), Some(3), "{}", reply_str(&out));
@@ -2215,7 +2181,6 @@ one
 three
 """,
 )
-stage()
 "#;
     let out = repo.run_with_env(&["exec"], Some(span), &[("TX_AGENT", "alice")]);
     assert_eq!(out.status.code(), Some(4), "{}", reply_str(&out));
@@ -2243,7 +2208,6 @@ $HOME \d '''
 """
 """,
 )
-stage()
 TX
 "#;
     let out = Command::new("sh")

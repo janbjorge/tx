@@ -260,7 +260,7 @@ fn block(name: &str, text: &str) -> String {
 
 /// A program of one call on `path`.
 fn one_call(verb: &str, path: &str, arguments: &str) -> String {
-    format!("{verb}(\n    file=\"{path}\",\n{arguments})\nstage()\n")
+    format!("{verb}(\n    file=\"{path}\",\n{arguments})\n")
 }
 
 /// A program that replaces the lines `old` of `path`.
@@ -285,13 +285,9 @@ fn insert_at(path: &str, edge: &str, text: &str) -> String {
     one_call("insert", path, &arguments)
 }
 
-/// One program from programs: only the last `stage()` stays.
+/// One program from programs.
 fn program(programs: &[String]) -> String {
-    let calls: String = programs
-        .iter()
-        .map(|source| source.strip_suffix("stage()\n").unwrap_or(source))
-        .collect();
-    format!("{calls}stage()\n")
+    programs.concat()
 }
 
 #[test]

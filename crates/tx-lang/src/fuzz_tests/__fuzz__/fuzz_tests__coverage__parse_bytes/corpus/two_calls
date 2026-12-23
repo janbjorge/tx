@@ -11,4 +11,3 @@ insert(
 tail
 """,
 )
-stage()

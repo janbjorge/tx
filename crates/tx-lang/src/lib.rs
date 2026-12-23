@@ -26,4 +26,4 @@ pub use ast::{Arg, Call, Lines, Place, Program, Target, Verb};
 pub use diagnostic::{Diagnostic, render_rejection};
 pub use parse::parse;
 pub use print::{block_lines, line_argument, print_calls};
-pub use reference::reference;
+pub use reference::{call_page, reference};

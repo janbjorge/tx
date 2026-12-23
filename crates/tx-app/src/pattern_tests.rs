@@ -2,7 +2,7 @@ use crate::test_support::{assert_nothing_staged, run, setup, text};
 
 fn pattern_all(find: &str, with: &str) -> String {
     format!(
-        "replace(\n    files=[\"f.txt\"],\n    find=r\"\"\"{find}\"\"\",\n    new=r\"\"\"{with}\"\"\",\n)\nstage()\n"
+        "replace(\n    files=[\"f.txt\"],\n    find=r\"\"\"{find}\"\"\",\n    new=r\"\"\"{with}\"\"\",\n)\n"
     )
 }
 

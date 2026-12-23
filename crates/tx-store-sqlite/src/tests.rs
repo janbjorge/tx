@@ -105,7 +105,7 @@ fn snapshot_roundtrip_preserves_buffers_and_log() {
             id: 1,
             actor: "agent-1".into(),
             intent: "uppercase alpha".into(),
-            script: "replace(\n    files=[\"a.rs\"],\n)\nstage()".into(),
+            script: "replace(\n    files=[\"a.rs\"],\n)".into(),
             status: TxStatus::Staged,
             files: vec![PathBuf::from("src/lib.rs")],
             added: 1,
@@ -138,7 +138,7 @@ fn snapshot_roundtrip_preserves_buffers_and_log() {
     assert_eq!(loaded.tx_log[0].actor, "agent-1");
     assert_eq!(
         loaded.tx_log[0].script,
-        "replace(\n    files=[\"a.rs\"],\n)\nstage()"
+        "replace(\n    files=[\"a.rs\"],\n)"
     );
 
     let _ = std::fs::remove_file(&path);

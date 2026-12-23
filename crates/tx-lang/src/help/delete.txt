@@ -1,0 +1,18 @@
+delete(file, old): remove whole lines, in exactly one place
+
+delete(
+    file="client.rs",
+    old=r"""
+fn unused() {
+}
+
+""",
+)
+
+The blank line below the function goes too, because old quotes it.
+If the lines are in several places, use replace: quote a line above or below them in
+old too, and keep that line in new.
+For a long block, write start and end in place of old. start quotes the first lines,
+in exactly one place. end quotes the last lines: tx takes the first match below start.
+Both are part of the block, so with a closing } as end, that } is part of it too.
+If a line of the code itself starts with """, write r''' and ''' around the code.

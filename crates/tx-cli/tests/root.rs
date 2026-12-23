@@ -119,7 +119,7 @@ fn text(path: &Path) -> String {
 
 fn replace_two(file: &str) -> String {
     format!(
-        "replace(\n    file=\"{file}\",\n    old=r\"\"\"\ntwo\n\"\"\",\n    new=r\"\"\"\nTWO\n\"\"\",\n)\nstage()\n"
+        "replace(\n    file=\"{file}\",\n    old=r\"\"\"\ntwo\n\"\"\",\n    new=r\"\"\"\nTWO\n\"\"\",\n)\n"
     )
 }
 

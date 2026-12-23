@@ -9,6 +9,8 @@ The agent must still test.
 
 - Staging leaves source files unchanged on disk.
 - A failed program stages nothing. Earlier staged work stays.
+- A program that is cut between two calls is not a failed program: `tx`
+  stages the calls that arrived.
 - An edit fails if its quoted lines are not in exactly one place.
 - A `start` and `end` span fails if another agent edited it after your last
   read. [This check has gaps](exec.md#versions-and-conflicts).

@@ -31,7 +31,6 @@ replace(
     find=r"""two""",
     new=r"""2""",
 )
-stage()
 TX'''
 
 

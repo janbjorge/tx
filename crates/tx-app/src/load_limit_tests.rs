@@ -43,7 +43,7 @@ fn exec_refuses_file_over_load_limit_and_stages_nothing() {
 
     let resp = run(
         &mut workspace,
-        "insert(file=\"big.log\", at=\"bottom\", new=r\"\"\"\ntail\n\"\"\",)\nstage()\n",
+        "insert(file=\"big.log\", at=\"bottom\", new=r\"\"\"\ntail\n\"\"\",)\n",
     );
 
     assert_eq!(resp.exit_code, 3);

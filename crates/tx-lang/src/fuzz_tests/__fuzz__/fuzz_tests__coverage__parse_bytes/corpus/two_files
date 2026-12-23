@@ -3,4 +3,3 @@ replace(
     find=r"""alpha""",
     new=r"""A""",
 )
-stage()

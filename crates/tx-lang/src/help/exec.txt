@@ -1,0 +1,65 @@
+A program is one or more calls. They all stage, or none do:
+
+tx exec --intent 'clamp the timeout, move a function, rename another' <<'TX'
+replace(
+    file="client.rs",
+    old=r"""
+fn timeout(secs: u64) -> u64 {
+    secs
+""",
+    new=r"""
+fn timeout(secs: u64) -> u64 {
+    secs.clamp(1, 30)
+""",
+)
+move(
+    file="pipeline.py",
+    start=r"""
+def parse_kv_pairs(text):
+""",
+    end=r"""
+    return pairs
+""",
+    to="parsers.py",
+    at="bottom",
+)
+replace(
+    files=["server.rs", "main.rs"],
+    find=r"""\bget_timeout\b""",
+    new=r"""read_timeout""",
+)
+TX
+
+Code is always in a block, also one line of code. The quotes stand on their own
+lines, and the code between them is exactly as in the file, with its indent. The
+closing """, starts at column 1. Quotes and backslashes in the code need no escape.
+Only find, and the new that goes with find, are on one line with their quotes.
+
+Whole lines, quoted from the file. They must be in exactly one place:
+  replace(file, old, new)          put new lines in the place of the old lines
+  delete(file, old)                remove the lines
+  insert(file, after, new)         add new lines below the quoted lines
+  move(file, old, after)           move the lines inside the file
+  move(file, old, to, after)       move the lines to another file, named in to
+
+  Above, not below: write before in place of after.
+  Edge of the file: write at="top" or at="bottom" in place of after.
+  Long block: write start and end in place of old. They quote the first and the
+  last lines of the block. Both are part of it, also a closing }.
+  Blank lines around a block move or go only if you quote them.
+
+Every match of a regular expression, in one or more files:
+  replace(files, find, new)        $1 in new is a group; the reply counts the
+                                   matches in each file
+
+New file:
+  create(file, new)
+
+The arguments are named, and in this order. Every call sees the files as they were
+before the program. It looks like Python, but tx only reads it: there are no
+variables, loops or comments.
+
+More about one call, with examples: tx help replace, delete, insert, move or create
+
+Quote the heredoc delimiter (<<'TX'), or the shell changes $ and backslashes.
+Exit codes: 0 staged, 2 usage error, 3 program failed, 4 conflict, 5 I/O failure.

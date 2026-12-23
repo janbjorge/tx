@@ -1,0 +1,12 @@
+create(file, new): make a new file
+
+create(
+    file="src/retry.py",
+    new=r"""
+def retry(call):
+    return call()
+""",
+)
+
+No file has the path yet. tx makes the directories. new is the whole file, exact.
+If a line of the code itself starts with """, write r''' and ''' around the code.

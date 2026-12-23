@@ -578,7 +578,7 @@ proptest! {
 #[test]
 fn a_file_named_twice_in_one_pattern_is_a_bad_program() {
     let file = File::from_text("k01 a\nk02 b\n");
-    let program = "replace(\n    files=[\"f.txt\", \"f.txt\"],\n    find=r\"\"\"k\"\"\",\n    new=r\"\"\"m\"\"\",\n)\nstage()\n";
+    let program = "replace(\n    files=[\"f.txt\", \"f.txt\"],\n    find=r\"\"\"k\"\"\",\n    new=r\"\"\"m\"\"\",\n)\n";
     let (workspace, response) = exec_on(&file, program);
     assert_eq!(response.exit_code, 3, "{}", response.output);
     assert_nothing_staged(&workspace);

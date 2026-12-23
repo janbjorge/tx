@@ -233,14 +233,16 @@ proptest! {
         }
     }
 
-    /// A program ends with `stage()`: a program cut anywhere before its
-    /// last `)` fails.
+    /// A program has no end mark: a prefix fails, or it is the first whole
+    /// calls of the program and nothing else.
     #[test]
-    fn proper_prefix_fails(program in program()) {
+    fn prefix_fails_or_holds_whole_calls(program in program()) {
         let text = print_calls(&program);
-        let last = text.rfind(')').unwrap_or_default();
-        for (cut, _) in text.char_indices().take_while(|(cut, _)| *cut <= last) {
-            prop_assert!(parse(&text[..cut]).is_err(), "parsed:\n{}", &text[..cut]);
+        for (cut, _) in text.char_indices() {
+            if let Ok(short) = parse(&text[..cut]) {
+                let printed = print_calls(&short);
+                prop_assert_eq!(printed.trim_end(), text[..cut].trim_end());
+            }
         }
     }
 

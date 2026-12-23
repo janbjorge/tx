@@ -1,0 +1,33 @@
+replace has two forms. One call uses one form.
+
+1. replace(file, old, new): whole lines, in exactly one place
+
+replace(
+    file="client.rs",
+    old=r"""
+    secs
+""",
+    new=r"""
+    secs.clamp(1, 30)
+""",
+)
+
+If the old lines are in several places, add the lines above or below them to old,
+and write those lines in new too.
+For a long block, write start and end in place of old. start quotes the first lines,
+in exactly one place. end quotes the last lines: tx takes the first match below start.
+Both are part of the block, so with a closing } as end, that } is part of it too.
+new is exact: tx does not align or reindent it. To remove lines, use delete.
+If a line of the code itself starts with """, write r''' and ''' around the code.
+
+2. replace(files, find, new): every match of a regular expression
+
+replace(
+    files=["pipeline.py", "routes.py"],
+    find=r"""^from (\w+) import run$""",
+    new=r"""from $1 import run, stop""",
+)
+
+find reads one line at a time and is case-sensitive. \b is the edge of a word.
+In new, $1 and ${name} are groups, not \1. $$ is one dollar.
+Each file must have a match. A match in a comment or a string counts too.

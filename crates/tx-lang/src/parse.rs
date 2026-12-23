@@ -314,43 +314,28 @@ impl<'text> Reader<'text> {
             self.space()?;
             let line = self.line();
             let Some(name) = self.word()? else {
-                if self.rest().is_empty() {
-                    return Err(
-                        Diagnostic::new(line, "the program has no stage() at the end")
-                            .note("the program may be cut off; nothing is staged")
-                            .help("write stage() as the last line"),
-                    );
+                if !self.rest().is_empty() {
+                    return Err(self.here(format!("expected a call, found {}", self.near())));
                 }
-                return Err(self.here(format!("expected a call, found {}", self.near())));
-            };
-            if name == "stage" {
-                self.stage(line, calls.is_empty())?;
+                if calls.is_empty() {
+                    return Err(Diagnostic::new(line, "the program has no edit"));
+                }
                 return Ok(Program { calls });
+            };
+            // Older programs end in this line, so its help says what to do.
+            if name == "stage" {
+                return Err(
+                    not_a_call(line, name).help("remove the line; tx exec stages the program")
+                );
             }
             if !VERBS.contains(&name) {
-                return Err(
-                    Diagnostic::new(line, format!("`{name}` is not a call of tx"))
-                        .help(format!("the calls are {} and stage", VERBS.join(", "))),
-                );
+                let (last, first) = VERBS.split_last().expect("VERBS is not empty");
+                let help = format!("the calls are {} and {last}", first.join(", "));
+                return Err(not_a_call(line, name).help(help));
             }
             let verb = self.call(name)?;
             calls.push(Call { line, verb });
         }
-    }
-
-    fn stage(&mut self, line: usize, empty: bool) -> Result<(), Diagnostic> {
-        self.take('(', "`(`")?;
-        self.take(')', "`)`")?;
-        self.space()?;
-        if !self.rest().is_empty() {
-            return Err(self
-                .here("text after stage()".to_string())
-                .help("write stage() once, as the last line of the program"));
-        }
-        if empty {
-            return Err(Diagnostic::new(line, "the program has no edit"));
-        }
-        Ok(())
     }
 
     fn call(&mut self, verb: &str) -> Result<Verb, Diagnostic> {
@@ -608,6 +593,10 @@ impl<'text> Reader<'text> {
         self.at = end.unwrap_or(offset) + quote.len();
         Ok(body.into_iter().map(str::to_string).collect())
     }
+}
+
+fn not_a_call(line: usize, name: &str) -> Diagnostic {
+    Diagnostic::new(line, format!("`{name}` is not a call of tx"))
 }
 
 /// Add the help that shows a block of `name`.

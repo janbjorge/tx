@@ -180,7 +180,7 @@ class PatternTest(unittest.TestCase):
             "tx exec <<'EOF'\n"
             'replace(\n    files=["f"],\n    find=r"""a""",\n    new=r"""b""",\n)\n'
             'replace(\n    file="f",\n    old=r"""\nc\n""",\n    new=r"""\nd\n""",\n)\n'
-            "stage()\nEOF"
+            "EOF"
         )
         with tempfile.TemporaryDirectory() as t:
             write_run(Path(t), "x-r1", [use("0", cmd), res("0", "OK tx#1", False)])

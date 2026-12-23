@@ -82,12 +82,12 @@ impl Sandbox for FakeSandbox {
 }
 
 fn create(path: &str, text: &str) -> String {
-    format!("create(\n    file=\"{path}\",\n    new=r\"\"\"\n{text}\n\"\"\",\n)\nstage()\n")
+    format!("create(\n    file=\"{path}\",\n    new=r\"\"\"\n{text}\n\"\"\",\n)\n")
 }
 
 fn replace_line(path: &str, old: &str, new: &str) -> String {
     format!(
-        "replace(\n    file=\"{path}\",\n    old=r\"\"\"\n{old}\n\"\"\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\nstage()\n"
+        "replace(\n    file=\"{path}\",\n    old=r\"\"\"\n{old}\n\"\"\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\n"
     )
 }
 

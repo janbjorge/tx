@@ -465,7 +465,6 @@ line2
 LINE2
 """,
 )
-stage()
 "#
             .into(),
             actor: "alice".into(),
@@ -572,7 +571,7 @@ stage()
     fn replace_of(path: &str, from: &str, to: &str, actor: &str) -> Request {
         Request::Exec {
             program: format!(
-                "replace(\n    file=\"{path}\",\n    old=r\"\"\"\n{from}\n\"\"\",\n    new=r\"\"\"\n{to}\n\"\"\",\n)\nstage()\n"
+                "replace(\n    file=\"{path}\",\n    old=r\"\"\"\n{from}\n\"\"\",\n    new=r\"\"\"\n{to}\n\"\"\",\n)\n"
             ),
             actor: actor.into(),
             intent: format!("{from} to {to}"),

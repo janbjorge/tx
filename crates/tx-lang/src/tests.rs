@@ -25,10 +25,6 @@ fn call(verb: &str, arguments: &[String]) -> String {
     format!("{verb}(\n{})\n", arguments.concat())
 }
 
-fn done(calls: &str) -> String {
-    format!("{calls}stage()\n")
-}
-
 /// Each argument of each verb, in its one order.
 fn arguments(verb: &str) -> Vec<(&'static str, String)> {
     let file = ("file", "    file=\"a.py\",\n".to_string());
@@ -79,7 +75,7 @@ fn lines(values: &[&str]) -> Vec<String> {
 
 /// The lines of `new` of a `create` with this block body.
 fn created(body: &str) -> Vec<String> {
-    let source = format!("create(file=\"a\", new=r{TRIPLE}\n{body}\n{TRIPLE},)\nstage()\n");
+    let source = format!("create(file=\"a\", new=r{TRIPLE}\n{body}\n{TRIPLE},)\n");
     let Verb::Create { new, .. } = verbs(&source).remove(0) else {
         panic!("not a create");
     };
@@ -89,7 +85,7 @@ fn created(body: &str) -> Vec<String> {
 #[test]
 fn each_call_form_parses() {
     for verb in VERBS {
-        assert_eq!(verbs(&done(&valid(verb))).len(), 1, "{verb}");
+        assert_eq!(verbs(&valid(verb)).len(), 1, "{verb}");
     }
     let file = "    file=\"a.py\",\n".to_string();
     let span = [block("start", &["a"]), block("end", &["b"])].concat();
@@ -99,19 +95,19 @@ fn each_call_form_parses() {
         "    at=\"bottom\",\n".into(),
     ] {
         let parts = [file.clone(), span.clone(), place.clone()];
-        verbs(&done(&call("move", &parts)));
-        verbs(&done(&call(
+        verbs(&call("move", &parts));
+        verbs(&call(
             "insert",
             &[file.clone(), place, block("new", &["n"])],
-        )));
+        ));
     }
-    verbs(&done(&call("delete", &[file.clone(), span.clone()])));
-    verbs(&done(&call("replace", &[file, span, block("new", &["n"])])));
+    verbs(&call("delete", &[file.clone(), span.clone()]));
+    verbs(&call("replace", &[file, span, block("new", &["n"])]));
 }
 
 #[test]
 fn a_program_has_lines_for_each_call_and_argument() {
-    let source = done(&[valid("delete"), valid("pattern")].concat());
+    let source = [valid("delete"), valid("pattern")].concat().clone();
     let program = parse(&source).unwrap();
     let delete = Call {
         line: 1,
@@ -134,8 +130,7 @@ fn a_program_has_lines_for_each_call_and_argument() {
             calls: vec![delete, pattern]
         }
     );
-    let listed =
-        "replace(files=[\n\"a\",\n\"b\"], find=r\"\"\"x\"\"\", new=r\"\"\"\"\"\")\nstage()";
+    let listed = "replace(files=[\n\"a\",\n\"b\"], find=r\"\"\"x\"\"\", new=r\"\"\"\"\"\")";
     let Verb::ReplaceMatches { files, new, .. } = verbs(listed).remove(0) else {
         panic!("not a pattern replace");
     };
@@ -148,10 +143,9 @@ fn a_program_has_lines_for_each_call_and_argument() {
 
 #[test]
 fn layout_between_tokens_does_not_count() {
-    let tight = format!("\u{feff}delete(file=\"a\",old=r{TRIPLE}\nx\n{TRIPLE},)stage()");
-    let loose = format!(
-        "\n delete (\n\tfile = \"a\" ,\n old =\n r{TRIPLE} \t\nx\n{TRIPLE},\n )\n\nstage ( )\n\n"
-    );
+    let tight = format!("\u{feff}delete(file=\"a\",old=r{TRIPLE}\nx\n{TRIPLE},)");
+    let loose =
+        format!("\n delete (\n\tfile = \"a\" ,\n old =\n r{TRIPLE} \t\nx\n{TRIPLE},\n )\n\n");
     let strip = |source: &str| match verbs(source).remove(0) {
         Verb::Delete {
             file,
@@ -173,13 +167,13 @@ fn a_missing_argument_is_refused() {
             }
             let mut parts: Vec<String> = all.iter().map(|(_, text)| text.clone()).collect();
             parts.remove(skip);
-            let error = refused(&done(&call(verb, &parts)), "argument");
+            let error = refused(&call(verb, &parts), "argument");
             assert!(error.help.is_some(), "{verb} without {name}");
         }
-        refused(&done(&call(verb, &[])), "has no argument");
+        refused(&call(verb, &[]), "has no argument");
     }
     let start = [arguments("delete")[0].1.clone(), block("start", &["a"])];
-    refused(&done(&call("delete", &start)), "delete has no argument end");
+    refused(&call("delete", &start), "delete has no argument end");
 }
 
 #[test]
@@ -189,12 +183,12 @@ fn an_unknown_or_doubled_argument_is_refused() {
         let parts: Vec<String> = all.iter().map(|(_, text)| text.clone()).collect();
         let mut unknown = parts.clone();
         unknown.push("    expect=1,\n".to_string());
-        refused(&done(&call(verb, &unknown)), "has no argument expect here");
+        refused(&call(verb, &unknown), "has no argument expect here");
         for (at, (name, text)) in all.iter().enumerate() {
             let mut doubled = parts.clone();
             doubled.insert(at, text.clone());
             refused(
-                &done(&call(verb, &doubled)),
+                &call(verb, &doubled),
                 &format!("has no argument {name} here"),
             );
         }
@@ -208,7 +202,7 @@ fn an_argument_out_of_order_is_refused() {
         for at in 1..parts.len() {
             let mut swapped = parts.clone();
             swapped.swap(at - 1, at);
-            refused(&done(&call(verb, &swapped)), "argument");
+            refused(&call(verb, &swapped), "argument");
         }
     }
 }
@@ -218,20 +212,19 @@ fn syntax_refusals() {
     let replace = valid("replace");
     let file = "file=\"a\"";
     let cases = [
-        (replace.clone(), "the program has no stage() at the end"),
-        (String::new(), "the program has no stage() at the end"),
-        ("stage()".to_string(), "the program has no edit"),
-        (done(&replace) + &replace, "text after stage()"),
-        (format!("# hi\n{}", done(&replace)), "no comments"),
+        (String::new(), "the program has no edit"),
+        (" \n\n".to_string(), "the program has no edit"),
+        (replace.clone() + "stage()\n", "`stage` is not a call of tx"),
+        (format!("# hi\n{}", replace.clone()), "no comments"),
         (format!("delete({file}, # x\n)"), "no comments"),
-        (done("x = 1\n"), "`x` is not a call of tx"),
-        (done("= 1\n"), "expected a call, found `= 1`"),
+        ("x = 1\n".to_string(), "`x` is not a call of tx"),
+        ("= 1\n".to_string(), "expected a call, found `= 1`"),
         (
-            done("delete(\"a.py\")\n"),
+            "delete(\"a.py\")\n".to_string(),
             "every argument of delete has a name",
         ),
         (
-            done("delete(file)\n"),
+            "delete(file)\n".to_string(),
             "every argument of delete has a name",
         ),
         ("delete".to_string(), "expected `(`"),
@@ -256,18 +249,15 @@ fn syntax_refusals() {
     for (source, want) in cases {
         refused(&source, want);
     }
-    refused(&done(&replace).replace('\n', "\r\n"), "carriage return");
-    refused(
-        &done(&replace.replace("a.py", "b.py@v12")),
-        "write \"b.py\"",
-    );
+    refused(&replace.replace('\n', "\r\n"), "carriage return");
+    refused(&replace.replace("a.py", "b.py@v12"), "write \"b.py\"");
     let same = [
         arguments("move")[0].1.clone(),
         block("old", &["x"]),
         "to=\"a.py\",".into(),
     ];
     let same = [same.concat(), block("before", &["y"])];
-    refused(&done(&call("move", &same)), "to is the same path as file");
+    refused(&call("move", &same), "to is the same path as file");
 }
 
 #[test]
@@ -336,14 +326,14 @@ fn argument_value_refusals() {
 #[test]
 fn a_body_that_is_refused() {
     let file = "    file=\"a\",\n".to_string();
-    let create = |body: &[&str]| done(&call("create", &[file.clone(), block("new", body)]));
+    let create = |body: &[&str]| call("create", &[file.clone(), block("new", body)]).clone();
     refused(&create(&["\\\"\\\"\\\"doc"]), "holds an escaped");
     refused(&create(&["x = \\\"\"\""]), "holds an escaped");
     refused(
         &create(&["x = 1", "    old=r\"\"\""]),
         "line 5 opens the next block",
     );
-    let empty = format!("create(file=\"a\", new=r{TRIPLE}\n{TRIPLE},)\nstage()\n");
+    let empty = format!("create(file=\"a\", new=r{TRIPLE}\n{TRIPLE},)\n");
     let error = refused(&empty, "new is empty").to_string();
     assert!(error.contains("use delete(file, old)"), "{error}");
     let span = [
@@ -351,15 +341,26 @@ fn a_body_that_is_refused() {
         block("start", &["a"]),
         block("end", &["", "  "]),
     ];
-    refused(&done(&call("delete", &span)), "only blank lines");
+    refused(&call("delete", &span), "only blank lines");
     // An escape in other quotes is code.
-    let other = format!("create(file=\"a\", new=r{SINGLE}\n\\\"\"\"\n{SINGLE},)\nstage()");
+    let other = format!("create(file=\"a\", new=r{SINGLE}\n\\\"\"\"\n{SINGLE},)");
     verbs(&other);
 }
 
 #[test]
+fn a_stage_line_is_refused_with_its_line() {
+    let source = valid("delete") + "stage()\n";
+    let error = refused(&source, "`stage` is not a call of tx");
+    assert_eq!(error.line, 7);
+    assert_eq!(
+        error.help.unwrap().text,
+        "remove the line; tx exec stages the program"
+    );
+}
+
+#[test]
 fn closing_line_refusals() {
-    let delete = |tail: &str| format!("delete(file=\"a\", old=r{TRIPLE}\nx\n{tail}\n)\nstage()\n");
+    let delete = |tail: &str| format!("delete(file=\"a\", old=r{TRIPLE}\nx\n{tail}\n)\n");
     refused(&delete(&format!("    {TRIPLE},")), "start at column 1");
     refused(&delete(TRIPLE), "write a comma after the closing quotes");
     refused(
@@ -382,15 +383,15 @@ fn the_help_for_files_is_accepted() {
         "[\"a\" \"b\"]",
     ] {
         let rest = [one("find", "x"), one("new", "y")].concat();
-        let source = done(&format!("replace(files={value},\n{rest})\n"));
+        let source = format!("replace(files={value},\n{rest})\n").clone();
         let help = refused(&source, "files").help.unwrap().text;
         assert_eq!(help, "write files=[\"PATH\"]", "{value}");
         let fixed = help.strip_prefix("write ").unwrap();
-        verbs(&done(&format!("replace({fixed},\n{rest})\n")));
+        verbs(&format!("replace({fixed},\n{rest})\n"));
     }
     let help_of = |value: &str| {
         let rest = [one("find", "x"), one("new", "y")].concat();
-        let source = done(&format!("replace(files={value},\n{rest})\n"));
+        let source = format!("replace(files={value},\n{rest})\n").clone();
         refused(&source, "files").help.unwrap().text
     };
     assert_eq!(help_of("[\"a@v1\"]"), "write \"a\"");
@@ -409,12 +410,12 @@ fn the_help_for_a_missing_end_is_accepted() {
     ] {
         let start = [file.clone(), block("start", &["a"])].concat();
         for rest in [tail.clone(), String::new()] {
-            let source = done(&call(verb, &[start.clone(), rest]));
+            let source = call(verb, &[start.clone(), rest]).clone();
             let error = refused(&source, &format!("{verb} has no argument end"));
             let text = error.to_string();
             assert!(text.contains("old, or start and end"), "{text}");
             let end = error.help.unwrap().lines.join("\n") + "\n";
-            verbs(&done(&call(verb, &[start.clone(), end, tail.clone()])));
+            verbs(&call(verb, &[start.clone(), end, tail.clone()]));
         }
     }
 }
@@ -429,7 +430,7 @@ fn the_help_for_an_open_block_is_accepted() {
     ];
     for body in bodies {
         let head = format!("create(file=\"a\", new=r{TRIPLE}\n{}\n", body.join("\n"));
-        let tail = ")\nstage()\n";
+        let tail = ")\n";
         let error = refused(&format!("{head}{tail}"), "has no closing line");
         let closing = error.help.unwrap().lines.remove(0);
         assert_eq!(closing, format!("{TRIPLE},"));
@@ -450,7 +451,7 @@ fn a_long_program_reads_in_linear_time() {
         "replace(files=[{}], find=r{TRIPLE}x{TRIPLE}, new=r{TRIPLE}y{TRIPLE})\n",
         paths.join(",")
     );
-    let program = parse(&done(&[create, calls, pattern].concat())).unwrap();
+    let program = parse(&[create, calls, pattern].concat()).unwrap();
     assert_eq!(program.calls.len(), 5_002);
     // Below the 400,002 lines of `create`, each `delete` takes 6 lines.
     assert_eq!(program.calls[5_001].line, 400_003 + 5_000 * 6);
@@ -469,12 +470,12 @@ fn a_lost_closing_line_never_takes_in_the_next_call() {
             let next = valid(second);
             // The closing quotes forgotten, or written with no comma.
             for lost in [format!("{head})\n"), format!("{head}{TRIPLE}\n)\n")] {
-                refused(&done(&[lost.as_str(), &next].concat()), "");
+                refused(&[lost.as_str(), &next].concat(), "");
                 // The next call with its code on the line of the quotes.
                 let inline = next.replace(&format!("r{TRIPLE}\n"), &format!("r{TRIPLE}"));
-                refused(&done(&[lost.as_str(), &inline].concat()), "");
+                refused(&[lost.as_str(), &inline].concat(), "");
                 let spaced = next.replace("=r", " = r");
-                refused(&done(&[lost.as_str(), &spaced].concat()), "");
+                refused(&[lost.as_str(), &spaced].concat(), "");
                 checked += 1;
             }
         }
@@ -500,12 +501,12 @@ fn arguments_of_the_two_replace_forms_do_not_mix() {
         vec![&files, &with],
     ] {
         let parts: Vec<String> = parts.into_iter().cloned().collect();
-        let source = done(&call("replace", &parts));
+        let source = call("replace", &parts).clone();
         let help = refused(&source, "replace has no argument").help.unwrap();
         assert_eq!(help.text, FORMS, "{source}");
     }
     // A call that names no pattern also hears of `start` and `end`.
-    let help = refused(&done(&call("replace", &[file])), "argument old")
+    let help = refused(&call("replace", &[file]), "argument old")
         .help
         .unwrap();
     assert_eq!(help.text, format!("{FORMS}; write old, or start and end"));
@@ -513,12 +514,12 @@ fn arguments_of_the_two_replace_forms_do_not_mix() {
 
 #[test]
 fn sub_is_not_a_call() {
-    let source = done(&valid("pattern").replacen("replace(", "sub(", 1));
+    let source = valid("pattern").replacen("replace(", "sub(", 1).clone();
     let error = refused(&source, "`sub` is not a call of tx");
     let help = error.help.unwrap().text;
     assert_eq!(
         help,
-        "the calls are replace, delete, insert, move, create and stage"
+        "the calls are replace, delete, insert, move and create"
     );
 }
 
@@ -530,7 +531,7 @@ fn code_in_a_block_does_not_change_the_form() {
         block("old", &code),
         block("new", &code),
     ];
-    let Verb::Replace { new, .. } = verbs(&done(&call("replace", &parts))).remove(0) else {
+    let Verb::Replace { new, .. } = verbs(&call("replace", &parts)).remove(0) else {
         panic!("not a line replace");
     };
     assert_eq!(new.value, code);
@@ -538,7 +539,7 @@ fn code_in_a_block_does_not_change_the_form() {
 
 #[test]
 fn both_replace_forms_print_and_parse_back() {
-    let source = done(&[valid("replace"), valid("pattern")].concat());
+    let source = [valid("replace"), valid("pattern")].concat().clone();
     let program = parse(&source).unwrap();
     let printed = program.to_string();
     let again = parse(&printed).unwrap();
@@ -593,7 +594,7 @@ fn a_path_holds_at_signs_and_spaces() {
         "a@1",
         "my dir/a b.py",
     ] {
-        let source = format!("create(file=\"{path}\", new=r{TRIPLE}\nx\n{TRIPLE},)\nstage()");
+        let source = format!("create(file=\"{path}\", new=r{TRIPLE}\nx\n{TRIPLE},)");
         let Verb::Create { file, .. } = verbs(&source).remove(0) else {
             panic!("not a create");
         };
@@ -604,7 +605,7 @@ fn a_path_holds_at_signs_and_spaces() {
 #[test]
 fn the_reference_has_a_plain_layout() {
     let text = reference();
-    assert!(text.ends_with("shell changes $ and backslashes.\n"));
+    assert!(text.ends_with("5 I/O failure.\n"));
     assert!(!text.ends_with("\n\n"));
     assert!(!text.contains('\u{2014}'));
     for line in text.lines() {
@@ -616,8 +617,7 @@ fn the_reference_has_a_plain_layout() {
 fn a_one_line_text_can_end_in_a_quote() {
     for text in ["\"2\"", "a\"", "\"", "\"\"\"x", "a) b,", "\\", "x\"\"\" y"] {
         let argument = line_argument("new", text);
-        let source =
-            format!("replace(files=[\"a\"], find=r{TRIPLE}x{TRIPLE},\n{argument}\n)\nstage()\n");
+        let source = format!("replace(files=[\"a\"], find=r{TRIPLE}x{TRIPLE},\n{argument}\n)\n");
         let Verb::ReplaceMatches { new, .. } = verbs(&source).remove(0) else {
             panic!("not a pattern replace");
         };
@@ -651,7 +651,7 @@ fn the_printer_takes_other_quotes_only_when_it_must() {
 
 #[test]
 fn a_diagnostic_names_the_line_and_the_form() {
-    let source = done(&call("delete", &["    old=1,\n".to_string()]));
+    let source = call("delete", &["    old=1,\n".to_string()]).clone();
     let error = refused(&source, "delete has no argument old here");
     assert_eq!(error.line, 2);
     assert_eq!(error.snippet.as_deref(), Some("    old=1,"));
@@ -667,7 +667,7 @@ fn the_help_examples_parse() {
         verbs(example);
         count += 1;
     }
-    assert_eq!(count, 2);
+    assert_eq!(count, 1);
     assert!(reference().contains("\n  replace(files, find, new) "));
     for verb in VERBS {
         assert!(

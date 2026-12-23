@@ -3,14 +3,15 @@
 use super::ast::{Arg, Lines, Place, Program, Target, Verb};
 use super::parse::{QUOTES, SINGLE_QUOTES, has_escaped_quotes, line_end, lost_line};
 
-/// The printed form: one call after another, then `stage()`.
+/// The printed form: one call after another.
 pub fn print_calls(program: &Program) -> String {
     let mut out = Vec::new();
     for call in &program.calls {
         print_verb(&mut out, &call.verb);
     }
-    out.push("stage()\n".to_string());
-    out.join("\n")
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
 }
 
 /// A block argument as the help shows it: the opening line with four spaces,

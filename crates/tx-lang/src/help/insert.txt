@@ -1,0 +1,18 @@
+insert(file, after, new): add new lines below the quoted lines
+
+insert(
+    file="client.rs",
+    after=r"""
+use std::fmt;
+""",
+    new=r"""
+use std::time::Duration;
+""",
+)
+
+Write before in place of after to add the lines above the quoted lines.
+Write at="top" or at="bottom" in place of after for an edge of the file.
+The quoted lines stay. They must be in exactly one place. If they are in several,
+add the lines above them to after, or the lines below them to before.
+new is exact. An empty line in new is an empty line in the file.
+If a line of the code itself starts with """, write r''' and ''' around the code.

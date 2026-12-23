@@ -89,7 +89,6 @@ def check_workflow(binary: Path, directory: Path, environment: dict[str, str]) -
             f'    find=r"""{pattern}""",\n'
             '    new=r"""Hello from tx.""",\n'
             ")\n"
-            "stage()\n"
         )
         return command("exec", success=success, stdin=program)
 

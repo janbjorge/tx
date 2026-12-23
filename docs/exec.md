@@ -21,7 +21,8 @@ tx exec [--intent <INTENT>] [--root <ROOT>] [--agent <AGENT>] [--diff] < program
 
 - `--intent` records why you made the change in `tx log` and `tx watch`.
 - `--diff` prints the full unified diff, not the compact boundary view.
-- `tx exec --help` prints the full notation.
+- `tx exec --help` prints the short notation page.
+- `tx help <call>` prints the details of one call, such as `tx help move`.
 
 If no program arrives within 5 seconds, `tx exec` exits 2. A forgotten
 heredoc then does not hang.
@@ -40,12 +41,12 @@ replace(
   return round(taxed, 2)
 """,
 )
-stage()
 TX
 ```
 
-The last line of a program is `stage()`. A program without it may be cut
-off, so `tx` stages nothing.
+A program is one or more calls, and it ends with its input. `tx` refuses a
+program that is cut inside a call or a block. A program that is cut between
+two calls stages the calls that arrived, so check one `OK` line per call.
 
 ## Quote code in blocks
 
@@ -90,7 +91,6 @@ replace(
     find=r"""\bnormalize_slug\b""",
     new=r"""canonicalize_slug""",
 )
-stage()
 ```
 
 - With `find`, `find` and `new` each stand on one line with their quotes.
@@ -119,7 +119,6 @@ def _old_helper(value):
   return cleaned.lower()
 """,
 )
-stage()
 ```
 
 ### insert
@@ -140,7 +139,6 @@ import csv
 import json
 """,
 )
-stage()
 ```
 
 ### move
@@ -163,7 +161,6 @@ def parse_kv_pairs(line):
     to="parsers.py",
     at="bottom",
 )
-stage()
 ```
 
 Blank lines move only if a block holds them.
@@ -181,7 +178,6 @@ def slugify(text):
     return text.lower().replace(" ", "-")
 """,
 )
-stage()
 ```
 
 Until the commit, the new file is a staged buffer. `tx peek` and later

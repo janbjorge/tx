@@ -1,0 +1,28 @@
+move(file, old, after): move whole lines inside the file
+move(file, old, to, after): move them to another file, named in to
+
+move(
+    file="pipeline.py",
+    start=r"""
+
+
+def parse_kv_pairs(text):
+""",
+    end=r"""
+    return pairs
+""",
+    to="parsers.py",
+    at="bottom",
+)
+
+Write before in place of after to put the lines above the quoted lines.
+Write at="top" or at="bottom" in place of after for an edge of the file.
+Blank lines go along only if you quote them. To put a function above another one,
+quote the blank lines below it too. To put it at the end of a file, quote the blank
+lines above it too, as here.
+For a long block, write start and end in place of old. start quotes the first lines,
+in exactly one place. end quotes the last lines: tx takes the first match below start.
+Both are part of the block, so with a closing } as end, that } is part of it too.
+The old lines, and the lines of after or before, must each be in exactly one place.
+Imports do not follow. Fix them with replace in the same program.
+If a line of the code itself starts with """, write r''' and ''' around the code.

@@ -76,6 +76,9 @@ It stages changes in buffers and leaves disk files alone.
 tx exec [--intent TEXT] [--diff] < program
 ```
 
+`tx exec --help` prints the short notation page.
+`tx help <call>` prints the details of one call, such as `tx help move`.
+
 `--intent` records the reason.
 `--diff` adds the full diff to the report.
 The [edit program guide](exec.md#run-a-program) covers quoting, conflicts,

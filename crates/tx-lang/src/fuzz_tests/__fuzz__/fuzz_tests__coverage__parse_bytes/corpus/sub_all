@@ -3,4 +3,3 @@ replace(
     find=r"""a(l|n)""",
     new=r"""${1}X""",
 )
-stage()

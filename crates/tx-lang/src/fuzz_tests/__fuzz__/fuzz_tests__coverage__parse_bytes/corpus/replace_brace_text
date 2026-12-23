@@ -7,4 +7,3 @@ replace(
 last { } }
 """,
 )
-stage()

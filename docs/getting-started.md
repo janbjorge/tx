@@ -94,13 +94,11 @@ Hello, world.
 Hello from tx.
 """,
 )
-stage()
 TX
 ```
 
-`old` quotes the line that you read. `new` gives the new text. `stage()`
-ends the program. `OK` means `tx` accepted the program. The file on
-disk keeps its original content.
+`old` quotes the line that you read. `new` gives the new text. `OK` means
+`tx` accepted the program. The file on disk keeps its original content.
 
 ## Compare the buffer with disk
 

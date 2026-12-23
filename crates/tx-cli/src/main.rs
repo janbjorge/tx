@@ -3,6 +3,7 @@ mod hook;
 mod run;
 
 use anyhow::{Result, anyhow};
+use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use std::borrow::Cow;
 use std::io::{self, IsTerminal as _, Read, Write};
@@ -46,12 +47,12 @@ Workflow:
          find=r\"\"\"old_name\"\"\",
          new=r\"\"\"new_name\"\"\",
      )
-     stage()
      TX
   4. tx run -- cargo test              # test staged edits; disk stays unchanged
   5. tx commit                         # after the checks pass, write staged buffers to disk
 
-Program calls: replace, delete, insert, move, create, stage. See tx exec --help.
+Program calls: replace, delete, insert, move, create. See tx exec --help, and
+tx help replace for more about one call.
 A program quotes whole lines of a file, without the line numbers.
 Review on demand: tx diff, tx status.
 Overview of a file: tx outline path [line] (indent folds; a line opens its fold).
@@ -342,8 +343,27 @@ fn resolve_actor(agent: Option<String>) -> String {
         .unwrap_or_else(|| "agent".to_string())
 }
 
+/// The page of `tx help <call>`. A call is no subcommand, so clap refuses
+/// the name, and only then are the arguments read again here.
+fn call_page(error: &clap::Error) -> Option<&'static str> {
+    if error.kind() != ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    let args: Vec<_> = std::env::args_os().collect();
+    match args.as_slice() {
+        [.., help, name] if help == "help" => tx_app::exec_call_page(name.to_str()?),
+        _ => None,
+    }
+}
+
 fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        let Some(page) = call_page(&error) else {
+            error.exit();
+        };
+        print_reply(page, 0);
+        process::exit(0);
+    });
 
     if let Cmd::Hook { enforce } = cli.cmd {
         let actor = resolve_actor(cli.agent);

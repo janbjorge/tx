@@ -32,13 +32,12 @@ delete(file, old)
 insert(file, after | before | at, new)
 move(file, old, [to,] after | before | at)
 create(file, new)
-stage()
 ```
 
 Arguments are always named and always in this order. `to` is only for a
 move to another file. `at` is `"top"` or `"bottom"`. `files` holds one or
-more paths. `start` and `end` can take the place of `old`. `stage()` is the
-last line, so a program that is cut off fails.
+more paths. `start` and `end` can take the place of `old`. A program is one
+or more calls, and it ends with its input. An empty program is an error.
 
 The notation looks like Python because models write Python well. `tx` reads
 it and never runs it. There are no variables, loops, comments, or imports.
@@ -58,7 +57,6 @@ fn timeout(secs: u64) -> u64 {
     secs.clamp(1, 30)
 """,
 )
-stage()
 ```
 
 A block ends at the first line that starts with `""",`. All other quotes are
@@ -96,6 +94,28 @@ where a backslash needs a second one. In 99 Haiku runs on code with
 backslashes, 28 runs doubled a backslash without the `r`, and 0 runs did
 with it. This raw data is not in the repository either.
 
+### No end line
+
+A program ended with the line `stage()` until 2026-12-23. In 1,278 recorded
+runs with 1,559 programs, the line was missing 0 times and never caught a cut
+program. It looked like an action, but `tx exec` stages in any case. `tx` now
+refuses the line like any unknown call, and says to remove it.
+
+The cost: `tx` accepts a program that is cut exactly between two calls. The
+edits are only staged, the reply has one `OK` line for each call, and
+`tx undo` removes them. A cut inside a call or a block is still refused. The
+raw data is not in the repository.
+
+### Short help
+
+`tx exec --help` prints one short page. `tx help <call>` prints the details
+of one call. In 100 Haiku tasks, the first short page had 79 right with the
+first program accepted, against 90 for the long page. It had no example with
+a block of one line. With that example it had 94. All three pages had 99
+right at the end. The gap between 94 and 90 can be chance, and the second
+short page was made after the first run on the same tasks. The raw data is
+not in the repository.
+
 ### Targets
 
 `old`, `start`, `after`, and `before` are whole lines, and each must be in
@@ -130,7 +150,8 @@ The reply gives the count, so no call states one. `new` writes a group as
 
 The parser lives in `tx-lang`, a pure crate with no dependencies. Only
 `tx-app` uses it. `tx-lang` also holds the reference text that
-`tx exec --help` prints and errors quote. An error gives the program line,
+`tx exec --help` prints and errors quote, and the help page of each call. An
+error gives the program line,
 a caret where it is clear, and help lines to write. The parser stops at the
 first syntax error. When the syntax is right, `tx` reports every call that
 fails.
@@ -168,6 +189,7 @@ errors.
 - A second verb `sub` for patterns: see One replace.
 - Blocks with no `r`: see Why blocks keep the r.
 - A repair that reads a slip as the likely meaning: see History.
+- A `stage()` line at the end of each program: see No end line.
 
 ## Consequences
 
@@ -182,6 +204,7 @@ errors.
   pattern has group 1. Agents write `new` as plain text, and shell and PHP
   variables look like group names.
 - `replace` has two sets of rules, and a mixed call is refused.
+- A program that is cut between two calls stages a part of the edit.
 - The evidence does not cover several agents on one file, long tasks with
   many edits, or models of other vendors.
 
@@ -196,8 +219,7 @@ errors.
 7. Raw text. Blocks have no escape sequences.
 8. Useful rejection. An error gives the line, the problem, and the text to
    write.
-9. Fail loud. `tx` does not repair a program. A program with no `stage()`
-   fails.
+9. Fail loud. `tx` does not repair a program.
 
 ## Choices and their alternatives
 
@@ -212,7 +234,7 @@ errors.
 | No versions; match plus a read check | `PATH@vN` on each call |
 | A pattern call reports the count | A required `expect` argument |
 | One `replace` with two forms | A second verb `sub` |
-| `stage()` ends a program | A program that ends with its input |
+| A program ends with its input | A `stage()` line at the end |
 | Calls see the content before the program | Calls see earlier results |
 | Reads and `commit` as commands | Calls for them |
 
@@ -223,8 +245,9 @@ The row on reads is open. The owner asked on 2026-12-10 if `find` and
 
 The owner adopted a strict notation on 2026-12-10, replaced its braces with
 pipes on 2026-12-15, replaced pipes with calls on 2026-12-22, and merged
-`sub` into `replace` on 2026-12-23. The older text of this record, with its
-measurements, is in the git history.
+`sub` into `replace` on 2026-12-23. The `stage()` line was removed on the
+same day. The older text of this record, with its measurements, is in the
+git history.
 
 Two lessons still hold. First, punctuation that is also target code makes
 slips that need repair rules. Braces did this. So block text is raw, and

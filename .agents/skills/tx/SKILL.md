@@ -26,13 +26,13 @@ timeout = 30
 timeout = 60
 """,
 )
-stage()
 TX
 ```
 
 The calls are `replace`, `delete`, `insert`, `move`, and `create`.
 `replace(files, find, new)` replaces each match of a regular expression.
-Run `tx exec --help` for their arguments. `stage()` is the last line.
+Read `tx exec --help` before your first edit. Run `tx help <call>` for
+more about one call, or after a refusal.
 
 - Start the code on the line after `r"""`.
 - Write the closing `""",` at column 1.
@@ -77,9 +77,8 @@ Run `tx exec --help` for their arguments. `stage()` is the last line.
 ## Learning the CLI
 
 - `tx --help`: commands and workflow overview.
-- `tx exec --help`: the full notation. Read it before your first
-  `move`, `insert`, or `replace` with `find`, or when `tx exec` rejects a
-  program.
+- `tx exec --help`: the short notation page.
+- `tx help replace`, `delete`, `insert`, `move`, or `create`: one call.
 - `tx <command> --help`: flags for any command.
 
 ## References

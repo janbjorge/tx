@@ -120,7 +120,7 @@ fn text(out: &Output) -> String {
 fn replace_line(file: &str, old: &str, new_lines: &[&str]) -> String {
     let new = new_lines.join("\n");
     format!(
-        "replace(\n    file=\"{file}\",\n    old=r\"\"\"\n{old}\n\"\"\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\nstage()\n"
+        "replace(\n    file=\"{file}\",\n    old=r\"\"\"\n{old}\n\"\"\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\n"
     )
 }
 
@@ -128,14 +128,12 @@ fn replace_line(file: &str, old: &str, new_lines: &[&str]) -> String {
 /// against the last read of the actor.
 fn delete_span(file: &str, start: &str, end: &str) -> String {
     format!(
-        "delete(\n    file=\"{file}\",\n    start=r\"\"\"\n{start}\n\"\"\",\n    end=r\"\"\"\n{end}\n\"\"\",\n)\nstage()\n"
+        "delete(\n    file=\"{file}\",\n    start=r\"\"\"\n{start}\n\"\"\",\n    end=r\"\"\"\n{end}\n\"\"\",\n)\n"
     )
 }
 
 fn append_x(file: &str) -> String {
-    format!(
-        "insert(\n    file=\"{file}\",\n    at=\"bottom\",\n    new=r\"\"\"\nx\n\"\"\",\n)\nstage()\n"
-    )
+    format!("insert(\n    file=\"{file}\",\n    at=\"bottom\",\n    new=r\"\"\"\nx\n\"\"\",\n)\n")
 }
 
 const NOTHING_STAGED_TAIL: &str = "error: program rejected with 1 error; nothing staged\n";
@@ -300,7 +298,6 @@ replace(
     find=r"""delta""",
     new=r"""GAMMA""",
 )
-stage()
 "#;
 
     let out = repo.exec("alice", program);
@@ -325,7 +322,6 @@ fn bad_notation_exits_3_and_stages_nothing() {
         r#"replace(
     file="a.txt",
 )
-stage()
 "#,
     );
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
@@ -523,7 +519,6 @@ fn commit_takes_a_path_that_is_named_twice() {
 x
 """,
 )
-stage()
 "#;
     assert_eq!(repo.exec("bot-a", create).status.code(), Some(0));
     assert_eq!(
@@ -597,7 +592,6 @@ fn fixture_repo() -> Repo {
     find=r"""1""",
     new=r"""2""",
 )
-stage()
 "#,
         ),
     );
@@ -698,7 +692,6 @@ fn a_create_in_a_later_process_is_refused_for_a_case_twin_of_a_staged_create() {
 first
 """,
 )
-stage()
 "#;
     let second = r#"create(
     file="foo.txt",
@@ -706,7 +699,6 @@ stage()
 second
 """,
 )
-stage()
 "#;
     let out = repo.exec("bot", first);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
