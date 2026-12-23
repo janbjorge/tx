@@ -213,7 +213,8 @@ impl Buffer {
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = String::new();
-        if self.bom && !self.lines.is_empty() {
+        // A file that holds only a BOM keeps it. Deleting all lines drops it.
+        if self.bom && !(self.lines.is_empty() && self.is_dirty()) {
             out.push(BOM);
         }
         out.push_str(&join_lines(&self.lines, self.trailing_newline, self.crlf));
@@ -1435,7 +1436,7 @@ mod tests {
         let buf = Buffer::from_bytes(PathBuf::from("a.py"), BOM_FILE).unwrap();
         assert_eq!(buf.to_bytes(), BOM_FILE);
         let bare = Buffer::from_bytes(PathBuf::from("a.py"), b"\xEF\xBB\xBF").unwrap();
-        assert_eq!(bare.to_bytes(), b"");
+        assert_eq!(bare.to_bytes(), b"\xEF\xBB\xBF");
     }
 
     #[test]
