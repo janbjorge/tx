@@ -217,6 +217,13 @@ fn source_text() -> impl Strategy<Value = String> {
 }
 
 proptest! {
+    // The filters drop text that no block can hold. The default limit on
+    // drops stops a run with a million cases.
+    #![proptest_config(ProptestConfig {
+        max_local_rejects: u32::MAX,
+        ..ProptestConfig::default()
+    })]
+
     #[test]
     fn round_trip(program in program()) {
         let text = print_calls(&program);

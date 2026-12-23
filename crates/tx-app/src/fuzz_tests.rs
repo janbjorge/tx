@@ -400,14 +400,17 @@ proptest! {
     fn old_and_span_agree(
         file in file_strategy(),
         pick in 0usize..12,
-        extra in 0usize..3,
+        extra in 1usize..=3,
         delete in any::<bool>(),
         with in with_lines(),
     ) {
         let start = pick % file.lines.len() + 1;
         let end = (start + extra).min(file.lines.len());
-        // A span of one line has its `end` below `start`, so it needs two.
-        prop_assume!(end > start);
+        // A span has its `end` below `start`, so it needs two lines. A return
+        // and not `prop_assume`, which stops a long run after 1,024 rejects.
+        if end == start {
+            return Ok(());
+        }
         let mut results = Vec::new();
         for target in [Target::Old(start, end), Target::Span(start, end)] {
             let edit = if delete {
