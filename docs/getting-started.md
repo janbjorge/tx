@@ -39,7 +39,7 @@ more control.
 - Build from source with Rust `1.100.1`:
   `cargo install --locked --git https://github.com/janbjorge/tx tx-cli`.
 - Pin a version: replace `latest/download` in the installer URL with
-  `download/v0.14.0`.
+  `download/v0.15.0`.
 - Script an install: set `TX_CLI_INSTALL_DIR` or
   `TX_CLI_NO_MODIFY_PATH=1` on `sh`, not on `curl`.
 - Add the skill without Node.js: copy `.agents/skills/tx/` from this
