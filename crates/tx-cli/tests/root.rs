@@ -266,10 +266,6 @@ fn a_tx_workspace_writes_nothing_under_the_cache() {
         assert_eq!(out.status.code(), Some(0), "{}", both(&out));
     }
 
-    assert!(
-        root.join(".tx/session-s1").is_file(),
-        "the session mark lives in .tx/"
-    );
     let cache = sandbox.home().join(".cache/tx");
     let entries: Vec<_> = fs::read_dir(&cache)
         .map_or_default(|dir| dir.flatten().map(|entry| entry.path()).collect());

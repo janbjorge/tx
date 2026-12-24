@@ -1063,26 +1063,9 @@ fn init_git_repo(repo: &TestRepo) {
     );
 }
 
-fn commit_then_start_session(repo: &TestRepo, path: &str) {
-    let before = repo.run(&["exec"], Some(&replace_line_program(path, "a", &["A"])));
-    assert_eq!(before.status.code(), Some(0), "{}", reply_str(&before));
-    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
-    let session_start = serde_json::json!({
-        "hook_event_name": "SessionStart",
-        "session_id": "test-session",
-        "cwd": repo.dir.display().to_string(),
-    })
-    .to_string();
-    assert_eq!(
-        repo.run(&["hook"], Some(&session_start)).status.code(),
-        Some(0)
-    );
-}
-
 #[test]
-fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
+fn hook_stop_blocks_on_staged_edits_and_allows_a_clean_workspace() {
     let repo = TestRepo::new("hook-stop");
-    repo.write("old.txt", "a\nb\n");
     repo.write("notes.txt", "one\ntwo\nthree\n");
     let claude_payload = stop_hook_payload("Stop", &repo.dir);
     let cursor_payload = stop_hook_payload("stop", &repo.dir);
@@ -1093,9 +1076,6 @@ fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
         assert_eq!(out.status.code(), Some(0));
         assert!(reply_str(&out).is_empty(), "{}", reply_str(&out));
     }
-
-    // A commit before the session starts stays out of the session summary.
-    commit_then_start_session(&repo, "old.txt");
 
     // A read-only peek with no edits -> Allow.
     assert_eq!(
@@ -1130,29 +1110,13 @@ fn hook_stop_blocks_dirty_emits_summary_after_commit_and_allows_idle() {
     let cursor_followup = cursor_dirty_json["followup_message"].as_str().unwrap_or("");
     assert!(cursor_followup.contains("notes.txt"), "{cursor_followup}");
 
-    // Commit edits -> both hooks emit session summary with counts.
+    // Commit edits -> Allow again.
     assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
-
-    let claude_clean = repo.run(&["hook"], Some(&claude_payload));
-    assert_eq!(claude_clean.status.code(), Some(0));
-    let claude_clean_json: serde_json::Value =
-        serde_json::from_str(&reply_str(&claude_clean)).expect("valid claude summary json");
-    assert!(claude_clean_json.get("decision").is_none());
-    let sys_msg = claude_clean_json["systemMessage"].as_str().unwrap_or("");
-    assert!(sys_msg.contains("1 files modified"), "{sys_msg}");
-    assert!(sys_msg.contains("+1/-1"), "{sys_msg}");
-    assert!(sys_msg.contains("notes.txt"), "{sys_msg}");
-    assert!(!sys_msg.contains("old.txt"), "{sys_msg}");
-
-    let cursor_clean = repo.run(&["hook"], Some(&cursor_payload));
-    assert_eq!(cursor_clean.status.code(), Some(0));
-    let cursor_clean_json: serde_json::Value =
-        serde_json::from_str(&reply_str(&cursor_clean)).expect("valid cursor summary json");
-    assert!(cursor_clean_json.get("followup_message").is_none());
-    let user_msg = cursor_clean_json["user_message"].as_str().unwrap_or("");
-    assert!(user_msg.contains("1 files modified"), "{user_msg}");
-    assert!(user_msg.contains("+1/-1"), "{user_msg}");
-    assert!(user_msg.contains("notes.txt"), "{user_msg}");
+    for payload in [&claude_payload, &cursor_payload] {
+        let out = repo.run(&["hook"], Some(payload));
+        assert_eq!(out.status.code(), Some(0));
+        assert!(reply_str(&out).is_empty(), "{}", reply_str(&out));
+    }
 }
 
 #[test]
@@ -1269,37 +1233,6 @@ fn hook_stop_tells_an_actor_to_commit_only_its_own_files() {
     let reason = bob_json["reason"].as_str().unwrap_or("");
     assert!(reason.contains("`tx commit a.txt b.txt`"), "{reason}");
     assert!(!reason.contains("c.txt"), "{reason}");
-}
-
-#[test]
-fn hook_stop_summary_names_only_the_stopping_actors_files() {
-    let repo = TestRepo::new("hook-stop-summary-actor");
-    repo.write("a.txt", "one\ntwo\nthree\n");
-    assert_eq!(
-        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
-        Some(0)
-    );
-    let session = |event: &str| {
-        serde_json::json!({
-            "hook_event_name": event,
-            "session_id": "summary-session",
-            "cwd": repo.dir.display().to_string(),
-        })
-        .to_string()
-    };
-    let start = repo.run(&["hook"], Some(&session("SessionStart")));
-    assert_eq!(start.status.code(), Some(0));
-
-    let program = replace_line_program("a.txt", "two", &["TWO"]);
-    let edit = repo.run_with_env(&["exec"], Some(&program), &[("TX_AGENT", "bob")]);
-    assert_eq!(edit.status.code(), Some(0), "{}", reply_str(&edit));
-    assert_eq!(repo.run(&["commit"], None).status.code(), Some(0));
-
-    let stop = session("Stop");
-    let alice = repo.run_with_env(&["hook"], Some(&stop), &[("TX_AGENT", "alice")]);
-    assert!(reply_str(&alice).is_empty(), "{}", reply_str(&alice));
-    let bob = repo.run_with_env(&["hook"], Some(&stop), &[("TX_AGENT", "bob")]);
-    assert!(reply_str(&bob).contains("a.txt"), "{}", reply_str(&bob));
 }
 
 #[test]

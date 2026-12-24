@@ -87,6 +87,6 @@ Rejected alternatives:
   its paths loads only those buffers.
   `research/DAEMONLESS_LATENCY_2026-12-11.md` records the numbers.
 - A nested `.tx/` starts a separate workspace. Commands refuse paths
-  inside `.tx/`, and `tx hook` keeps its session marks there.
+  inside `.tx/`.
 - A store with another schema version is refused. Commit the staged work
   with the `tx` that made it, delete `.tx/`, and run `tx init`.

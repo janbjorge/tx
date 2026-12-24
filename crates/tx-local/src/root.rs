@@ -10,7 +10,7 @@ use tx_domain::protocol::Response;
 use tx_store_sqlite::SqliteStore;
 
 /// The directory that marks a workspace root and holds its state.
-pub const STATE_DIR: &str = ".tx";
+const STATE_DIR: &str = ".tx";
 
 /// Holds the inode of `.tx/`. A clone or a copy gets a new inode, so tx refuses
 /// state that another person made.

@@ -23,8 +23,7 @@ Both run with or without `TX_ENFORCE=1`.
 
 - `SessionStart` (`sessionStart` in Cursor): injects short `tx` workflow
   rules on startup, resume, clear, and compact, but only when it finds a
-  workspace. Outside a workspace it prints nothing. Records the newest
-  transaction id in workspace state.
+  workspace. Outside a workspace it prints nothing.
 - `Stop` (`stop` in Cursor): checks staged edits for the stopping actor
   (`TX_AGENT`/`--agent`, else `session-<8 chars>`, else `agent`). Other
   actors' staged edits do not block it.
@@ -32,8 +31,7 @@ Both run with or without `TX_ENFORCE=1`.
   `tx reload` if stale, or `tx commit --all <path>` if another actor also
   staged that file.
 - If `stop_hook_active` is true, `Stop` allows exit so a failing commit
-  cannot loop. Otherwise it reports files committed by that actor since
-  `SessionStart` (or nothing without `SessionStart` or a session id).
+  cannot loop. With nothing staged it prints nothing.
 - Omit `Stop` if your workflow leaves edits staged for human review.
 
 ## Claude Code (`.claude/settings.json` or `~/.claude/settings.json`)

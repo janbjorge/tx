@@ -1,5 +1,4 @@
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use tx_app::{MAX_LOAD_BYTES, is_protected_path};
@@ -50,14 +49,6 @@ enum HookDecision {
     BlockJson(String),
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct StopSnapshot {
-    dirty_files: Vec<String>,
-    files_modified: Vec<String>,
-    lines_added: u64,
-    lines_removed: u64,
-}
-
 pub(crate) fn run_hook(enforce_flag: bool, root: Option<&Path>, actor: &str) -> i32 {
     let mut raw_input = String::new();
     if io::stdin().read_to_string(&mut raw_input).is_err() {
@@ -69,21 +60,16 @@ pub(crate) fn run_hook(enforce_flag: bool, root: Option<&Path>, actor: &str) -> 
     let root = hook_root(root, &payload, &fallback_cwd);
     if is_session_start_event(&payload) {
         // Outside a workspace tx cannot work, so the session gets no rules to follow.
-        let Some(root) = &root else {
+        if root.is_none() {
             return 0;
-        };
-        record_session_start(root, &payload);
+        }
         return emit_decision(evaluate_session_start_event(&payload));
     }
     if is_stop_event(&payload) {
         let Some(root) = &root else {
             return 0;
         };
-        let mark = session_mark_path(root, &payload).and_then(|path| read_session_mark(&path));
-        let Some(snapshot) = query_stop_snapshot(root, actor, mark) else {
-            return 0;
-        };
-        return emit_decision(evaluate_stop_event(&payload, &snapshot));
+        return emit_decision(evaluate_stop_event(&payload, &dirty_files_of(root, actor)));
     }
 
     let enforced = enforce_flag || std::env::var("TX_ENFORCE").as_deref() == Ok("1");
@@ -176,104 +162,26 @@ fn hook_root(explicit: Option<&Path>, payload: &Value, fallback_cwd: &Path) -> O
     tx_local::resolve_root(explicit, &cwd).ok()
 }
 
-// The host session id names the mark file, so keep only characters that stay in its directory.
-fn session_key(payload: &Value) -> Option<String> {
-    let id = ["session_id", "conversation_id"]
-        .iter()
-        .find_map(|key| payload.get(*key).and_then(Value::as_str))?;
-    clean_session_id(id)
-}
-
-fn clean_session_id(id: &str) -> Option<String> {
-    let key: String = id
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
-        .collect();
-    (!key.is_empty()).then_some(key)
-}
-
 /// The actor of a Claude Code session that sets no `TX_AGENT`: `session-` and
 /// the first 8 characters of its id, enough to tell parallel sessions apart.
 pub(crate) fn session_actor(session_id: &str) -> Option<String> {
-    let key = clean_session_id(session_id)?;
-    Some(format!(
-        "session-{}",
-        key.chars().take(8).collect::<String>()
-    ))
+    let key: String = session_id
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        .take(8)
+        .collect();
+    (!key.is_empty()).then(|| format!("session-{key}"))
 }
 
-fn session_mark_path(root: &Path, payload: &Value) -> Option<PathBuf> {
-    let key = session_key(payload)?;
-    Some(
-        root.join(tx_local::STATE_DIR)
-            .join(format!("session-{key}")),
-    )
-}
-
-// The mark is the newest tx id at session start; the Stop summary counts only later txs.
-// Resume and compact keep the session id, so an existing mark stays.
-// shortcut: mark files are never deleted (a few bytes per session); prune by age if they pile up.
-fn record_session_start(root: &Path, payload: &Value) {
-    let Some(path) = session_mark_path(root, payload) else {
-        return;
-    };
-    if path.exists() {
-        return;
-    }
-    let request = tx_domain::protocol::Request::Log {
-        limit: 1,
-        json: true,
-        by: None,
+fn dirty_files_of(root: &Path, actor: &str) -> Vec<String> {
+    let request = tx_domain::protocol::Request::NetDiff {
+        by: Some(actor.to_string()),
         path: None,
     };
     let Ok(resp) = tx_local::send_local(root, request) else {
-        return;
+        return Vec::new();
     };
-    let last_id = resp
-        .data
-        .as_ref()
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .and_then(|item| item.get("id"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let _ = std::fs::write(&path, last_id.to_string());
-}
-
-fn read_session_mark(path: &Path) -> Option<u64> {
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
-}
-
-fn query_stop_snapshot(root: &Path, actor: &str, mark: Option<u64>) -> Option<StopSnapshot> {
-    let log_resp = match mark {
-        Some(_) => Some(
-            tx_local::send_local(
-                root,
-                tx_domain::protocol::Request::Log {
-                    limit: usize::MAX,
-                    json: true,
-                    by: Some(actor.to_string()),
-                    path: None,
-                },
-            )
-            .ok()?,
-        ),
-        None => None,
-    };
-    let net_resp = tx_local::send_local(
-        root,
-        tx_domain::protocol::Request::NetDiff {
-            by: Some(actor.to_string()),
-            path: None,
-        },
-    )
-    .ok()?;
-
-    let log_data = log_resp.as_ref().and_then(|resp| resp.data.as_ref());
-    Some(StopSnapshot {
-        dirty_files: parse_actor_dirty_files(net_resp.data.as_ref()),
-        ..parse_stop_snapshot(log_data, mark)
-    })
+    parse_actor_dirty_files(resp.data.as_ref())
 }
 
 // NetDiff with `by` lists only the files where this actor has staged edits.
@@ -291,30 +199,6 @@ fn parse_actor_dirty_files(net_diff_data: Option<&Value>) -> Vec<String> {
     paths
 }
 
-fn parse_stop_snapshot(log_data: Option<&Value>, mark: Option<u64>) -> StopSnapshot {
-    let mut snapshot = StopSnapshot::default();
-    let (Some(mark), Some(items)) = (mark, log_data.and_then(Value::as_array)) else {
-        return snapshot;
-    };
-    let mut files = BTreeSet::new();
-    for tx in items {
-        let after_mark = tx
-            .get("id")
-            .and_then(Value::as_u64)
-            .is_some_and(|id| id > mark);
-        if !after_mark || tx.get("status").and_then(Value::as_str) != Some("committed") {
-            continue;
-        }
-        snapshot.lines_added += tx.get("added").and_then(Value::as_u64).unwrap_or(0);
-        snapshot.lines_removed += tx.get("removed").and_then(Value::as_u64).unwrap_or(0);
-        if let Some(paths) = tx.get("files").and_then(Value::as_array) {
-            files.extend(paths.iter().filter_map(Value::as_str).map(str::to_string));
-        }
-    }
-    snapshot.files_modified = files.into_iter().collect();
-    snapshot
-}
-
 /// Quotes a path for a POSIX shell. A path of only safe characters stays as it is.
 fn shell_quote(path: &str) -> String {
     let is_safe = !path.is_empty()
@@ -327,57 +211,38 @@ fn shell_quote(path: &str) -> String {
     format!("'{}'", path.replace('\'', r"'\''"))
 }
 
-fn evaluate_stop_event(payload: &Value, snapshot: &StopSnapshot) -> HookDecision {
+fn evaluate_stop_event(payload: &Value, dirty_files: &[String]) -> HookDecision {
     // A repeat stop after a block would loop forever when the commit keeps failing.
     if payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true) {
         return HookDecision::Allow;
     }
+    if dirty_files.is_empty() {
+        return HookDecision::Allow;
+    }
+    // A bare commit would also write the staged edits of other actors.
+    let mut commit = String::from("tx commit");
+    // A path such as `--all` must not read as an option.
+    if dirty_files.iter().any(|path| path.starts_with('-')) {
+        commit.push_str(" --");
+    }
+    for path in dirty_files {
+        commit.push(' ');
+        commit.push_str(&shell_quote(path));
+    }
+    let message = format!(
+        "Uncommitted tx edits remain in memory ({}). Run `{commit}` before finishing, once your checks pass. \
+         If the commit fails as stale, run `tx reload` first. \
+         If another actor has staged edits in one of these files, the commit refuses it. \
+         Let that actor commit first, or run `tx commit --all <path>` to write their edits too.",
+        dirty_files.join(", ")
+    );
     let is_cursor = payload.get("hook_event_name").and_then(Value::as_str) == Some("stop");
-    if !snapshot.dirty_files.is_empty() {
-        // A bare commit would also write the staged edits of other actors.
-        let mut commit = String::from("tx commit");
-        // A path such as `--all` must not read as an option.
-        if snapshot
-            .dirty_files
-            .iter()
-            .any(|path| path.starts_with('-'))
-        {
-            commit.push_str(" --");
-        }
-        for path in &snapshot.dirty_files {
-            commit.push(' ');
-            commit.push_str(&shell_quote(path));
-        }
-        let message = format!(
-            "Uncommitted tx edits remain in memory ({}). Run `{commit}` before finishing, once your checks pass. \
-             If the commit fails as stale, run `tx reload` first. \
-             If another actor has staged edits in one of these files, the commit refuses it. \
-             Let that actor commit first, or run `tx commit --all <path>` to write their edits too.",
-            snapshot.dirty_files.join(", ")
-        );
-        let response = if is_cursor {
-            json!({ "followup_message": message })
-        } else {
-            json!({ "decision": "block", "reason": message })
-        };
-        return HookDecision::BlockJson(response.to_string());
-    }
-    if !snapshot.files_modified.is_empty() {
-        let summary = format!(
-            "tx: {} files modified (+{}/-{}): {}",
-            snapshot.files_modified.len(),
-            snapshot.lines_added,
-            snapshot.lines_removed,
-            snapshot.files_modified.join(", ")
-        );
-        let response = if is_cursor {
-            json!({ "user_message": summary })
-        } else {
-            json!({ "systemMessage": summary })
-        };
-        return HookDecision::BlockJson(response.to_string());
-    }
-    HookDecision::Allow
+    let response = if is_cursor {
+        json!({ "followup_message": message })
+    } else {
+        json!({ "decision": "block", "reason": message })
+    };
+    HookDecision::BlockJson(response.to_string())
 }
 
 fn extract_str_field<'src>(object: &'src Value, keys: &[&str]) -> Option<&'src str> {
@@ -525,12 +390,9 @@ mod tests {
     fn stop_event_blocks_when_dirty_buffers_remain() {
         let claude_payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
         let cursor_payload: Value = serde_json::from_str(r#"{"hook_event_name":"stop"}"#).unwrap();
-        let snapshot = StopSnapshot {
-            dirty_files: vec!["src/lib.rs".into()],
-            ..Default::default()
-        };
+        let dirty = ["src/lib.rs".to_string()];
 
-        match evaluate_stop_event(&claude_payload, &snapshot) {
+        match evaluate_stop_event(&claude_payload, &dirty) {
             HookDecision::BlockJson(body) => {
                 let parsed: Value = serde_json::from_str(&body).unwrap();
                 assert_eq!(parsed["decision"], "block");
@@ -539,7 +401,7 @@ mod tests {
             other => panic!("expected claude stop block, got {other:?}"),
         }
 
-        match evaluate_stop_event(&cursor_payload, &snapshot) {
+        match evaluate_stop_event(&cursor_payload, &dirty) {
             HookDecision::BlockJson(body) => {
                 let parsed: Value = serde_json::from_str(&body).unwrap();
                 assert!(
@@ -554,92 +416,37 @@ mod tests {
     }
 
     #[test]
-    fn stop_event_emits_modified_file_summary_when_clean() {
-        let claude_payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
-        let cursor_payload: Value = serde_json::from_str(r#"{"hook_event_name":"stop"}"#).unwrap();
-        let snapshot = StopSnapshot {
-            dirty_files: vec![],
-            files_modified: vec!["src/a.rs".into(), "src/b.rs".into()],
-            lines_added: 7,
-            lines_removed: 2,
-        };
-
-        match evaluate_stop_event(&claude_payload, &snapshot) {
-            HookDecision::BlockJson(body) => {
-                let parsed: Value = serde_json::from_str(&body).unwrap();
-                let msg = parsed["systemMessage"].as_str().unwrap();
-                assert!(msg.contains("2 files modified (+7/-2)"));
-                assert!(msg.contains("src/a.rs, src/b.rs"));
-            }
-            other => panic!("expected claude stop summary, got {other:?}"),
-        }
-
-        match evaluate_stop_event(&cursor_payload, &snapshot) {
-            HookDecision::BlockJson(body) => {
-                let parsed: Value = serde_json::from_str(&body).unwrap();
-                let msg = parsed["user_message"].as_str().unwrap();
-                assert!(msg.contains("2 files modified (+7/-2)"));
-            }
-            other => panic!("expected cursor stop summary, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn stop_event_allows_when_clean_and_no_files_modified() {
+    fn stop_event_allows_when_nothing_is_staged() {
         let payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
-        assert_eq!(
-            evaluate_stop_event(&payload, &StopSnapshot::default()),
-            HookDecision::Allow
-        );
+        assert_eq!(evaluate_stop_event(&payload, &[]), HookDecision::Allow);
     }
 
     #[test]
     fn stop_event_allows_when_stop_hook_active() {
         let payload: Value =
             serde_json::from_str(r#"{"hook_event_name":"Stop","stop_hook_active":true}"#).unwrap();
-        let snapshot = StopSnapshot {
-            dirty_files: vec!["src/lib.rs".into()],
-            ..Default::default()
-        };
         assert_eq!(
-            evaluate_stop_event(&payload, &snapshot),
+            evaluate_stop_event(&payload, &["src/lib.rs".to_string()]),
             HookDecision::Allow
         );
     }
 
     #[test]
     fn stop_block_reason_mentions_reload_for_stale_files() {
-        let payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
-        let snapshot = StopSnapshot {
-            dirty_files: vec!["src/lib.rs".into()],
-            ..Default::default()
-        };
-        let HookDecision::BlockJson(body) = evaluate_stop_event(&payload, &snapshot) else {
-            panic!("expected block");
-        };
-        assert!(body.contains("tx reload"), "{body}");
+        let reason = stop_reason_for(&["src/lib.rs"]);
+        assert!(reason.contains("tx reload"), "{reason}");
     }
 
     #[test]
     fn stop_block_reason_says_what_to_do_when_another_actor_shares_a_file() {
-        let payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
-        let snapshot = StopSnapshot {
-            dirty_files: vec!["src/lib.rs".into()],
-            ..Default::default()
-        };
-        let HookDecision::BlockJson(body) = evaluate_stop_event(&payload, &snapshot) else {
-            panic!("expected block");
-        };
-        assert!(body.contains("tx commit --all <path>"), "{body}");
+        let reason = stop_reason_for(&["src/lib.rs"]);
+        assert!(reason.contains("tx commit --all <path>"), "{reason}");
     }
 
     fn stop_reason_for(dirty_files: &[&str]) -> String {
         let payload: Value = serde_json::from_str(r#"{"hook_event_name":"Stop"}"#).unwrap();
-        let snapshot = StopSnapshot {
-            dirty_files: dirty_files.iter().map(|path| (*path).to_owned()).collect(),
-            ..Default::default()
-        };
-        let HookDecision::BlockJson(body) = evaluate_stop_event(&payload, &snapshot) else {
+        let dirty: Vec<String> = dirty_files.iter().map(|path| (*path).to_owned()).collect();
+        let HookDecision::BlockJson(body) = evaluate_stop_event(&payload, &dirty) else {
             panic!("expected block");
         };
         let parsed: Value = serde_json::from_str(&body).unwrap();
@@ -675,53 +482,6 @@ mod tests {
             reason.contains("`tx commit src/a-b_c.d/@x%y+z=w:v,u.rs`"),
             "{reason}"
         );
-    }
-
-    #[test]
-    fn parse_stop_snapshot_counts_only_commits_after_the_session_mark() {
-        let log_data = json!([
-            { "id": 5, "status": "staged", "added": 9, "removed": 9, "files": ["src/s.rs"] },
-            { "id": 4, "status": "committed", "added": 3, "removed": 1, "files": ["src/z.rs", "src/a.rs"] },
-            { "id": 3, "status": "reverted", "added": 9, "removed": 9, "files": ["src/r.rs"] },
-            { "id": 2, "status": "committed", "added": 9, "removed": 0, "files": ["src/a.rs"] },
-            { "id": 1, "status": "committed", "added": 50, "removed": 50, "files": ["old.rs"] }
-        ]);
-
-        let snapshot = parse_stop_snapshot(Some(&log_data), Some(1));
-        assert_eq!(snapshot.files_modified, vec!["src/a.rs", "src/z.rs"]);
-        assert_eq!(snapshot.lines_added, 12);
-        assert_eq!(snapshot.lines_removed, 1);
-
-        let unmarked = parse_stop_snapshot(Some(&log_data), None);
-        assert_eq!(unmarked.files_modified, Vec::<String>::new());
-        assert_eq!(unmarked.lines_added, 0);
-    }
-
-    #[test]
-    fn parse_stop_snapshot_handles_missing_or_empty_data() {
-        assert_eq!(
-            parse_stop_snapshot(Some(&json!([])), Some(0)),
-            StopSnapshot::default()
-        );
-        assert_eq!(parse_stop_snapshot(None, None), StopSnapshot::default());
-    }
-
-    #[test]
-    fn session_key_reads_host_ids_and_drops_path_characters() {
-        assert_eq!(
-            session_key(&json!({ "session_id": "abc-1_2" })),
-            Some("abc-1_2".to_string())
-        );
-        assert_eq!(
-            session_key(&json!({ "conversation_id": "c9" })),
-            Some("c9".to_string())
-        );
-        assert_eq!(
-            session_key(&json!({ "session_id": "../x/y" })),
-            Some("xy".to_string())
-        );
-        assert_eq!(session_key(&json!({ "session_id": "./" })), None);
-        assert_eq!(session_key(&json!({})), None);
     }
 
     #[test]
