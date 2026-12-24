@@ -6,7 +6,6 @@ use std::os::unix::fs::FileTypeExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
-use std::sync::LazyLock;
 use std::thread;
 
 use nix::sys::signal::{SigSet, Signal, killpg};
@@ -15,16 +14,6 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 const SPAWN_FAILED: i32 = 127;
-
-/// The signals to forward, probed once: a handler that is already set changes
-/// what a child inherits.
-static CAUGHT: LazyLock<Vec<i32>> = LazyLock::new(|| {
-    [(SIGHUP, "HUP"), (SIGINT, "INT"), (SIGTERM, "TERM")]
-        .into_iter()
-        .filter(|(_, name)| !is_ignored(name))
-        .map(|(signal, _)| signal)
-        .collect()
-});
 
 /// Runs `cmd` in `cwd` and returns its exit code, or 128 + the signal number.
 /// When the command ends, the processes it left in its group get SIGTERM.
@@ -37,8 +26,7 @@ pub fn run(cmd: &[String], cwd: &Path, env: &[(String, String)]) -> i32 {
         return SPAWN_FAILED;
     };
     // Register before spawn so a signal in the spawn window is queued, not lost.
-
-    let Ok(mut signals) = Signals::new(CAUGHT.iter()) else {
+    let Ok(mut signals) = Signals::new([SIGHUP, SIGINT, SIGTERM]) else {
         eprintln!("tx: cannot install signal handlers");
         return SPAWN_FAILED;
     };
@@ -96,16 +84,6 @@ pub fn run(cmd: &[String], cwd: &Path, env: &[(String, String)]) -> i32 {
             SPAWN_FAILED
         }
     }
-}
-
-/// True when `tx` inherited the signal as ignored, as under `nohup`. A handler
-/// would give the command the default action again. A shell inherits the
-/// ignore, so it survives its own signal only then.
-fn is_ignored(signal: &str) -> bool {
-    Command::new("sh")
-        .args(["-c", &format!("kill -{signal} $$")])
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 fn stdout_is_pipe() -> bool {

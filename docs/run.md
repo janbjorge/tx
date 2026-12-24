@@ -59,6 +59,8 @@ one set of staged buffers (ADR-0003).
   share with users you do not trust.
 - When the output of `tx run` goes into a pipe, the command cannot read the
   terminal. A program after the pipe, such as a pager, can.
+- `tx` passes a hangup on to the command, so `nohup tx run` does not keep the
+  command alive. Write `tx run -- nohup <cmd>` and redirect the output.
 - `tx run` refuses a symlink on the paths that it writes under `.tx/`.
 - The macOS view is at `.tx/run/<agent>/view` inside the repository. A
   relative path that leaves the repository, such as `../dep`, does not reach
