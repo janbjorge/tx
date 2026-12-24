@@ -51,9 +51,6 @@ struct RangeEdit {
 struct GapEdit {
     origin: Origin,
     at: usize,
-    /// The gap is `at="bottom"` of an empty file. It follows an
-    /// `at="top"` gap at the same `at`.
-    empty_tail: bool,
     lines: Vec<String>,
 }
 
@@ -165,8 +162,6 @@ impl Site<'_> {
         GapEdit {
             origin: self.origin(verb),
             at,
-            // Only the end of an empty file is below `at="top"` at line 1.
-            empty_tail: false,
             lines,
         }
     }
@@ -190,9 +185,7 @@ impl Site<'_> {
     ) -> Result<GapEdit, Failure> {
         let at = locate::place(&self.buf.lines, place, &self.file.value)
             .map_err(|diagnostic| self.reject(diagnostic))?;
-        let mut gap = self.gap_edit(verb, at, lines);
-        gap.empty_tail = matches!(place, Place::Bottom) && self.buf.lines.is_empty();
-        Ok(gap)
+        Ok(self.gap_edit(verb, at, lines))
     }
 }
 
@@ -262,22 +255,6 @@ fn path_twice(file: &Arg<String>) -> Failure {
     Failure::new(3, Some(&file.value), diagnostic)
 }
 
-/// The lines of the op for a gap, or `None` when another op carries them.
-fn gap_lines(gap: &GapEdit, gaps: &[GapEdit]) -> Option<Vec<String>> {
-    let mut lines = gap.lines.clone();
-    for other in gaps {
-        let same_place = other.origin.rel == gap.origin.rel && other.at == gap.at;
-        if !same_place || other.empty_tail == gap.empty_tail {
-            continue;
-        }
-        if gap.empty_tail {
-            return None;
-        }
-        lines.extend(other.lines.iter().cloned());
-    }
-    Some(lines)
-}
-
 /// The later call of two, then the earlier one.
 fn order<'a>(one: &'a Origin, other: &'a Origin) -> (&'a Origin, &'a Origin) {
     if one.call >= other.call {
@@ -304,13 +281,8 @@ fn check_overlaps(plan: &mut Plan) -> Result<(), Failure> {
     plan.ranges.sort_by(|left, right| {
         (&left.origin.rel, left.start).cmp(&(&right.origin.rel, right.start))
     });
-    plan.gaps.sort_by(|left, right| {
-        (&left.origin.rel, left.at, left.empty_tail).cmp(&(
-            &right.origin.rel,
-            right.at,
-            right.empty_tail,
-        ))
-    });
+    plan.gaps
+        .sort_by(|left, right| (&left.origin.rel, left.at).cmp(&(&right.origin.rel, right.at)));
     for pair in plan.ranges.windows(2) {
         let [first, second] = pair else { continue };
         if first.origin.rel == second.origin.rel && second.start <= first.end {
@@ -325,10 +297,7 @@ fn check_overlaps(plan: &mut Plan) -> Result<(), Failure> {
     }
     for pair in plan.gaps.windows(2) {
         let [first, second] = pair else { continue };
-        if first.origin.rel == second.origin.rel
-            && first.at == second.at
-            && first.empty_tail == second.empty_tail
-        {
+        if first.origin.rel == second.origin.rel && first.at == second.at {
             let (later, earlier) = order(&first.origin, &second.origin);
             let headline = format!(
                 "{} and {} add lines at the same place, {} before line {}",
@@ -782,9 +751,7 @@ impl<S: FileStore> Workspace<S> {
             splices.push((&range.origin.rel, range.start, old_len, range.lines.clone()));
         }
         for gap in &plan.gaps {
-            if let Some(lines) = gap_lines(gap, &plan.gaps) {
-                splices.push((&gap.origin.rel, gap.at, 0, lines));
-            }
+            splices.push((&gap.origin.rel, gap.at, 0, gap.lines.clone()));
         }
         // A stable sort: a range stays before a gap at the same line.
         splices.sort_by_key(|(rel, start, _, _)| Reverse((*rel, *start)));
@@ -838,19 +805,6 @@ fn final_start(plan: &Plan, rel: &Path, line: usize, is_gap: bool) -> usize {
         }
     }
     line + added - removed
-}
-
-/// Lines that one op writes above a gap in an empty file. The insert after
-/// the last line goes below the insert before the first line.
-fn lines_merged_above(plan: &Plan, gap: &GapEdit) -> usize {
-    let mut above = 0;
-    for other in &plan.gaps {
-        let same_place = other.origin.rel == gap.origin.rel && other.at == gap.at;
-        if gap.empty_tail && same_place && !other.empty_tail {
-            above += other.lines.len();
-        }
-    }
-    above
 }
 
 fn span_label(start: usize, length: usize) -> String {
@@ -963,8 +917,7 @@ impl<S: FileStore> Workspace<S> {
         gap: &GapEdit,
         source: Option<&RangeEdit>,
     ) -> (String, String) {
-        let start =
-            final_start(plan, &gap.origin.rel, gap.at, true) + lines_merged_above(plan, gap);
+        let start = final_start(plan, &gap.origin.rel, gap.at, true);
         let length = gap.lines.len();
         let tag = self.tag(&gap.origin);
         let label = span_label(start, length);

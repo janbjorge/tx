@@ -103,7 +103,7 @@ fn build_line(index: usize, spec: LineSpec, pool: &[String]) -> String {
 
 fn file_strategy() -> impl Strategy<Value = File> {
     let pool = prop::collection::vec(snippet(), 3..=12);
-    // One file in seven is empty: it has the only boundary orders in the docs.
+    // One file in seven is empty.
     let specs = prop_oneof![
         1 => Just(Vec::new()),
         6 => prop::collection::vec(line_spec(), 1..=14),
@@ -221,8 +221,6 @@ fn gap_of(file: &File, place: &Place) -> Option<usize> {
 struct Splice {
     file: usize,
     range: Range<usize>,
-    /// On an empty file `at="bottom"` orders after `at="top"`.
-    slot: u8,
     lines: Vec<String>,
 }
 
@@ -234,13 +232,10 @@ enum Expect {
 }
 
 fn insert_splice(files: &[File], place: &Place, lines: Vec<String>) -> Option<Splice> {
-    let file = &files[place.file];
-    let gap = gap_of(file, place)?;
-    let slot = u8::from(place.anchor.is_none() && place.after && file.lines.is_empty());
+    let gap = gap_of(&files[place.file], place)?;
     Some(Splice {
         file: place.file,
         range: gap..gap,
-        slot,
         lines,
     })
 }
@@ -250,7 +245,6 @@ fn cut_splice(files: &[File], spot: &Spot, lines: Vec<String>) -> Result<Splice,
     Ok(Splice {
         file: spot.file,
         range,
-        slot: 0,
         lines,
     })
 }
@@ -297,7 +291,7 @@ fn conflict(first: &Splice, second: &Splice) -> Conflict {
     let (one, two) = (&first.range, &second.range);
     match (one.is_empty(), two.is_empty()) {
         (false, false) if one.start < two.end && two.start < one.end => Conflict::Rejected,
-        (true, true) if one.start == two.start && first.slot == second.slot => Conflict::Rejected,
+        (true, true) if one.start == two.start => Conflict::Rejected,
         (true, false) if two.start < one.start && one.start < two.end => Conflict::Unspecified,
         (false, true) if one.start < two.start && two.start < one.end => Conflict::Unspecified,
         _ => Conflict::None,
@@ -334,15 +328,9 @@ fn expect(files: &[File], stmts: &[Stmt]) -> Expect {
 }
 
 /// Every splice names ORIGINAL line numbers, so go bottom-up. At one position
-/// the cut goes first, so an insert lands above it; a later slot lands below.
+/// the cut goes first, so an insert lands above it.
 fn apply(files: &[File], mut splices: Vec<Splice>) -> Vec<String> {
-    splices.sort_by_key(|splice| {
-        (
-            Reverse(splice.range.start),
-            splice.range.is_empty(),
-            Reverse(splice.slot),
-        )
-    });
+    splices.sort_by_key(|splice| (Reverse(splice.range.start), splice.range.is_empty()));
     let mut contents: Vec<Vec<String>> = files.iter().map(|file| file.lines.clone()).collect();
     for splice in splices {
         contents[splice.file].splice(splice.range, splice.lines);
@@ -759,10 +747,7 @@ fn oracle_follows_the_documented_rules() {
             with: lines(&["y"]),
         },
     ];
-    assert_eq!(
-        expect(&empty, &both),
-        Expect::Files(vec!["y\nz\n".to_string()])
-    );
+    assert_eq!(expect(&empty, &both), Expect::Rejected);
 }
 
 #[test]

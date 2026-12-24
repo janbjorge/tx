@@ -467,27 +467,13 @@ fn insert_at_top_and_bottom() {
 }
 
 #[test]
-fn an_empty_file_takes_top_and_bottom_in_each_order() {
-    for order in [["top", "bottom"], ["bottom", "top"]] {
-        let (mut workspace, _) = setup(&[("f.txt", "")]);
-        let calls = order.map(|edge| insert_at("f.txt", edge, edge));
-        let output = run_ok(&mut workspace, &program(&calls)).output;
-        assert_eq!(text(&workspace, "f.txt"), "top\nbottom\n", "{order:?}");
-        // The report names the real line of each call.
-        for (index, edge) in order.iter().enumerate() {
-            let line = 1 + index * 7;
-            let span = if *edge == "top" { "1..1" } else { "2..2" };
-            let expected = format!("line {line}: insert f.txt@v2 {span} (+1)");
-            assert!(output.contains(&expected), "{order:?}: {output}");
-        }
-    }
-}
-
-#[test]
-fn two_inserts_at_one_edge_of_an_empty_file_are_refused() {
-    for edge in ["top", "bottom"] {
-        let source = program(&[insert_at("f.txt", edge, "a"), insert_at("f.txt", edge, "b")]);
-        let output = refusal("", &source);
+fn two_inserts_into_an_empty_file_are_refused() {
+    for (first, second) in [("top", "top"), ("top", "bottom"), ("bottom", "top")] {
+        let calls = [
+            insert_at("f.txt", first, "a"),
+            insert_at("f.txt", second, "b"),
+        ];
+        let output = refusal("", &program(&calls));
         assert_has(&output, &["add lines at the same place"]);
     }
 }
