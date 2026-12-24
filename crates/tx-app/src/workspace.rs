@@ -48,7 +48,6 @@ pub struct TxRecord {
 
 /// Newest finished txs that the log keeps; older ones leave memory and SQLite.
 pub const FINISHED_TX_LIMIT: usize = 1000;
-const DEFAULT_SNAPSHOT_LIMIT: usize = 100;
 
 #[derive(Debug, Clone)]
 pub struct WorkspaceSnapshot {
@@ -714,23 +713,14 @@ impl<S: FileStore> Workspace<S> {
     }
 
     pub(crate) fn snapshot_view(&self, limit: usize, by: Option<&str>) -> WorkspaceView {
-        let effective_limit = if limit == 0 {
-            DEFAULT_SNAPSHOT_LIMIT
-        } else {
-            limit
-        };
-        let mut txs = Vec::new();
-        for tx in self.tx_log.iter().rev() {
-            if let Some(actor) = by
-                && tx.actor != actor
-            {
-                continue;
-            }
-            txs.push(tx.summary());
-            if txs.len() >= effective_limit {
-                break;
-            }
-        }
+        let txs = self
+            .tx_log
+            .iter()
+            .rev()
+            .filter(|tx| by.is_none_or(|actor| tx.actor == actor))
+            .take(limit)
+            .map(TxRecord::summary)
+            .collect();
         WorkspaceView {
             state_seq: self.state_seq,
             txs,

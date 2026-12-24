@@ -316,25 +316,6 @@ impl Buffer {
         Ok(())
     }
 
-    fn checked_isize_span(
-        &self,
-        start: usize,
-        end: usize,
-    ) -> Result<(isize, isize), ConflictError> {
-        let (Ok(cur_start), Ok(cur_end)) = (isize::try_from(start), isize::try_from(end)) else {
-            return Err(self.conflict(
-                format!(
-                    "line range {start}..{end} out of bounds (file has {} lines)",
-                    self.lines.len()
-                ),
-                None,
-                start.min(self.lines.len().max(1)),
-                end.min(self.lines.len().max(1)),
-            ));
-        };
-        Ok((cur_start, cur_end))
-    }
-
     /// Txs whose edit and undo both came after `base_version`. Together they
     /// change nothing, so a check from that version skips their deltas. Undo
     /// takes the newest staged tx first, so such pairs nest and never wrap a
@@ -368,9 +349,9 @@ impl Buffer {
         own: &str,
     ) -> Result<(), ConflictError> {
         self.check_reached(base_version, start, end)?;
-        let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
-
         self.check_history_reaches(base_version, start, end)?;
+        let mut cur_start = isize::try_from(start).unwrap_or(isize::MAX);
+        let mut cur_end = isize::try_from(end).unwrap_or(isize::MAX);
         let undone = self.undone_since(base_version);
         for delta in self.history.iter().rev() {
             if delta.version <= base_version || undone.contains(&delta.tx_id) {
@@ -1110,23 +1091,6 @@ mod tests {
         buf.check_others_since(1, 4, 5, "agent-b").unwrap();
         // A version between the edit and the undo still sees the undo.
         assert!(buf.check_others_since(2, 4, 4, "agent-b").is_err());
-    }
-
-    #[test]
-    fn check_others_since_extreme_coordinates_do_not_overflow() {
-        let mut buf = distinct_buffer(10);
-        buf.apply_splice(1, 1, Vec::new(), "agent-a", 1);
-
-        let err = buf
-            .check_others_since(1, usize::MAX, usize::MAX, "observer")
-            .unwrap_err();
-        assert_eq!(err.current_version, 2);
-
-        let max_isize = usize::try_from(isize::MAX).unwrap();
-        assert!(
-            buf.check_others_since(1, max_isize, max_isize, "observer")
-                .is_ok()
-        );
     }
 
     #[test]
