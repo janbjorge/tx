@@ -2,51 +2,18 @@
 
 use super::{Color, Modifier, Regex, RegexBuilder, Span, Style};
 
-pub(super) enum SearchMatcher {
-    Regex(Regex),
-}
-
-impl SearchMatcher {
-    pub(super) fn is_match(&self, text: &str) -> bool {
-        match self {
-            Self::Regex(re) => re.is_match(text),
-        }
-    }
-
-    fn find_ranges(&self, text: &str) -> Vec<std::ops::Range<usize>> {
-        match self {
-            Self::Regex(re) => {
-                let mut ranges = Vec::new();
-                for hit in re.find_iter(text) {
-                    if hit.start() < hit.end() {
-                        ranges.push(hit.start()..hit.end());
-                    }
-                }
-                ranges
-            }
-        }
-    }
-}
-
-pub(super) fn compile_search(query: &str) -> Option<SearchMatcher> {
+/// The regex of the search box. A query that is not a regex is plain text.
+pub(super) fn compile_search(query: &str) -> Option<Regex> {
     if query.is_empty() {
         return None;
     }
-    if let Ok(re) = RegexBuilder::new(query)
-        .case_insensitive(true)
-        .multi_line(true)
-        .build()
-    {
-        return Some(SearchMatcher::Regex(re));
-    }
-    if let Ok(re) = RegexBuilder::new(&regex::escape(query))
-        .multi_line(true)
-        .case_insensitive(true)
-        .build()
-    {
-        return Some(SearchMatcher::Regex(re));
-    }
-    None
+    let build = |pattern: &str| {
+        RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .multi_line(true)
+            .build()
+    };
+    build(query).or_else(|_| build(&regex::escape(query))).ok()
 }
 
 pub(super) fn search_match_style() -> Style {
@@ -59,32 +26,25 @@ pub(super) fn search_match_style() -> Style {
 pub(super) fn highlight_spans(
     text: &str,
     base_style: Style,
-    matcher: Option<&SearchMatcher>,
+    matcher: Option<&Regex>,
 ) -> Vec<Span<'static>> {
-    let Some(pat) = matcher else {
+    let Some(matcher) = matcher else {
         return vec![Span::styled(text.to_string(), base_style)];
     };
-    let ranges = pat.find_ranges(text);
-    if ranges.is_empty() {
-        return vec![Span::styled(text.to_string(), base_style)];
-    }
     let highlight = search_match_style();
-    let mut spans = Vec::with_capacity(ranges.len() * 2 + 1);
+    let mut spans = Vec::new();
     let mut cursor = 0;
-    for range in ranges {
-        if range.start > cursor {
+    for hit in matcher.find_iter(text).filter(|hit| !hit.is_empty()) {
+        if hit.start() > cursor {
             spans.push(Span::styled(
-                text[cursor..range.start].to_string(),
+                text[cursor..hit.start()].to_string(),
                 base_style,
             ));
         }
-        spans.push(Span::styled(
-            text[range.start..range.end].to_string(),
-            highlight,
-        ));
-        cursor = range.end;
+        spans.push(Span::styled(hit.as_str().to_string(), highlight));
+        cursor = hit.end();
     }
-    if cursor < text.len() {
+    if cursor < text.len() || spans.is_empty() {
         spans.push(Span::styled(text[cursor..].to_string(), base_style));
     }
     spans

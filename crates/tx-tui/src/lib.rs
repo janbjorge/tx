@@ -17,7 +17,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use regex::{Regex, RegexBuilder};
 use render::render_ui;
-use search::{SearchMatcher, compile_search};
+use search::compile_search;
 use session::{SyncMessage, load_view, spawn_sync_worker};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
@@ -355,7 +355,7 @@ struct WatchState {
     diff_height: usize,
     search_mode: bool,
     search_query: String,
-    search_matcher: Option<SearchMatcher>,
+    search_matcher: Option<Regex>,
     search_match_idx: usize,
     script_view: ScriptView,
     connection: ConnectionState,
@@ -835,10 +835,10 @@ impl WatchState {
 }
 
 impl WatchState {
-    fn new(initial_txs: Vec<TxSummary>, filter: Option<String>) -> Self {
-        let mut state = Self {
-            diff_buffer: DiffBuffer::from_txs(&initial_txs, ScriptView::Hidden),
-            txs: initial_txs,
+    fn new(filter: Option<String>) -> Self {
+        Self {
+            diff_buffer: DiffBuffer::default(),
+            txs: Vec::new(),
             selected: 0,
             tx_list_state: ListState::default(),
             focus: FocusPane::Transactions,
@@ -859,11 +859,7 @@ impl WatchState {
             script_view: ScriptView::Hidden,
             connection: ConnectionState::Connected,
             pending: None,
-        };
-        if !state.txs.is_empty() {
-            state.select_tx(0);
         }
-        state
     }
 }
 
@@ -916,7 +912,7 @@ impl Drop for TerminalGuard {
 pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
     let (snapshot, backlog) = load_view(&root, filter.as_deref(), &mut None).await?;
     let cursor = snapshot.state_seq;
-    let mut state = WatchState::new(Vec::new(), filter.clone());
+    let mut state = WatchState::new(filter.clone());
     state.apply_snapshot(snapshot, &backlog);
     let mut sync_rx = spawn_sync_worker(root.clone(), filter, cursor);
 

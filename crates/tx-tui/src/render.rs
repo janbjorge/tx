@@ -5,7 +5,8 @@ use super::{
     Layout, Line, List, ListItem, MAX_WATCH_TXS, Modifier, Paragraph, Rect, Row, RowKind,
     STRIP_AGENTS, Span, Style, TxSummary, WatchState, Wrap, long_age, now_ms, short_age,
 };
-use crate::search::{SearchMatcher, highlight_spans};
+use crate::search::highlight_spans;
+use regex::Regex;
 
 fn render_header(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
     let dim = Style::default().fg(Color::DarkGray);
@@ -228,7 +229,7 @@ fn status_color(status: &str) -> Color {
     }
 }
 
-fn row_line(state: &WatchState, row: &Row, matcher: Option<&SearchMatcher>) -> Line<'static> {
+fn row_line(state: &WatchState, row: &Row, matcher: Option<&Regex>) -> Line<'static> {
     let dim = Style::default().fg(Color::DarkGray);
     let age = if row.at_ms == 0 {
         "-".to_string()
@@ -242,7 +243,7 @@ fn row_line(state: &WatchState, row: &Row, matcher: Option<&SearchMatcher>) -> L
 }
 
 /// What happened in `row`, without its age and actor.
-fn row_body(state: &WatchState, row: &Row, matcher: Option<&SearchMatcher>) -> Vec<Span<'static>> {
+fn row_body(state: &WatchState, row: &Row, matcher: Option<&Regex>) -> Vec<Span<'static>> {
     let dim = Style::default().fg(Color::DarkGray);
     let mut spans = Vec::new();
     match &row.kind {
@@ -366,7 +367,7 @@ fn style_diff_header(
     tx: &TxSummary,
     text: &str,
     active: bool,
-    matcher: Option<&SearchMatcher>,
+    matcher: Option<&Regex>,
 ) -> Line<'static> {
     let status_color = status_color(&tx.status);
     let marker = if active { "▸ " } else { "  " };
@@ -383,7 +384,7 @@ fn style_diff_header(
     Line::from(spans)
 }
 
-fn style_diff_line(line: &str, matcher: Option<&SearchMatcher>) -> Line<'static> {
+fn style_diff_line(line: &str, matcher: Option<&Regex>) -> Line<'static> {
     let base_style = if line.starts_with("+++") || line.starts_with("---") {
         Style::default()
             .fg(Color::Yellow)
