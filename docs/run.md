@@ -29,7 +29,8 @@ sees the disk only.
 
 Each agent builds into its own cache, `.tx/cache/<agent>/target`, which
 `tx` sets as `CARGO_TARGET_DIR`. A rerun with the same inputs compiles
-no crates. If you set `CARGO_TARGET_DIR` yourself, `tx` keeps it.
+no crates. If you set `CARGO_TARGET_DIR` yourself, `tx` keeps it. `tx`
+never deletes a cache. Delete `.tx/cache/<agent>` when that agent is done.
 
 ## Why not a git worktree
 
