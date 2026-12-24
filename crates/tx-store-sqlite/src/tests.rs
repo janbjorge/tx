@@ -48,8 +48,8 @@ fn seeded_snapshot(count: u64) -> WorkspaceSnapshot {
 }
 
 #[test]
-fn migrations_are_idempotent_and_set_user_version() {
-    let path = temp_db_path("migrate");
+fn a_second_open_keeps_the_schema_version() {
+    let path = temp_db_path("reopen");
     let store = SqliteStore::open(&path).expect("open first");
     let version: u32 = store
         .conn
@@ -68,17 +68,21 @@ fn migrations_are_idempotent_and_set_user_version() {
 }
 
 #[test]
-fn open_rejects_a_database_from_a_newer_version() {
-    let path = temp_db_path("newer-db");
+fn open_refuses_a_database_of_another_version() {
+    let path = temp_db_path("other-version");
     drop(SqliteStore::open(&path).expect("open first"));
-    rusqlite::Connection::open(&path)
-        .expect("open sabotage conn")
-        .execute_batch("PRAGMA user_version = 99;")
-        .expect("set newer version");
-
-    let err = SqliteStore::open(&path).err().expect("newer db must fail");
-    let text = format!("{err:#}");
-    assert!(text.contains("99") && text.contains('9'), "got: {text}");
+    for version in [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+        Connection::open(&path)
+            .expect("open raw")
+            .execute_batch(&format!("PRAGMA user_version = {version};"))
+            .expect("set version");
+        let err = SqliteStore::open(&path).err().expect("must be refused");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains(&format!("schema version {version}, but")),
+            "got: {text}"
+        );
+    }
     let _ = std::fs::remove_file(&path);
 }
 
@@ -373,173 +377,6 @@ fn begin_waits_past_five_seconds_for_another_writer() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// A version 12 database with one row of each kind, as tx 0.10 saved it.
-fn seed_v12(path: &Path) {
-    let conn = Connection::open(path).expect("open raw");
-    conn.execute_batch(include_str!("../tests/fixtures/v12_schema.sql"))
-        .expect("build v12");
-    conn.execute_batch(
-        r#"PRAGMA user_version = 12;
-        INSERT INTO meta (key, value) VALUES
-            ('next_tx_id', '3'), ('state_seq', '7'), ('last_focus_json', '{}');
-        INSERT INTO buffers (
-            rel_path, disk_hash, version, trailing_newline, crlf, base_lines_json,
-            lines_json, history_json, base_version, bom, at_ms
-        ) VALUES
-            ('src/clean.rs', 'h1', 1, 1, 0, '["a"]', '["a"]', '[]', 1, 0, 5),
-            ('src/staged.rs', 'h2', 2, 1, 0, '["a"]', '["b"]', '[]', 1, 0, 5);
-        INSERT INTO reads (actor, rel_path, version, at_ms)
-            VALUES ('agent-1', 'src/staged.rs', 2, 5);
-        INSERT INTO tx_log (
-            id, actor, intent, status, files_json, added, removed, diff,
-            inverse_ops_json, script, staged_at_ms, done_at_ms
-        ) VALUES
-            (1, 'agent-1', 'one', 'committed', '["src/clean.rs"]', 1, 1, 'd1',
-             '[{"path":"src/clean.rs","start":1,"inserted_len":1,"removed_lines":["z"]}]',
-             's1', 10, 11),
-            (2, 'agent-1', 'two', 'staged', '["src/staged.rs"]', 1, 1, 'd2',
-             '[{"path":"src/staged.rs","start":1,"inserted_len":1,"removed_lines":["a"]}]',
-             's2', 12, 0);
-        INSERT INTO events (seq, frame_json, at_ms) VALUES (7,
-            '{"event":"focus","actor":"agent-1","path":"src/staged.rs","start":1,"end":1,"action":"peek"}',
-            13);
-        INSERT INTO client_sessions (session_id, state_json, updated_seq)
-            VALUES ('default', '{"scroll":4}', 2);
-        INSERT INTO recent_conflicts (actor, path, reason)
-            VALUES ('bob', 'src/staged.rs', 'overlap');"#,
-    )
-    .expect("seed v12 rows");
-}
-
-#[test]
-#[expect(clippy::too_many_lines, reason = "one upgrade check for every table")]
-fn a_version_12_database_keeps_its_rows_after_the_upgrade() {
-    let path = temp_db_path("upgrade_v12");
-    seed_v12(&path);
-
-    let store = SqliteStore::open(&path).expect("upgrade");
-    assert_eq!(
-        schema_version(&store.conn).expect("version"),
-        SCHEMA_VERSION
-    );
-    let loaded = store
-        .load_snapshot(LogDetail::Full)
-        .expect("load")
-        .expect("snapshot exists");
-    assert_eq!((loaded.next_tx_id, loaded.state_seq), (3, 7));
-    let mut lines: Vec<(String, Vec<String>)> = Vec::new();
-    for buf in &loaded.buffers {
-        lines.push((buf.rel_path.display().to_string(), buf.lines.clone()));
-    }
-    lines.sort();
-    assert_eq!(
-        lines,
-        [
-            ("src/clean.rs".to_string(), vec!["a".to_string()]),
-            ("src/staged.rs".to_string(), vec!["b".to_string()]),
-        ]
-    );
-    assert_eq!(
-        loaded.reads,
-        [(
-            "agent-1".to_string(),
-            PathBuf::from("src/staged.rs"),
-            2,
-            String::new()
-        )]
-    );
-    assert_eq!(loaded.tx_log.len(), 2);
-    assert_eq!(loaded.tx_log[0].diff, "d1");
-    assert!(loaded.tx_log[0].inverse_ops.is_empty());
-    assert_eq!(loaded.tx_log[1].inverse_ops.len(), 1);
-    let events = store
-        .stamped_events_after(6)
-        .expect("events")
-        .expect("no gap");
-    assert_eq!(events.len(), 1);
-    assert_eq!(
-        session_map(&store).expect("sessions")["default"]["scroll"],
-        4
-    );
-
-    let mut stmt = store
-        .conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-        .expect("prepare");
-    let mut tables: Vec<String> = Vec::new();
-    let mut rows = stmt.query([]).expect("query");
-    while let Some(row) = rows.next().expect("row") {
-        tables.push(row.get(0).expect("name"));
-    }
-    // SQLite never drops sqlite_sequence, which recent_conflicts created.
-    assert_eq!(
-        tables,
-        [
-            "buffers",
-            "client_sessions",
-            "counters",
-            "events",
-            "reads",
-            "sqlite_sequence",
-            "txs"
-        ]
-    );
-    drop(rows);
-    drop(stmt);
-    drop(store);
-    let _ = std::fs::remove_file(&path);
-}
-
-#[test]
-fn a_version_11_database_gets_tx_times_of_zero() {
-    let path = temp_db_path("upgrade_v11");
-    let v11 = include_str!("../tests/fixtures/v12_schema.sql")
-        .split("-- 0012_tx_time.sql")
-        .next()
-        .expect("v11 part");
-    Connection::open(&path)
-        .expect("open raw")
-        .execute_batch(&format!(
-            r"{v11}
-            PRAGMA user_version = 11;
-            INSERT INTO meta (key, value) VALUES ('next_tx_id', '2');
-            INSERT INTO tx_log (
-                id, actor, intent, status, files_json, added, removed, diff,
-                inverse_ops_json, script
-            ) VALUES (1, 'agent-1', 'one', 'committed', '[]', 0, 0, '', '[]', 's1');"
-        ))
-        .expect("seed v11");
-
-    let store = SqliteStore::open(&path).expect("upgrade");
-    let loaded = store
-        .load_snapshot(LogDetail::Summary)
-        .expect("load")
-        .expect("snapshot exists");
-    assert_eq!(loaded.next_tx_id, 2);
-    assert_eq!(loaded.tx_log.len(), 1);
-    assert_eq!(loaded.tx_log[0].script, "s1");
-    assert_eq!(
-        (loaded.tx_log[0].staged_at_ms, loaded.tx_log[0].done_at_ms),
-        (0, 0)
-    );
-    drop(store);
-    let _ = std::fs::remove_file(&path);
-}
-
-#[test]
-fn open_refuses_a_database_older_than_version_11() {
-    let path = temp_db_path("older-db");
-    Connection::open(&path)
-        .expect("open raw")
-        .execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY); PRAGMA user_version = 10;")
-        .expect("set v10");
-
-    let err = SqliteStore::open(&path).err().expect("older db must fail");
-    let text = format!("{err:#}");
-    assert!(text.contains("cannot upgrade"), "got: {text}");
-    let _ = std::fs::remove_file(&path);
-}
-
 #[test]
 fn a_clean_buffer_stores_no_copy_of_its_lines() {
     let path = temp_db_path("clean_lines");
@@ -782,28 +619,16 @@ fn reads_roundtrip_and_outlive_their_buffer() {
 }
 
 #[test]
-fn a_version_14_database_loads_its_buffers_as_not_deleted() {
-    let path = temp_db_path("upgrade_v14");
-    let conn = Connection::open(&path).expect("open raw");
-    conn.execute_batch(include_str!("../tests/fixtures/v13_schema.sql"))
-        .expect("build v13");
-    conn.execute_batch(V14_READ_HASH).expect("build v14");
-    conn.execute_batch(
-        "PRAGMA user_version = 14;
-        INSERT INTO buffers VALUES
-            ('a.rs', 'h', 1, 2, 1, 0, 0, '[\"x\"]', '[]', '[]', 5);",
-    )
-    .expect("seed v14 rows");
-    drop(conn);
-
-    let mut store = SqliteStore::open(&path).expect("upgrade");
+fn the_deleted_mark_and_the_mode_survive_a_save() {
+    let path = temp_db_path("deleted_mode");
+    let mut store = SqliteStore::open(&path).expect("open");
     let load = |store: &SqliteStore| {
         let loaded = store.load_snapshot(LogDetail::Summary).expect("load");
         loaded.expect("snapshot exists").buffers.remove(0)
     };
-    let mut buf = load(&store);
-    assert!(!buf.deleted && buf.mode.is_none() && buf.lines.is_empty());
-    // The marks survive a save, on a row that exists and back again.
+    let mut buf = Buffer::from_bytes(PathBuf::from("a.rs"), b"").expect("buffer");
+    buf.version = 2;
+    // A new row, then the same row again.
     for (deleted, mode) in [(true, None), (false, Some(0o755)), (false, None)] {
         buf.deleted = deleted;
         buf.mode = mode;
@@ -816,43 +641,6 @@ fn a_version_14_database_loads_its_buffers_as_not_deleted() {
         let saved = load(&store);
         assert_eq!((saved.deleted, saved.style()), (deleted, buf.style()));
     }
-    let _ = std::fs::remove_file(&path);
-}
-
-/// The first tx that stored a read disk hash. A read of an older database
-/// has an empty hash, which means that it has none to compare.
-#[test]
-fn a_version_13_database_keeps_its_reads_with_an_empty_hash() {
-    let path = temp_db_path("upgrade_v13");
-    let conn = Connection::open(&path).expect("open raw");
-    conn.execute_batch(include_str!("../tests/fixtures/v13_schema.sql"))
-        .expect("build v13");
-    conn.execute_batch(
-        "PRAGMA user_version = 13;
-        INSERT INTO reads (actor, rel_path, version, at_ms)
-            VALUES ('agent-1', 'src/a.rs', 2, 5);",
-    )
-    .expect("seed v13 rows");
-    drop(conn);
-
-    let store = SqliteStore::open(&path).expect("upgrade");
-    assert_eq!(
-        schema_version(&store.conn).expect("version"),
-        SCHEMA_VERSION
-    );
-    let loaded = store
-        .load_snapshot(LogDetail::Summary)
-        .expect("load")
-        .expect("snapshot exists");
-    assert_eq!(
-        loaded.reads,
-        [(
-            "agent-1".to_string(),
-            PathBuf::from("src/a.rs"),
-            2,
-            String::new()
-        )]
-    );
     let _ = std::fs::remove_file(&path);
 }
 

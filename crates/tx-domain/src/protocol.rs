@@ -1,17 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub enum Request {
     Find {
         pattern: String,
         paths: Vec<String>,
         /// Keep only files that match a glob; `!GLOB` drops the files that match.
-        #[serde(default)]
         globs: Vec<String>,
         max: usize,
         /// Lines to show after each hit.
-        #[serde(default)]
         after: usize,
         actor: String,
     },
@@ -25,14 +22,12 @@ pub enum Request {
     /// Show a file as closed indent folds, or open the fold at `line`.
     Outline {
         path: String,
-        #[serde(default)]
         line: Option<usize>,
         actor: String,
     },
     /// List files as `path@vN`, sorted, one per line. Exit 1 when none.
     Ls {
         paths: Vec<String>,
-        #[serde(default)]
         pattern: Option<String>,
         max: usize,
     },
@@ -42,7 +37,6 @@ pub enum Request {
         program: String,
         actor: String,
         intent: String,
-        #[serde(default)]
         diff: bool,
     },
     Status {
@@ -52,7 +46,6 @@ pub enum Request {
         limit: usize,
         json: bool,
         by: Option<String>,
-        #[serde(default)]
         path: Option<String>,
     },
     Agents {
@@ -70,27 +63,20 @@ pub enum Request {
     Commit {
         paths: Vec<String>,
         actor: String,
-        #[serde(default)]
         json: bool,
         /// Also write other actors' staged edits in the files.
-        #[serde(default)]
         all: bool,
     },
     Reload {
         paths: Vec<String>,
     },
     NetDiff {
-        #[serde(default)]
         by: Option<String>,
-        #[serde(default)]
         path: Option<String>,
     },
     Snapshot {
-        #[serde(default)]
         session: Option<String>,
-        #[serde(default)]
         limit: usize,
-        #[serde(default)]
         by: Option<String>,
     },
     PutClientState {
@@ -139,17 +125,14 @@ pub struct TxSummary {
     pub actor: String,
     pub intent: String,
     /// Source text of the `tx exec` program that made the transaction.
-    #[serde(default)]
     pub script: String,
     pub status: String,
     pub files: Vec<String>,
     pub added: usize,
     pub removed: usize,
     /// Unix ms when the store saved the tx as staged; 0 when unknown.
-    #[serde(default)]
     pub staged_at_ms: u64,
     /// Unix ms when the tx was committed or reverted; 0 while staged or unknown.
-    #[serde(default)]
     pub done_at_ms: u64,
     pub diff: String,
 }
@@ -180,7 +163,6 @@ pub enum Event {
     Find {
         actor: String,
         pattern: String,
-        #[serde(default)]
         paths: Vec<String>,
         hits: usize,
     },
@@ -193,7 +175,6 @@ pub enum Event {
     },
     Committed {
         files: Vec<String>,
-        #[serde(default)]
         tx_ids: Vec<u64>,
         actor: String,
     },
@@ -214,8 +195,7 @@ pub enum Event {
 }
 
 /// A stored event with its sequence number and the Unix time in
-/// milliseconds when the store saved it. An event saved before the store
-/// kept times has `at_ms` 0.
+/// milliseconds when the store saved it.
 #[derive(Debug, Clone)]
 pub struct StampedEvent {
     pub seq: u64,
@@ -227,58 +207,13 @@ pub struct StampedEvent {
 pub struct WorkspaceView {
     pub state_seq: u64,
     pub txs: Vec<TxSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_state: Option<serde_json::Value>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn net_diff_request_roundtrip() {
-        let net_diff = Request::NetDiff {
-            by: Some("alice".into()),
-            path: Some("src/lib.rs".into()),
-        };
-        let encoded = serde_json::to_string(&net_diff).expect("encode net_diff");
-        assert!(encoded.contains("\"type\":\"net_diff\""));
-        let decoded: Request = serde_json::from_str(&encoded).expect("decode net_diff");
-        assert!(matches!(
-            decoded,
-            Request::NetDiff {
-                by: Some(ref actor),
-                path: Some(ref path),
-            } if actor == "alice" && path == "src/lib.rs"
-        ));
-
-        let default_net: Request =
-            serde_json::from_str(r#"{"type":"net_diff"}"#).expect("decode default net_diff");
-        assert!(matches!(
-            default_net,
-            Request::NetDiff {
-                by: None,
-                path: None,
-            }
-        ));
-    }
-
-    #[test]
-    fn request_rejects_unknown_fields_in_every_nested_shape() {
-        let commit = r#"{"type":"commit","paths":[],"actor":"a","dry_run":true}"#;
-        assert!(serde_json::from_str::<Request>(commit).is_err());
-        let exec = r#"{"type":"exec","program":"","actor":"a","intent":"","dry":1}"#;
-        assert!(serde_json::from_str::<Request>(exec).is_err());
-        let known = r#"{"type":"commit","paths":[],"actor":"a"}"#;
-        assert!(serde_json::from_str::<Request>(known).is_ok());
-    }
-
-    #[test]
-    fn commit_without_all_writes_only_the_callers_files() {
-        let decoded: Request = serde_json::from_str(r#"{"type":"commit","paths":[],"actor":"a"}"#)
-            .expect("decode commit");
-        assert!(matches!(decoded, Request::Commit { all: false, .. }));
-    }
 
     #[test]
     fn file_summary_roundtrip() {
@@ -296,51 +231,6 @@ mod tests {
         let summary_back: FileSummary =
             serde_json::from_str(&summary_json).expect("decode summary");
         assert_eq!(summary_back, summary);
-    }
-
-    #[test]
-    fn snapshot_and_put_client_state_requests_roundtrip() {
-        let snap = Request::Snapshot {
-            session: Some("main".into()),
-            limit: 50,
-            by: Some("alice".into()),
-        };
-        let encoded = serde_json::to_string(&snap).expect("encode snapshot");
-        assert!(encoded.contains("\"type\":\"snapshot\""));
-        let decoded: Request = serde_json::from_str(&encoded).expect("decode snapshot");
-        assert!(matches!(
-            decoded,
-            Request::Snapshot {
-                session: Some(ref name),
-                limit: 50,
-                by: Some(ref actor),
-            } if name == "main" && actor == "alice"
-        ));
-
-        let default_snap: Request =
-            serde_json::from_str(r#"{"type":"snapshot"}"#).expect("decode default snapshot");
-        assert!(matches!(
-            default_snap,
-            Request::Snapshot {
-                session: None,
-                limit: 0,
-                by: None,
-            }
-        ));
-
-        let put = Request::PutClientState {
-            session: "main".into(),
-            state: serde_json::json!({"view": "files", "scroll": 12}),
-        };
-        let encoded_put = serde_json::to_string(&put).expect("encode put_client_state");
-        assert!(encoded_put.contains("\"type\":\"put_client_state\""));
-        let decoded_put: Request =
-            serde_json::from_str(&encoded_put).expect("decode put_client_state");
-        assert!(matches!(
-            decoded_put,
-            Request::PutClientState { ref session, ref state }
-                if session == "main" && state["scroll"] == 12
-        ));
     }
 
     #[test]

@@ -337,12 +337,6 @@ impl<'text> Reader<'text> {
                 }
                 return Ok(Program { calls });
             };
-            // Older programs end in this line, so its help says what to do.
-            if name == "stage" {
-                return Err(
-                    not_a_call(line, name).help("remove the line; tx exec stages the program")
-                );
-            }
             if !VERBS.contains(&name) {
                 let (last, first) = VERBS.split_last().expect("VERBS is not empty");
                 let help = format!("the calls are {} and {last}", first.join(", "));

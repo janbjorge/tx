@@ -54,7 +54,8 @@ the target. Delete it by hand.
 
 The state database does not replace Git history or backups.
 To keep staged work, [save a diff](workflow.md#send-a-patch-instead).
-An older `tx` refuses a newer database, so upgrade `tx`.
+`tx` refuses a database with another schema version.
+[Replace the state](recovery.md#replace-the-state-of-another-tx-version).
 
 ## Idle state expires
 

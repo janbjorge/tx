@@ -17,7 +17,6 @@ pub struct LineDelta {
     pub tx_id: u64,
     /// The splice that undid tx `tx_id`. That edit and its undo change
     /// nothing together, so a rebase from a version before both skips them.
-    #[serde(default)]
     pub undo: bool,
 }
 
@@ -46,7 +45,7 @@ const NEW_STYLE: FileStyle = FileStyle {
     mode: None,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag is one independent fact about the file"
@@ -61,25 +60,17 @@ pub struct Buffer {
     pub crlf: bool,
     /// The file starts with U+FEFF. The lines never hold it, so an edit
     /// cannot move it from byte 0 and a `^` pattern matches line 1.
-    #[serde(default)]
     pub bom: bool,
     pub disk_hash: String,
     /// The next commit removes the file. It has no lines then, but a file
     /// with no lines is not deleted. No edit goes to such a buffer.
-    #[serde(default)]
     pub deleted: bool,
     /// The mode of the file that a staged rename brings to this path. Only
     /// such a buffer has one, so a renamed file with no lines is dirty too.
-    #[serde(default)]
     pub mode: Option<u32>,
-    #[serde(default = "default_base_version")]
     pub base_version: u64,
     pub version: u64,
     pub history: Vec<LineDelta>,
-}
-
-const fn default_base_version() -> u64 {
-    1
 }
 
 /// A conflict span longer than this prints only its head and tail.
@@ -1615,16 +1606,5 @@ mod tests {
             elapsed < Duration::from_millis(800),
             "diffs took {elapsed:?}"
         );
-    }
-
-    #[test]
-    fn base_version_defaults_to_one_on_new_and_legacy_deserialization() {
-        let buf = Buffer::from_bytes(PathBuf::from("a.txt"), b"hello\n").unwrap();
-        assert_eq!(buf.base_version, 1);
-
-        let mut value = serde_json::to_value(&buf).unwrap();
-        value.as_object_mut().unwrap().remove("base_version");
-        let deserialized: Buffer = serde_json::from_value(value).unwrap();
-        assert_eq!(deserialized.base_version, 1);
     }
 }

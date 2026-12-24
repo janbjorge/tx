@@ -179,10 +179,6 @@ fn a_refused_read_flag_names_the_tx_way() {
     for (args, hint) in [
         (vec!["find", "-C", "2", "x"], "tx find PATTERN | tx peek -"),
         (vec!["find", "-n", "x"], "already has its line number"),
-        (
-            vec!["peek", "a.py", "--block", "brace:1"],
-            "tx peek PATH brace:40",
-        ),
         (vec!["peek", "a.py", "brce:1"], "a block such as brace:40"),
     ] {
         let out = repo.run(&args, None);

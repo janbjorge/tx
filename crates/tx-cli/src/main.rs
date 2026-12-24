@@ -372,7 +372,7 @@ fn call_page(error: &clap::Error) -> Option<&'static str> {
     }
 }
 
-/// The tx way to do what a flag of another tool, or of an older tx, does.
+/// The tx way to do what a flag of another tool does.
 fn flag_hint(error: &clap::Error) -> Option<&'static str> {
     if error.kind() != ErrorKind::UnknownArgument {
         return None;
@@ -380,13 +380,12 @@ fn flag_hint(error: &clap::Error) -> Option<&'static str> {
     let Some(ContextValue::String(flag)) = error.get(ContextKind::InvalidArg) else {
         return None;
     };
-    let command = std::env::args().find(|arg| arg == "find" || arg == "peek")?;
-    match (command.as_str(), flag.as_str()) {
-        ("find", "-C" | "-B") => {
-            Some("for lines on both sides of each match: tx find PATTERN | tx peek -")
-        }
-        ("find", "-n") => Some("each match already has its line number"),
-        ("peek", "--block") => Some("the block is the span: tx peek PATH brace:40"),
+    if !std::env::args().any(|arg| arg == "find") {
+        return None;
+    }
+    match flag.as_str() {
+        "-C" | "-B" => Some("for lines on both sides of each match: tx find PATTERN | tx peek -"),
+        "-n" => Some("each match already has its line number"),
         _ => None,
     }
 }

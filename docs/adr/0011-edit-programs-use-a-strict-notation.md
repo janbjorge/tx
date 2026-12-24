@@ -1,6 +1,6 @@
 # ADR-0011: Edit programs use a strict notation
 
-Status: Accepted 2026-12-10; revised 2026-12-23
+Status: Accepted 2026-12-10; revised 2026-12-24
 
 ## Context
 
@@ -127,7 +127,7 @@ with it. This raw data is not in the repository either.
 A program ended with the line `stage()` until 2026-12-23. In 1,278 recorded
 runs with 1,559 programs, the line was missing 0 times and never caught a cut
 program. It looked like an action, but `tx exec` stages in any case. `tx` now
-refuses the line like any unknown call, and says to remove it.
+refuses the line like any unknown call.
 
 The cost: `tx` accepts a program that is cut exactly between two calls. The
 edits are only staged, the reply has one `OK` line for each call, and

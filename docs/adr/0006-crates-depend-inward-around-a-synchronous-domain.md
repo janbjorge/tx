@@ -30,7 +30,7 @@ The crates have these responsibilities:
   in-memory fake supports unit tests. `Store` loads and saves the
   workspace state in transactions.
 - `tx-store-sqlite` implements the `Store` port with SQLite and owns
-  the schema migrations. It depends on `tx-app` and `tx-domain`.
+  the schema. It depends on `tx-app` and `tx-domain`.
 - `tx-local` runs each request in the `tx` process. It resolves the
   workspace root, runs `tx init`, and calls `tx-app` with the SQLite
   store. It depends on `tx-app`, `tx-domain`, and `tx-store-sqlite`.

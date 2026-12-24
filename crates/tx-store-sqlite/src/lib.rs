@@ -29,13 +29,7 @@ const IDLE_ROW_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// The schema version that `schema.sql` creates.
 const SCHEMA_VERSION: u32 = 15;
 
-const SCHEMA: &str = include_str!("../migrations/schema.sql");
-
-const V11_TX_TIME: &str = include_str!("../migrations/v11_tx_time.sql");
-const V12_RENAME: &str = include_str!("../migrations/v12_rename.sql");
-const V12_COPY: &str = include_str!("../migrations/v12_copy.sql");
-const V14_READ_HASH: &str = include_str!("../migrations/v14_read_hash.sql");
-const V15_DELETED: &str = include_str!("../migrations/v15_deleted.sql");
+const SCHEMA: &str = include_str!("schema.sql");
 
 /// A saved read: actor, file, version, and the disk hash it showed.
 type ReadRow = (String, PathBuf, u64, String);
@@ -49,7 +43,7 @@ impl SqliteStore {
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open sqlite db {}", path.display()))?;
         configure_connection(&conn)?;
-        run_migrations(&conn)?;
+        ensure_schema(&conn)?;
         Ok(Self { conn })
     }
 
@@ -400,7 +394,8 @@ fn enable_wal_mode(conn: &Connection) -> Result<()> {
     }
 }
 
-fn run_migrations(conn: &Connection) -> Result<()> {
+/// Give a new database the schema. Refuse a database of another version.
+fn ensure_schema(conn: &Connection) -> Result<()> {
     // Nearly every open finds the schema current. Checking it first keeps
     // those opens off the write lock.
     if schema_version(conn)? == SCHEMA_VERSION {
@@ -408,25 +403,15 @@ fn run_migrations(conn: &Connection) -> Result<()> {
     }
     conn.execute_batch("BEGIN IMMEDIATE;")?;
     let apply_result = (|| -> Result<()> {
-        let steps: &[&str] = match schema_version(conn)? {
-            SCHEMA_VERSION => &[],
-            0 => &[SCHEMA],
-            // Version 11 is tx 0.10. Both move their tables aside, get the
-            // new schema, and copy their rows across.
-            11 => &[V11_TX_TIME, V12_RENAME, SCHEMA, V12_COPY],
-            12 => &[V12_RENAME, SCHEMA, V12_COPY],
-            13 => &[V14_READ_HASH, V15_DELETED],
-            14 => &[V15_DELETED],
-            current if current > SCHEMA_VERSION => bail!(
-                "sqlite state has schema version {current}, but this tx knows version {SCHEMA_VERSION}; upgrade tx"
-            ),
+        match schema_version(conn)? {
+            // Another process made the schema while this one waited.
+            SCHEMA_VERSION => {}
+            0 => conn
+                .execute_batch(SCHEMA)
+                .context("failed to create the sqlite schema")?,
             current => bail!(
-                "sqlite state has schema version {current}, which this tx cannot upgrade; commit with the older tx, then delete .tx/ and run tx init"
+                "sqlite state has schema version {current}, but this tx needs version {SCHEMA_VERSION}; commit staged edits with the tx that made it, then delete .tx/ and run tx init"
             ),
-        };
-        for sql in steps {
-            conn.execute_batch(sql)
-                .with_context(|| format!("migration to version {SCHEMA_VERSION} failed"))?;
         }
         conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         conn.execute_batch("COMMIT;")?;

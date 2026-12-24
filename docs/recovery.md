@@ -82,14 +82,14 @@ A failed save exits `5` and keeps no changes. Check disk space and
 permissions on `.tx/`. After a crash, see the
 [persistence limits](limits.md#persistence-has-a-crash-window).
 
-## Upgrade the state of an older tx
+## Replace the state of another tx version
 
-A new `tx` refuses a `.tx/` with no record of its origin. An older `tx` made
-it, or it came with a clone or a copy.
+`tx` does not convert its state. It refuses a database with another schema
+version. It also refuses a `.tx/` that came with a clone or a copy.
 
-For your own workspace, commit or undo the staged work with the old binary
-first. Then delete `.tx/` and run `tx init`. Never do this for state that you
-did not make.
+For your own workspace, commit or undo the staged work with the `tx` that
+made it first. Then delete `.tx/` and run `tx init`. Never commit state that
+you did not make.
 
 ## Check the exit code
 

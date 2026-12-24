@@ -19,9 +19,7 @@ pub(crate) struct TuiSessionState {
     pub selected_tx_id: Option<u64>,
     pub scroll: usize,
     pub search_query: String,
-    #[serde(default)]
     pub edits_only: bool,
-    #[serde(default)]
     pub view_actor: Option<String>,
 }
 

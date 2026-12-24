@@ -375,17 +375,6 @@ fn a_body_that_is_refused() {
 }
 
 #[test]
-fn a_stage_line_is_refused_with_its_line() {
-    let source = valid("delete") + "stage()\n";
-    let error = refused(&source, "`stage` is not a call of tx");
-    assert_eq!(error.line, 7);
-    assert_eq!(
-        error.help.unwrap().text,
-        "remove the line; tx exec stages the program"
-    );
-}
-
-#[test]
 fn closing_line_refusals() {
     let delete = |tail: &str| format!("delete(file=\"a\", old=r{TRIPLE}\nx\n{tail}\n)\n");
     refused(&delete(&format!("    {TRIPLE},")), "start at column 1");

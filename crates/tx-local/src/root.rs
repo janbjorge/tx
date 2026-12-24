@@ -63,7 +63,7 @@ fn check_origin(root: &Path) -> Result<()> {
         return Ok(());
     }
     Err(anyhow!(
-        "{} was not made here by this tx (a clone, a copy, or an older tx): \
+        "{} was not made here (a clone or a copy): \
          delete it and run `tx init`",
         state_dir.display()
     ))

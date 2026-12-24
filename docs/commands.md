@@ -33,7 +33,7 @@ tx init
 This creates `.tx/state.db` and a `.tx/.gitignore` that ignores the directory.
 It sets `.tx/` to mode `0700` so other users cannot read staged text.
 It records the inode of `.tx/`. `tx` refuses a `.tx/` that came with a clone
-or a copy, or that an older `tx` made. Delete it and run `tx init`.
+or a copy. Delete it and run `tx init`.
 
 ## Find and read
 
@@ -173,7 +173,7 @@ With several failures, the code is the first error's.
 | --- | --- |
 | `0` | Success. |
 | `1` | `tx find` found no match, or `tx ls` found no file. |
-| `2` | Command-line error: unknown flag, bad argument or regex, path inside `.tx/`, no workspace, or a `.tx/` from a clone or an older `tx`. `tx` ran no request. |
+| `2` | Command-line error: unknown flag, bad argument or regex, path inside `.tx/`, no workspace, or a `.tx/` from a clone or a copy. `tx` ran no request. |
 | `3` | The program failed: bad syntax, a failed selection or check, or a missing file. Correct it and run it again. |
 | `4` | `CONFLICT` or `STALE`: something changed after your read. Read the file again and retry. |
 | `5` | I/O failure, such as a failed save or write: report it. |

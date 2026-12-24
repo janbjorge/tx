@@ -1,6 +1,6 @@
 # ADR-0012: Workspace state lives in .tx/ behind the Store port
 
-Status: Accepted 2026-12-11; revised 2026-12-22
+Status: Accepted 2026-12-11; revised 2026-12-24
 
 ## Context
 
@@ -32,8 +32,7 @@ of every file that `tx` read. It refuses a folder that already has `.tx/`.
 
 `tx init` also writes the inode of `.tx/` to `.tx/origin`. Each command
 refuses a `.tx/` whose inode differs. A repository can commit a `.tx/`, and
-a later `tx commit` would write the edits that its author staged. Every
-workspace from an older `tx` needs a new `tx init`.
+a later `tx commit` would write the edits that its author staged.
 
 The state stays in one SQLite file in WAL mode. A request that can write
 starts with `BEGIN IMMEDIATE` and waits up to 30 s for the lock. A
@@ -45,14 +44,13 @@ so its walk of the tree does not hold the lock. It repeats with
 that tries to write fails, because a deferred transaction can lose its
 snapshot at the first write. SQLite gives transactions across processes
 with no server.
-Opening the store takes the lock only when the schema needs a
-migration. A current schema needs no lock, so opens do not wait.
+Opening the store takes the lock only to create the schema. A current
+schema needs no lock, so opens do not wait.
 
-`migrations/schema.sql` holds the whole schema at one version. A new
-database gets it in one step. A database from tx 0.10, or from the
-version after it, moves its tables aside, gets the new schema, and
-copies its rows across. The store refuses an older database. Each open
-then knows one schema and runs no chain of migrations.
+`schema.sql` holds the whole schema at one version. A new database gets
+it in one step. The store refuses a database of any other version, and
+`tx` has no migrations. While `tx` is at 0.x, a schema change needs a new
+`tx init`.
 
 `tx-app` defines the `Store` port in `tx` terms, with no SQL types:
 begin a write, begin a read, commit, rollback, load the state or the
@@ -90,4 +88,5 @@ Rejected alternatives:
   `research/DAEMONLESS_LATENCY_2026-12-11.md` records the numbers.
 - A nested `.tx/` starts a separate workspace. Commands refuse paths
   inside `.tx/`, and `tx hook` keeps its session marks there.
-- A store from a newer `tx` is refused until `tx` is upgraded.
+- A store with another schema version is refused. Commit the staged work
+  with the `tx` that made it, delete `.tx/`, and run `tx init`.

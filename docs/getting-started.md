@@ -28,8 +28,8 @@ skill. Leave out `-g` to add the skill to the current project only.
 ### Upgrade
 
 Run the installer again, then `npx skills update`. Restart `tx watch`
-if it runs. For state from an older `tx`, read [recovery](recovery.md)
-first.
+if it runs. If `tx` refuses the old state, read
+[recovery](recovery.md#replace-the-state-of-another-tx-version).
 
 ### Install by hand
 
