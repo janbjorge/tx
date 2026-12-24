@@ -1321,41 +1321,6 @@ fn create_refuses_a_file_on_disk_or_in_a_staged_create() {
 }
 
 #[test]
-fn create_refuses_a_path_that_differs_only_by_case() {
-    let upper = create("src/N.txt", "upper");
-    let lower = create("src/n.txt", "lower");
-    // Across actors: the staged create is shared, so bob is refused too.
-    let (mut workspace, _) = setup(&[]);
-    run_ok(&mut workspace, &one(upper.clone()));
-    let (response, _) = workspace.exec(&one(lower.clone()), "bob", "case twin", false);
-    assert_eq!(response.exit_code, 3, "{}", response.output);
-    assert_has(&response.output, &["src/n.txt exists"]);
-    assert!(!workspace.buffers.contains_key(Path::new("src/n.txt")));
-    // Within one program.
-    let (mut workspace, _) = setup(&[]);
-    let output = assert_rejected(&mut workspace, &program(&[upper, lower]), 3);
-    assert_has(&output, &["src/n.txt exists"]);
-}
-
-#[test]
-fn create_refuses_a_parent_or_child_of_a_staged_create() {
-    let parent = create("pkg", "x");
-    let child = create("pkg/mod.rs", "x");
-    for (first, second) in [(&parent, &child), (&child, &parent)] {
-        let (mut workspace, _) = setup(&[]);
-        run_ok(&mut workspace, &one(first.clone()));
-        let (response, _) = workspace.exec(&one(second.clone()), "bob", "nested", false);
-        assert_eq!(response.exit_code, 3, "{}", response.output);
-        let (mut workspace, _) = setup(&[]);
-        assert_rejected(
-            &mut workspace,
-            &program(&[first.clone(), second.clone()]),
-            3,
-        );
-    }
-}
-
-#[test]
 fn create_after_a_delete_on_disk_does_not_reuse_read_versions() {
     let (mut workspace, disk) = setup(&[("a.rs", "one\n")]);
     run_ok(&mut workspace, &one(insert_at("a.rs", "bottom", "two")));
@@ -1502,9 +1467,6 @@ fn a_deleted_file_takes_no_read_edit_or_create() {
         assert_eq!(response.exit_code, 3, "{}", response.output);
         assert_has(&response.output, &[want]);
     }
-    // A disk that ignores case holds the old name until the commit.
-    let twin = run(&mut workspace, &one(create("OLD.txt", "new")));
-    assert_has(&twin.output, &["OLD.txt exists"]);
 }
 
 #[test]
@@ -1787,8 +1749,6 @@ fn rename_file_refuses_a_path_that_is_taken() {
     for (to, want) in [
         ("g.txt", "g.txt exists"),
         ("f.txt", "f.txt exists"),
-        ("F.txt", "F.txt exists"),
-        ("f.txt/sub", "f.txt/sub exists"),
         (".git/x", "tx does not write"),
     ] {
         let (mut workspace, _) = setup(&files);

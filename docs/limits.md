@@ -87,6 +87,10 @@ Stage a new path with a `create` call in `tx exec`.
 For an existing file, use `replace`, `insert`, or another call.
 See [Edit programs](exec.md).
 
+On a disk that ignores case, two new files whose names differ only in case
+are one file. `tx commit` writes the first and refuses the second, which
+stays staged.
+
 ## Delete or rename a whole file
 
 Use `delete_file` and `rename_file` in `tx exec`.

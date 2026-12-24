@@ -215,17 +215,6 @@ pub(crate) fn program_paths(source: &str) -> Option<Vec<String>> {
     Some(paths)
 }
 
-/// Whether the program makes a file, which must see every staged new file.
-pub(crate) fn program_creates(source: &str) -> bool {
-    let Ok(program) = tx_lang::parse(source) else {
-        return false;
-    };
-    program
-        .calls
-        .iter()
-        .any(|call| new_path(&call.verb).is_some())
-}
-
 /// The path at which a call makes a file.
 fn new_path(verb: &Verb) -> Option<&Arg<String>> {
     match verb {
@@ -490,25 +479,7 @@ impl<S: FileStore> Workspace<S> {
             return Some(Failure::new(3, Some(&file.value), diagnostic));
         }
         let staged = self.buffers.get(&rel).is_some_and(Buffer::is_dirty);
-        // A case-insensitive disk would map both paths to one file, so a case twin counts as taken.
-        let key = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
-        // A deleted file is on disk until its commit, so it still takes its path.
-        let new_paths = self
-            .buffers
-            .iter()
-            .filter(|(_, buf)| buf.is_new() && buf.is_dirty() || buf.deleted)
-            .map(|(path, _)| path);
-        let wanted = key(&rel);
-        let mut twin = false;
-        for other in loaded
-            .iter()
-            .map(|path| key(path))
-            .chain(new_paths.map(|path| key(path)))
-        {
-            // A parent or a child of a new file cannot reach the disk with it.
-            twin |= other.starts_with(&wanted) || wanted.starts_with(&other);
-        }
-        if loaded.contains(&rel) || staged || twin || self.store.exists(&rel) {
+        if loaded.contains(&rel) || staged || self.store.exists(&rel) {
             let diagnostic = Diagnostic::new(file.line, format!("{} exists", file.value))
                 .help("write a path that no file has, or edit the file with another verb");
             return Some(Failure::new(3, Some(&file.value), diagnostic));

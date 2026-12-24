@@ -770,32 +770,19 @@ fn eight_processes_exec_on_separate_spans_of_one_file_and_all_apply() {
 }
 
 #[test]
-fn a_create_in_a_later_process_is_refused_for_a_case_twin_of_a_staged_create() {
+fn a_commit_of_two_new_files_that_differ_only_by_case_loses_no_text() {
     let repo = Repo::new("case-twin");
-    let first = r#"create(
-    file="Foo.txt",
-    new=r"""
-first
-""",
-)
-"#;
-    let second = r#"create(
-    file="foo.txt",
-    new=r"""
-second
-""",
-)
-"#;
-    let out = repo.exec("bot", first);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    // A separate process: it loads only the buffers its program names.
-    let out = repo.exec("bot", second);
-    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
-    assert!(text(&out).contains("foo.txt exists"), "{}", text(&out));
-    assert_eq!(
-        repo.ok("bot", &["commit", "--all"]),
-        "COMMITTED 1 files: Foo.txt\n"
-    );
+    for (file, new) in [("Foo.txt", "first"), ("foo.txt", "second")] {
+        let program =
+            format!("create(\n    file=\"{file}\",\n    new=r\"\"\"\n{new}\n\"\"\",\n)\n");
+        let out = repo.exec("bot", &program);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    }
+    repo.run("bot", &["commit"], None);
+    // A disk that ignores case has room for one of them. The other stays staged.
+    let kept = repo.read("Foo.txt") + &repo.read("foo.txt") + &repo.ok("bot", &["diff"]);
+    assert!(kept.contains("first"), "{kept}");
+    assert!(kept.contains("second"), "{kept}");
 }
 
 #[test]
