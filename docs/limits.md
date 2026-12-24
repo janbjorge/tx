@@ -72,8 +72,8 @@ A `replace` with `find` also changes the same text in a comment.
 - `tx` refuses a file that mixes CRLF and LF. Convert it to one style,
   then run `tx reload`.
 - A UTF-8 byte order mark stays at byte 0, outside line 1.
-- A block of `tx peek` skips `//`, `/* */`, and `#` comments. `#fff` is not a
-  comment.
+- A block of `tx peek` counts delimiters and skips text in double quotes. A
+  delimiter in a comment counts too. If the block is wrong, read a line range.
 - On disk, search skips content over 8 MiB, invalid UTF-8, and NUL bytes.
   A missing result does not prove the text is absent.
 - `find` and `ls` skip invalid UTF-8 names and `.tx-PID-N.tx-tmp` files.

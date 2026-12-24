@@ -33,8 +33,7 @@ The check covers the old text only, not the new code (see
 delimiters, indentation, or paragraphs. The kinds are `brace:N`,
 `bracket:N`, `paren:N`, `indent:N`, and `para:N`. They read plain text and do
 not know names, types, or language meaning. Edit programs do not select
-blocks. A backtick starts a string over several lines only in JavaScript,
-TypeScript, and Go files, which the file name extension identifies.
+blocks.
 
 ## What a transaction keeps together
 

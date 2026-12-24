@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use tx_domain::block::{BlockKind, OutlineEntry, outline_block, outline_entries, select_block_in};
+use tx_domain::block::{BlockKind, OutlineEntry, outline_block, outline_entries, select_block};
 use tx_domain::buffer::{Buffer, FileStyle, diff_deadline, sha256_hex};
 use tx_domain::protocol::{Event, FileSummary, Response, TxSummary, WorkspaceView};
 use tx_domain::time::utc_text;
@@ -311,7 +311,7 @@ impl<S: FileStore> Workspace<S> {
                 Ok(parsed) => parsed,
                 Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
             };
-            match select_block_in(&buf.rel_path, &buf.lines, line, kind) {
+            match select_block(&buf.lines, line, kind) {
                 Ok(range) => range,
                 Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
             }
