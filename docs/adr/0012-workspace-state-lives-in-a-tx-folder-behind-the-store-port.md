@@ -39,11 +39,11 @@ starts with `BEGIN IMMEDIATE` and waits up to 30 s for the lock. A
 request that never writes starts with a deferred `BEGIN`. It reads one
 consistent state and does not wait for a writer. `handle` picks the
 kind from the request type. `find` also starts with a deferred `BEGIN`,
-so its walk of the tree does not hold the lock. It repeats with
-`BEGIN IMMEDIATE` only when it has a read to save. A read-only request
-that tries to write fails, because a deferred transaction can lose its
-snapshot at the first write. SQLite gives transactions across processes
-with no server.
+so its walk of the tree does not hold the lock. A short write transaction
+then saves its reads. `find` repeats with `BEGIN IMMEDIATE` only when it
+has a buffer to save. A read-only request that tries to write fails,
+because a deferred transaction can lose its snapshot at the first write.
+SQLite gives transactions across processes with no server.
 Opening the store takes the lock only to create the schema. A current
 schema needs no lock, so opens do not wait.
 

@@ -18,7 +18,7 @@ use tx_domain::protocol::{Event, StampedEvent};
 /// Newest events that the store keeps for readers that poll.
 pub const EVENT_LIMIT: u64 = 1000;
 
-// A commit, or a `tx find` that has a read to save, keeps the write lock
+// A commit, or a `tx find` that has a buffer to save, keeps the write lock
 // while it works, so wait long for it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 

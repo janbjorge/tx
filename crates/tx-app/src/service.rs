@@ -78,12 +78,10 @@ enum Mode {
 enum Ran<F> {
     Done(Handled),
     /// The reply of a probe whose only changes are new reads and find
-    /// events, with the `state_seq` that the probe saw and the file store.
-    /// The reads stay true only while no other request saved state since
-    /// the probe, because a reload can replace the buffer that a read
-    /// names. If the state moved, the request runs again as a write. The
-    /// events get their numbers when they are saved.
-    SaveReads(Handled, Box<PersistDelta>, Vec<Event>, u64, F),
+    /// events. A read names the version that the actor saw, so it stays true
+    /// when another request saves state first. The events get their numbers
+    /// when they are saved.
+    SaveReads(Handled, Box<PersistDelta>, Vec<Event>),
     NeedsWrite(F),
 }
 
@@ -101,7 +99,7 @@ fn finish<S: Store, T>(store: &mut S, result: Result<T, String>) -> Result<T, St
 /// Run `req` in one store transaction. A request that never writes uses a
 /// read transaction, so it does not wait for the write lock. A `find` also
 /// starts in a read transaction, so its walk of the tree does not hold the
-/// write lock. It runs again in a write transaction only when it has a read
+/// write lock. It runs again in a write transaction only when it has a buffer
 /// to save. A commit writes the source files before the store commits. A
 /// crash between the two leaves buffers whose disk hash no longer matches.
 /// The next request that loads one fails with `STALE` until `tx reload`
@@ -115,20 +113,14 @@ pub fn handle<F: FileStore, S: Store>(
         store.begin_read()?;
         match run(files, store, req.clone(), Mode::Probe) {
             Ok(Ran::Done(handled)) => return finish(store, Ok(handled)),
-            Ok(Ran::SaveReads(mut handled, mut delta, events, probe_seq, returned)) => {
+            Ok(Ran::SaveReads(mut handled, mut delta, events)) => {
                 store.rollback()?;
                 store.begin()?;
-                match save_if_unmoved(store, probe_seq, &mut delta, events) {
-                    Ok(Some(numbered)) => {
-                        handled.events = numbered;
-                        return finish(store, Ok(handled));
-                    }
-                    Ok(None) => {
-                        files = returned;
-                        store.rollback()?;
-                    }
-                    Err(err) => return finish(store, Err(err)),
-                }
+                let saved = save_probe(store, &mut delta, events).map(|numbered| {
+                    handled.events = numbered;
+                    handled
+                });
+                return finish(store, saved);
             }
             Ok(Ran::NeedsWrite(returned)) => {
                 files = returned;
@@ -168,7 +160,6 @@ fn run<F: FileStore, S: Store>(
     let versions_before = buffer_versions(&ws);
     let acted = describe(&req);
     let (response, mut events, mut delta) = apply_request(&mut ws, req);
-    record_dropped_rows(&mut ws, acted.as_ref(), &delta, &mut events);
     record_refusal(&mut ws, acted, &response, &mut events);
     record_state_seq(&ws, &events, &mut delta);
     record_new_reads(&ws, &reads_before, &mut delta);
@@ -185,13 +176,7 @@ fn run<F: FileStore, S: Store>(
                 response,
                 events: Vec::new(),
             };
-            return Ok(Ran::SaveReads(
-                handled,
-                Box::new(delta),
-                events,
-                start_seq,
-                ws.into_store(),
-            ));
+            return Ok(Ran::SaveReads(handled, Box::new(delta), events));
         }
         delta.state_seq = state_seq;
     }
@@ -206,31 +191,6 @@ fn run<F: FileStore, S: Store>(
         response,
         events: numbered,
     }))
-}
-
-/// A reload can drop a buffer row. A reload that reverts no staged tx records
-/// no event, so a find probe that read the old row would not see that the
-/// state moved. Record an `Action` event, so that it moves.
-fn record_dropped_rows<F: FileStore>(
-    ws: &mut Workspace<F>,
-    acted: Option<&(String, &'static str, String)>,
-    delta: &PersistDelta,
-    events: &mut Vec<Event>,
-) {
-    let Some((actor, verb, target)) = acted else {
-        return;
-    };
-    if *verb != "reload" || delta.delete_buffers.is_empty() || !events.is_empty() {
-        return;
-    }
-    events.push(Event::Action {
-        actor: actor.clone(),
-        verb: (*verb).into(),
-        target: target.clone(),
-        exit_code: 0,
-        detail: format!("dropped {} buffers", delta.delete_buffers.len()),
-    });
-    ws.record_events(events);
 }
 
 /// A refusal changes no state, so no use case records it. Record an
@@ -294,20 +254,6 @@ fn save<S: Store>(
         store.append_events(&numbered)?;
     }
     Ok(numbered)
-}
-
-/// As `save_probe`, but `None` when another request saved state after the
-/// probe read `state_seq`. The caller then runs the request again.
-fn save_if_unmoved<S: Store>(
-    store: &mut S,
-    probe_seq: u64,
-    delta: &mut PersistDelta,
-    events: Vec<Event>,
-) -> Result<Option<Vec<(u64, Event)>>, String> {
-    if store.state_seq()? != probe_seq {
-        return Ok(None);
-    }
-    save_probe(store, delta, events).map(Some)
 }
 
 /// Save what a probe found in a write transaction. Another request may

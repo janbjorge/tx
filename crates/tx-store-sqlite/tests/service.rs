@@ -832,72 +832,30 @@ fn a_find_walks_in_a_read_transaction_and_writes_only_its_event() {
     ));
 }
 
+/// Another process drops the row of a file between the walk of a find and
+/// the save of its read. The read names a version of the old text, so it
+/// must not vouch for the text that is there now.
 #[test]
-fn a_find_that_has_a_read_to_save_runs_again_as_a_write() {
-    let root = staged_root("find-write");
-    let mut store = Recording::new(root.store());
-    let resp = root
-        .run_on(&mut store, find_for("reader", "BETA"))
-        .expect("find")
-        .response;
-    assert_eq!(resp.exit_code, 0, "{}", resp.output);
-    assert_eq!(store.begins, ["begin_read", "begin"]);
-    let reads = root.snapshot().reads;
-    assert!(
-        reads.iter().any(|(actor, _, _, _)| actor == "reader"),
-        "{reads:?}"
-    );
-}
-
-/// Another process runs `tx reload` between the probe of a find and the
-/// write transaction that saves its reads. The reads name versions that
-/// the reload replaced, so the find must run again.
-#[test]
-fn a_find_runs_again_when_the_state_moved_after_its_probe() {
+fn a_read_that_a_find_saves_after_a_reload_does_not_vouch_for_new_text() {
     let root = staged_root("find-race");
-    let mut store = Recording::new(root.store());
-    let dir = root.dir.clone();
-    store.before_begin = Some(Box::new(move || {
-        let mut other = SqliteStore::open(&dir.join("state.db")).expect("open");
-        let files = OsFileStore::new(&dir).expect("open file store");
-        let reload = Request::Reload { paths: Vec::new() };
-        handle(files, &mut other, reload).expect("reload");
-    }));
-    let resp = root
-        .run_on(&mut store, find_for("reader", "alpha"))
-        .expect("find")
-        .response;
-    assert_eq!(resp.exit_code, 0, "{}", resp.output);
-    assert_eq!(store.begins, ["begin_read", "begin", "begin"]);
-    let snapshot = root.snapshot();
-    for (actor, rel, version, _) in &snapshot.reads {
-        let buffer = snapshot.buffers.iter().find(|buf| &buf.rel_path == rel);
-        let current = buffer.map_or(1, |buf| buf.version);
-        assert_eq!(*version, current, "{actor} kept a read of an old {rel:?}");
-    }
-}
-
-/// A reload that drops a clean row reverts no staged tx, so it records no
-/// event. It must still make the find run again: the row restarts at v1
-/// and the saved read would name a version of the old row.
-#[test]
-fn a_find_runs_again_when_a_reload_drops_a_clean_row_after_its_probe() {
-    let root = staged_root("find-race-clean");
     assert_eq!(root.run(commit_all()).exit_code, 0);
     let mut store = Recording::new(root.store());
     let dir = root.dir.clone();
     store.before_begin = Some(Box::new(move || {
-        fs::remove_file(dir.join("src/a.txt")).expect("delete fixture");
+        let path = dir.join("src/a.txt");
+        fs::remove_file(&path).expect("delete fixture");
         let mut other = SqliteStore::open(&dir.join("state.db")).expect("open");
         let files = OsFileStore::new(&dir).expect("open file store");
         let reload = Request::Reload { paths: Vec::new() };
         handle(files, &mut other, reload).expect("reload");
+        fs::write(&path, "alpha\nother\ngamma\n").expect("write new text");
     }));
-    root.run_on(&mut store, find_for("reader", "alpha"))
+    root.run_on(&mut store, find_for("reader", "BETA"))
         .expect("find");
-    assert_eq!(store.begins, ["begin_read", "begin", "begin"]);
-    let reads = root.snapshot().reads;
-    assert!(reads.is_empty(), "a read outlived its row: {reads:?}");
+    assert_eq!(store.begins, ["begin_read", "begin"]);
+
+    let resp = root.run(replace_span("reader", "Beta"));
+    assert_eq!(resp.exit_code, 4, "{}", resp.output);
 }
 
 /// A file store that tries to take the write lock on a second connection
