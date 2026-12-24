@@ -98,7 +98,8 @@ replace(
 - `find` matches line by line, like `tx find`. Escape
   `. ( ) [ ] { } * + ? ^ $ | \` with a backslash for literal text.
 - In `new`, use `$1` or `${name}` for groups and `$$` for a dollar sign.
-  Write `${1}_x` to end a group number before text. `\1` is refused.
+  Write `${1}_x` to end a group number before text. `\1` is refused, and so
+  is a group that the pattern lacks, such as `$HOME`.
 - Each file must have a match. The reply gives the count in each file, so
   check it.
 - A pattern is textual. It also matches inside comments and strings.

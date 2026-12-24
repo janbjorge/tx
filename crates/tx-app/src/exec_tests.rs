@@ -1097,7 +1097,7 @@ fn pattern_refuses_references_that_the_pattern_does_not_define() {
             &[
                 "error: the replacement uses a group that the pattern does not define\n",
                 " --> program:4\n",
-                "help: define the group in the pattern, or write `$$` for a literal dollar sign\n",
+                "help: define the group, write `${1}` to end a group number, or write `$$` for a dollar sign\n",
             ],
         );
     }
@@ -2316,7 +2316,9 @@ fn an_undefined_group_has_this_reply_and_changes_no_version() {
         4,
         "    new=r\"\"\"$2_bar\"\"\",",
         " no group `$2_bar`",
-        &["help: define the group in the pattern, or write `$$` for a literal dollar sign"],
+        &[
+            "help: define the group, write `${1}` to end a group number, or write `$$` for a dollar sign",
+        ],
     );
     assert_eq!(output, want);
     assert_eq!(workspace.buffers[Path::new("f.txt")].version, 1);

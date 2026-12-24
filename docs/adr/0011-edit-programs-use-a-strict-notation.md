@@ -174,7 +174,9 @@ With `find`, `replace` changes each match on all lines of each file. Each
 file must have a match, and a pattern call that changes nothing is an error.
 The reply gives the count, so no call states one. `new` writes a group as
 `$1` or `${name}`.
-`\1` is refused.
+`\1` is refused, and so is a reference that names no group of the pattern.
+Shell and PHP variables look like group names, so the error says to write
+`$$` for a dollar sign.
 
 The parser lives in `tx-lang`, a pure crate with no dependencies. Only
 `tx-app` uses it. `tx-lang` also holds the reference text that
@@ -226,11 +228,6 @@ errors.
 - Two limits are known. Code that needs both quote kinds cannot stand in one
   block. A path with a double quote or a backslash has no spelling.
 - A long target must be quoted in full, or given as `start` and `end`.
-- `tx` still reads a group reference that names no group as text in three
-  cases, and the reply has a note: `$name` or `${name}` when the pattern has
-  no group, `${...}` with a text that is no name, and `$1text` when the
-  pattern has group 1. Agents write `new` as plain text, and shell and PHP
-  variables look like group names.
 - `replace` has two sets of rules, and a mixed call is refused.
 - A program that is cut between two calls stages a part of the edit.
 - The evidence does not cover several agents on one file, long tasks with

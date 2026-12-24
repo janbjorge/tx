@@ -665,7 +665,7 @@ proptest! {
     }
 
     /// A group the pattern lacks is a bad program. ${k} and $k name group k;
-    /// $1_x reads as group 1 and the text "_x", so it needs group 1.
+    /// $1_x names the group "1_x", which no pattern has.
     #[test]
     fn pattern_groups_must_exist_in_the_pattern(
         file in pattern_file(),
@@ -677,7 +677,7 @@ proptest! {
         let known = (group <= groups).then(|| group_text(group).to_string());
         let (template, produced) = match form {
             0 => (format!("<${{{group}}}>"), known),
-            1 => ("<$1_x>".to_string(), (groups >= 1).then(|| format!("{}_x", group_text(1)))),
+            1 => ("<$1_x>".to_string(), None),
             2 => ("<$$>".to_string(), Some("$".to_string())),
             _ => (format!("<${group}>"), known),
         };
