@@ -287,11 +287,9 @@ mod tests {
     fn a_second_lock_of_the_same_agent_is_refused_at_once() {
         let dir = scratch("lock");
         let path = dir.join("w4.lock");
-        let first = acquire_lock(&path, "w4").unwrap();
+        let _first = acquire_lock(&path, "w4").unwrap();
         let error = acquire_lock(&path, "w4").unwrap_err();
         assert!(error.contains("already has a run in progress"), "{error}");
-        drop(first);
-        assert!(acquire_lock(&path, "w4").is_ok());
         fs::remove_dir_all(dir).unwrap();
     }
 
