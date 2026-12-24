@@ -1292,45 +1292,19 @@ fn diff_by_actor_omits_files_committed_after_partial_commit() {
 }
 
 #[test]
-fn net_diff_aggregates_modified_files_actors_churn_and_actor_filter() {
-    let mut ws = workspace_with_files(&[("a.txt", "l1\nl2\nl3\n"), ("b.txt", "x1\nx2\n")]);
+fn staged_files_names_the_files_that_a_bare_commit_of_the_actor_takes() {
+    let (mut ws, _) = partial_commit_workspace();
+    let op = replace_line("c.txt", "c1", "C1\n");
+    assert_eq!(ws.exec(&op, "bob", "edit c", false).0.exit_code, 0);
 
-    let empty_resp = ws.net_diff(None, None);
-    assert_eq!(empty_resp.exit_code, 0);
-    let empty_list: Vec<FileSummary> =
-        serde_json::from_value(empty_resp.data.expect("data")).expect("parse");
-    assert_eq!(empty_list, Vec::new());
-
-    let op1 = replace_line("a.txt", "l2", "L2_FIRST\n");
-    assert_eq!(ws.exec(&op1, "alice", "first edit", false).0.exit_code, 0);
-    let op2 = replace_line("a.txt", "L2_FIRST", "L2_SECOND\n");
-    assert_eq!(ws.exec(&op2, "bob", "second edit", false).0.exit_code, 0);
-    let op3 = replace_line("b.txt", "x1", "X1\n");
-    assert_eq!(ws.exec(&op3, "alice", "edit b", false).0.exit_code, 0);
-
-    let resp = ws.net_diff(None, None);
-    assert_eq!(resp.exit_code, 0);
-    let files: Vec<FileSummary> = serde_json::from_value(resp.data.expect("data")).expect("parse");
-    assert_eq!(files.len(), 2);
-    assert_eq!(files[0].path, "a.txt");
-    assert_eq!(files[0].added, 1);
-    assert_eq!(files[0].removed, 1);
-    assert_eq!(files[0].tx_count, 2);
-    assert_eq!(files[0].actors, vec!["alice", "bob"]);
-    assert_eq!(files[0].churn, 2);
-    assert!(
-        files[0].diff.contains("-l2\n+L2_SECOND\n"),
-        "unexpected diff:\n{}",
-        files[0].diff
-    );
-    assert!(!files[0].diff.contains("L2_FIRST"));
-
-    let bob_resp = ws.net_diff(Some("bob"), None);
-    let bob_files: Vec<FileSummary> =
-        serde_json::from_value(bob_resp.data.expect("data")).expect("parse");
-    assert_eq!(bob_files.len(), 1);
-    assert_eq!(bob_files[0].path, "a.txt");
-    assert_eq!(bob_files[0].actors, vec!["bob"]);
+    // `a.txt` of alice is committed already.
+    for (actor, files) in [
+        ("alice", vec!["b.txt"]),
+        ("bob", vec!["c.txt"]),
+        ("carol", vec![]),
+    ] {
+        assert_eq!(ws.staged_files(actor).data, Some(serde_json::json!(files)));
+    }
 }
 
 struct FailingWriteStore {
@@ -1644,174 +1618,6 @@ fn state_seq_tracks_emitted_events_and_snapshot_view_filters_by_actor() {
 
     let bob_view = ws.snapshot_view(10, Some("bob"));
     assert_eq!(bob_view.txs.len(), 0);
-}
-
-#[test]
-fn net_diff_by_actor_isolates_diff_counts_and_churn_on_shared_file() {
-    let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
-    let mut ws = workspace_with_files(&[("a.txt", content)]);
-
-    let op1 = replace_line("a.txt", "l1", "L1_ALICE\n");
-    assert_eq!(ws.exec(&op1, "alice", "edit line 1", false).0.exit_code, 0);
-    let op2 = replace_line("a.txt", "l10", "L10_BOB\n");
-    assert_eq!(ws.exec(&op2, "bob", "edit line 10", false).0.exit_code, 0);
-
-    let bob_resp = ws.net_diff(Some("bob"), None);
-    assert_eq!(bob_resp.exit_code, 0);
-    let bob_files: Vec<FileSummary> =
-        serde_json::from_value(bob_resp.data.expect("data")).expect("parse");
-    assert_eq!(bob_files.len(), 1);
-    assert_eq!(bob_files[0].added, 1);
-    assert_eq!(bob_files[0].removed, 1);
-    assert_eq!(bob_files[0].tx_count, 1);
-    assert_eq!(bob_files[0].actors, vec!["bob"]);
-    assert_eq!(bob_files[0].churn, 0);
-    assert!(bob_files[0].diff.contains("+L10_BOB"));
-    assert!(!bob_files[0].diff.contains("L1_ALICE"));
-}
-
-#[test]
-fn net_diff_by_actor_shows_its_own_tx_diff_when_another_actor_rewrote_its_line() {
-    let mut ws = workspace_with_files(&[("a.txt", "one\ntwo\nthree\n")]);
-    let alice = replace_line("a.txt", "two", "TWO\n");
-    assert_eq!(ws.exec(&alice, "alice", "upper", false).0.exit_code, 0);
-    let bob = replace_line("a.txt", "TWO", "2\n");
-    assert_eq!(ws.exec(&bob, "bob", "digit", false).0.exit_code, 0);
-
-    let resp = ws.net_diff(Some("alice"), None);
-    assert_eq!(resp.exit_code, 0);
-    let files: Vec<FileSummary> = serde_json::from_value(resp.data.expect("data")).expect("parse");
-    // Bob replaced the line, so alice's text exists only in her own tx diff.
-    assert_eq!(files.len(), 1);
-    assert!(files[0].diff.contains("-two\n+TWO\n"), "{}", files[0].diff);
-}
-
-#[test]
-fn net_diff_excludes_already_committed_tx_after_partial_multi_file_commit() {
-    let mut ws = workspace_with_files(&[("a.txt", "a1\na2\n"), ("b.txt", "b1\nb2\n")]);
-
-    let op_a = replace_line("a.txt", "a1", "A1_ALICE\n");
-    let op_b = replace_line("b.txt", "b1", "B1_ALICE\n");
-    assert_eq!(
-        ws.exec(&program(&[op_a, op_b]), "alice", "edit both", false)
-            .0
-            .exit_code,
-        0
-    );
-
-    let (commit_resp, _) = ws.commit(&["a.txt".into()], "alice", true, false);
-    assert_eq!(commit_resp.exit_code, 0);
-
-    let op_a2 = replace_line("a.txt", "a2", "A2_BOB\n");
-    assert_eq!(
-        ws.exec(&op_a2, "bob", "edit a after commit", false)
-            .0
-            .exit_code,
-        0
-    );
-
-    let all_resp = ws.net_diff(None, None);
-    assert_eq!(all_resp.exit_code, 0);
-    let all_files: Vec<FileSummary> =
-        serde_json::from_value(all_resp.data.expect("data")).expect("parse");
-    let a_summary = all_files
-        .iter()
-        .find(|item| item.path == "a.txt")
-        .expect("a.txt present");
-    assert_eq!(a_summary.tx_count, 1);
-    assert_eq!(a_summary.actors, vec!["bob"]);
-    assert_eq!(a_summary.churn, 0);
-
-    let alice_resp = ws.net_diff(Some("alice"), None);
-    let alice_files: Vec<FileSummary> =
-        serde_json::from_value(alice_resp.data.expect("data")).expect("parse");
-    assert_eq!(alice_files.len(), 1);
-    assert_eq!(alice_files[0].path, "b.txt");
-}
-
-#[test]
-fn net_diff_by_actor_counts_lines_starting_with_diff_header_prefixes() {
-    let mut ws = workspace_with_files(&[("query.sql", "-- a/comment\nSELECT 1;\nkeep\ntail\n")]);
-    let alice_op = replace_line("query.sql", "-- a/comment\nSELECT 1;", "++ b/replacement");
-    assert_eq!(
-        ws.exec(&alice_op, "alice", "replace header-like lines", false)
-            .0
-            .exit_code,
-        0
-    );
-    let bob_op = replace_line("query.sql", "tail", "TAIL\n");
-    assert_eq!(ws.exec(&bob_op, "bob", "edit tail", false).0.exit_code, 0);
-
-    let alice_resp = ws.net_diff(Some("alice"), None);
-    assert_eq!(alice_resp.exit_code, 0);
-    let summaries: Vec<FileSummary> =
-        serde_json::from_value(alice_resp.data.expect("data")).expect("parse");
-    assert_eq!(summaries.len(), 1);
-    assert_eq!(summaries[0].added, 1);
-    assert_eq!(summaries[0].removed, 2);
-    assert_eq!(summaries[0].churn, 0);
-}
-
-#[test]
-fn net_diff_by_actor_nets_repeated_edits_and_rebases_hunk_lines_on_shared_file() {
-    let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
-    let mut ws = workspace_with_files(&[("shared.txt", content)]);
-
-    let op1 = replace_line("shared.txt", "l1", "A_TEMP\n");
-    assert_eq!(ws.exec(&op1, "alice", "temp edit", false).0.exit_code, 0);
-    let op2 = replace_line("shared.txt", "A_TEMP", "A_FINAL\n");
-    assert_eq!(ws.exec(&op2, "alice", "final edit", false).0.exit_code, 0);
-    let op3 = replace_line("shared.txt", "l10", "B_FINAL\n");
-    assert_eq!(ws.exec(&op3, "bob", "bob edit", false).0.exit_code, 0);
-
-    let alice_resp = ws.net_diff(Some("alice"), None);
-    assert_eq!(alice_resp.exit_code, 0);
-    let summaries: Vec<FileSummary> =
-        serde_json::from_value(alice_resp.data.expect("data")).expect("parse");
-    assert_eq!(summaries.len(), 1);
-    assert_eq!(summaries[0].added, 1);
-    assert_eq!(summaries[0].removed, 1);
-    assert_eq!(summaries[0].churn, 2);
-    assert!(summaries[0].diff.contains("+A_FINAL"));
-    assert!(!summaries[0].diff.contains("A_TEMP"));
-    assert!(!summaries[0].diff.contains("B_FINAL"));
-}
-
-#[test]
-fn net_diff_by_actor_reports_current_line_numbers_after_other_actor_inserts_above() {
-    let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
-    let mut ws = workspace_with_files(&[("shifted.txt", content)]);
-
-    let alice_op = replace_line("shifted.txt", "l10", "L10_ALICE\n");
-    assert_eq!(
-        ws.exec(&alice_op, "alice", "edit line 10", false)
-            .0
-            .exit_code,
-        0
-    );
-    let bob_op = insert_at("shifted.txt", "top", "b1\nb2\nb3\nb4\nb5");
-    assert_eq!(
-        ws.exec(&bob_op, "bob", "insert 5 lines above", false)
-            .0
-            .exit_code,
-        0
-    );
-
-    let alice_resp = ws.net_diff(Some("alice"), None);
-    assert_eq!(alice_resp.exit_code, 0);
-    let summaries: Vec<FileSummary> =
-        serde_json::from_value(alice_resp.data.expect("data")).expect("parse");
-    assert_eq!(summaries.len(), 1);
-    assert_eq!(summaries[0].added, 1);
-    assert_eq!(summaries[0].removed, 1);
-    assert_eq!(summaries[0].churn, 0);
-    assert!(summaries[0].diff.contains("+L10_ALICE"));
-    assert!(!summaries[0].diff.contains("+b1"));
-    assert!(
-        summaries[0].diff.contains("@@ -12,4 +12,4 @@"),
-        "expected shifted hunk header in diff:\n{}",
-        summaries[0].diff
-    );
 }
 
 #[test]

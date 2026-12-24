@@ -70,9 +70,9 @@ pub enum Request {
     Reload {
         paths: Vec<String>,
     },
-    NetDiff {
-        by: Option<String>,
-        path: Option<String>,
+    /// The files that a bare commit of `actor` takes.
+    StagedFiles {
+        actor: String,
     },
     Snapshot {
         limit: usize,
@@ -129,18 +129,6 @@ pub struct TxSummary {
     pub staged_at_ms: u64,
     /// Unix ms when the tx was committed or reverted; 0 while staged or unknown.
     pub done_at_ms: u64,
-    pub diff: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileSummary {
-    pub path: String,
-    pub version: u64,
-    pub added: u64,
-    pub removed: u64,
-    pub tx_count: usize,
-    pub actors: Vec<String>,
-    pub churn: usize,
     pub diff: String,
 }
 
@@ -207,24 +195,6 @@ pub struct WorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn file_summary_roundtrip() {
-        let summary = FileSummary {
-            path: "src/main.rs".into(),
-            version: 3,
-            added: 4,
-            removed: 2,
-            tx_count: 2,
-            actors: vec!["alice".into(), "bob".into()],
-            churn: 3,
-            diff: "--- a/src/main.rs\n+++ b/src/main.rs\n".into(),
-        };
-        let summary_json = serde_json::to_string(&summary).expect("encode summary");
-        let summary_back: FileSummary =
-            serde_json::from_str(&summary_json).expect("decode summary");
-        assert_eq!(summary_back, summary);
-    }
 
     #[test]
     fn workspace_view_and_stream_frames_roundtrip() {

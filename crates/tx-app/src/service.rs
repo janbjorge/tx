@@ -25,7 +25,6 @@ pub(crate) fn log_detail(req: &Request) -> LogDetail {
     match req {
         Request::Log { .. }
         | Request::Diff { .. }
-        | Request::NetDiff { .. }
         | Request::Undo { .. }
         | Request::Snapshot { .. } => LogDetail::Full,
         _ => LogDetail::Summary,
@@ -41,7 +40,7 @@ fn is_read_only(req: &Request) -> bool {
         | Request::Log { .. }
         | Request::Agents { .. }
         | Request::Diff { .. }
-        | Request::NetDiff { .. }
+        | Request::StagedFiles { .. }
         | Request::Ls { .. }
         | Request::Snapshot { .. } => true,
         // Peek records focus. Find may record a read or a dropped buffer, so
@@ -344,7 +343,7 @@ fn load<F: FileStore, S: Store>(
         Request::Ls { .. }
             | Request::Status { .. }
             | Request::Diff { .. }
-            | Request::NetDiff { .. }
+            | Request::StagedFiles { .. }
             | Request::Commit { .. }
     ) {
         // These requests act on every buffer with staged edits, besides
@@ -374,11 +373,10 @@ fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>>
         | Request::Agents { .. }
         | Request::Snapshot { .. }
         | Request::Ls { .. }
+        | Request::StagedFiles { .. }
         | Request::Status { .. } => Vec::new(),
         Request::Peek { path, .. } | Request::Outline { path, .. } => vec![path.clone()],
-        Request::Diff { path, .. } | Request::NetDiff { path, .. } => {
-            path.iter().cloned().collect()
-        }
+        Request::Diff { path, .. } => path.iter().cloned().collect(),
         Request::Commit { paths, .. } => paths.clone(),
         // A program that does not parse fails before it reads a buffer.
         Request::Exec { program, .. } => program_paths(program).unwrap_or_default(),
@@ -654,7 +652,7 @@ fn apply_read_only_request<F: FileStore>(ws: &Workspace<F>, req: Request) -> Res
         } => ws.log(limit, json, by.as_deref(), path.as_deref()),
         Request::Agents { json } => ws.agents(json),
         Request::Diff { path, tx_id, by } => ws.diff(path.as_deref(), tx_id, by.as_deref()),
-        Request::NetDiff { by, path } => ws.net_diff(by.as_deref(), path.as_deref()),
+        Request::StagedFiles { actor } => ws.staged_files(&actor),
         Request::Snapshot { limit, by } => snapshot_reply(ws, limit, by.as_deref()),
         _ => unreachable!("apply_request routes every other request"),
     }

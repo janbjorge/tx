@@ -715,7 +715,7 @@ fn status_log_and_agents_output_on_a_fixed_fixture() {
 }
 
 #[test]
-fn diff_and_net_diff_output_on_a_fixed_fixture() {
+fn diff_output_on_a_fixed_fixture() {
     let repo = fixture_repo();
     assert_eq!(
         repo.ok("carol", &["diff"]),

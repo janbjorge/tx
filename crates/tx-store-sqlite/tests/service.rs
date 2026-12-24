@@ -133,34 +133,6 @@ fn diff_of_one_transaction_returns_its_diff() {
 }
 
 #[test]
-fn net_diff_by_actor_counts_the_lines_of_that_actor() {
-    let root = staged_root("full-net-diff");
-    let other = Request::Exec {
-        program: r#"replace(
-    files=["src/a.txt"],
-    find=r"""gamma""",
-    new=r"""GAMMA""",
-)
-"#
-        .into(),
-        actor: "bot-b".into(),
-        intent: "upper gamma".into(),
-        diff: false,
-    };
-    assert_eq!(root.run(other).exit_code, 0);
-    let resp = root.run(Request::NetDiff {
-        by: Some(ACTOR.into()),
-        path: None,
-    });
-    let data = resp.data.expect("net diff payload");
-    assert_eq!(data[0]["added"], 1, "got: {data}");
-    assert_eq!(data[0]["removed"], 1, "got: {data}");
-    let diff = data[0]["diff"].as_str().expect("diff text");
-    assert_real_diff(diff);
-    assert!(!diff.contains("+GAMMA"), "the diff of bot-b leaked: {diff}");
-}
-
-#[test]
 fn undo_restores_the_staged_text() {
     let root = staged_root("full-undo");
     let resp = root.run(Request::Undo {
@@ -646,9 +618,8 @@ fn read_only_requests() -> Vec<Request> {
             tx_id: None,
             by: None,
         },
-        Request::NetDiff {
-            by: None,
-            path: None,
+        Request::StagedFiles {
+            actor: ACTOR.into(),
         },
         Request::Snapshot { limit: 5, by: None },
     ]

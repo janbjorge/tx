@@ -173,42 +173,16 @@ pub(crate) fn session_actor(session_id: &str) -> Option<String> {
     (!key.is_empty()).then(|| format!("session-{key}"))
 }
 
+/// The files that a bare `tx commit` of `actor` takes. Staged edits of other
+/// actors must not block this actor from stopping.
 fn dirty_files_of(root: &Path, actor: &str) -> Vec<String> {
-    let request = tx_domain::protocol::Request::NetDiff {
-        by: Some(actor.to_string()),
-        path: None,
+    let request = tx_domain::protocol::Request::StagedFiles {
+        actor: actor.to_string(),
     };
-    let Ok(resp) = tx_local::send_local(root, request) else {
-        return Vec::new();
-    };
-    parse_actor_dirty_files(resp.data.as_ref())
-}
-
-// NetDiff with `by` lists only the files where this actor has staged edits.
-// Staged edits of other actors must not block this actor from stopping.
-fn parse_actor_dirty_files(net_diff_data: Option<&Value>) -> Vec<String> {
-    let mut paths = Vec::new();
-    if let Some(items) = net_diff_data.and_then(Value::as_array) {
-        for item in items {
-            if let Some(path) = item.get("path").and_then(Value::as_str) {
-                paths.push(path.to_string());
-            }
-        }
-    }
-    paths.sort();
-    paths
-}
-
-/// Quotes a path for a POSIX shell. A path of only safe characters stays as it is.
-fn shell_quote(path: &str) -> String {
-    let is_safe = !path.is_empty()
-        && path
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "_./@%+=:,-".contains(character));
-    if is_safe {
-        return path.to_owned();
-    }
-    format!("'{}'", path.replace('\'', r"'\''"))
+    tx_local::send_local(root, request)
+        .ok()
+        .and_then(|reply| serde_json::from_value(reply.data?).ok())
+        .unwrap_or_default()
 }
 
 fn evaluate_stop_event(payload: &Value, dirty_files: &[String]) -> HookDecision {
@@ -219,18 +193,8 @@ fn evaluate_stop_event(payload: &Value, dirty_files: &[String]) -> HookDecision 
     if dirty_files.is_empty() {
         return HookDecision::Allow;
     }
-    // A bare commit would also write the staged edits of other actors.
-    let mut commit = String::from("tx commit");
-    // A path such as `--all` must not read as an option.
-    if dirty_files.iter().any(|path| path.starts_with('-')) {
-        commit.push_str(" --");
-    }
-    for path in dirty_files {
-        commit.push(' ');
-        commit.push_str(&shell_quote(path));
-    }
     let message = format!(
-        "Uncommitted tx edits remain in memory ({}). Run `{commit}` before finishing, once your checks pass. \
+        "Uncommitted tx edits remain in memory ({}). Run `tx commit` before finishing, once your checks pass. \
          If the commit fails as stale, run `tx reload` first. \
          If another actor has staged edits in one of these files, the commit refuses it. \
          Let that actor commit first, or run `tx commit --all <path>` to write their edits too.",
@@ -454,37 +418,6 @@ mod tests {
     }
 
     #[test]
-    fn stop_block_reason_quotes_a_path_with_a_space() {
-        let reason = stop_reason_for(&["src/lib.rs", "my file.txt"]);
-        assert!(
-            reason.contains("`tx commit src/lib.rs 'my file.txt'`"),
-            "{reason}"
-        );
-        assert!(reason.contains("(src/lib.rs, my file.txt)"), "{reason}");
-    }
-
-    #[test]
-    fn stop_block_reason_escapes_a_single_quote_in_a_path() {
-        let reason = stop_reason_for(&["it's.rs"]);
-        assert!(reason.contains(r"`tx commit 'it'\''s.rs'`"), "{reason}");
-    }
-
-    #[test]
-    fn stop_block_reason_ends_the_options_before_a_dash_path() {
-        let reason = stop_reason_for(&["--all"]);
-        assert!(reason.contains("`tx commit -- --all`"), "{reason}");
-    }
-
-    #[test]
-    fn stop_block_reason_keeps_a_plain_path_unquoted() {
-        let reason = stop_reason_for(&["src/a-b_c.d/@x%y+z=w:v,u.rs"]);
-        assert!(
-            reason.contains("`tx commit src/a-b_c.d/@x%y+z=w:v,u.rs`"),
-            "{reason}"
-        );
-    }
-
-    #[test]
     fn session_actor_keeps_eight_safe_characters_of_the_id() {
         assert_eq!(
             session_actor("c017233c-8184-4a30").as_deref(),
@@ -492,27 +425,6 @@ mod tests {
         );
         assert_eq!(session_actor("ab/c").as_deref(), Some("session-abc"));
         assert_eq!(session_actor("../"), None);
-    }
-
-    #[test]
-    fn parse_actor_dirty_files_lists_only_paths_from_the_actor_net_diff() {
-        let net_diff = json!([
-            { "path": "src/z.rs", "actors": ["alice"] },
-            { "path": "src/a.rs", "actors": ["alice"] }
-        ]);
-        assert_eq!(
-            parse_actor_dirty_files(Some(&net_diff)),
-            vec!["src/a.rs", "src/z.rs"]
-        );
-    }
-
-    #[test]
-    fn parse_actor_dirty_files_is_empty_when_the_actor_staged_nothing() {
-        assert_eq!(
-            parse_actor_dirty_files(Some(&json!([]))),
-            Vec::<String>::new()
-        );
-        assert_eq!(parse_actor_dirty_files(None), Vec::<String>::new());
     }
 
     #[test]

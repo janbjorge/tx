@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tx_domain::block::{BlockKind, OutlineEntry, outline_block, outline_entries, select_block};
 use tx_domain::buffer::{Buffer, FileStyle, diff_deadline, sha256_hex};
-use tx_domain::protocol::{Event, FileSummary, Response, TxSummary, WorkspaceView};
+use tx_domain::protocol::{Event, Response, TxSummary, WorkspaceView};
 use tx_domain::time::utc_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -713,157 +713,6 @@ impl<S: FileStore> Workspace<S> {
         Response::ok(out)
     }
 
-    fn actor_diff_for_path(&self, rel: &Path, tx_ids: &BTreeSet<u64>) -> String {
-        let mut out = String::new();
-        for tx in &self.tx_log {
-            if tx.status != TxStatus::Staged || !tx_ids.contains(&tx.id) {
-                continue;
-            }
-            let filtered = filter_diff_for_path(&tx.diff, rel);
-            if !filtered.is_empty() {
-                out.push_str(&filtered);
-            }
-        }
-        out
-    }
-
-    /// The lines of `buf` after the staged transactions that `unwind` picks
-    /// leave it, and where each line came from. `None` means that an edit
-    /// that stays overlaps an edit that leaves.
-    pub(crate) fn unwound_lines(
-        &self,
-        rel: &Path,
-        buf: &Buffer,
-        post_base_tx_ids: &BTreeSet<u64>,
-        unwind: impl Fn(&TxRecord) -> bool,
-    ) -> Option<Vec<String>> {
-        let mut lines = buf.lines.clone();
-        let mut kept_deltas: Vec<KeptDelta> = Vec::new();
-        for tx in self.tx_log.iter().rev() {
-            if tx.status != TxStatus::Staged || !post_base_tx_ids.contains(&tx.id) {
-                continue;
-            }
-            let leaves = unwind(tx);
-            for inverse in tx.inverse_ops.iter().rev() {
-                if inverse.path != rel {
-                    continue;
-                }
-                if !leaves {
-                    kept_deltas.push(KeptDelta {
-                        start: inverse.start,
-                        old_len: inverse.removed_lines.len(),
-                        new_len: inverse.inserted_len,
-                    });
-                    continue;
-                }
-                let rebased_start = rebase_unwind_across_kept(
-                    inverse.start,
-                    inverse.inserted_len,
-                    inverse.removed_lines.len(),
-                    &mut kept_deltas,
-                )?;
-                let idx = rebased_start.saturating_sub(1);
-                let end_idx = idx.saturating_add(inverse.inserted_len);
-                if end_idx > lines.len() {
-                    return None;
-                }
-                lines.splice(idx..end_idx, inverse.removed_lines.iter().cloned());
-            }
-        }
-        Some(lines)
-    }
-
-    fn summarize_dirty_file(
-        &self,
-        rel: &Path,
-        buf: &Buffer,
-        by: Option<&str>,
-        deadline: Option<Instant>,
-    ) -> Option<FileSummary> {
-        let mut post_base_tx_ids = BTreeSet::new();
-        let mut staged_tx_ids = BTreeSet::new();
-        let mut actors = BTreeSet::new();
-        let mut all_actors = BTreeSet::new();
-        let mut gross_touched = 0usize;
-        for delta in &buf.history {
-            if delta.version <= buf.base_version {
-                continue;
-            }
-            let Some(tx) = self
-                .tx_record(delta.tx_id)
-                .filter(|entry| entry.status == TxStatus::Staged)
-            else {
-                continue;
-            };
-            post_base_tx_ids.insert(tx.id);
-            all_actors.insert(tx.actor.as_str());
-            if let Some(actor) = by
-                && tx.actor != actor
-            {
-                continue;
-            }
-            staged_tx_ids.insert(tx.id);
-            actors.insert(tx.actor.clone());
-            gross_touched = gross_touched
-                .saturating_add(delta.old_len)
-                .saturating_add(delta.new_len);
-        }
-        if by.is_some() && staged_tx_ids.is_empty() {
-            return None;
-        }
-        let (added, removed, diff) = if let Some(actor) = by
-            && all_actors.len() > 1
-        {
-            if let Some(without_actor) =
-                self.unwound_lines(rel, buf, &post_base_tx_ids, |tx| tx.actor == actor)
-            {
-                let mut view = buf.clone();
-                view.base_lines = std::sync::Arc::new(without_actor);
-                let (actor_added, actor_removed) = view.diff_line_counts(deadline);
-                (actor_added, actor_removed, view.full_unified_diff(deadline))
-            } else {
-                let actor_diff = self.actor_diff_for_path(rel, &staged_tx_ids);
-                let (actor_added, actor_removed) = count_diff_lines(&actor_diff);
-                (actor_added, actor_removed, actor_diff)
-            }
-        } else {
-            let (buf_added, buf_removed) = buf.diff_line_counts(deadline);
-            (buf_added, buf_removed, buf.full_unified_diff(deadline))
-        };
-        let net_touched = usize::try_from(added.saturating_add(removed)).unwrap_or(usize::MAX);
-        let churn = gross_touched.saturating_sub(net_touched);
-        Some(FileSummary {
-            path: rel.display().to_string(),
-            version: buf.version,
-            added,
-            removed,
-            tx_count: staged_tx_ids.len(),
-            actors: actors.into_iter().collect(),
-            churn,
-            diff,
-        })
-    }
-
-    fn collect_dirty_files(&self, by: Option<&str>) -> Vec<FileSummary> {
-        let deadline = diff_deadline();
-        let mut dirty_paths: Vec<&PathBuf> = Vec::new();
-        for (path, buf) in &self.buffers {
-            if buf.is_dirty() {
-                dirty_paths.push(path);
-            }
-        }
-        dirty_paths.sort();
-
-        let mut summaries = Vec::new();
-        for rel in dirty_paths {
-            let buf = &self.buffers[rel];
-            if let Some(summary) = self.summarize_dirty_file(rel, buf, by, deadline) {
-                summaries.push(summary);
-            }
-        }
-        summaries
-    }
-
     pub(crate) fn snapshot_view(&self, limit: usize, by: Option<&str>) -> WorkspaceView {
         let effective_limit = if limit == 0 {
             DEFAULT_SNAPSHOT_LIMIT
@@ -888,37 +737,14 @@ impl<S: FileStore> Workspace<S> {
         }
     }
 
-    pub(crate) fn net_diff(&self, by: Option<&str>, path: Option<&str>) -> Response {
-        let target_rel = match path {
-            Some(raw_path) => match self.store.resolve_rel_path(raw_path) {
-                Ok(rel) => Some(rel),
-                Err(err) => return Response::err(3, format!("{err}\n")),
-            },
-            None => None,
-        };
-        let mut summaries = self.collect_dirty_files(by);
-        if let Some(ref rel) = target_rel {
-            let rel_str = rel.display().to_string();
-            summaries.retain(|item| item.path == rel_str);
+    /// The files that a bare commit of `actor` takes.
+    pub(crate) fn staged_files(&self, actor: &str) -> Response {
+        let mut files: Vec<String> = Vec::new();
+        for rel in self.dirty_targets(Some(actor)) {
+            files.push(rel.display().to_string());
         }
-        let payload = serde_json::to_value(&summaries).unwrap_or(serde_json::Value::Null);
-        if summaries.is_empty() {
-            return Response::ok_with_data("no modified files\n", payload);
-        }
-        let mut out = String::new();
-        for item in &summaries {
-            let _ = writeln!(
-                out,
-                "{}@v{} (+{} -{}, {} tx, actors: {})",
-                item.path,
-                item.version,
-                item.added,
-                item.removed,
-                item.tx_count,
-                item.actors.join(","),
-            );
-        }
-        Response::ok_with_data(out, payload)
+        files.sort();
+        Response::ok_with_data("", serde_json::json!(files))
     }
 
     fn check_targets_fresh(&self, targets: &[PathBuf]) -> Result<(), Response> {
@@ -1486,88 +1312,6 @@ fn reload_message(reloaded: usize, removed: usize) -> String {
     } else {
         format!("RELOADED {reloaded} buffers from disk (removed {removed} deleted)\n")
     }
-}
-
-struct KeptDelta {
-    start: usize,
-    old_len: usize,
-    new_len: usize,
-}
-
-fn rebase_unwind_across_kept(
-    unwind_start: usize,
-    unwind_old: usize,
-    unwind_new: usize,
-    kept_deltas: &mut [KeptDelta],
-) -> Option<usize> {
-    let mut pos = unwind_start;
-    for delta in kept_deltas.iter_mut().rev() {
-        let pos_end = pos.saturating_add(unwind_old);
-        let delta_end = delta.start.saturating_add(delta.old_len);
-        if pos_end <= delta.start {
-            delta.start = delta
-                .start
-                .saturating_add(unwind_new)
-                .saturating_sub(unwind_old);
-        } else if delta_end <= pos {
-            pos = pos
-                .saturating_add(delta.new_len)
-                .saturating_sub(delta.old_len);
-        } else {
-            return None;
-        }
-    }
-    Some(pos)
-}
-
-/// The line count of a hunk span such as `-5,3`. A span with no count has 1.
-fn hunk_len(token: &str, prefix: char) -> Option<usize> {
-    let body = token.strip_prefix(prefix)?;
-    let Some((_, len)) = body.split_once(',') else {
-        return Some(1);
-    };
-    len.parse().ok()
-}
-
-fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
-    let rest = line.strip_prefix("@@ ")?;
-    let mut parts = rest.split(' ');
-    let old_len = hunk_len(parts.next()?, '-')?;
-    let new_len = hunk_len(parts.next()?, '+')?;
-    Some((old_len, new_len))
-}
-
-fn count_diff_lines(diff: &str) -> (u64, u64) {
-    let mut added = 0u64;
-    let mut removed = 0u64;
-    let mut old_remaining = 0usize;
-    let mut new_remaining = 0usize;
-    for line in diff.lines() {
-        if old_remaining == 0 && new_remaining == 0 {
-            if line.starts_with("--- a/") || line.starts_with("+++ b/") {
-                continue;
-            }
-            if let Some((old_len, new_len)) = parse_hunk_counts(line) {
-                old_remaining = old_len;
-                new_remaining = new_len;
-            }
-            continue;
-        }
-        if line.starts_with("\\ ") {
-            continue;
-        }
-        if line.starts_with('+') {
-            added = added.saturating_add(1);
-            new_remaining = new_remaining.saturating_sub(1);
-        } else if line.starts_with('-') {
-            removed = removed.saturating_add(1);
-            old_remaining = old_remaining.saturating_sub(1);
-        } else if line.starts_with(' ') || line.is_empty() {
-            old_remaining = old_remaining.saturating_sub(1);
-            new_remaining = new_remaining.saturating_sub(1);
-        }
-    }
-    (added, removed)
 }
 
 fn json_response(payload: serde_json::Value) -> Response {

@@ -292,8 +292,8 @@ pub enum LogDetail {
     /// The log is the largest part of the state, and most requests read
     /// neither field.
     Summary,
-    /// Every field. `log`, `diff`, `net-diff`, `undo`, the per-tx file
-    /// diff and the watch snapshot read the two fields.
+    /// Every field. `log`, `diff`, `undo` and the watch snapshot read the
+    /// two fields.
     Full,
 }
 

@@ -1214,8 +1214,8 @@ fn top_help_has_no_stale_exit_wording() {
 }
 
 #[test]
-fn hook_stop_tells_an_actor_to_commit_only_its_own_files() {
-    let repo = TestRepo::new("hook-stop-commit-paths");
+fn the_commit_that_the_stop_hook_names_writes_only_the_files_of_the_actor() {
+    let repo = TestRepo::new("hook-stop-commit");
     for name in ["a.txt", "b.txt", "c.txt"] {
         repo.write(name, "one\ntwo\nthree\n");
         let peek = repo.run(&["peek", name, "1..3"], None);
@@ -1231,8 +1231,15 @@ fn hook_stop_tells_an_actor_to_commit_only_its_own_files() {
     let bob = repo.run_with_env(&["hook"], Some(&payload), &[("TX_AGENT", "bob")]);
     let bob_json: serde_json::Value = serde_json::from_str(&reply_str(&bob)).expect("block json");
     let reason = bob_json["reason"].as_str().unwrap_or("");
-    assert!(reason.contains("`tx commit a.txt b.txt`"), "{reason}");
+    assert!(reason.contains("(a.txt, b.txt)"), "{reason}");
+    assert!(reason.contains("`tx commit`"), "{reason}");
     assert!(!reason.contains("c.txt"), "{reason}");
+
+    let commit = repo.run_with_env(&["commit"], None, &[("TX_AGENT", "bob")]);
+    assert_eq!(commit.status.code(), Some(0), "{}", reply_str(&commit));
+    assert_eq!(repo.read("a.txt"), "one\nTWO\nthree\n");
+    assert_eq!(repo.read("b.txt"), "one\nTWO\nthree\n");
+    assert_eq!(repo.read("c.txt"), "one\ntwo\nthree\n");
 }
 
 #[test]
