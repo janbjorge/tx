@@ -662,20 +662,23 @@ impl<S: FileStore> Workspace<S> {
         by: Option<&str>,
     ) -> Response {
         let deadline = diff_deadline();
+        let target_rel = match path {
+            Some(raw_path) => match self.store.resolve_rel_path(raw_path) {
+                Ok(rel) => Some(rel),
+                Err(err) => return Response::err(3, format!("{err}\n")),
+            },
+            None => None,
+        };
         if let Some(id) = tx_id {
-            return match self.tx_record(id) {
-                Some(tx) => Response::ok(tx.diff.clone()),
-                None => Response::err(3, format!("tx#{id} not found\n")),
+            let Some(tx) = self.tx_record(id) else {
+                return Response::err(3, format!("tx#{id} not found\n"));
             };
+            return Response::ok(match &target_rel {
+                Some(rel) => filter_diff_for_path(&tx.diff, rel),
+                None => tx.diff.clone(),
+            });
         }
         if let Some(actor) = by {
-            let target_rel = match path {
-                Some(raw_path) => match self.store.resolve_rel_path(raw_path) {
-                    Ok(rel) => Some(rel),
-                    Err(err) => return Response::err(3, format!("{err}\n")),
-                },
-                None => None,
-            };
             let mut out = String::new();
             for tx in &self.tx_log {
                 if tx.status != TxStatus::Staged || tx.actor != actor {
@@ -692,11 +695,7 @@ impl<S: FileStore> Workspace<S> {
             }
             return Response::ok(out);
         }
-        if let Some(raw_path) = path {
-            let rel = match self.store.resolve_rel_path(raw_path) {
-                Ok(resolved) => resolved,
-                Err(err) => return Response::err(3, format!("{err}\n")),
-            };
+        if let Some(rel) = target_rel {
             return match self.buffers.get(&rel) {
                 Some(buf) => Response::ok(buf.full_unified_diff(deadline)),
                 None => Response::ok(""),

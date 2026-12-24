@@ -1215,6 +1215,22 @@ fn diff_by_actor_filters_to_requested_path_and_rejects_invalid_path() {
 }
 
 #[test]
+fn diff_of_a_tx_with_a_path_shows_only_that_file() {
+    let (store, _) = MemFileStore::with_files(&[("a.txt", "one\n"), ("b.txt", "alpha\n")]);
+    let mut ws = Workspace::new(store);
+    let ops = program(&[
+        replace_line("a.txt", "one", "ONE"),
+        replace_line("b.txt", "alpha", "ALPHA"),
+    ]);
+    assert_eq!(ws.exec(&ops, "agent-a", "edit both", false).0.exit_code, 0);
+
+    let one_file = ws.diff(Some("a.txt"), Some(1), None);
+    assert!(one_file.output.contains("+ONE"));
+    assert!(!one_file.output.contains("b.txt"));
+    assert_eq!(ws.diff(Some("../escape.txt"), Some(1), None).exit_code, 3);
+}
+
+#[test]
 fn same_file_move_and_undo_restores_original_buffer() {
     let (store, _) = MemFileStore::with_files(&[("list.txt", "one\ntwo\nthree\nfour\n")]);
     let mut ws = Workspace::new(store);
