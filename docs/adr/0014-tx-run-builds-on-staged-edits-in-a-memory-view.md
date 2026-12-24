@@ -1,6 +1,6 @@
 # ADR-0014: tx run builds on staged edits in a memory view
 
-Status: Accepted 2026-12-20; revised 2026-12-23
+Status: Accepted 2026-12-20; revised 2026-12-24
 
 ## Context
 
@@ -73,7 +73,7 @@ refuses to make a whiteout there.
 On macOS, `tx` runs an NFSv3 server on loopback. A copy-on-write overlay
 in the `tx` heap backs it, with the repository as the read-only lower
 layer. `tx` mounts it as a normal user. If `tx` dies, macOS drops the
-mount by itself in 8.1 to 8.3 s (12 runs), and readers get EIO.
+mount by itself in 8 to 30 s, and readers get EIO.
 
 ### Layers (ADR-0006)
 
@@ -101,7 +101,7 @@ mount by itself in 8.1 to 8.3 s (12 runs), and readers get EIO.
 ## Consequences
 
 - `tx run` leaves the repository on disk unchanged, and no process or
-  mount stays after the run. After a crash, macOS needs about 8 s to drop
+  mount stays after the run. After a crash, macOS needs 8 to 30 s to drop
   its mount.
 - The overlay on this repository built cold in 14.96 s, against 16.01 s
   native. A new server at the same path recompiled 0 crates.

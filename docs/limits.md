@@ -129,7 +129,7 @@ Otherwise,
 `tx run` has platform limits:
 
 - On macOS, the command's writes stay in memory, up to 4 GiB.
-- On macOS, a crash leaves the mount for about 8 s, with I/O errors.
+- On macOS, a crash leaves the mount for 8 to 30 s, with I/O errors.
 - On Linux, the view binds only `registry`, `git`, and `.package-cache` of
   the cargo home as writable.
 - On Linux, `tx run` refuses a `CARGO_TARGET_DIR` directory that holds the

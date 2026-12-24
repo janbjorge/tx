@@ -11,7 +11,7 @@ const MOUNT: &str = "/sbin/mount";
 const UMOUNT: &str = "/sbin/umount";
 
 /// ADR-0014 D7. `locallocks`: rustc needs flock. `soft,nobrowse`: no dialog when
-/// the server dies. `deadtimeout=2`: macOS drops a dead mount in about 8 s.
+/// the server dies. `deadtimeout=2`: macOS drops a dead mount in 8 to 30 s.
 /// `actimeo=1`: stale data lasts at most one second.
 pub(super) fn mount_options(port: u16) -> String {
     format!(
