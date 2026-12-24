@@ -323,8 +323,6 @@ pub trait Store {
     /// The paths of the buffer rows that can hold staged edits, and the
     /// number of all buffer rows. A row that this does not list is clean.
     fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String>;
-    /// The newest client sessions, oldest first.
-    fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String>;
     /// The number of the newest saved event, or 0 before the first save. A
     /// save needs only this counter, so it loads no snapshot.
     fn state_seq(&self) -> Result<u64, String>;

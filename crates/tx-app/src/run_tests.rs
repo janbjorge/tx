@@ -46,9 +46,6 @@ impl Store for FakeStore {
     fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String> {
         Ok((Vec::new(), 0))
     }
-    fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
-        Ok(Vec::new())
-    }
     fn state_seq(&self) -> Result<u64, String> {
         Ok(self.snapshot.state_seq)
     }

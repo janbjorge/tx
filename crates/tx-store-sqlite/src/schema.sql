@@ -68,10 +68,3 @@ CREATE TABLE events (
     frame_json TEXT NOT NULL,
     at_ms INTEGER NOT NULL
 );
-
--- Opaque client state per session key; updated_seq orders by recency.
-CREATE TABLE client_sessions (
-    session_id TEXT PRIMARY KEY,
-    state_json TEXT NOT NULL,
-    updated_seq INTEGER NOT NULL
-);

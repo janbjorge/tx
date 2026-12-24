@@ -54,8 +54,8 @@ it in one step. The store refuses a database of any other version, and
 
 `tx-app` defines the `Store` port in `tx` terms, with no SQL types:
 begin a write, begin a read, commit, rollback, load the state or the
-buffers of some paths, load client sessions, apply a `PersistDelta`,
-append events, and read the events after a sequence number.
+buffers of some paths, apply a `PersistDelta`, append events, and read the
+number of the newest event.
 `tx-store-sqlite` implements it.
 `tx-local` resolves the root, runs `tx init`, and opens the store.
 

@@ -208,9 +208,6 @@ enum Cmd {
     Watch {
         #[arg(long)]
         follow: Option<String>,
-        /// Session name used to save and restore TUI view state
-        #[arg(long, default_value = "default")]
-        session: String,
     },
     /// Run a command on a view: the disk plus your staged edits, nothing written back
     ///
@@ -434,8 +431,8 @@ fn run() -> Result<()> {
         }
     };
 
-    if let Cmd::Watch { follow, session } = cli.cmd {
-        return run_async(tx_tui::run_watch(root, follow, session));
+    if let Cmd::Watch { follow } = cli.cmd {
+        return run_async(tx_tui::run_watch(root, follow));
     }
 
     let actor = resolve_actor(cli.agent);

@@ -1,10 +1,5 @@
 use super::*;
-use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-fn session_map(store: &SqliteStore) -> Result<BTreeMap<String, serde_json::Value>> {
-    Ok(store.load_client_sessions()?.into_iter().collect())
-}
 
 fn temp_db_path(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -273,34 +268,16 @@ fn delete_tx_ids_removes_only_named_rows() {
 }
 
 #[test]
-fn delta_persists_state_seq_and_client_sessions() {
-    let path = temp_db_path("sessions");
+fn delta_persists_state_seq() {
+    let path = temp_db_path("state_seq");
     let mut store = SqliteStore::open(&path).expect("open");
-
-    let mut first = PersistDelta {
-        state_seq: Some(4),
-        ..PersistDelta::default()
-    };
-    first.upsert_client_sessions.insert(
-        "default".into(),
-        serde_json::json!({"focus": "diff", "scroll": 7}),
-    );
-
-    let mut second = PersistDelta {
-        state_seq: Some(9),
-        ..PersistDelta::default()
-    };
-    second.upsert_client_sessions.insert(
-        "default".into(),
-        serde_json::json!({"focus": "transactions", "scroll": 12}),
-    );
-    second.upsert_client_sessions.insert(
-        "side".into(),
-        serde_json::json!({"focus": "diff", "scroll": 0}),
-    );
-
-    store.apply_delta(&first).expect("apply first delta");
-    store.apply_delta(&second).expect("apply second delta");
+    for seq in [4, 9] {
+        let delta = PersistDelta {
+            state_seq: Some(seq),
+            ..PersistDelta::default()
+        };
+        store.apply_delta(&delta).expect("apply delta");
+    }
 
     let reopened = SqliteStore::open(&path).expect("reopen");
     let loaded = reopened
@@ -308,11 +285,6 @@ fn delta_persists_state_seq_and_client_sessions() {
         .expect("load snapshot")
         .expect("snapshot exists");
     assert_eq!(loaded.state_seq, 9);
-
-    let sessions = session_map(&reopened).expect("load sessions");
-    assert_eq!(sessions.len(), 2);
-    assert_eq!(sessions["default"]["scroll"], 12);
-    assert_eq!(sessions["side"]["focus"], "diff");
 
     let _ = std::fs::remove_file(&path);
 }
@@ -423,78 +395,6 @@ fn a_clean_buffer_stores_no_copy_of_its_lines() {
         .find(|buf| buf.rel_path == Path::new("src/clean.rs"))
         .expect("clean buffer");
     assert_eq!(clean_buf.lines, vec!["alpha"]);
-    let _ = std::fs::remove_file(&path);
-}
-
-#[test]
-fn delete_and_revive_client_sessions_apply_in_order() {
-    let path = temp_db_path("delete_client_sessions");
-    let mut store = SqliteStore::open(&path).expect("open");
-
-    let mut seed = PersistDelta::default();
-    seed.upsert_client_sessions
-        .insert("keep".into(), serde_json::json!({"scroll": 1}));
-    seed.upsert_client_sessions
-        .insert("drop_me".into(), serde_json::json!({"scroll": 2}));
-    seed.upsert_client_sessions
-        .insert("revive".into(), serde_json::json!({"scroll": 3}));
-    store.apply_delta(&seed).expect("seed sessions");
-
-    let mut delete_step = PersistDelta::default();
-    delete_step.delete_client_sessions.insert("drop_me".into());
-    delete_step.delete_client_sessions.insert("revive".into());
-
-    let mut revive_step = PersistDelta::default();
-    revive_step
-        .upsert_client_sessions
-        .insert("revive".into(), serde_json::json!({"scroll": 99}));
-
-    store.apply_delta(&delete_step).expect("apply delete step");
-    store.apply_delta(&revive_step).expect("apply revive step");
-    let sessions = session_map(&store).expect("load sessions");
-    assert_eq!(sessions.len(), 2);
-    assert!(sessions.contains_key("keep"));
-    assert!(!sessions.contains_key("drop_me"));
-    assert_eq!(sessions["revive"]["scroll"], 99);
-
-    let _ = std::fs::remove_file(&path);
-}
-
-#[test]
-fn load_client_sessions_caps_at_max_and_orders_by_recency() {
-    let path = temp_db_path("bounded_client_sessions");
-    let mut store = SqliteStore::open(&path).expect("open");
-
-    let total = MAX_CLIENT_SESSIONS + 10;
-    for index in 0..total {
-        let mut delta = PersistDelta::default();
-        delta.upsert_client_sessions.insert(
-            format!("sess-{index:03}"),
-            serde_json::json!({"index": index}),
-        );
-        store.apply_delta(&delta).expect("insert session");
-    }
-
-    // Touch the very first session so it becomes the most recent.
-    let mut touch = PersistDelta::default();
-    touch.upsert_client_sessions.insert(
-        "sess-000".into(),
-        serde_json::json!({"index": 0, "touched": true}),
-    );
-    store.apply_delta(&touch).expect("touch sess-000");
-
-    let ordered = store.load_client_sessions().expect("load ordered sessions");
-    assert_eq!(ordered.len(), MAX_CLIENT_SESSIONS);
-    assert_eq!(ordered.first().expect("oldest").0, "sess-011");
-    assert_eq!(ordered.last().expect("newest").0, "sess-000");
-
-    let map = session_map(&store).expect("load map sessions");
-    assert_eq!(map.len(), MAX_CLIENT_SESSIONS);
-    assert!(map.contains_key("sess-000"));
-    assert!(!map.contains_key("sess-001"));
-    assert!(!map.contains_key("sess-010"));
-    assert!(map.contains_key("sess-011"));
-
     let _ = std::fs::remove_file(&path);
 }
 

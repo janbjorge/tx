@@ -14,14 +14,13 @@ staged transactions, commits (`✓`), and undos (`↶`). The right pane shows
 the diff of the selected transaction, or the reply to a refused program.
 Several agents get one line each in a strip.
 
-Follow one agent in a named session:
+Follow one agent:
 
 ```sh
-tx watch --follow worker-a --session review
+tx watch --follow worker-a
 ```
 
-`--follow` matches the exact actor name. Give each pane its own
-`--session` name.
+`--follow` matches the exact actor name.
 
 | Key | Action |
 | --- | --- |
@@ -49,8 +48,8 @@ view. See [finish or recover](commands.md#finish-or-recover).
 
 ## Close and reopen
 
-When you close the view, tx keeps staged changes. Reopen the same
-session to restore your selection, search, and filters. See the
+When you close the view, tx keeps staged changes. A new view starts at the
+newest transaction, with no search or filter. See the
 [client recovery protocol](architecture.md#recover-a-live-client).
 
 ## Help a human review your work

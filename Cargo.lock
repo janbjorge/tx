@@ -1617,7 +1617,6 @@ dependencies = [
  "crossterm",
  "ratatui",
  "regex",
- "serde",
  "serde_json",
  "tokio",
  "tx-domain",

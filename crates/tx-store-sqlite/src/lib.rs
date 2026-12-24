@@ -10,8 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tx_app::{
-    InverseSplice, LogDetail, MAX_CLIENT_SESSIONS, OrderedSessions, PersistDelta, Store, TxRecord,
-    TxStatus, WorkspaceSnapshot,
+    InverseSplice, LogDetail, PersistDelta, Store, TxRecord, TxStatus, WorkspaceSnapshot,
 };
 use tx_domain::buffer::{Buffer, LineDelta};
 use tx_domain::protocol::{Event, StampedEvent};
@@ -121,28 +120,6 @@ impl SqliteStore {
             tx_log,
             reads,
         }))
-    }
-
-    /// The newest client sessions, oldest first.
-    pub fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>> {
-        let limit = i64::try_from(MAX_CLIENT_SESSIONS).unwrap_or(i64::MAX);
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT session_id, state_json
-             FROM client_sessions
-             ORDER BY updated_seq DESC, session_id DESC
-             LIMIT ?1",
-        )?;
-        let mut rows = stmt.query(params![limit])?;
-        let mut sessions = Vec::new();
-        while let Some(row) = rows.next()? {
-            let session_id: String = row.get(0)?;
-            let state_json: String = row.get(1)?;
-            if let Ok(state) = serde_json::from_str::<serde_json::Value>(&state_json) {
-                sessions.push((session_id, state));
-            }
-        }
-        sessions.reverse();
-        Ok(sessions)
     }
 
     #[cfg(test)]
@@ -279,9 +256,6 @@ impl Store for SqliteStore {
     fn dirty_candidates(&self) -> Result<(Vec<PathBuf>, usize), String> {
         SqliteStore::dirty_candidates(self).map_err(|err| format!("{err:#}"))
     }
-    fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
-        SqliteStore::load_client_sessions(self).map_err(|err| format!("{err:#}"))
-    }
 
     fn state_seq(&self) -> Result<u64, String> {
         let (_, state_seq) = load_counters(&self.conn).map_err(|err| format!("{err:#}"))?;
@@ -341,12 +315,6 @@ fn write_delta(conn: &Connection, delta: &PersistDelta) -> Result<()> {
             "DELETE FROM txs WHERE status != 'staged' AND id < ?1",
             params![before],
         )?;
-    }
-    if !delta.delete_client_sessions.is_empty() {
-        delete_client_sessions(conn, &delta.delete_client_sessions)?;
-    }
-    if !delta.upsert_client_sessions.is_empty() {
-        upsert_client_sessions(conn, &delta.upsert_client_sessions)?;
     }
     if !delta.upsert_reads.is_empty() {
         upsert_reads(conn, &delta.upsert_reads)?;
@@ -560,35 +528,6 @@ fn write_counters(
             state_seq = COALESCE(?2, state_seq)",
     )?;
     stmt.execute(params![next_tx_id, state_seq])?;
-    Ok(())
-}
-
-fn delete_client_sessions(conn: &Connection, session_ids: &BTreeSet<String>) -> Result<()> {
-    let mut stmt = conn.prepare_cached("DELETE FROM client_sessions WHERE session_id = ?1")?;
-    for session_id in session_ids {
-        stmt.execute(params![session_id])?;
-    }
-    Ok(())
-}
-
-fn upsert_client_sessions(conn: &Connection, sessions: &OrderedSessions) -> Result<()> {
-    let mut next_seq: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(updated_seq), 0) FROM client_sessions",
-        [],
-        |row| row.get(0),
-    )?;
-    let mut stmt = conn.prepare_cached(
-        "INSERT INTO client_sessions (session_id, state_json, updated_seq)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT(session_id) DO UPDATE SET
-            state_json = excluded.state_json,
-            updated_seq = excluded.updated_seq",
-    )?;
-    for (session_id, state) in sessions {
-        next_seq = next_seq.saturating_add(1);
-        let state_json = serde_json::to_string(state)?;
-        stmt.execute(params![session_id, state_json, next_seq])?;
-    }
     Ok(())
 }
 

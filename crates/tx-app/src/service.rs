@@ -4,16 +4,12 @@
 //! does not wait for the write lock. Every `tx` process calls `handle`.
 
 use crate::exec::{program_creates, program_paths};
-use crate::persist::{MAX_CLIENT_SESSIONS, PersistDelta};
+use crate::persist::PersistDelta;
 use crate::store::{FileStore, LogDetail, Store};
 use crate::workspace::{TxStatus, Workspace, WorkspaceSnapshot};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use tx_domain::protocol::{Event, Request, Response};
-
-const MAX_SESSION_ID_LEN: usize = 64;
-/// The largest client state that `PutClientState` accepts, in JSON bytes.
-pub(crate) const MAX_CLIENT_STATE_BYTES: usize = 65_536;
 
 /// The reply to one request and the events that it recorded. Each event
 /// has its sequence number.
@@ -56,8 +52,7 @@ fn is_read_only(req: &Request) -> bool {
         | Request::Exec { .. }
         | Request::Undo { .. }
         | Request::Commit { .. }
-        | Request::Reload { .. }
-        | Request::PutClientState { .. } => false,
+        | Request::Reload { .. } => false,
     }
 }
 
@@ -173,19 +168,7 @@ fn run<F: FileStore, S: Store>(
     let reads_before = ws.read_entries();
     let versions_before = buffer_versions(&ws);
     let acted = describe(&req);
-    let (response, mut events, mut delta) = match req {
-        Request::Snapshot { session, limit, by } => {
-            let sessions = store.load_client_sessions()?;
-            let resp = snapshot_reply(&ws, &sessions, session.as_deref(), limit, by.as_deref());
-            (resp, Vec::new(), PersistDelta::default())
-        }
-        Request::PutClientState { session, state } => {
-            let sessions = store.load_client_sessions()?;
-            let (resp, delta) = put_client_state(sessions, session, state);
-            (resp, Vec::new(), delta)
-        }
-        other => apply_request(&mut ws, other),
-    };
+    let (response, mut events, mut delta) = apply_request(&mut ws, req);
     record_dropped_rows(&mut ws, acted.as_ref(), &delta, &mut events);
     record_refusal(&mut ws, acted, &response, &mut events);
     record_state_seq(&ws, &events, &mut delta);
@@ -351,10 +334,6 @@ fn load<F: FileStore, S: Store>(
     store: &S,
     req: &Request,
 ) -> Result<(Option<WorkspaceSnapshot>, Option<usize>), String> {
-    if matches!(req, Request::PutClientState { .. }) {
-        // It needs only the client sessions, so it loads no snapshot.
-        return Ok((None, None));
-    }
     let log = log_detail(req);
     let Some(mut paths) = touched_paths(files, req) else {
         return Ok((store.load_snapshot(log)?, None));
@@ -394,7 +373,6 @@ fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>>
         Request::Log { .. }
         | Request::Agents { .. }
         | Request::Snapshot { .. }
-        | Request::PutClientState { .. }
         | Request::Ls { .. }
         | Request::Status { .. } => Vec::new(),
         Request::Peek { path, .. } | Request::Outline { path, .. } => vec![path.clone()],
@@ -412,18 +390,6 @@ fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>>
         paths.push(files.resolve_rel_path(&item).ok()?);
     }
     Some(paths)
-}
-
-fn validate_session_id(session: &str) -> Result<(), String> {
-    if session.is_empty() || session.len() > MAX_SESSION_ID_LEN {
-        return Err(format!(
-            "session id must be 1..={MAX_SESSION_ID_LEN} characters"
-        ));
-    }
-    if !session.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err("session id must contain only printable ASCII characters".into());
-    }
-    Ok(())
 }
 
 fn edit_delta<F: FileStore>(ws: &Workspace<F>, exit_code: i32) -> PersistDelta {
@@ -689,71 +655,15 @@ fn apply_read_only_request<F: FileStore>(ws: &Workspace<F>, req: Request) -> Res
         Request::Agents { json } => ws.agents(json),
         Request::Diff { path, tx_id, by } => ws.diff(path.as_deref(), tx_id, by.as_deref()),
         Request::NetDiff { by, path } => ws.net_diff(by.as_deref(), path.as_deref()),
+        Request::Snapshot { limit, by } => snapshot_reply(ws, limit, by.as_deref()),
         _ => unreachable!("apply_request routes every other request"),
     }
 }
 
-fn snapshot_reply<F: FileStore>(
-    ws: &Workspace<F>,
-    sessions: &[(String, serde_json::Value)],
-    session: Option<&str>,
-    limit: usize,
-    by: Option<&str>,
-) -> Response {
-    let mut view = ws.snapshot_view(limit, by);
-    if let Some(session_id) = session {
-        if let Err(err) = validate_session_id(session_id) {
-            return Response::err(3, format!("{err}\n"));
-        }
-        for (stored_id, state) in sessions {
-            if stored_id == session_id {
-                view.client_state = Some(state.clone());
-            }
-        }
-    }
+fn snapshot_reply<F: FileStore>(ws: &Workspace<F>, limit: usize, by: Option<&str>) -> Response {
+    let view = ws.snapshot_view(limit, by);
     let payload = serde_json::to_value(&view).unwrap_or(serde_json::Value::Null);
     Response::ok_with_data(format!("snapshot seq {}\n", view.state_seq), payload)
-}
-
-/// Save one client session. `sessions` holds the stored sessions, oldest
-/// first. The oldest sessions above `MAX_CLIENT_SESSIONS` are deleted.
-fn put_client_state(
-    sessions: Vec<(String, serde_json::Value)>,
-    session: String,
-    state: serde_json::Value,
-) -> (Response, PersistDelta) {
-    if let Err(err) = validate_session_id(&session) {
-        return (
-            Response::err(3, format!("{err}\n")),
-            PersistDelta::default(),
-        );
-    }
-    let encoded_len = serde_json::to_vec(&state).map_or(usize::MAX, |bytes| bytes.len());
-    if encoded_len > MAX_CLIENT_STATE_BYTES {
-        return (
-            Response::err(
-                3,
-                format!("client state exceeds {MAX_CLIENT_STATE_BYTES} byte limit\n"),
-            ),
-            PersistDelta::default(),
-        );
-    }
-    let mut order = VecDeque::with_capacity(sessions.len() + 1);
-    for (stored_id, _) in sessions {
-        if stored_id != session {
-            order.push_back(stored_id);
-        }
-    }
-    order.push_back(session.clone());
-    let mut delta = PersistDelta::default();
-    delta.upsert_client_sessions.insert(session, state);
-    while order.len() > MAX_CLIENT_SESSIONS {
-        let Some(oldest) = order.pop_front() else {
-            break;
-        };
-        delta.delete_client_sessions.insert(oldest);
-    }
-    (Response::ok("client state saved\n"), delta)
 }
 
 /// Save each changed read. A file without a stored buffer needs it too:

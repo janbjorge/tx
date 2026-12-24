@@ -13,7 +13,7 @@ are never reused, so a dropped record leaves a gap.
 | [0006](0006-crates-depend-inward-around-a-synchronous-domain.md) | Hexagonal crate layers around a synchronous domain |
 | [0007](0007-code-reads-plainly-and-clippy-holds-it-there.md) | Plain Rust style, zero `unsafe`, clippy enforcement |
 | [0008](0008-prose-follows-asd-ste100-simplified-technical-english.md) | Prose in ASD-STE100 Simplified Technical English |
-| [0009](0009-client-reconnect-recovers-state-from-sequenced-snapshots.md) | Client reconnect, sequenced snapshots, and session state |
+| [0009](0009-client-reconnect-recovers-state-from-sequenced-snapshots.md) | Client reconnect and sequenced snapshots |
 | [0010](0010-documentation-uses-mdbook-and-github-pages.md) | Why-first documentation with mdBook and GitHub Pages |
 | [0011](0011-edit-programs-use-a-strict-notation.md) | Edit programs: `tx exec` and its strict notation |
 | [0012](0012-workspace-state-lives-in-a-tx-folder-behind-the-store-port.md) | Daemonless state in `.tx/`, the `Store` port |

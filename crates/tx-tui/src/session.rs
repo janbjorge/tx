@@ -1,27 +1,13 @@
-use crate::{BACKLOG_EVENTS, FocusPane, MAX_WATCH_TXS, WatchState};
+use crate::{BACKLOG_EVENTS, MAX_WATCH_TXS, WatchState};
 use anyhow::{Result, anyhow};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
 use tx_domain::protocol::{Event, Request, Response, StampedEvent, WorkspaceView};
 use tx_local::{EventFeed, send_local};
 
 /// How often watch reads the store for new events.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
-const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TuiSessionState {
-    pub focus: FocusPane,
-    pub follow: bool,
-    pub selected_tx_id: Option<u64>,
-    pub scroll: usize,
-    pub search_query: String,
-    pub edits_only: bool,
-    pub view_actor: Option<String>,
-}
 
 pub(crate) enum SyncMessage {
     /// A snapshot and the events at or before it, for the timeline.
@@ -36,62 +22,6 @@ pub(crate) enum SyncMessage {
     },
 }
 
-pub(crate) struct SessionSaver {
-    session: String,
-    last_saved: Option<TuiSessionState>,
-    failed_state: Option<TuiSessionState>,
-    deadline: Option<Instant>,
-}
-
-impl SessionSaver {
-    pub(crate) fn new(session: String, initial: TuiSessionState) -> Self {
-        Self {
-            session,
-            last_saved: Some(initial),
-            failed_state: None,
-            deadline: None,
-        }
-    }
-
-    pub(crate) fn mark_if_changed(&mut self, current: &TuiSessionState) {
-        if self.last_saved.as_ref() == Some(current) || self.failed_state.as_ref() == Some(current)
-        {
-            return;
-        }
-        if self.deadline.is_none() {
-            self.deadline = Some(Instant::now() + SESSION_SAVE_DEBOUNCE);
-        }
-    }
-
-    pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        self.deadline
-    }
-
-    pub(crate) async fn flush_now(&mut self, root: &Path, current: &TuiSessionState) {
-        self.deadline = None;
-        if self.last_saved.as_ref() == Some(current) {
-            self.failed_state = None;
-            return;
-        }
-        if save_client_state(root, &self.session, current).await {
-            self.last_saved = Some(current.clone());
-            self.failed_state = None;
-        } else {
-            self.failed_state = Some(current.clone());
-        }
-    }
-
-    pub(crate) fn pause_until_reconnect(&mut self, current: &TuiSessionState) {
-        self.deadline = None;
-        self.failed_state = Some(current.clone());
-    }
-
-    pub(crate) fn resume_after_reconnect(&mut self, current: &TuiSessionState) {
-        self.failed_state = None;
-        self.mark_if_changed(current);
-    }
-}
-
 /// Run `req` in this process, as the CLI does. SQLite blocks, so it runs
 /// off the async runtime.
 pub(crate) async fn request(root: &Path, req: Request) -> Result<Response> {
@@ -99,15 +29,10 @@ pub(crate) async fn request(root: &Path, req: Request) -> Result<Response> {
     tokio::task::spawn_blocking(move || send_local(&root, req)).await?
 }
 
-pub(crate) async fn load_snapshot(
-    root: &Path,
-    session: &str,
-    filter: Option<&str>,
-) -> Result<WorkspaceView> {
+pub(crate) async fn load_snapshot(root: &Path, filter: Option<&str>) -> Result<WorkspaceView> {
     let resp = request(
         root,
         Request::Snapshot {
-            session: Some(session.to_string()),
             limit: MAX_WATCH_TXS,
             by: filter.map(str::to_string),
         },
@@ -164,11 +89,10 @@ async fn read_events_after(
 /// as its history.
 pub(crate) async fn load_view(
     root: &Path,
-    session: &str,
     filter: Option<&str>,
     feed: &mut Option<EventFeed>,
 ) -> Result<(WorkspaceView, Vec<StampedEvent>)> {
-    let view = load_snapshot(root, session, filter).await?;
+    let view = load_snapshot(root, filter).await?;
     let upto = view.state_seq;
     let backlog = with_feed(root, feed, move |held| held.recent(upto, BACKLOG_EVENTS)).await?;
     Ok((view, backlog))
@@ -179,7 +103,6 @@ pub(crate) async fn load_view(
 /// the new cursor, `None` after a failed read, and the messages to send.
 async fn poll_once(
     root: &Path,
-    session: &str,
     filter: Option<&str>,
     feed: &mut Option<EventFeed>,
     cursor: Option<u64>,
@@ -202,7 +125,7 @@ async fn poll_once(
             }
         }
     }
-    match load_view(root, session, filter, feed).await {
+    match load_view(root, filter, feed).await {
         Ok((view, backlog)) => {
             let next = view.state_seq;
             let snapshot = Box::new(view);
@@ -222,7 +145,6 @@ async fn poll_once(
 /// the `state_seq` of the snapshot that the watcher shows.
 pub(crate) fn spawn_sync_worker(
     root: PathBuf,
-    session: String,
     filter: Option<String>,
     cursor: u64,
 ) -> mpsc::Receiver<SyncMessage> {
@@ -236,8 +158,7 @@ pub(crate) fn spawn_sync_worker(
                 () = sync_tx.closed() => return,
                 () = tokio::time::sleep(POLL_INTERVAL) => {}
             }
-            let (next, messages) =
-                poll_once(&root, &session, filter.as_deref(), &mut feed, cursor).await;
+            let (next, messages) = poll_once(&root, filter.as_deref(), &mut feed, cursor).await;
             cursor = next;
             for message in messages {
                 if sync_tx.send(message).await.is_err() {
@@ -249,38 +170,10 @@ pub(crate) fn spawn_sync_worker(
     sync_rx
 }
 
-pub(crate) async fn save_client_state(root: &Path, session: &str, state: &TuiSessionState) -> bool {
-    let Ok(payload) = serde_json::to_value(state) else {
-        return false;
-    };
-    let Ok(resp) = request(
-        root,
-        Request::PutClientState {
-            session: session.to_string(),
-            state: payload,
-        },
-    )
-    .await
-    else {
-        return false;
-    };
-    resp.exit_code == 0
-}
-
 impl WatchState {
-    pub(crate) fn to_session_state(&self) -> TuiSessionState {
-        TuiSessionState {
-            focus: self.focus,
-            follow: self.follow,
-            selected_tx_id: self.txs.get(self.selected).map(|tx| tx.id),
-            scroll: self.scroll,
-            search_query: self.search_query.clone(),
-            edits_only: self.edits_only,
-            view_actor: self.view_actor.clone(),
-        }
-    }
-
-    fn restore_stream_cursor(&mut self, saved: &TuiSessionState) {
+    /// Select tx `shown` again after the txs changed, at `scroll` while that
+    /// line stays in its diff. Follow mode selects the newest tx.
+    fn restore_stream_cursor(&mut self, shown: Option<u64>, scroll: usize) {
         if self.txs.is_empty() {
             self.selected = 0;
             self.scroll = 0;
@@ -290,7 +183,7 @@ impl WatchState {
             self.select_tx(0);
             return;
         }
-        let Some(tx_id) = saved.selected_tx_id else {
+        let Some(tx_id) = shown else {
             self.select_tx(0);
             return;
         };
@@ -306,7 +199,7 @@ impl WatchState {
             return;
         };
         self.selected = idx;
-        let clamped = saved.scroll.min(self.max_diff_scroll());
+        let clamped = scroll.min(self.max_diff_scroll());
         if self.diff_buffer.tx_index_at_line(clamped) == Some(idx) {
             self.scroll = clamped;
         } else if let Some(start) = self.diff_buffer.section_start(idx) {
@@ -316,45 +209,19 @@ impl WatchState {
         }
     }
 
-    pub(crate) fn apply_session_state(&mut self, saved: &TuiSessionState) {
-        self.focus = saved.focus;
-        self.follow = saved.follow;
-        self.edits_only = saved.edits_only;
-        // An agent with no rows left would hide the whole timeline.
-        self.view_actor = saved
-            .view_actor
-            .clone()
-            .filter(|actor| self.agents().iter().any(|(name, _)| name == actor));
-        self.search_query.clone_from(&saved.search_query);
-        self.sync_search_matcher();
-
-        self.restore_stream_cursor(saved);
-    }
-
-    pub(crate) fn apply_snapshot(
-        &mut self,
-        snapshot: WorkspaceView,
-        backlog: &[StampedEvent],
-        restore_client_state: bool,
-    ) {
-        let live_cursor = self.to_session_state();
+    /// Replace the txs and the timeline. The view keeps its selection.
+    pub(crate) fn apply_snapshot(&mut self, snapshot: WorkspaceView, backlog: &[StampedEvent]) {
+        let shown = self.txs.get(self.selected).map(|tx| tx.id);
+        let scroll = self.scroll;
         self.txs = snapshot.txs;
         self.rebuild_diff_buffer();
         self.rows = crate::timeline(&self.txs, backlog, self.filter.as_deref());
         self.row_sel = 0;
-
-        if restore_client_state {
-            if let Some(raw_state) = snapshot.client_state
-                && let Ok(saved) = serde_json::from_value::<TuiSessionState>(raw_state)
-            {
-                self.apply_session_state(&saved);
-            } else if !self.txs.is_empty() {
-                self.select_tx(0);
-            }
-        } else {
-            self.apply_session_state(&live_cursor);
-            self.status_msg = "reconnected".into();
-        }
+        // An agent with no rows left would hide the whole timeline.
+        let picked = self.view_actor.take();
+        self.view_actor =
+            picked.filter(|actor| self.agents().iter().any(|(name, _)| name == actor));
+        self.restore_stream_cursor(shown, scroll);
         if self.follow {
             let first = self.first_visible_row();
             self.select_row(first);
@@ -391,63 +258,22 @@ mod tests {
     }
 
     #[test]
-    fn apply_snapshot_restores_saved_session_and_falls_back_on_corrupt_json() {
+    fn a_new_snapshot_keeps_the_selection_and_drops_an_agent_with_no_rows() {
+        let view = |txs| WorkspaceView { state_seq: 10, txs };
+        let first = vec![sample_tx(2, "bob"), sample_tx(1, "alice")];
         let mut state = sample_state_for_tests();
-        let saved = TuiSessionState {
-            focus: FocusPane::Diff,
-            follow: false,
-            selected_tx_id: Some(2),
-            scroll: 1,
-            search_query: "target".into(),
-            edits_only: false,
-            view_actor: None,
-        };
-        let snapshot = WorkspaceView {
-            state_seq: 10,
-            txs: vec![sample_tx(3, "alice"), sample_tx(2, "bob")],
-            client_state: Some(serde_json::to_value(&saved).expect("encode saved")),
-        };
-
-        state.apply_snapshot(snapshot, &[], true);
-        assert_eq!(state.focus, FocusPane::Diff);
-        assert!(!state.follow);
-        assert_eq!(state.selected, 1);
-        assert_eq!(state.search_query, "target");
+        state.apply_snapshot(view(first.clone()), &[]);
+        assert_eq!(state.selected, 0);
         assert_eq!(state.rows.len(), 2, "each held tx has a timeline row");
-        assert_eq!(state.row_sel, 1, "the timeline follows the restored tx");
 
-        // Corrupt client_state JSON falls back cleanly without panicking.
-        let mut fallback = sample_state_for_tests();
-        let bad_snapshot = WorkspaceView {
-            state_seq: 1,
-            txs: vec![sample_tx(1, "alice")],
-            client_state: Some(serde_json::json!({"focus": "unknown_future_pane"})),
-        };
-        fallback.apply_snapshot(bad_snapshot, &[], true);
-        assert_eq!(fallback.focus, FocusPane::Transactions);
-        assert_eq!(fallback.selected, 0);
-    }
-
-    #[test]
-    fn restore_drops_a_saved_agent_view_with_no_rows() {
-        let mut state = sample_state_for_tests();
-        let saved = TuiSessionState {
-            focus: FocusPane::Transactions,
-            follow: false,
-            selected_tx_id: None,
-            scroll: 0,
-            search_query: String::new(),
-            edits_only: false,
-            view_actor: Some("ghost".into()),
-        };
-        let snapshot = WorkspaceView {
-            state_seq: 1,
-            txs: vec![sample_tx(1, "alice")],
-            client_state: Some(serde_json::to_value(&saved).expect("encode saved")),
-        };
-
-        state.apply_snapshot(snapshot, &[], true);
-
+        state.follow = false;
+        state.select_tx(1);
+        state.view_actor = Some("ghost".into());
+        let mut newer = vec![sample_tx(3, "bob")];
+        newer.extend(first);
+        state.apply_snapshot(view(newer), &[]);
+        assert_eq!(state.selected, 2);
+        assert_eq!(state.row_sel, 2, "the timeline follows the kept tx");
         assert!(state.view_actor.is_none(), "ghost has no rows");
         assert!(state.row_visible(0));
     }
@@ -486,10 +312,8 @@ LINE2
     #[tokio::test(flavor = "current_thread")]
     async fn exec_from_another_connection_reaches_watch_within_one_poll() {
         let root = temp_root("poll");
-        let view = load_snapshot(&root, "default", None)
-            .await
-            .expect("snapshot");
-        let mut sync_rx = spawn_sync_worker(root.clone(), "default".into(), None, view.state_seq);
+        let view = load_snapshot(&root, None).await.expect("snapshot");
+        let mut sync_rx = spawn_sync_worker(root.clone(), None, view.state_seq);
 
         // `request` opens its own connection, as a separate `tx` process does.
         let resp = request(&root, uppercase_line2_exec()).await.expect("exec");
@@ -533,7 +357,7 @@ LINE2
         .expect("join peeks");
         assert!(last_seq.is_none(), "cursor 0 must see a gap");
 
-        let mut sync_rx = spawn_sync_worker(root.clone(), "default".into(), None, 0);
+        let mut sync_rx = spawn_sync_worker(root.clone(), None, 0);
         let received = tokio::time::timeout(POLL_INTERVAL * 5, sync_rx.recv())
             .await
             .expect("gap must reload a snapshot")
@@ -581,13 +405,11 @@ LINE2
     async fn live_events_leave_watch_with_the_txs_of_a_fresh_snapshot() {
         let root = temp_root("converge");
         fs::write(root.join("b.txt"), "b1\nb2\n").expect("write b.txt");
-        let start = load_snapshot(&root, "default", None)
-            .await
-            .expect("snapshot");
+        let start = load_snapshot(&root, None).await.expect("snapshot");
         let mut state = sample_state_for_tests();
         let cursor = start.state_seq;
-        state.apply_snapshot(start, &[], true);
-        let mut sync_rx = spawn_sync_worker(root.clone(), "default".into(), None, cursor);
+        state.apply_snapshot(start, &[]);
+        let mut sync_rx = spawn_sync_worker(root.clone(), None, cursor);
 
         let steps = [
             replace_of("app.rs", "line1", "L1", "alice"),
@@ -621,9 +443,7 @@ LINE2
             crate::apply_event(&mut state, ev, at_ms);
         }
 
-        let fresh = load_snapshot(&root, "default", None)
-            .await
-            .expect("fresh snapshot");
+        let fresh = load_snapshot(&root, None).await.expect("fresh snapshot");
         let brief = |txs: &[TxSummary]| -> Vec<(u64, String)> {
             txs.iter().map(|tx| (tx.id, tx.status.clone())).collect()
         };
@@ -636,58 +456,13 @@ LINE2
         remove_root(&root);
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn client_session_state_survives_a_watch_restart() {
-        let root = temp_root("session");
-        let saved = TuiSessionState {
-            focus: FocusPane::Diff,
-            follow: false,
-            selected_tx_id: Some(3),
-            scroll: 2,
-            search_query: "line".into(),
-            edits_only: true,
-            view_actor: Some("worker-b".into()),
-        };
-        assert!(save_client_state(&root, "pane-a", &saved).await);
-
-        // A new watch starts from a fresh snapshot of the store.
-        let view = load_snapshot(&root, "pane-a", None)
-            .await
-            .expect("snapshot");
-        let raw = view.client_state.expect("saved client state");
-        let restored: TuiSessionState = serde_json::from_value(raw).expect("decode state");
-        assert_eq!(restored, saved);
-
-        let other = load_snapshot(&root, "pane-b", None)
-            .await
-            .expect("snapshot");
-        assert!(other.client_state.is_none(), "sessions must not leak");
-        remove_root(&root);
-    }
-
-    fn saved_stream_state(
-        follow: bool,
-        selected_tx_id: Option<u64>,
-        scroll: usize,
-    ) -> TuiSessionState {
-        TuiSessionState {
-            focus: FocusPane::Transactions,
-            follow,
-            selected_tx_id,
-            scroll,
-            search_query: String::new(),
-            edits_only: false,
-            view_actor: None,
-        }
-    }
-
     #[test]
-    fn apply_session_state_syncs_stream_follow() {
+    fn the_stream_cursor_follows_the_newest_tx_or_stays_on_the_shown_one() {
         let mut follow_state = sample_state_for_tests();
         follow_state.diff_height = 2;
         follow_state.txs = vec![sample_tx(2, "bob"), sample_tx(1, "alice")];
         follow_state.rebuild_diff_buffer();
-        follow_state.apply_session_state(&saved_stream_state(true, Some(1), 0));
+        follow_state.restore_stream_cursor(Some(1), 0);
         assert_eq!(
             follow_state.selected, 0,
             "follow mode must pin selection to newest tx"
@@ -695,6 +470,7 @@ LINE2
         assert_eq!(follow_state.scroll, 0);
 
         let mut unfollow_state = sample_state_for_tests();
+        unfollow_state.follow = false;
         unfollow_state.diff_height = 2;
         unfollow_state.txs = vec![sample_tx(2, "bob"), sample_tx(1, "alice")];
         unfollow_state.rebuild_diff_buffer();
@@ -702,7 +478,7 @@ LINE2
             .diff_buffer
             .section_start(1)
             .expect("section 1 exists");
-        unfollow_state.apply_session_state(&saved_stream_state(false, Some(1), 0));
+        unfollow_state.restore_stream_cursor(Some(1), 0);
         assert_eq!(unfollow_state.selected, 1);
         assert_eq!(
             unfollow_state.scroll, section_one,
@@ -710,7 +486,7 @@ LINE2
         );
 
         // In-section scroll offset is preserved when already inside section 1.
-        unfollow_state.apply_session_state(&saved_stream_state(false, Some(1), section_one + 1));
+        unfollow_state.restore_stream_cursor(Some(1), section_one + 1);
         assert_eq!(unfollow_state.selected, 1);
         assert_eq!(unfollow_state.scroll, section_one + 1);
 
@@ -718,34 +494,8 @@ LINE2
         let mut empty_state = sample_state_for_tests();
         empty_state.selected = 3;
         empty_state.scroll = 9;
-        empty_state.apply_session_state(&saved_stream_state(false, Some(1), 0));
+        empty_state.restore_stream_cursor(Some(1), 0);
         assert_eq!(empty_state.selected, 0);
         assert_eq!(empty_state.scroll, 0);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn session_saver_pauses_retry_after_failed_flush_until_reconnect() {
-        let initial = saved_stream_state(true, None, 0);
-        let updated = saved_stream_state(false, Some(1), 5);
-        let mut saver = SessionSaver::new("default".into(), initial);
-
-        saver.mark_if_changed(&updated);
-        assert!(saver.next_deadline().is_some());
-
-        let missing_root = Path::new("/nonexistent/tx-tui-missing-workspace");
-        saver.flush_now(missing_root, &updated).await;
-        assert!(saver.next_deadline().is_none());
-
-        saver.mark_if_changed(&updated);
-        assert!(
-            saver.next_deadline().is_none(),
-            "failed flush must not immediately re-arm save timer for unchanged state"
-        );
-
-        saver.resume_after_reconnect(&updated);
-        assert!(
-            saver.next_deadline().is_some(),
-            "resume_after_reconnect must re-arm save timer for unsaved state"
-        );
     }
 }

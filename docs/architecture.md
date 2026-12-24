@@ -54,8 +54,8 @@ leaves the source files unchanged.
 
 ## Keep state in the workspace
 
-`tx` saves buffers, transactions, events, and client state in
-`.tx/state.db`, one SQLite file.
+`tx` saves buffers, transactions, and events in `.tx/state.db`, one SQLite
+file.
 Each request saves its change before it replies, so closing a terminal loses
 nothing.
 `tx init` adds a `.gitignore` to `.tx/`, so Git ignores the state.
@@ -73,8 +73,7 @@ Every 100 ms it reads the events after that number and applies them in order.
 The database keeps the newest 1000 events.
 A gap in the numbers means missed events. The client then loads a new
 snapshot.
-Named sessions also restore saved view state.
-Other clients can use the same snapshot and session contract.
+Other clients can use the same snapshot contract.
 
 ## Explore the source
 

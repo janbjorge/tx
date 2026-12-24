@@ -1638,7 +1638,6 @@ fn state_seq_tracks_emitted_events_and_snapshot_view_filters_by_actor() {
     let full_view = ws.snapshot_view(10, None);
     assert_eq!(full_view.state_seq, expected_seq);
     assert_eq!(full_view.txs.len(), 1);
-    assert!(full_view.client_state.is_none());
 
     let alice_view = ws.snapshot_view(10, Some("alice"));
     assert_eq!(alice_view.txs.len(), 1);

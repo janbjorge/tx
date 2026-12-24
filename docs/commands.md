@@ -156,7 +156,7 @@ See the [run guide](run.md#how-it-works).
 ## Watch and integrate
 
 ```text
-tx watch [--follow <agent>] [--session <name>]
+tx watch [--follow <agent>]
 tx hook [--enforce]
 ```
 

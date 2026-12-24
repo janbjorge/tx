@@ -72,11 +72,7 @@ the I/O problem, then commit the rest. See
 ## The watch client stops or a command crashes
 
 Staged content lives in `.tx/state.db`, not in your terminal. Closing
-`tx watch` discards nothing. Reopen the view with the same session name:
-
-```sh
-tx watch --session review
-```
+`tx watch` discards nothing. Run `tx watch` again.
 
 A failed save exits `5` and keeps no changes. Check disk space and
 permissions on `.tx/`. After a crash, see the

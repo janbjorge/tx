@@ -11,8 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tx_app::{
-    FileStore, Handled, LogDetail, MAX_CLIENT_SESSIONS, OsFileStore, PersistDelta, Store,
-    WorkspaceSnapshot, handle,
+    FileStore, Handled, LogDetail, OsFileStore, PersistDelta, Store, WorkspaceSnapshot, handle,
 };
 use tx_domain::protocol::{Event, Request, Response};
 use tx_store_sqlite::SqliteStore;
@@ -180,11 +179,7 @@ fn undo_restores_the_staged_text() {
 #[test]
 fn watch_snapshot_carries_the_diff_of_each_transaction() {
     let root = staged_root("full-snapshot");
-    let resp = root.run(Request::Snapshot {
-        session: None,
-        limit: 5,
-        by: None,
-    });
+    let resp = root.run(Request::Snapshot { limit: 5, by: None });
     let data = resp.data.expect("snapshot payload");
     assert_real_diff(data["txs"][0]["diff"].as_str().expect("diff text"));
 }
@@ -332,9 +327,6 @@ impl Store for CrashAtCommit {
     fn state_seq(&self) -> Result<u64, String> {
         Store::state_seq(&self.0)
     }
-    fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
-        Store::load_client_sessions(&self.0)
-    }
     fn apply(&mut self, delta: &PersistDelta) -> Result<(), String> {
         self.0.apply(delta)
     }
@@ -395,38 +387,6 @@ fn a_failed_request_rolls_back_every_store_write() {
         stored.is_empty(),
         "a rolled-back request left events: {stored:?}"
     );
-}
-
-#[test]
-fn put_client_state_keeps_the_newest_sessions() {
-    let root = TempRoot::new("sessions");
-    let put = |session: &str| {
-        let resp = root.run(Request::PutClientState {
-            session: session.into(),
-            state: serde_json::json!({}),
-        });
-        assert_eq!(resp.exit_code, 0, "{}", resp.output);
-    };
-    for index in 0..=MAX_CLIENT_SESSIONS {
-        put(&format!("sess-{index:03}"));
-    }
-    // Touching the oldest survivor keeps it, so the next session evicts sess-002.
-    put("sess-001");
-    put("sess-new");
-    let stored: Vec<String> = root
-        .store()
-        .load_client_sessions()
-        .expect("load sessions")
-        .into_iter()
-        .map(|(session, _)| session)
-        .collect();
-    assert_eq!(stored.len(), MAX_CLIENT_SESSIONS);
-    for gone in ["sess-000", "sess-002"] {
-        assert!(!stored.iter().any(|id| id == gone), "{gone} kept");
-    }
-    for kept in ["sess-001", "sess-new"] {
-        assert!(stored.iter().any(|id| id == kept), "{kept} evicted");
-    }
 }
 
 fn peek_all(actor: &str) -> Request {
@@ -661,9 +621,6 @@ impl Store for Recording {
     fn state_seq(&self) -> Result<u64, String> {
         Store::state_seq(&self.inner)
     }
-    fn load_client_sessions(&self) -> Result<Vec<(String, serde_json::Value)>, String> {
-        Store::load_client_sessions(&self.inner)
-    }
     fn apply(&mut self, delta: &PersistDelta) -> Result<(), String> {
         self.wrote |= !delta.is_empty();
         self.inner.apply(delta)
@@ -693,11 +650,7 @@ fn read_only_requests() -> Vec<Request> {
             by: None,
             path: None,
         },
-        Request::Snapshot {
-            session: None,
-            limit: 5,
-            by: None,
-        },
+        Request::Snapshot { limit: 5, by: None },
     ]
 }
 
@@ -717,10 +670,6 @@ fn writing_requests() -> Vec<Request> {
         },
         commit_all(),
         Request::Reload { paths: Vec::new() },
-        Request::PutClientState {
-            session: "s1".into(),
-            state: serde_json::json!({}),
-        },
     ]
 }
 
@@ -746,32 +695,6 @@ fn every_other_request_takes_the_write_lock() {
         root.run_on(&mut store, req).expect("handle request");
         assert_eq!(store.begins, ["begin"], "{label}");
     }
-}
-
-#[test]
-fn put_client_state_loads_no_snapshot_and_saves_the_session() {
-    let root = staged_root("put-state");
-    let state = serde_json::json!({ "cursor": 7 });
-    let mut store = Recording::new(root.store());
-    let put = Request::PutClientState {
-        session: "s1".into(),
-        state: state.clone(),
-    };
-    let resp = root.run_on(&mut store, put).expect("put").response;
-    assert_eq!(resp.exit_code, 0, "{}", resp.output);
-    assert_eq!(
-        store.snapshot_loads.get(),
-        0,
-        "PutClientState loaded a snapshot"
-    );
-
-    let snapshot = root.run(Request::Snapshot {
-        session: Some("s1".into()),
-        limit: 5,
-        by: None,
-    });
-    let data = snapshot.data.expect("snapshot payload");
-    assert_eq!(data["client_state"], state);
 }
 
 #[test]

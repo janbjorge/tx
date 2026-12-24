@@ -75,13 +75,8 @@ pub enum Request {
         path: Option<String>,
     },
     Snapshot {
-        session: Option<String>,
         limit: usize,
         by: Option<String>,
-    },
-    PutClientState {
-        session: String,
-        state: serde_json::Value,
     },
 }
 
@@ -207,8 +202,6 @@ pub struct StampedEvent {
 pub struct WorkspaceView {
     pub state_seq: u64,
     pub txs: Vec<TxSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub client_state: Option<serde_json::Value>,
 }
 
 #[cfg(test)]
@@ -238,11 +231,9 @@ mod tests {
         let view = WorkspaceView {
             state_seq: 42,
             txs: vec![],
-            client_state: Some(serde_json::json!({"follow": false})),
         };
         let view_json = serde_json::to_string(&view).expect("encode view");
         let view_back: WorkspaceView = serde_json::from_str(&view_json).expect("decode view");
         assert_eq!(view_back.state_seq, 42);
-        assert_eq!(view_back.client_state, view.client_state);
     }
 }

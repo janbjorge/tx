@@ -1,14 +1,13 @@
 # ADR-0009: Client reconnect recovers state from sequenced snapshots
 
-Status: Accepted 2026-12-09; revised 2026-12-21
+Status: Accepted 2026-12-09; revised 2026-12-24
 
 ## Context
 
 Clients need a complete workspace view after missed events or a restart.
 `tx watch` runs in its own process, apart from the commands that change
 the state. It must show their events soon after they happen. It must
-recover when the store no longer has some events. A reopened view must
-restore its selection and scroll position.
+recover when the store no longer has some events.
 
 Terminal multiplexers such as Herdr show two recovery patterns.
 A headless server can render a TUI and stream frames to thin clients.
@@ -17,9 +16,8 @@ complete state snapshots.
 
 ## Decision
 
-The state database owns workspace observation state and opaque client
-sessions. Clients render their own UI and recover through sequenced
-snapshots.
+The state database owns workspace observation state. Clients render their
+own UI and recover through sequenced snapshots.
 
 1. `Workspace` in `tx-app` tracks a monotonic `state_seq`. Each
    emitted event advances it by one. The store keeps it in a counter, so
@@ -33,18 +31,15 @@ snapshots.
    The store then reports a gap. `tx watch` reads it through
    `tx-local`, so the `Store` port has no such method.
 4. `Request::Snapshot` returns a `WorkspaceView` with `state_seq` and
-   the newest transactions. A session key can select optional opaque
-   `client_state` JSON. Focus and conflicts reach a client only as
-   events.
-5. `Request::PutClientState` stores opaque JSON per session key in the
-   `client_sessions` table. The store keeps the newest 64 sessions.
-   `Workspace` does not own client sessions.
-   `tx-domain` and `tx-app` contain no UI presentation types (ADR-0006).
-6. `tx watch` loads a snapshot first. Every 100 ms, it reads the events
+   the newest transactions. Focus and conflicts reach a client only as
+   events. `tx-domain` and `tx-app` contain no UI presentation types
+   (ADR-0006).
+5. `tx watch` loads a snapshot first. Every 100 ms, it reads the events
    after the `state_seq` that it shows and applies them in order.
    It keeps one connection open. While `PRAGMA data_version` stays the
    same, no other connection has committed, so it skips the read.
    After a gap or a failed read, it loads a complete snapshot instead.
+   The view then keeps its selection, search, and filters.
 
 Rejected alternatives:
 
@@ -61,11 +56,14 @@ Rejected alternatives:
 - A daemon that pushed events through a Unix socket was the design until
   2026-12-11. It needed a subscribe handshake, lag signals, and a
   running process. Polling one table needs none of them (ADR-0012).
+- Saved view state per named client session was the design until
+  2026-12-24. It needed a table, a request, a size limit, and a retry
+  timer, only to restore a selection that a key press restores.
 
 ## Consequences
 
-- A reopened view restores current workspace state and the last saved
-  client session.
+- A reopened view shows the current workspace state and starts at the
+  newest transaction.
 - A watcher shows a change from another process within about one poll
   interval.
 - Clients detect missed events through sequence gaps, then recover from
@@ -73,5 +71,5 @@ Rejected alternatives:
 - `tx-domain` remains synchronous and free of I/O. `tx-app` remains
   synchronous and uses the `FileStore` port for filesystem access.
   Neither crate depends on TUI presentation types.
-- Editor plugins, web UIs, and MCP adapters can reuse the snapshot and
-  opaque session contract.
+- Editor plugins, web UIs, and MCP adapters can reuse the snapshot
+  contract.

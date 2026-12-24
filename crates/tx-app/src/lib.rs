@@ -15,7 +15,7 @@ mod store;
 mod test_support;
 mod workspace;
 
-pub use persist::{MAX_CLIENT_SESSIONS, OrderedSessions, PersistDelta};
+pub use persist::PersistDelta;
 pub use run::{HIDDEN_NAMES, Sandbox, run};
 pub use service::{Handled, handle};
 pub use store::{FileStore, LogDetail, OsFileStore, Store, is_protected_path};

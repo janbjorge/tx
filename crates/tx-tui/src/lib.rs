@@ -18,8 +18,7 @@ use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wra
 use regex::{Regex, RegexBuilder};
 use render::render_ui;
 use search::{SearchMatcher, compile_search};
-use serde::{Deserialize, Serialize};
-use session::{SessionSaver, SyncMessage, load_view, spawn_sync_worker};
+use session::{SyncMessage, load_view, spawn_sync_worker};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,8 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tx_domain::protocol::{Event, Request, StampedEvent, TxSummary};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusPane {
     Transactions,
     Diff,
@@ -915,14 +913,12 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -> Result<()> {
-    let (snapshot, backlog) = load_view(&root, &session, filter.as_deref(), &mut None).await?;
+pub async fn run_watch(root: PathBuf, filter: Option<String>) -> Result<()> {
+    let (snapshot, backlog) = load_view(&root, filter.as_deref(), &mut None).await?;
     let cursor = snapshot.state_seq;
     let mut state = WatchState::new(Vec::new(), filter.clone());
-    state.apply_snapshot(snapshot, &backlog, true);
-
-    let mut saver = SessionSaver::new(session.clone(), state.to_session_state());
-    let mut sync_rx = spawn_sync_worker(root.clone(), session, filter, cursor);
+    state.apply_snapshot(snapshot, &backlog);
+    let mut sync_rx = spawn_sync_worker(root.clone(), filter, cursor);
 
     let mut guard = TerminalGuard::enter()?;
     let stdout = BufWriter::with_capacity(64 * 1024, io::stdout());
@@ -930,21 +926,9 @@ pub async fn run_watch(root: PathBuf, filter: Option<String>, session: String) -
     let mut terminal = Terminal::new(backend)?;
 
     let mut input = InputReader::start();
-    let res = watch_loop(
-        &mut terminal,
-        &root,
-        &mut state,
-        &mut sync_rx,
-        &mut input,
-        &mut saver,
-    )
-    .await;
+    let res = watch_loop(&mut terminal, &root, &mut state, &mut sync_rx, &mut input).await;
     input.stop();
-    let restore_res = guard.restore(&mut terminal);
-
-    saver.flush_now(&root, &state.to_session_state()).await;
-
-    restore_res?;
+    guard.restore(&mut terminal)?;
     res
 }
 
@@ -1019,12 +1003,12 @@ async fn handle_input_event(ev: CEvent, root: &Path, state: &mut WatchState) -> 
     }
 }
 
-fn apply_sync_message(state: &mut WatchState, saver: &mut SessionSaver, msg: SyncMessage) {
+fn apply_sync_message(state: &mut WatchState, msg: SyncMessage) {
     match msg {
         SyncMessage::Resynced { snapshot, backlog } => {
             state.connection = ConnectionState::Connected;
-            state.apply_snapshot(*snapshot, &backlog, false);
-            saver.resume_after_reconnect(&state.to_session_state());
+            state.apply_snapshot(*snapshot, &backlog);
+            state.status_msg = "reconnected".into();
         }
         SyncMessage::LiveEvent(ev, at_ms) => {
             state.connection = ConnectionState::Connected;
@@ -1037,19 +1021,11 @@ fn apply_sync_message(state: &mut WatchState, saver: &mut SessionSaver, msg: Syn
     }
 }
 
-async fn wait_for_save_deadline(deadline: Option<tokio::time::Instant>) {
-    match deadline {
-        Some(target) => tokio::time::sleep_until(target).await,
-        None => std::future::pending::<()>().await,
-    }
-}
-
 async fn drain_pending_events(
     root: &Path,
     state: &mut WatchState,
     sync_rx: &mut mpsc::Receiver<SyncMessage>,
     input: &mut InputReader,
-    saver: &mut SessionSaver,
     dirty: &mut bool,
 ) -> Result<bool> {
     // Drain coalesced events so rapid scroll ticks never build input backlog.
@@ -1061,7 +1037,7 @@ async fn drain_pending_events(
         }
     }
     while let Ok(msg) = sync_rx.try_recv() {
-        apply_sync_message(state, saver, msg);
+        apply_sync_message(state, msg);
         *dirty = true;
     }
     Ok(false)
@@ -1073,7 +1049,6 @@ async fn watch_loop(
     state: &mut WatchState,
     sync_rx: &mut mpsc::Receiver<SyncMessage>,
     input: &mut InputReader,
-    saver: &mut SessionSaver,
 ) -> Result<()> {
     let mut dirty = true;
     // Redraw each second so the ages and idle times stay current.
@@ -1089,7 +1064,6 @@ async fn watch_loop(
             dirty = false;
         }
 
-        let save_deadline = saver.next_deadline();
         tokio::select! {
             biased;
             maybe_input = input.rx.recv() => {
@@ -1103,24 +1077,15 @@ async fn watch_loop(
                 }
             }
             Some(msg) = sync_rx.recv() => {
-                apply_sync_message(state, saver, msg);
+                apply_sync_message(state, msg);
                 dirty = true;
-            }
-            () = wait_for_save_deadline(save_deadline) => {
-                let current = state.to_session_state();
-                if state.connection == ConnectionState::Connected {
-                    saver.flush_now(root, &current).await;
-                } else {
-                    saver.pause_until_reconnect(&current);
-                }
             }
             _ = tick.tick() => dirty = true,
         }
 
-        if drain_pending_events(root, state, sync_rx, input, saver, &mut dirty).await? {
+        if drain_pending_events(root, state, sync_rx, input, &mut dirty).await? {
             return Ok(());
         }
-        saver.mark_if_changed(&state.to_session_state());
     }
 }
 

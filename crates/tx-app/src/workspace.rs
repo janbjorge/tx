@@ -885,7 +885,6 @@ impl<S: FileStore> Workspace<S> {
         WorkspaceView {
             state_seq: self.state_seq,
             txs,
-            client_state: None,
         }
     }
 
