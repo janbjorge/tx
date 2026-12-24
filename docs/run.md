@@ -52,8 +52,8 @@ one set of staged buffers (ADR-0003).
   Run a normal build after `tx commit` when you need the build result.
 - A build compiles a file again after `tx undo`. The view gives a file
   that had staged edits the time of its last content change.
-- On a disk that ignores case, the macOS view does not. Write each name as
-  the disk stores it.
+- On a disk that ignores case, write each name as the disk stores it. In the
+  macOS view, another spelling reads the file without your staged edits.
 - On macOS, the NFS server listens on loopback, so every local user can
   connect while a run is active. Do not use `tx run` on a Mac that you
   share with users you do not trust.

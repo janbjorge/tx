@@ -612,37 +612,6 @@ fn run_seed(seed: u64) {
 }
 
 #[test]
-fn another_spelling_never_reaches_a_file_of_a_folding_disk() {
-    let lower = tmp();
-    put_file(&lower.0, "a.txt", "old");
-    put_file(&lower.0, "README.md", "x");
-    put_file(&lower.0, ".tx/state.db", "secret");
-    symlink("a.txt", lower.0.join("link")).unwrap();
-    let overlay = open(&lower.0, &[("a.txt", "new")]);
-    assert_eq!(overlay.lookup("", "A.txt"), Err(Error::NotFound));
-    assert_eq!(overlay.lookup("", "LINK"), Err(Error::NotFound));
-    assert_eq!(overlay.lookup("", ".TX"), Err(Error::NotFound));
-    assert_eq!(overlay.remove("readme.md"), Err(Error::NotFound));
-    assert_eq!(overlay.lookup("", "link").unwrap(), "link");
-    assert_eq!(overlay.lookup("", "README.md").unwrap(), "README.md");
-}
-
-#[test]
-fn links_resolve_by_their_stored_name_and_see_new_entries() {
-    let lower = tmp();
-    put_file(&lower.0, "a.txt", "x");
-    fs::hard_link(lower.0.join("a.txt"), lower.0.join("b.txt")).unwrap();
-    symlink("a.txt", lower.0.join("one")).unwrap();
-    let overlay = open(&lower.0, &[]);
-    for name in ["a.txt", "b.txt", "one"] {
-        assert_eq!(overlay.lookup("", name).unwrap(), name);
-    }
-    assert_eq!(overlay.lookup("", "B.txt"), Err(Error::NotFound));
-    symlink("a.txt", lower.0.join("two")).unwrap();
-    assert_eq!(overlay.lookup("", "two").unwrap(), "two");
-}
-
-#[test]
 fn a_rename_that_only_changes_case_keeps_the_new_spelling() {
     let lower = tmp();
     put_file(&lower.0, "README.md", "x");
