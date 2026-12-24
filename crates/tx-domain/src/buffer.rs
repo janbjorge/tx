@@ -16,7 +16,7 @@ pub struct LineDelta {
     pub actor: String,
     pub tx_id: u64,
     /// The splice that undid tx `tx_id`. That edit and its undo change
-    /// nothing together, so a rebase from a version before both skips them.
+    /// nothing together, so a check from a version before both skips them.
     pub undo: bool,
 }
 
@@ -263,12 +263,7 @@ impl Buffer {
 
     /// Refuse a version that the buffer has not reached. `(start, end)` is
     /// the span that the conflict shows.
-    pub fn check_reached(
-        &self,
-        version: u64,
-        start: usize,
-        end: usize,
-    ) -> Result<(), ConflictError> {
+    fn check_reached(&self, version: u64, start: usize, end: usize) -> Result<(), ConflictError> {
         if version > self.version {
             return Err(self.conflict(
                 format!(
@@ -283,75 +278,11 @@ impl Buffer {
         Ok(())
     }
 
-    /// Rebase a 1-based inclusive `(start, end)` span from `base_version` to `self.version`.
-    pub fn rebase_span(
-        &self,
-        base_version: u64,
-        start: usize,
-        end: usize,
-    ) -> Result<(usize, usize, isize), ConflictError> {
-        self.rebase_span_over(&self.history, base_version, start, end)
-    }
-
-    /// `rebase_span` for an op of a transaction that stages its ops from the
-    /// bottom of the file up. `own_from` is the history length before the
-    /// transaction and `floor` the first line that its deltas touched. A delta
-    /// that starts below the rebased span cannot move or hit it, so when the span
-    /// ends above `floor`, the deltas of the transaction need no walk.
-    pub fn rebase_span_in_tx(
-        &self,
-        base_version: u64,
-        (start, end): (usize, usize),
-        (own_from, floor): (usize, usize),
-    ) -> Result<(usize, usize, isize), ConflictError> {
-        let older = &self.history[..own_from.min(self.history.len())];
-        match self.rebase_span_over(older, base_version, start, end) {
-            Ok(span) if span.1 < floor => Ok(span),
-            _ => self.rebase_span(base_version, start, end),
-        }
-    }
-
-    fn rebase_span_over(
-        &self,
-        history: &[LineDelta],
-        base_version: u64,
-        start: usize,
-        end: usize,
-    ) -> Result<(usize, usize, isize), ConflictError> {
-        self.check_reached(base_version, start, end)?;
-        if start == 0 || end < start {
-            return Err(self.conflict(
-                format!("invalid line range {start}..{end}"),
-                None,
-                start.max(1),
-                end.max(1),
-            ));
-        }
-
-        self.check_history_reaches(base_version, start, end)?;
-        let (cur_start, cur_end, total_shift) =
-            self.walk_deltas(history, base_version, start, end)?;
-
-        if cur_start == 0 || cur_end > self.lines.len() {
-            return Err(self.conflict(
-                format!(
-                    "rebased range {cur_start}..{cur_end} out of bounds (file has {} lines)",
-                    self.lines.len()
-                ),
-                None,
-                cur_start.min(self.lines.len().max(1)),
-                cur_end.min(self.lines.len().max(1)),
-            ));
-        }
-
-        Ok((cur_start, cur_end, total_shift))
-    }
-
     /// Committed deltas that history keeps after a prune.
     pub const HISTORY_KEEP: usize = 256;
 
-    /// Drop the oldest committed deltas, but keep the newest 256 so a client a
-    /// few commits behind still rebases. Staged deltas always stay.
+    /// Drop the oldest committed deltas, but keep the newest 256 so a read a
+    /// few commits old can still be checked. Staged deltas always stay.
     pub fn prune_history(&mut self) {
         let committed = self
             .history
@@ -360,7 +291,7 @@ impl Buffer {
             .drain(..committed.saturating_sub(Self::HISTORY_KEEP));
     }
 
-    /// Pruned deltas cannot rebase an old `base_version`; fail instead of guessing.
+    /// Pruned deltas cannot prove an old `base_version`; fail instead of guessing.
     fn check_history_reaches(
         &self,
         base_version: u64,
@@ -405,11 +336,12 @@ impl Buffer {
     }
 
     /// Txs whose edit and undo both came after `base_version`. Together they
-    /// change nothing, so a rebase from that version skips their deltas. Undo
+    /// change nothing, so a check from that version skips their deltas. Undo
     /// takes the newest staged tx first, so such pairs nest and never wrap a
     /// delta that counts. A tx with no edit delta left (pruned) is not skipped.
-    fn undone_since(history: &[LineDelta], base_version: u64) -> HashSet<u64> {
-        let undone: HashSet<u64> = history
+    fn undone_since(&self, base_version: u64) -> HashSet<u64> {
+        let undone: HashSet<u64> = self
+            .history
             .iter()
             .filter(|delta| delta.undo && delta.version > base_version)
             .map(|delta| delta.tx_id)
@@ -417,75 +349,11 @@ impl Buffer {
         undone
             .into_iter()
             .filter(|tx_id| {
-                let mut deltas = history.iter().filter(|delta| delta.tx_id == *tx_id);
+                let mut deltas = self.history.iter().filter(|delta| delta.tx_id == *tx_id);
                 deltas.clone().any(|delta| !delta.undo)
                     && deltas.all(|delta| delta.version > base_version)
             })
             .collect()
-    }
-
-    fn walk_deltas(
-        &self,
-        history: &[LineDelta],
-        base_version: u64,
-        start: usize,
-        end: usize,
-    ) -> Result<(usize, usize, isize), ConflictError> {
-        let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
-        let mut total_shift: isize = 0;
-
-        let undone = Self::undone_since(history, base_version);
-        for delta in history {
-            if delta.version <= base_version || undone.contains(&delta.tx_id) {
-                continue;
-            }
-            let d_start = isize::try_from(delta.start).unwrap_or(isize::MAX);
-            let old_len = isize::try_from(delta.old_len).unwrap_or(isize::MAX);
-            let new_len = isize::try_from(delta.new_len).unwrap_or(isize::MAX);
-            let shift = new_len.saturating_sub(old_len);
-            let owner = || Some((delta.tx_id, delta.actor.clone()));
-
-            if delta.old_len == 0 {
-                if d_start <= cur_start {
-                    cur_start = cur_start.saturating_add(shift);
-                    cur_end = cur_end.saturating_add(shift);
-                    total_shift = total_shift.saturating_add(shift);
-                } else if d_start <= cur_end {
-                    let view_start = usize::try_from(cur_start.max(1)).unwrap_or(1);
-                    let view_end = usize::try_from(cur_end.max(1)).unwrap_or(1);
-                    return Err(self.conflict(
-                        format!(
-                            "concurrent insertion at line {d_start} overlaps {cur_start}..{cur_end}"
-                        ),
-                        owner(),
-                        view_start,
-                        view_end,
-                    ));
-                }
-            } else {
-                let d_old_end = d_start.saturating_add(old_len).saturating_sub(1);
-                if d_old_end < cur_start {
-                    cur_start = cur_start.saturating_add(shift);
-                    cur_end = cur_end.saturating_add(shift);
-                    total_shift = total_shift.saturating_add(shift);
-                } else if d_start <= cur_end {
-                    let view_start = usize::try_from(cur_start.max(1)).unwrap_or(1);
-                    let view_end = usize::try_from(cur_end.max(1)).unwrap_or(1);
-                    return Err(self.conflict(
-                        format!(
-                            "overlapping edit at {d_start}..{d_old_end} conflicts with {cur_start}..{cur_end}"
-                        ),
-                        owner(),
-                        view_start,
-                        view_end,
-                    ));
-                }
-            }
-        }
-
-        let final_start = usize::try_from(cur_start.max(0)).unwrap_or(0);
-        let final_end = usize::try_from(cur_end.max(0)).unwrap_or(0);
-        Ok((final_start, final_end, total_shift))
     }
 
     /// Check whether an edit since `base_version` touched the 1-based
@@ -503,7 +371,7 @@ impl Buffer {
         let (mut cur_start, mut cur_end) = self.checked_isize_span(start, end)?;
 
         self.check_history_reaches(base_version, start, end)?;
-        let undone = Self::undone_since(&self.history, base_version);
+        let undone = self.undone_since(base_version);
         for delta in self.history.iter().rev() {
             if delta.version <= base_version || undone.contains(&delta.tx_id) {
                 continue;
@@ -717,7 +585,7 @@ impl Buffer {
     }
 
     /// Undo tx `tx_id` by the splice of its inverse. Its delta is marked, so a
-    /// rebase from a version before the edit passes through the pair unchanged.
+    /// check from a version before the edit skips the pair.
     pub fn undo_splice(
         &mut self,
         start_1based: usize,
@@ -897,38 +765,6 @@ fn clip_long_lines(text: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn non_overlapping_rebase_shifts_cleanly() {
-        let content = (1..=20)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
-
-        buf.apply_splice(3, 0, vec!["x".into(), "y".into(), "z".into()], "a", 1);
-        assert_eq!(buf.version, 2);
-
-        let (new_start, new_end, shift) = buf.rebase_span(1, 10, 12).unwrap();
-        assert_eq!((new_start, new_end, shift), (13, 15, 3));
-        assert_eq!(buf.lines[new_start - 1], "line 10");
-    }
-
-    #[test]
-    fn overlapping_edit_triggers_conflict() {
-        let content = (1..=10)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
-
-        buf.apply_splice(4, 3, vec!["changed".into()], "agent-a", 1);
-
-        let err = buf.rebase_span(1, 5, 8).unwrap_err();
-        assert_eq!(err.touched_by, Some((1, "agent-a".into())));
-    }
-
     /// Lines `item-001;` to `item-{count};`. No line contains another line.
     fn distinct_buffer(count: usize) -> Buffer {
         let mut content = String::new();
@@ -941,7 +777,7 @@ mod tests {
     #[test]
     fn conflict_viewport_caps_large_span_to_head_and_tail() {
         let buf = distinct_buffer(300);
-        let err = buf.rebase_span(9, 51, 250).unwrap_err();
+        let err = buf.check_others_since(9, 51, 250, "observer").unwrap_err();
         let mut expected = String::from("a.txt@v1  47..254 (14/300 lines)\n");
         for line_num in 47..=53 {
             let _ = writeln!(expected, "{line_num}|  item-{line_num:03};");
@@ -957,13 +793,13 @@ mod tests {
     #[test]
     fn conflict_viewport_cap_respects_file_edges() {
         let buf = distinct_buffer(30);
-        let err = buf.rebase_span(9, 1, 30).unwrap_err();
+        let err = buf.check_others_since(9, 1, 30, "observer").unwrap_err();
         assert_eq!(
             err.viewport,
             "a.txt@v1  1..30 (6/30 lines)\n1|  item-001;\n2|  item-002;\n3|  item-003;\n  \
              ... (24 lines)\n28|  item-028;\n29|  item-029;\n30|  item-030;\n"
         );
-        let past_end = buf.rebase_span(9, 10, 500).unwrap_err();
+        let past_end = buf.check_others_since(9, 10, 500, "observer").unwrap_err();
         assert!(past_end.viewport.contains("  ... (15 lines)\n"));
         assert!(past_end.viewport.ends_with("30|  item-030;\n"));
     }
@@ -972,11 +808,11 @@ mod tests {
     fn conflict_viewport_keeps_small_span_whole() {
         let buf = distinct_buffer(300);
         for end in [60, 62] {
-            let err = buf.rebase_span(9, 51, end).unwrap_err();
+            let err = buf.check_others_since(9, 51, end, "observer").unwrap_err();
             assert_eq!(err.viewport, buf.viewport(51, end, 4));
             assert!(!err.viewport.contains("..."));
         }
-        let capped = buf.rebase_span(9, 51, 63).unwrap_err();
+        let capped = buf.check_others_since(9, 51, 63, "observer").unwrap_err();
         assert!(capped.viewport.contains("  ... (7 lines)\n"));
     }
 
@@ -987,7 +823,7 @@ mod tests {
             let content = format!("short\n{long_line}\nend\n");
             let mut buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
             buf.apply_splice(3, 1, vec!["new".into()], "agent-a", 1);
-            let err = buf.rebase_span(1, 2, 3).unwrap_err();
+            let err = buf.check_others_since(1, 2, 3, "observer").unwrap_err();
             for line in err.viewport.lines() {
                 assert!(line.chars().count() <= 250, "line too long: {}", line.len());
             }
@@ -1006,10 +842,13 @@ mod tests {
         buf.prune_history();
         assert_eq!(buf.history.len(), 257);
         assert_eq!(buf.history.last().map(|delta| delta.tx_id), Some(2));
-        let err = buf.rebase_span(1, 3, 3).unwrap_err();
+        let err = buf.check_others_since(1, 3, 3, "observer").unwrap_err();
         assert!(err.reason.contains("pruned"), "{}", err.reason);
-        assert!(buf.check_others_since(1, 3, 3, "observer").is_err());
-        assert!(buf.rebase_span(buf.version - 257, 3, 3).is_ok());
+        let oldest_kept = buf.version - 257;
+        assert!(
+            buf.check_others_since(oldest_kept, 3, 3, "observer")
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1261,30 +1100,16 @@ mod tests {
     }
 
     #[test]
-    fn rebase_span_extreme_coordinates_do_not_overflow() {
-        let mut buf = distinct_buffer(10);
-        buf.apply_splice(1, 0, vec!["inserted".into()], "agent-a", 1);
-
-        let err = buf.rebase_span(1, usize::MAX, usize::MAX).unwrap_err();
-        assert_eq!(err.current_version, 2);
-
-        let max_isize = usize::try_from(isize::MAX).unwrap();
-        let err_max = buf.rebase_span(1, max_isize, max_isize).unwrap_err();
-        assert_eq!(err_max.current_version, 2);
-    }
-
-    #[test]
     fn an_undone_edit_does_not_conflict_with_a_span_from_before_it() {
         let mut buf = distinct_buffer(10);
         let removed = buf.apply_splice(4, 2, vec!["changed".into()], "agent-a", 1);
         buf.undo_splice(4, 1, removed, "agent-a", 1);
         assert_eq!(buf.version, 3);
 
-        // Both checks pass the edit and its undo by: the lines are as they were at v1.
-        assert_eq!(buf.rebase_span(1, 4, 5).unwrap(), (4, 5, 0));
+        // The check passes the edit and its undo by: the lines are as they were at v1.
         buf.check_others_since(1, 4, 5, "agent-b").unwrap();
         // A version between the edit and the undo still sees the undo.
-        assert!(buf.rebase_span(2, 4, 4).is_err());
+        assert!(buf.check_others_since(2, 4, 4, "agent-b").is_err());
     }
 
     #[test]

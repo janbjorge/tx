@@ -1,6 +1,6 @@
 # ADR-0003: Shared staged buffers rebase concurrent edits
 
-Status: Accepted 2026-12-09; revised 2026-12-23
+Status: Accepted 2026-12-09; revised 2026-12-24
 
 ## Context
 
@@ -35,6 +35,9 @@ actors since the last read of this actor:
 - Overlapping deltas reject the edit with exit code 4 (`CONFLICT`).
   The response includes the current viewport and conflicting `tx_id`.
 
+The edits of one program run from the bottom of a file to its top. No edit
+moves the lines of a later one, so `tx` never rebases an edit forward.
+
 A multi-file program runs against a staged clone of the affected buffers.
 It applies all changes to the clone atomically. A failed call
 leaves every buffer unchanged. A request saves focus (`peek`), applied
@@ -43,12 +46,13 @@ transaction (ADR-0009).
 
 Rejected alternatives:
 
-- Direct disk edits with file locks provide no line rebasing, staged
+- Direct disk edits with file locks provide no conflict check, staged
   undo, or live focus visibility.
 - A Git worktree for each agent increases disk and build-cache use.
   It also needs a checkout and a Git index for each agent.
 - A CRDT DAG (Eg-walker / DeltaDB) adds distributed collaboration
-  complexity. `LineDelta` rebasing handles non-overlapping local edits.
+  complexity. Quoted text finds its lines again after an edit of another
+  agent, and `LineDelta` records show an overlap.
 - A local daemon that holds the buffers in RAM was the design until
   2026-12-11. It needed a socket, a spawn, and a version handshake. It
   could outlive an upgrade of the binary. An abrupt crash could lose

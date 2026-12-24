@@ -72,7 +72,7 @@
   <text x="568" y="90" class="lbl acc">PURE CORE (NO I/O)</text>
   <rect class="accbox" x="568" y="98" width="128" height="72" rx="8"/>
   <text x="582" y="124" class="h mono acc">tx-domain</text>
-  <text x="582" y="146" class="s ink2">buffers, rebase</text>
+  <text x="582" y="146" class="s ink2">buffers, blocks</text>
 
   <rect class="accbox" x="568" y="186" width="128" height="72" rx="8"/>
   <text x="582" y="212" class="h mono acc">tx-lang</text>

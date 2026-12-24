@@ -19,8 +19,8 @@ decisions. If a record and this file disagree, the record is correct.
 Under `crates/`:
 
 - `tx-domain`: pure, synchronous, zero-I/O domain (`Buffer`,
-  `BlockKind`, `LineDelta` rebasing, checksum verification, protocol
-  types). Must not depend on `std::fs`, `std::net`, or `tokio`.
+  `BlockKind`, `LineDelta` conflict checks, checksum verification,
+  protocol types). Must not depend on `std::fs`, `std::net`, or `tokio`.
 - `tx-lang`: pure, synchronous parser, canonical printer, and reference
   text for the `tx exec` notation. It has no I/O and no dependencies.
   Only `tx-app` uses it. `tx-app` exports the reference text to the CLI.
@@ -60,7 +60,7 @@ not use em dashes.
 - Non-TTY CLI output must stay compact, deterministic, and free of ANSI
   escape codes (ADR-0004).
 - Add positive and negative tests for every behaviour change, plus
-  concurrency or property tests for rebasing and undo state transitions.
+  concurrency or property tests for conflict checks and undo.
 - Always run `git --no-pager` for git commands that produce output.
 
 ## Documents

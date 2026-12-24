@@ -1,13 +1,9 @@
 //! Run a `tx exec` program as one atomic transaction.
 //!
 //! Every call resolves against the buffers as they stand before the
-//! program. The transaction applies ops one after another, and each later
-//! op rebases over the earlier ops of the same transaction. Inserts run first and
-//! each range edit follows, from the bottom of a file to the top. All ops
-//! carry the pre-program version, so the rebase keeps the coordinates of
-//! the plan valid. An insert at the edge of a range shifts that range and
-//! never conflicts with it. Ops further down the file never move ops
-//! further up. A move splits into a delete and an insert for this reason.
+//! program. The edits of a file then run from its bottom to its top, so no
+//! edit moves the lines of a later one. A move splits into a delete and an
+//! insert for this reason.
 
 #![expect(
     clippy::result_large_err,
@@ -19,6 +15,7 @@ use crate::locate;
 use crate::pattern::plan_matches;
 use crate::store::{FileStore, write_refusal};
 use crate::workspace::Workspace;
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -265,10 +262,8 @@ fn path_twice(file: &Arg<String>) -> Failure {
     Failure::new(3, Some(&file.value), diagnostic)
 }
 
-/// The text of the op for a gap, or `None` when another op carries it. On an
-/// empty file one op fills the file, because two ops at one place would
-/// need a version that the plan cannot know.
-fn gap_text(gap: &GapEdit, gaps: &[GapEdit]) -> Option<String> {
+/// The lines of the op for a gap, or `None` when another op carries them.
+fn gap_lines(gap: &GapEdit, gaps: &[GapEdit]) -> Option<Vec<String>> {
     let mut lines = gap.lines.clone();
     for other in gaps {
         let same_place = other.origin.rel == gap.origin.rel && other.at == gap.at;
@@ -280,13 +275,7 @@ fn gap_text(gap: &GapEdit, gaps: &[GapEdit]) -> Option<String> {
         }
         lines.extend(other.lines.iter().cloned());
     }
-    Some(join_lines(&lines))
-}
-
-fn join_lines(lines: &[String]) -> String {
-    let mut text = lines.join("\n");
-    text.push('\n');
-    text
+    Some(lines)
 }
 
 /// The later call of two, then the earlier one.
@@ -436,10 +425,7 @@ impl<S: FileStore> Workspace<S> {
         match self.plan_program(&program, actor) {
             Ok(plan) => {
                 let ops = self.build_ops(&plan);
-                let staged = match self.stage_tx(&ops, actor, intent, source) {
-                    Ok(staged) => staged,
-                    Err(failure) => return failure,
-                };
+                let staged = self.stage_tx(&ops, actor, intent, source);
                 let report = self.render_report(&program, &plan, &staged, full_diff);
                 self.finish_tx(staged, report)
             }
@@ -787,32 +773,29 @@ impl<S: FileStore> Workspace<S> {
             })
     }
 
-    /// Ops go bottom-up in one order for the whole file, so the first
-    /// touched line only falls and rebasing skips the earlier deltas. A
-    /// gap goes before a range that starts at the same line: the range
-    /// then moves down over the gap.
+    /// A range goes before a gap at its first line, because the lines of the
+    /// gap land above it.
     fn build_ops(&self, plan: &Plan) -> Vec<EditOp> {
-        let mut ops = Vec::new();
-        let mut gaps = plan.gaps.iter().rev().peekable();
-        let mut ranges = plan.ranges.iter().rev().peekable();
-        loop {
-            let gap_next = match (gaps.peek(), ranges.peek()) {
-                (None, None) => break,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (Some(gap), Some(range)) => {
-                    (&gap.origin.rel, gap.at) >= (&range.origin.rel, range.start)
-                }
-            };
-            if gap_next {
-                let Some(gap) = gaps.next() else { break };
-                ops.extend(self.gap_op(gap, &plan.gaps));
-            } else {
-                let Some(range) = ranges.next() else { break };
-                if !range.claim_only {
-                    ops.push(self.range_op(range));
-                }
+        let mut splices = Vec::new();
+        for range in plan.ranges.iter().filter(|range| !range.claim_only) {
+            let old_len = range.end - range.start + 1;
+            splices.push((&range.origin.rel, range.start, old_len, range.lines.clone()));
+        }
+        for gap in &plan.gaps {
+            if let Some(lines) = gap_lines(gap, &plan.gaps) {
+                splices.push((&gap.origin.rel, gap.at, 0, lines));
             }
+        }
+        // A stable sort: a range stays before a gap at the same line.
+        splices.sort_by_key(|(rel, start, _, _)| Reverse((*rel, *start)));
+        let mut ops = Vec::new();
+        for (rel, start, old_len, lines) in splices {
+            ops.push(EditOp::Splice {
+                rel: rel.clone(),
+                start,
+                old_len,
+                lines,
+            });
         }
         for (origin, _) in &plan.deletes {
             let rel = origin.rel.clone();
@@ -833,36 +816,6 @@ impl<S: FileStore> Workspace<S> {
             ops.push(EditOp::DeleteFile { rel });
         }
         ops
-    }
-
-    fn gap_op(&self, gap: &GapEdit, gaps: &[GapEdit]) -> Option<EditOp> {
-        let text = gap_text(gap, gaps)?;
-        let buf = &self.buffers[&gap.origin.rel];
-        let line_count = buf.lines.len();
-        // A gap past the last line has no line to sit before. The empty
-        // file is the one case where anchor line 1 does not exist.
-        let (anchor, after) = if gap.at <= line_count || line_count == 0 {
-            (gap.at, false)
-        } else {
-            (line_count, true)
-        };
-        Some(EditOp::Insert {
-            rel: gap.origin.rel.clone(),
-            version: buf.version,
-            anchor,
-            after,
-            text,
-        })
-    }
-
-    fn range_op(&self, range: &RangeEdit) -> EditOp {
-        EditOp::Splice {
-            rel: range.origin.rel.clone(),
-            version: self.buffers[&range.origin.rel].version,
-            start: range.start,
-            end: range.end,
-            lines: range.lines.clone(),
-        }
     }
 }
 

@@ -1,8 +1,8 @@
 # Architecture
 
 `tx` keeps one shared view of a change for agents and a human reviewer.
-Edit rules stay apart from storage and display, so tests run rebasing, undo,
-and programs in memory.
+Edit rules stay apart from storage and display, so tests run conflict checks,
+undo, and programs in memory.
 
 ## Crate responsibilities
 

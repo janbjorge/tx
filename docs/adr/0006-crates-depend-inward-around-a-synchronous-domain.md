@@ -1,10 +1,10 @@
 # ADR-0006: Crates depend inward around a synchronous domain
 
-Status: Accepted 2026-12-09; revised 2026-12-17
+Status: Accepted 2026-12-09; revised 2026-12-24
 
 ## Context
 
-Rebasing and undo need tests that do not require files or live sockets.
+Conflict checks and undo need tests that do not require files or live sockets.
 A single crate can mix buffer calculations, filesystem I/O, socket
 handling, and TUI rendering. That structure lets domain logic depend
 directly on the filesystem or async runtime.
@@ -16,7 +16,7 @@ depends inward on domain types and ports, not on transport or rendering.
 The crates have these responsibilities:
 
 - `tx-domain` contains the pure, synchronous domain with no I/O.
-  It owns `Buffer`, `LineDelta`, `BlockKind`, verified span rebasing,
+  It owns `Buffer`, `LineDelta`, `BlockKind`, span conflict checks,
   checksum matching, and protocol types. It never imports `std::fs`,
   `std::net`, or `tokio`.
 - `tx-lang` contains the syntax tree, parser, canonical printer, and

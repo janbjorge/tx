@@ -150,7 +150,7 @@ Concurrent agents (LND niche 3) support both goals. This is the only technical a
 
 Not now: a safety layer over AST tools, because ADR-0002 says no AST. Large files, because stock tools were cheaper at 500 lines (LND niche 5).
 
-tx is stronger in atomic programs over many files, version rebasing, conflict checks at edit time and one spelling for each edit [I]. The table shows where tx is weaker.
+tx is stronger in atomic programs over many files, conflict checks at edit time and one spelling for each edit [I]. The table shows where tx is weaker.
 
 | Against | tx is weaker | Source |
 |---|---|---|
