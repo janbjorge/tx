@@ -1528,7 +1528,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "tx-app"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bolero",
  "ignore",
@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "tx-cli"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "tx-domain"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "tx-lang"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bolero",
  "proptest",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "tx-local"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "tx-app",
@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "tx-sandbox"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
  "nfs3_server",
@@ -1600,7 +1600,7 @@ dependencies = [
 
 [[package]]
 name = "tx-store-sqlite"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -1611,7 +1611,7 @@ dependencies = [
 
 [[package]]
 name = "tx-tui"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "crossterm",
