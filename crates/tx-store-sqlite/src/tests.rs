@@ -247,6 +247,64 @@ fn delete_finished_tx_before_drops_only_older_finished_rows() {
 }
 
 #[test]
+fn the_text_limit_drops_the_oldest_finished_txs_and_keeps_staged_ones() {
+    let path = temp_db_path("finished_text");
+    let mut store = SqliteStore::open(&path).expect("open");
+    let mut snapshot = seeded_snapshot(5);
+    for record in &mut snapshot.tx_log {
+        // Two bytes for each character: the limit counts bytes.
+        record.diff = "é".repeat(50);
+    }
+    for record in &mut snapshot.tx_log[1..] {
+        record.status = TxStatus::Committed;
+    }
+    store.save_snapshot(&snapshot).expect("save");
+    let ids = |store: &SqliteStore| -> Vec<u64> {
+        let loaded = store.load_snapshot(LogDetail::Full).expect("load");
+        let log = loaded.expect("snapshot exists").tx_log;
+        log.iter().map(|record| record.id).collect()
+    };
+
+    drop_old_finished_text(&store.conn, 400).expect("all four fit");
+    assert_eq!(ids(&store), [1, 2, 3, 4, 5]);
+
+    drop_old_finished_text(&store.conn, 399).expect("three fit");
+    assert_eq!(ids(&store), [1, 3, 4, 5], "tx 1 is staged");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn reclaim_space_rewrites_only_a_large_and_mostly_free_file() {
+    let path = temp_db_path("reclaim");
+    let store = SqliteStore::open(&path).expect("open");
+    let pages = || -> i64 {
+        store
+            .conn
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .expect("page count")
+    };
+    let insert = "INSERT INTO events (seq, frame_json, at_ms) VALUES (1, zeroblob(1000000), 0);";
+    store.conn.execute_batch(insert).expect("insert");
+    let full = pages();
+    store.reclaim_space_above(0).expect("nothing is free");
+    assert_eq!(pages(), full);
+
+    let empty = "DELETE FROM events;";
+    store.conn.execute_batch(empty).expect("empty");
+    store.reclaim_space().expect("the file is small");
+    assert_eq!(pages(), full);
+
+    let writer = Connection::open(&path).expect("second connection");
+    writer.execute_batch("BEGIN IMMEDIATE;").expect("lock");
+    assert!(store.reclaim_space_above(0).is_err(), "a writer is active");
+    writer.execute_batch("ROLLBACK;").expect("unlock");
+
+    store.reclaim_space_above(0).expect("reclaim");
+    assert!(pages() < full / 2, "{} of {full} pages left", pages());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn delete_tx_ids_removes_only_named_rows() {
     let path = temp_db_path("delete_tx_ids");
     let mut store = SqliteStore::open(&path).expect("open");

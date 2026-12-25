@@ -25,6 +25,12 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 /// A clean buffer or a read that no request saved for this long is dropped.
 const IDLE_ROW_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
+/// The script and diff text that finished transactions may keep.
+const FINISHED_TEXT_LIMIT: i64 = 50 * 1024 * 1024;
+
+/// A database file smaller than this is not worth a rewrite.
+const RECLAIM_MIN_BYTES: i64 = 100 * 1024 * 1024;
+
 /// The schema version that `schema.sql` creates.
 const SCHEMA_VERSION: u32 = 15;
 
@@ -52,6 +58,28 @@ impl SqliteStore {
         Ok(self
             .conn
             .query_row("PRAGMA data_version", [], |row| row.get(0))?)
+    }
+
+    /// Give the free pages of a large, mostly empty file back to the disk.
+    /// It does not wait for a lock: it fails while another process writes.
+    pub fn reclaim_space(&self) -> Result<()> {
+        self.reclaim_space_above(RECLAIM_MIN_BYTES)
+    }
+
+    fn reclaim_space_above(&self, min_bytes: i64) -> Result<()> {
+        let pragma = |name: &str| -> Result<i64> {
+            let sql = format!("PRAGMA {name}");
+            Ok(self.conn.query_row(&sql, [], |row| row.get(0))?)
+        };
+        let pages = pragma("page_count")?;
+        let free = pragma("freelist_count")?;
+        if pages * pragma("page_size")? < min_bytes || free <= pages / 2 {
+            return Ok(());
+        }
+        self.conn.busy_timeout(Duration::ZERO)?;
+        let vacuumed = self.conn.execute_batch("VACUUM;");
+        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        vacuumed.context("failed to reclaim free pages")
     }
 
     pub fn load_snapshot(&self, log: LogDetail) -> Result<Option<WorkspaceSnapshot>> {
@@ -315,6 +343,7 @@ fn write_delta(conn: &Connection, delta: &PersistDelta) -> Result<()> {
             "DELETE FROM txs WHERE status != 'staged' AND id < ?1",
             params![before],
         )?;
+        drop_old_finished_text(conn, FINISHED_TEXT_LIMIT)?;
     }
     if !delta.upsert_reads.is_empty() {
         upsert_reads(conn, &delta.upsert_reads)?;
@@ -322,6 +351,21 @@ fn write_delta(conn: &Connection, delta: &PersistDelta) -> Result<()> {
     if !delta.upsert_buffers.is_empty() || !delta.upsert_reads.is_empty() {
         drop_idle_rows(conn, now_ms().saturating_sub(IDLE_ROW_TTL_MS))?;
     }
+    Ok(())
+}
+
+/// Keep the newest finished transactions whose text fits in `limit` bytes.
+/// A staged transaction always stays and does not count.
+fn drop_old_finished_text(conn: &Connection, limit: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM txs WHERE id IN (
+            SELECT id FROM (
+                SELECT id, SUM(octet_length(script) + octet_length(diff))
+                    OVER (ORDER BY id DESC) AS kept_bytes
+                FROM txs WHERE status != 'staged')
+            WHERE kept_bytes > ?1)",
+        params![limit],
+    )?;
     Ok(())
 }
 

@@ -101,7 +101,8 @@ tx diff [path] [--tx <id>] [--by <agent>]
 path. A path that no transaction touched prints `no transactions`.
 Check it before you edit a shared file.
 
-A commit keeps only the newest 1000 transactions.
+A commit keeps only the newest 1000 finished transactions, and at most
+50 MiB of their programs and diffs.
 `diff --tx` fails for a transaction that `.tx/state.db` dropped.
 `diff --by` skips files that a later commit wrote.
 It can still depend on other actors' changes, so check the base before you

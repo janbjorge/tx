@@ -1,6 +1,6 @@
 # ADR-0012: Workspace state lives in .tx/ behind the Store port
 
-Status: Accepted 2026-12-11; revised 2026-12-24
+Status: Accepted 2026-12-11; revised 2026-12-25
 
 ## Context
 
@@ -51,6 +51,14 @@ schema needs no lock, so opens do not wait.
 it in one step. The store refuses a database of any other version, and
 `tx` has no migrations. While `tx` is at 0.x, a schema change needs a new
 `tx init`.
+
+The database must not become a copy of the source tree. It drops idle
+clean buffers after 30 days and keeps the newest 1000 events. It keeps
+the newest 1000 finished transactions, with at most 50 MiB of text. The
+adapter owns the byte limits, because they concern storage and not edits.
+A commit runs `VACUUM` when the file is over 100 MiB and more than half
+free. `VACUUM` does not wait for a lock, and its failure does not fail the
+commit. No limit drops staged work.
 
 `tx-app` defines the `Store` port in `tx` terms, with no SQL types:
 begin a write, begin a read, commit, rollback, load the state or the

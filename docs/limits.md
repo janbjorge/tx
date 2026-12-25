@@ -64,6 +64,14 @@ The file then loads as `@v1`.
 Read the file again before you edit it.
 A file with staged edits never expires.
 
+Old history goes too, so the database stays small.
+`tx` keeps the newest 1000 events.
+A commit keeps the newest 1000 finished transactions, and at most 50 MiB
+of their programs and diffs.
+A commit also shrinks a database file over 100 MiB that is more than half
+empty.
+Staged transactions always stay.
+
 ## Text files and size limits
 
 `tx` edits UTF-8 text lines and has no syntax tree.

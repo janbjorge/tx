@@ -39,7 +39,13 @@ impl LocalSession {
     /// Run `req` in its own transaction against the workspace.
     pub fn send(&mut self, req: Request) -> Result<Response> {
         let files = OsFileStore::new(&self.root).map_err(|err| anyhow!(err))?;
+        let is_commit = matches!(req, Request::Commit { .. });
         let handled = handle(files, &mut self.store, req).map_err(|err| anyhow!(err))?;
+        if is_commit {
+            // The commit is saved. A failure here only leaves the file large
+            // until a later commit.
+            let _ = self.store.reclaim_space();
+        }
         Ok(handled.response)
     }
 }
