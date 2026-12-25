@@ -12,7 +12,12 @@ tx watch
 The left pane is a timeline, newest first: reads, refused programs (`✗`),
 staged transactions, commits (`✓`), and undos (`↶`). The right pane shows
 the diff of the selected transaction, or the reply to a refused program.
+For a peek or an outline, it shows the lines that the agent read.
 Several agents get one line each in a strip.
+
+`tx` does not store the text of a read. The view loads it when you select
+the row. If the file changed after the read, a note above the text gives
+both versions.
 
 Follow one agent:
 

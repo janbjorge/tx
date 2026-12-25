@@ -271,20 +271,15 @@ fn row_body(state: &WatchState, row: &Row, matcher: Option<&Regex>) -> Vec<Span<
             path,
             start,
             end,
+            ..
         } => spans.push(Span::styled(format!("{action} {path}:{start}..{end}"), dim)),
         RowKind::Find { pattern, hits, .. } => {
             spans.push(Span::styled(format!("find '{pattern}' ({hits} hits)"), dim));
         }
-        RowKind::Refused { path, reason } => {
-            let first = reason.lines().next().unwrap_or_default();
-            let first = first.strip_prefix("error: ").unwrap_or(first);
-            let text = if path.is_empty() {
-                format!("✗ {first}")
-            } else {
-                format!("✗ {path} {first}")
-            };
-            spans.push(Span::styled(text, Style::default().fg(Color::Red)));
-        }
+        RowKind::Refused { path, reason } => spans.push(Span::styled(
+            refusal_label(path, reason),
+            Style::default().fg(Color::Red),
+        )),
         RowKind::Action {
             verb,
             target,
@@ -314,6 +309,17 @@ fn row_body(state: &WatchState, row: &Row, matcher: Option<&Regex>) -> Vec<Span<
         )),
     }
     spans
+}
+
+/// The first line of a refusal, for its timeline row.
+fn refusal_label(path: &str, reason: &str) -> String {
+    let first = reason.lines().next().unwrap_or_default();
+    let first = first.strip_prefix("error: ").unwrap_or(first);
+    if path.is_empty() {
+        format!("✗ {first}")
+    } else {
+        format!("✗ {path} {first}")
+    }
 }
 
 fn render_timeline(frame: &mut ratatui::Frame, area: Rect, state: &mut WatchState) {
@@ -472,14 +478,14 @@ fn refusal_lines(state: &WatchState, path: &str, reason: &str) -> Vec<Line<'stat
     lines
 }
 
-// shortcut: the detail pane does not scroll, so a refusal longer than the
-// pane is cut at its bottom; add a scroll offset if that shows up in use.
+// shortcut: only the text of a read scrolls here, so a refusal longer than
+// the pane is cut at its bottom; scroll it too if that shows up in use.
 #[allow(clippy::too_many_lines)] // one arm for each kind of row
 fn render_detail_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState) {
     let Some(row) = state.rows.get(state.row_sel) else {
         return;
     };
-    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut lines: Vec<Line<'_>> = Vec::new();
     let kind = match &row.kind {
         RowKind::Tx(id) => {
             lines.push(Line::from(format!(
@@ -492,8 +498,14 @@ fn render_detail_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState
             path,
             start,
             end,
+            ..
         } => {
-            lines.push(Line::from(format!("{action} {path} lines {start}..{end}")));
+            if let Some(read) = state.shown_read() {
+                let page = read.lines.iter().skip(read.scroll).take(state.diff_height);
+                lines.extend(page.map(|line| Line::from(line.as_str())));
+            } else {
+                lines.push(Line::from(format!("{action} {path} lines {start}..{end}")));
+            }
             action.as_str()
         }
         RowKind::Find {
@@ -544,11 +556,15 @@ fn render_detail_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState
             long_age(state.now_ms.saturating_sub(row.at_ms))
         )
     };
-    let detail = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+    let mut detail = Paragraph::new(lines).block(
         Block::default()
             .borders(Borders::ALL)
             .border_style(pane_border_style(state.focus == FocusPane::Diff))
             .title(format!(" {kind} · {}{when} ", row.actor)),
     );
+    // Code does not wrap, as in the diff pane: one line is one scroll step.
+    if state.shown_read().is_none() {
+        detail = detail.wrap(Wrap { trim: false });
+    }
     frame.render_widget(detail, area);
 }

@@ -330,6 +330,7 @@ impl<S: FileStore> Workspace<S> {
             start: view_start,
             end: view_end,
             action: "peek".into(),
+            version: Some(version),
         }];
         self.record_events(&events);
         (Response::ok(view), events)
@@ -351,56 +352,67 @@ impl<S: FileStore> Workspace<S> {
             Ok(loaded) => loaded,
             Err((code, msg)) => return (Response::err(code, msg), vec![]),
         };
-        let line_count = buf.lines.len();
-        let (start, end, entries) = match line {
-            None => (1, line_count, outline_entries(&buf.lines, 1, line_count)),
-            Some(line) => match outline_block(&buf.lines, line) {
-                Ok(found) => found,
-                Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
-            },
+        let view = match outline_view(buf, line) {
+            Ok(view) => view,
+            Err(err) => return (Response::err(3, format!("{err}\n")), vec![]),
         };
-        let mut shown = Vec::new();
-        for entry in &entries {
-            if let OutlineEntry::Line(number) = entry {
-                shown.push((*number, *number));
-            }
-        }
-        let range = if line.is_some() {
-            format!("{start}..{end} ")
-        } else {
-            String::new()
-        };
-        let mut out = format!(
-            "{}@v{}  outline {range}({}/{} lines)\n",
-            rel.display(),
-            buf.version,
-            shown.len(),
-            end + 1 - start
-        );
-        for entry in &entries {
-            match *entry {
-                OutlineEntry::Line(number) => {
-                    out.push_str(&buf.numbered_line(number).unwrap_or_default());
-                }
-                OutlineEntry::Fold {
-                    start: from,
-                    end: to,
-                } => {
-                    let _ = writeln!(out, "  ... ({} lines)", to + 1 - from);
-                }
-            }
-        }
         let version = buf.version;
-        self.note_read(actor, &rel, version, &shown);
+        self.note_read(actor, &rel, version, &view.shown);
         let events = vec![Event::Focus {
             actor: actor.to_string(),
             path: rel.display().to_string(),
-            start,
-            end: end.max(start),
+            start: view.start,
+            end: view.end.max(view.start),
             action: "outline".into(),
+            version: Some(version),
         }];
         self.record_events(&events);
-        (Response::ok(out), events)
+        (Response::ok(view.text), events)
+    }
+
+    /// Show lines `start..end`, or their folds, to a person who follows an
+    /// agent. It takes `&self`: a look must not count as a read.
+    // shortcut: folds from line 1 show the whole file, also when the agent
+    // opened the fold at line 1; store the line in the event if that matters.
+    pub(crate) fn show(&self, path: &str, start: usize, end: usize, folds: bool) -> Response {
+        let rel = match resolve_user_path(&self.store, path) {
+            Ok(resolved) => resolved,
+            Err(resp) => return resp,
+        };
+        let buf = match self.current_buffer(&rel) {
+            Ok(current) => current,
+            Err(err) => return Response::err(3, format!("{err}\n")),
+        };
+        let text = if folds {
+            match outline_view(&buf, (start > 1).then_some(start)) {
+                Ok(view) => view.text,
+                Err(err) => return Response::err(3, format!("{err}\n")),
+            }
+        } else {
+            buf.viewport(start, end, 0)
+        };
+        Response::ok_with_data(text, serde_json::json!({ "version": buf.version }))
+    }
+
+    /// The buffer that the next read of `rel` gets, without loading it into
+    /// the workspace. Staged text wins over a disk change.
+    fn current_buffer(&self, rel: &Path) -> Result<Buffer, String> {
+        if let Some(reason) = self.deleted_reason(rel) {
+            return Err(reason);
+        }
+        let held = self.buffers.get(rel);
+        if let Some(buf) = held
+            && buf.is_dirty()
+        {
+            return Ok(buf.clone());
+        }
+        let mut fresh = self.reload_buffer(rel)?;
+        match held {
+            Some(buf) if buf.disk_hash == fresh.disk_hash => return Ok(buf.clone()),
+            Some(_) => {}
+            None => self.jump_past_stale_reads(&mut fresh),
+        }
+        Ok(fresh)
     }
 
     fn check_undo_safe(&self, idx: usize) -> Result<(), Response> {
@@ -1442,6 +1454,60 @@ struct AgentStats {
     first_at_ms: u64,
     last_at_ms: u64,
     files: BTreeSet<String>,
+}
+
+/// An outline as text, with the lines it covers and the lines it shows.
+struct OutlineView {
+    text: String,
+    start: usize,
+    end: usize,
+    shown: Vec<(usize, usize)>,
+}
+
+/// The folds of the whole of `buf`, or of the block at `line`.
+fn outline_view(buf: &Buffer, line: Option<usize>) -> Result<OutlineView, String> {
+    let line_count = buf.lines.len();
+    let (start, end, entries) = match line {
+        None => (1, line_count, outline_entries(&buf.lines, 1, line_count)),
+        Some(line) => outline_block(&buf.lines, line)?,
+    };
+    let mut shown = Vec::new();
+    for entry in &entries {
+        if let OutlineEntry::Line(number) = entry {
+            shown.push((*number, *number));
+        }
+    }
+    let range = if line.is_some() {
+        format!("{start}..{end} ")
+    } else {
+        String::new()
+    };
+    let mut text = format!(
+        "{}@v{}  outline {range}({}/{} lines)\n",
+        buf.rel_path.display(),
+        buf.version,
+        shown.len(),
+        end + 1 - start
+    );
+    for entry in &entries {
+        match *entry {
+            OutlineEntry::Line(number) => {
+                text.push_str(&buf.numbered_line(number).unwrap_or_default());
+            }
+            OutlineEntry::Fold {
+                start: from,
+                end: to,
+            } => {
+                let _ = writeln!(text, "  ... ({} lines)", to + 1 - from);
+            }
+        }
+    }
+    Ok(OutlineView {
+        text,
+        start,
+        end,
+        shown,
+    })
 }
 
 fn validate_peek_range(

@@ -622,7 +622,71 @@ fn read_only_requests() -> Vec<Request> {
             actor: ACTOR.into(),
         },
         Request::Snapshot { limit: 5, by: None },
+        show_all(false),
+        show_all(true),
     ]
+}
+
+fn show_all(folds: bool) -> Request {
+    Request::Show {
+        path: "src/a.txt".into(),
+        start: 1,
+        end: 3,
+        folds,
+    }
+}
+
+/// The version that the last stored focus event names.
+fn focus_version(root: &TempRoot) -> u64 {
+    let events = root.store().stamped_events_after(0).expect("events");
+    let Some(last) = events.expect("no gap").pop() else {
+        panic!("no event");
+    };
+    let Event::Focus { version, .. } = last.event else {
+        panic!("not a focus event: {:?}", last.event);
+    };
+    version.expect("a new event has a version")
+}
+
+#[test]
+fn show_repeats_a_read_and_names_a_new_version_after_a_change() {
+    let root = TempRoot::new("show");
+    let outline = Request::Outline {
+        path: "src/a.txt".into(),
+        line: None,
+        actor: ACTOR.into(),
+    };
+    for (read, folds) in [(peek_all(ACTOR), false), (outline, true)] {
+        let seen = root.run(read);
+        let shown = root.run(show_all(folds));
+        assert_eq!(shown.output, seen.output);
+        assert_eq!(shown.data.expect("data")["version"], focus_version(&root));
+    }
+    let seen = focus_version(&root);
+
+    // Another program writes the file. No request has loaded it yet.
+    fs::write(root.dir.join("src/a.txt"), "other\n").expect("write");
+    for _ in 0..2 {
+        let shown = root.run(show_all(false));
+        assert!(shown.output.contains("1|other\n"), "{}", shown.output);
+        assert_ne!(shown.data.expect("data")["version"], seen);
+    }
+}
+
+#[test]
+fn show_gives_staged_text_and_refuses_a_missing_file() {
+    let root = staged_root("show-staged");
+    let shown = root.run(show_all(false));
+    assert!(shown.output.contains("2|BETA\n"), "{}", shown.output);
+    assert_eq!(root.disk(), ORIGINAL);
+
+    let missing = root.run(Request::Show {
+        path: "src/none.txt".into(),
+        start: 1,
+        end: 1,
+        folds: false,
+    });
+    assert_eq!(missing.exit_code, 3, "{}", missing.output);
 }
 
 fn writing_requests() -> Vec<Request> {

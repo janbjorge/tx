@@ -1,4 +1,4 @@
-use crate::{BACKLOG_EVENTS, MAX_WATCH_TXS, WatchState};
+use crate::{BACKLOG_EVENTS, MAX_WATCH_TXS, ReadText, RowKind, WatchState};
 use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -46,6 +46,59 @@ pub(crate) async fn load_snapshot(root: &Path, filter: Option<&str>) -> Result<W
         .ok_or_else(|| anyhow!("snapshot response missing data"))?;
     let view: WorkspaceView = serde_json::from_value(data)?;
     Ok(view)
+}
+
+/// Load the text of the selected peek or outline. It loads one time for
+/// each selection, so the text stays still while a person reads it.
+pub(crate) async fn load_read_text(root: &Path, state: &mut WatchState) {
+    if state.shown_read().is_some() {
+        return;
+    }
+    state.read_text = None;
+    let Some(of) = state.rows.get(state.row_sel).map(|row| row.kind.clone()) else {
+        return;
+    };
+    let RowKind::Focus {
+        action,
+        path,
+        start,
+        end,
+        version,
+    } = &of
+    else {
+        return;
+    };
+    let show = Request::Show {
+        path: path.clone(),
+        start: *start,
+        end: *end,
+        folds: action == "outline",
+    };
+    let lines = match request(root, show).await {
+        Ok(resp) => read_lines(&resp, *version),
+        Err(err) => vec![format!("request failed: {err}")],
+    };
+    state.read_text = Some(ReadText {
+        of,
+        lines,
+        scroll: 0,
+    });
+}
+
+/// The lines of a `Show` reply, below a note when the file is no longer at
+/// the version `seen` that the agent read.
+fn read_lines(resp: &Response, seen: Option<u64>) -> Vec<String> {
+    let now = resp.data.as_ref().and_then(|data| data["version"].as_u64());
+    let mut lines = Vec::new();
+    if let (Some(seen), Some(now)) = (seen, now)
+        && seen != now
+    {
+        lines.push(format!(
+            "changed since this read: the agent saw v{seen}, this is v{now}"
+        ));
+    }
+    lines.extend(resp.output.lines().map(str::to_string));
+    lines
 }
 
 /// Run `read` on `feed`, the kept connection, off the async runtime.
@@ -307,6 +360,44 @@ LINE2
 
     fn remove_root(root: &Path) {
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_selected_peek_shows_its_text_and_a_later_change() {
+        let root = temp_root("read-text");
+        let peek = Request::Peek {
+            path: "app.rs".into(),
+            start: Some(2),
+            end: Some(2),
+            block: None,
+            actor: "alice".into(),
+        };
+        let resp = request(&root, peek).await.expect("peek");
+        assert_eq!(resp.exit_code, 0, "{}", resp.output);
+        let (view, backlog) = load_view(&root, None, &mut None).await.expect("view");
+        let seq = view.state_seq;
+        let mut state = sample_state_for_tests();
+        state.apply_snapshot(view, &backlog);
+
+        load_read_text(&root, &mut state).await;
+        let shown = state.shown_read().expect("text").lines.clone();
+        assert_eq!(shown, ["app.rs@v1  2..2 (1/2 lines)", "2|line2"]);
+
+        let resp = request(&root, uppercase_line2_exec()).await.expect("exec");
+        assert_eq!(resp.exit_code, 0, "{}", resp.output);
+        load_read_text(&root, &mut state).await;
+        let still = &state.shown_read().expect("text").lines;
+        assert_eq!(*still, shown, "a loaded text does not move");
+
+        state.read_text = None;
+        load_read_text(&root, &mut state).await;
+        let later = &state.shown_read().expect("text").lines;
+        assert!(later[0].starts_with("changed since this read"), "{later:?}");
+        assert_eq!(later[2], "2|LINE2");
+
+        let after = load_snapshot(&root, None).await.expect("snapshot");
+        assert_eq!(after.state_seq, seq + 1, "only the exec left an event");
+        remove_root(&root);
     }
 
     #[tokio::test(flavor = "current_thread")]

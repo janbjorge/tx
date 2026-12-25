@@ -25,6 +25,14 @@ pub enum Request {
         line: Option<usize>,
         actor: String,
     },
+    /// The text of an earlier peek, or outline with `folds`, as it is now.
+    /// It records no read and no event. The reply data holds the version.
+    Show {
+        path: String,
+        start: usize,
+        end: usize,
+        folds: bool,
+    },
     /// List files as `path@vN`, sorted, one per line. Exit 1 when none.
     Ls {
         paths: Vec<String>,
@@ -141,6 +149,9 @@ pub enum Event {
         start: usize,
         end: usize,
         action: String,
+        /// The file version that the actor saw. Older rows have none.
+        #[serde(default)]
+        version: Option<u64>,
     },
     /// A `tx find` and the number of hits it printed.
     Find {

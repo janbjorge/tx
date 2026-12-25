@@ -1,6 +1,6 @@
 # ADR-0009: Client reconnect recovers state from sequenced snapshots
 
-Status: Accepted 2026-12-09; revised 2026-12-24
+Status: Accepted 2026-12-09; revised 2026-12-25
 
 ## Context
 
@@ -40,6 +40,10 @@ own UI and recover through sequenced snapshots.
    same, no other connection has committed, so it skips the read.
    After a gap or a failed read, it loads a complete snapshot instead.
    The view then keeps its selection, search, and filters.
+6. A focus event names a file, its lines, and its version, but holds no
+   text. `Request::Show` gives the current text of those lines and its
+   version. It records no read and no event. A stored copy would turn the
+   event log into a copy of the source tree.
 
 Rejected alternatives:
 

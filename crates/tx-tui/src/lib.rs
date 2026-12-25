@@ -18,7 +18,7 @@ use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wra
 use regex::{Regex, RegexBuilder};
 use render::render_ui;
 use search::compile_search;
-use session::{SyncMessage, load_view, spawn_sync_worker};
+use session::{SyncMessage, load_read_text, load_view, spawn_sync_worker};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -144,6 +144,7 @@ enum RowKind {
         path: String,
         start: usize,
         end: usize,
+        version: Option<u64>,
     },
     Find {
         pattern: String,
@@ -199,6 +200,7 @@ impl Row {
                 start,
                 end,
                 action,
+                version,
             } => (
                 actor,
                 RowKind::Focus {
@@ -206,6 +208,7 @@ impl Row {
                     path: path.clone(),
                     start: *start,
                     end: *end,
+                    version: *version,
                 },
             ),
             Event::Find {
@@ -273,6 +276,14 @@ impl Row {
             kind,
         })
     }
+}
+
+/// The text behind the peek or outline row `of`, loaded when it is selected.
+#[derive(Debug)]
+struct ReadText {
+    of: RowKind,
+    lines: Vec<String>,
+    scroll: usize,
 }
 
 /// The timeline of a snapshot, newest first: a row for each event of
@@ -360,6 +371,7 @@ struct WatchState {
     script_view: ScriptView,
     connection: ConnectionState,
     pending: Option<Request>,
+    read_text: Option<ReadText>,
 }
 
 impl WatchState {
@@ -623,8 +635,36 @@ impl WatchState {
         total.saturating_sub(visible)
     }
 
+    /// The loaded text of the selected row, if that row is a read.
+    fn shown_read(&self) -> Option<&ReadText> {
+        let row = self.rows.get(self.row_sel)?;
+        self.read_text.as_ref().filter(|read| read.of == row.kind)
+    }
+
+    /// Scroll the text of a selected read to line `top`, or to its last
+    /// page. False when the right pane shows something else.
+    fn scroll_read_to(&mut self, top: usize) -> bool {
+        let Some(shown) = self.shown_read() else {
+            return false;
+        };
+        let last_page = shown.lines.len().saturating_sub(self.diff_height.max(1));
+        let next = top.min(last_page);
+        if next > 0 {
+            self.follow = false;
+        }
+        if let Some(read) = self.read_text.as_mut() {
+            read.scroll = next;
+        }
+        true
+    }
+
+    fn read_scroll(&self) -> usize {
+        self.shown_read().map_or(0, |read| read.scroll)
+    }
+
     fn scroll_diff_down(&mut self, amount: usize) {
         if !self.row_is_tx() {
+            self.scroll_read_to(self.read_scroll().saturating_add(amount));
             return;
         }
         let max_scroll = self.max_diff_scroll();
@@ -640,6 +680,7 @@ impl WatchState {
 
     fn scroll_diff_up(&mut self, amount: usize) {
         if !self.row_is_tx() {
+            self.scroll_read_to(self.read_scroll().saturating_sub(amount));
             return;
         }
         let next = self.scroll.saturating_sub(amount);
@@ -749,6 +790,9 @@ impl WatchState {
                 self.select_row(first);
             }
             FocusPane::Diff => {
+                if self.scroll_read_to(0) {
+                    return;
+                }
                 self.scroll = 0;
                 self.sync_selected_from_scroll();
             }
@@ -767,6 +811,9 @@ impl WatchState {
                 }
             }
             FocusPane::Diff => {
+                if self.scroll_read_to(usize::MAX) {
+                    return;
+                }
                 self.scroll = self.max_diff_scroll();
                 if self.scroll > 0 {
                     self.follow = false;
@@ -859,6 +906,7 @@ impl WatchState {
             script_view: ScriptView::Hidden,
             connection: ConnectionState::Connected,
             pending: None,
+            read_text: None,
         }
     }
 }
@@ -1051,6 +1099,7 @@ async fn watch_loop(
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         if dirty {
+            load_read_text(root, state).await;
             // Synchronized updates batch the frame atomically in terminals that support DEC 2026.
             queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
             let draw_res = terminal.draw(|frame| render_ui(frame, state)).map(|_| ());
@@ -1233,6 +1282,7 @@ mod tests {
             script_view: ScriptView::Hidden,
             connection: ConnectionState::Connected,
             pending: None,
+            read_text: None,
         }
     }
 
@@ -1251,6 +1301,7 @@ mod tests {
             start: 1,
             end: 5,
             action: "peek".into(),
+            version: Some(1),
         }
     }
 
@@ -1901,6 +1952,7 @@ mod tests {
             Event::Focus {
                 actor: "alice-2".into(),
                 path: "src/lib.rs".into(),
+                version: None,
                 start: 1,
                 end: 5,
                 action: "peek".into(),
@@ -1916,6 +1968,7 @@ mod tests {
             Event::Focus {
                 actor: "bob".into(),
                 path: "src/alice.rs".into(),
+                version: None,
                 start: 1,
                 end: 5,
                 action: "peek".into(),
@@ -1950,6 +2003,7 @@ mod tests {
             Event::Focus {
                 actor: "alice".into(),
                 path: "src/lib.rs".into(),
+                version: None,
                 start: 1,
                 end: 5,
                 action: "peek".into(),
@@ -2071,6 +2125,54 @@ mod tests {
                 cell.symbol()
             );
         }
+    }
+
+    #[test]
+    fn a_selected_read_scrolls_and_stops_follow_mode() {
+        let mut state = sample_state(None, true);
+        apply(&mut state, peek_event("alice"));
+        state.scroll_diff_down(1);
+        assert!(state.follow, "no text is loaded, so nothing scrolls");
+
+        state.read_text = Some(ReadText {
+            of: state.rows[0].kind.clone(),
+            lines: (1..=30).map(|number| format!("{number}|text")).collect(),
+            scroll: 0,
+        });
+        state.scroll_diff_up(1);
+        assert!(state.follow);
+        state.scroll_diff_down(15);
+        assert_eq!(state.read_scroll(), 15);
+        assert!(!state.follow);
+        state.focus = FocusPane::Diff;
+        state.jump_bottom();
+        assert_eq!(state.read_scroll(), 20, "the last page stays full");
+        state.jump_top();
+        assert_eq!(state.read_scroll(), 0);
+
+        apply(&mut state, refusal("two lines match"));
+        state.select_row(0);
+        assert!(state.shown_read().is_none(), "the text is of another row");
+    }
+
+    #[test]
+    fn the_right_pane_draws_a_selected_read_from_its_scroll_line() {
+        let mut state = sample_state(None, true);
+        apply(&mut state, peek_event("alice"));
+        state.read_text = Some(ReadText {
+            of: state.rows[0].kind.clone(),
+            lines: vec!["first line".into(), "    second line".into()],
+            scroll: 1,
+        });
+        let mut terminal =
+            Terminal::new(ratatui::backend::TestBackend::new(120, 20)).expect("test terminal");
+        terminal
+            .draw(|frame| render::render_ui(frame, &mut state))
+            .expect("draw");
+        let cells = &terminal.backend().buffer().content;
+        let screen: String = cells.iter().map(ratatui::buffer::Cell::symbol).collect();
+        assert!(screen.contains("│    second line"), "{screen}");
+        assert!(!screen.contains("first line"), "{screen}");
     }
 
     #[test]

@@ -42,6 +42,7 @@ fn is_read_only(req: &Request) -> bool {
         | Request::Diff { .. }
         | Request::StagedFiles { .. }
         | Request::Ls { .. }
+        | Request::Show { .. }
         | Request::Snapshot { .. } => true,
         // Peek records focus. Find may record a read or a dropped buffer, so
         // `handle` runs it in a read transaction first.
@@ -314,7 +315,9 @@ fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>>
         | Request::Ls { .. }
         | Request::StagedFiles { .. }
         | Request::Status { .. } => Vec::new(),
-        Request::Peek { path, .. } | Request::Outline { path, .. } => vec![path.clone()],
+        Request::Peek { path, .. } | Request::Outline { path, .. } | Request::Show { path, .. } => {
+            vec![path.clone()]
+        }
         Request::Diff { path, .. } => path.iter().cloned().collect(),
         Request::Commit { paths, .. } => paths.clone(),
         // A program that does not parse fails before it reads a buffer.
@@ -592,6 +595,12 @@ fn apply_read_only_request<F: FileStore>(ws: &Workspace<F>, req: Request) -> Res
         Request::Agents { json } => ws.agents(json),
         Request::Diff { path, tx_id, by } => ws.diff(path.as_deref(), tx_id, by.as_deref()),
         Request::StagedFiles { actor } => ws.staged_files(&actor),
+        Request::Show {
+            path,
+            start,
+            end,
+            folds,
+        } => ws.show(&path, start, end, folds),
         Request::Snapshot { limit, by } => snapshot_reply(ws, limit, by.as_deref()),
         _ => unreachable!("apply_request routes every other request"),
     }
