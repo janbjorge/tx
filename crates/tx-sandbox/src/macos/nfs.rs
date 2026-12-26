@@ -115,8 +115,9 @@ pub(super) fn setattr(set: &sattr3) -> SetAttr {
     mapped
 }
 
-/// macOS stores extended attributes of an NFS file in a `._name` file. Hiding
-/// them keeps the repository free of copies that no one asked for.
+/// macOS stores extended attributes of an NFS file in a `._name` file. A
+/// listing leaves it out, because no one asked for it. The client can still
+/// make it: a copy of a file fails when its attributes cannot be written.
 pub(super) fn is_apple_double(name: &str) -> bool {
     name.starts_with("._")
 }
@@ -174,21 +175,9 @@ impl Nfs {
         self.overlay.path(id.as_u64()).map_err(status)
     }
 
-    /// Path of an entry that exists, or can exist. Hidden names are absent.
-    fn existing(&self, dir: &Handle, name: &filename3<'_>) -> Reply<String> {
-        let text = plain(name)?;
-        if is_apple_double(text) {
-            return Err(nfsstat3::NFS3ERR_NOENT);
-        }
-        Ok(join(&self.path(dir)?, text))
-    }
-
-    /// Path of an entry to create. Hidden names cannot be created.
-    fn fresh(&self, dir: &Handle, name: &filename3<'_>) -> Reply<String> {
-        if is_apple_double(plain(name)?) {
-            return Err(nfsstat3::NFS3ERR_NOTSUPP);
-        }
-        self.existing(dir, name)
+    /// Path of an entry that exists, or can exist.
+    fn entry(&self, dir: &Handle, name: &filename3<'_>) -> Reply<String> {
+        Ok(join(&self.path(dir)?, plain(name)?))
     }
 
     /// Applies the attributes a create or mkdir carried beyond its mode.
@@ -249,13 +238,9 @@ impl NfsReadFileSystem for Nfs {
     }
 
     async fn lookup(&self, dirid: &Handle, filename: &filename3<'_>) -> Reply<Handle> {
-        let text = utf8(filename)?;
-        if is_apple_double(text) {
-            return Err(nfsstat3::NFS3ERR_NOENT);
-        }
         let path = self
             .overlay
-            .lookup(&self.path(dirid)?, text)
+            .lookup(&self.path(dirid)?, utf8(filename)?)
             .map_err(status)?;
         Ok(self.overlay.id(&path).into())
     }
@@ -325,7 +310,7 @@ impl NfsFileSystem for Nfs {
         filename: &filename3<'_>,
         attr: sattr3,
     ) -> Reply<(Handle, fattr3)> {
-        let path = self.fresh(dirid, filename)?;
+        let path = self.entry(dirid, filename)?;
         let set = setattr(&attr);
         // UNCHECKED create: an existing file gets the attributes (a truncate, usually).
         let existing = self.overlay.getattr(&path);
@@ -349,7 +334,7 @@ impl NfsFileSystem for Nfs {
         filename: &filename3<'_>,
         _createverf: createverf3,
     ) -> Reply<Handle> {
-        let path = self.fresh(dirid, filename)?;
+        let path = self.entry(dirid, filename)?;
         let made = self
             .overlay
             .create(&path, DEFAULT_FILE_MODE)
@@ -363,7 +348,7 @@ impl NfsFileSystem for Nfs {
         dirname: &filename3<'_>,
         attr: sattr3,
     ) -> Reply<(Handle, fattr3)> {
-        let path = self.fresh(dirid, dirname)?;
+        let path = self.entry(dirid, dirname)?;
         let set = setattr(&attr);
         let made = self
             .overlay
@@ -375,7 +360,7 @@ impl NfsFileSystem for Nfs {
 
     // The server routes both REMOVE and RMDIR here.
     async fn remove(&self, dirid: &Handle, filename: &filename3<'_>) -> Reply<()> {
-        let path = self.existing(dirid, filename)?;
+        let path = self.entry(dirid, filename)?;
         let found = self.overlay.getattr(&path).map_err(status)?;
         let done = if found.kind == Kind::Dir {
             self.overlay.rmdir(&path)
@@ -392,8 +377,8 @@ impl NfsFileSystem for Nfs {
         to_dirid: &Handle,
         to_filename: &filename3<'name>,
     ) -> Reply<()> {
-        let from = self.existing(from_dirid, from_filename)?;
-        let to = self.fresh(to_dirid, to_filename)?;
+        let from = self.entry(from_dirid, from_filename)?;
+        let to = self.entry(to_dirid, to_filename)?;
         self.overlay.rename(&from, &to).map_err(status)
     }
 
@@ -404,7 +389,7 @@ impl NfsFileSystem for Nfs {
         symlink: &nfspath3<'name>,
         _attr: &sattr3,
     ) -> Reply<(Handle, fattr3)> {
-        let path = self.fresh(dirid, linkname)?;
+        let path = self.entry(dirid, linkname)?;
         let made = self
             .overlay
             .symlink(&path, symlink.as_ref())

@@ -254,6 +254,25 @@ fn writes_in_the_view_never_reach_the_disk() {
 
 #[test]
 #[ignore = "mounts an NFS view: run through just run-e2e"]
+fn a_file_keeps_its_extended_attributes_when_it_is_copied_into_the_view() {
+    let repo = repo("xattr");
+    let tagged = repo.out.join("tagged.txt");
+    put(&tagged, "text\n");
+    run_ok(
+        &repo.out,
+        "xattr",
+        &["-w", "user.demo", "kept", "tagged.txt"],
+    );
+    let script = format!(
+        "cp {} docs && test \"$(xattr -p user.demo docs/tagged.txt)\" = kept && \
+         test \"$(ls -A docs | xargs)\" = 'guide.md tagged.txt' && rm -r docs && ! test -e docs",
+        tagged.display()
+    );
+    assert_eq!(run_view(&repo, "xattr", &spec(&[]), &script), Ok(0));
+}
+
+#[test]
+#[ignore = "mounts an NFS view: run through just run-e2e"]
 fn a_removed_file_is_absent_in_the_view_only() {
     let repo = repo("removed");
     let view = |removed: &[&str]| {
