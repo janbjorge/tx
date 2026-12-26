@@ -37,7 +37,8 @@ pub(crate) fn refuse_symlinks(root: &Path, agent: &str) -> Result<(), String> {
         let mut seen = root.to_path_buf();
         for part in path.components() {
             seen.push(part);
-            if fs::symlink_metadata(&seen).is_ok_and(|meta| meta.is_symlink()) {
+            // Not the metadata: the dead mount of a killed run answers after 8 s.
+            if fs::read_link(&seen).is_ok() {
                 return Err(format!("{} is a symlink: delete it", seen.display()));
             }
         }

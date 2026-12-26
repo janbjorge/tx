@@ -137,7 +137,8 @@ Otherwise,
 `tx run` has platform limits:
 
 - On macOS, the command's writes stay in memory, up to 4 GiB.
-- On macOS, a crash leaves the mount for 8 to 30 s, with I/O errors.
+- On macOS, a crash leaves the mount for 8 to 30 s, with I/O errors. The next
+  run of that agent can wait about 9 s for it.
 - On Linux, the command writes to disk only in the build cache, and in
   `registry`, `git`, and `.package-cache` of the cargo home.
 - On Linux, `tx run` refuses a `CARGO_TARGET_DIR` directory that holds the
