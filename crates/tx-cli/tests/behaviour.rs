@@ -630,8 +630,11 @@ fn tx_dropped_by_the_log_cap_does_not_stay_staged() {
     let repo = Repo::new("log-cap");
     repo.write("a.txt", "start\n");
     repo.write("b.txt", "start\n");
-    let oldest = repo.exec("bot-a", &append_x("a.txt"));
-    assert_eq!(oldest.status.code(), Some(0), "{}", text(&oldest));
+    repo.write("c.txt", "start\n");
+    for path in ["a.txt", "c.txt"] {
+        let oldest = repo.exec("bot-a", &append_x(path));
+        assert_eq!(oldest.status.code(), Some(0), "{}", text(&oldest));
+    }
 
     // Appends to b.txt need no version, so the processes can run at once.
     let workers = 8;
@@ -653,6 +656,8 @@ fn tx_dropped_by_the_log_cap_does_not_stay_staged() {
         "COMMITTED 1 files: a.txt\n"
     );
     assert_eq!(repo.read("a.txt"), "start\nx\n");
+    // The same for an undo.
+    assert_eq!(repo.ok("bot-a", &["undo", "2"]), "UNDONE tx#2\n");
 
     let status = repo.ok("bot-a", &["status"]);
     assert!(status.ends_with("dirty: 0  staged_tx: 0\n"), "{status}");

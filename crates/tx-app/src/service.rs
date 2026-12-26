@@ -361,6 +361,9 @@ fn undo_delta<F: FileStore>(ws: &Workspace<F>, events: &[Event], exit_code: i32)
             continue;
         };
         let Some(record) = ws.tx_record(*tx_id) else {
+            // Dropped from the log by the cap in this request; it is undone.
+            // `record_reloaded_buffers` saves its buffers.
+            delta.delete_tx_ids.insert(*tx_id);
             continue;
         };
         delta.upsert_tx_log.insert(record.id, record.clone());
