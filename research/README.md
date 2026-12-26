@@ -49,6 +49,9 @@ explosion or CRDT complexity. `docs/adr/` holds the settled decisions.
 - [Edit bypass scan](BYPASS_SCAN_2026-12-10.md): what 5,623 scripts
   changed when agents edited files outside `tx`. It is the evidence for
   `region`.
+- [Token hot-spots](bench/2026-12-26-tool-tokens/README.md): where coding
+  agents spend tokens and where their tools fail, from public sessions of
+  52 agent configurations.
 - [Call notation trials](CALL_NOTATION_2026-12-22.md): Haiku and Sonnet runs
   that compare the pipe notation with a form that looks like Python.
 - [AGENT_NOTATIONS.md](AGENT_NOTATIONS.md): findings on how language

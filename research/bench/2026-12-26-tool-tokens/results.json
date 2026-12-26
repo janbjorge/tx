@@ -1,0 +1,2298 @@
+{
+ "overall": [
+  {
+   "sessions": 29205,
+   "configs": 52,
+   "tasks": 423,
+   "calls": 2284103,
+   "median_turns": 56.0
+  }
+ ],
+ "components": [
+  {
+   "part": "read results",
+   "share": 0.3053390806155356,
+   "low": 0.23654654795451108,
+   "high": 0.38688787435708266
+  },
+  {
+   "part": "hidden reasoning",
+   "share": 0.0846004253897166,
+   "low": 0.014799879002530693,
+   "high": 0.1730707118950369
+  },
+  {
+   "part": "visible prose",
+   "share": 0.07621949342585672,
+   "low": 0.015150813719008675,
+   "high": 0.23183784574422311
+  },
+  {
+   "part": "search results",
+   "share": 0.06054408779108656,
+   "low": 0.03307649052132806,
+   "high": 0.14004717207094491
+  },
+  {
+   "part": "task and system prompt",
+   "share": 0.05495051420140888,
+   "low": 0.027611199167196676,
+   "high": 0.07622829284126893
+  },
+  {
+   "part": "edit calls",
+   "share": 0.054586938812149155,
+   "low": 0.03413971360885069,
+   "high": 0.0981268973924474
+  },
+  {
+   "part": "scratch calls",
+   "share": 0.05248471224984881,
+   "low": 0.02333341964231497,
+   "high": 0.1129898650453568
+  },
+  {
+   "part": "scratch results",
+   "share": 0.046966417752244166,
+   "low": 0.006922608494132424,
+   "high": 0.07065712960412007
+  },
+  {
+   "part": "test results",
+   "share": 0.03804898035343013,
+   "low": 0.01916512740672963,
+   "high": 0.0641419516224735
+  },
+  {
+   "part": "list results",
+   "share": 0.03155484850594918,
+   "low": 0.018061602537641778,
+   "high": 0.05293615773008642
+  },
+  {
+   "part": "edit results",
+   "share": 0.028320287186849914,
+   "low": 0.002620361293278378,
+   "high": 0.06311144505820863
+  },
+  {
+   "part": "git results",
+   "share": 0.022529867062928824,
+   "low": 0.009751830719494571,
+   "high": 0.0418212216642073
+  },
+  {
+   "part": "read calls",
+   "share": 0.012117483781741191,
+   "low": 0.0083481030477909,
+   "high": 0.015582866607883841
+  },
+  {
+   "part": "search calls",
+   "share": 0.01034017958496512,
+   "low": 0.007112964284179962,
+   "high": 0.01996593622979701
+  },
+  {
+   "part": "build results",
+   "share": 0.005135930453181034,
+   "low": 2.249019534602693e-05,
+   "high": 0.017848167640590638
+  },
+  {
+   "part": "test calls",
+   "share": 0.005006462950303939,
+   "low": 0.0024349968870424803,
+   "high": 0.00908331911878874
+  },
+  {
+   "part": "list calls",
+   "share": 0.0028396400408142227,
+   "low": 0.0014819700940070094,
+   "high": 0.005030941398277044
+  },
+  {
+   "part": "other calls",
+   "share": 0.001863980223704001,
+   "low": 0.0007847502246994662,
+   "high": 0.004612752744794722
+  },
+  {
+   "part": "git calls",
+   "share": 0.0017811937013357383,
+   "low": 0.0008328041463432083,
+   "high": 0.003501224730646854
+  },
+  {
+   "part": "other results",
+   "share": 0.001775978646087306,
+   "low": 0.0007448867764648375,
+   "high": 0.008851772569781135
+  },
+  {
+   "part": "setup results",
+   "share": 0.001471923884738958,
+   "low": 0.00037380911715307,
+   "high": 0.007171524202260933
+  },
+  {
+   "part": "build calls",
+   "share": 0.0007172611848291155,
+   "low": 8.106923741063083e-06,
+   "high": 0.0027468874174681646
+  },
+  {
+   "part": "setup calls",
+   "share": 0.0006992713929617389,
+   "low": 0.00010413918794759442,
+   "high": 0.003430432934312416
+  },
+  {
+   "part": "malformed calls",
+   "share": 0.00048314478174488906,
+   "low": 0.0,
+   "high": 0.005819910118561276
+  },
+  {
+   "part": "malformed results",
+   "share": 4.226868622500997e-05,
+   "low": 2.807362883090457e-07,
+   "high": 0.00029677131767662717
+  }
+ ],
+ "kinds": [
+  {
+   "kind": "read",
+   "call_share": 0.25262631322547147,
+   "written_share": 0.06418811726043047,
+   "read_share": 0.47766970289037214,
+   "tool_cost_share": 0.43479011694133474,
+   "total_cost_share": 0.3155792401512958,
+   "low": 0.25226584875750957,
+   "high": 0.39914979766690883
+  },
+  {
+   "kind": "scratch",
+   "call_share": 0.14841725496994107,
+   "written_share": 0.3417812495647351,
+   "read_share": 0.10046529302032511,
+   "tool_cost_share": 0.1352824009131348,
+   "total_cost_share": 0.10495868985132667,
+   "low": 0.03820617540035336,
+   "high": 0.18932725548936544
+  },
+  {
+   "kind": "edit",
+   "call_share": 0.08946999857076518,
+   "written_share": 0.37544324325962447,
+   "read_share": 0.0589221463863675,
+   "tool_cost_share": 0.12460843718152939,
+   "total_cost_share": 0.08402445664241251,
+   "low": 0.05032914281613824,
+   "high": 0.1485593375241545
+  },
+  {
+   "kind": "search",
+   "call_share": 0.16047757261988838,
+   "written_share": 0.061560366845304096,
+   "read_share": 0.09928744438311758,
+   "tool_cost_share": 0.1096427819988893,
+   "total_cost_share": 0.07477075624290419,
+   "low": 0.04143104801732826,
+   "high": 0.14824318977981954
+  },
+  {
+   "kind": "test",
+   "call_share": 0.10314642239753882,
+   "written_share": 0.03740963958557808,
+   "read_share": 0.11122060919332025,
+   "tool_cost_share": 0.05999028637729999,
+   "total_cost_share": 0.043119955336461076,
+   "low": 0.023230342238301536,
+   "high": 0.06721117043453607
+  },
+  {
+   "kind": "list",
+   "call_share": 0.06259582167655797,
+   "written_share": 0.01427406138590031,
+   "read_share": 0.04382999889588288,
+   "tool_cost_share": 0.04521083219435368,
+   "total_cost_share": 0.03338289156718216,
+   "low": 0.01963989802667902,
+   "high": 0.056374306437368196
+  },
+  {
+   "kind": "git",
+   "call_share": 0.05982341170312379,
+   "written_share": 0.0133510044461581,
+   "read_share": 0.06377453189732057,
+   "tool_cost_share": 0.03319924959532082,
+   "total_cost_share": 0.02430356778515621,
+   "low": 0.010857634840733665,
+   "high": 0.0444675342385033
+  },
+  {
+   "kind": "build",
+   "call_share": 0.020060013336296954,
+   "written_share": 0.006000340975558558,
+   "read_share": 0.011983602034607757,
+   "tool_cost_share": 0.008095627419424573,
+   "total_cost_share": 0.00585319163801015,
+   "low": 5.733653785610643e-05,
+   "high": 0.020595055058058802
+  },
+  {
+   "kind": "other",
+   "call_share": 0.03905452429989974,
+   "written_share": 0.011073179109978681,
+   "read_share": 0.0033105295019769075,
+   "tool_cost_share": 0.005216762584787889,
+   "total_cost_share": 0.0038637649672385206,
+   "low": 0.0017902310554378073,
+   "high": 0.013164522924820234
+  },
+  {
+   "kind": "setup",
+   "call_share": 0.013751527341152096,
+   "written_share": 0.0033352081875866347,
+   "read_share": 0.0023302747252917444,
+   "tool_cost_share": 0.0032725156703654473,
+   "total_cost_share": 0.0025550822585625986,
+   "low": 0.0006080731071844452,
+   "high": 0.009604977556068588
+  },
+  {
+   "kind": "malformed",
+   "call_share": 0.008236087121371699,
+   "written_share": 0.004394458913293775,
+   "read_share": 8.859170334503025e-05,
+   "tool_cost_share": 0.0015537059286505998,
+   "total_cost_share": 0.0012539142098832042,
+   "low": 3.1352776095731036e-06,
+   "high": 0.005965468348639851
+  }
+ ],
+ "groups": [
+  {
+   "grp": "find and read",
+   "share": 0.4703752996737749,
+   "share_strong": 0.5114356117522689,
+   "low": 0.3471410731150729,
+   "high": 0.5400045880430198
+  },
+  {
+   "grp": "no tool: prompt, prose, reasoning",
+   "share": 0.23062611435215521,
+   "share_strong": 0.1964406481985219,
+   "low": 0.13832283953500663,
+   "high": 0.3509203494677905
+  },
+  {
+   "grp": "probe scripts",
+   "share": 0.10495868985132667,
+   "share_strong": 0.07318326637232345,
+   "low": 0.038206175400353364,
+   "high": 0.18932725548936555
+  },
+  {
+   "grp": "edit",
+   "share": 0.08402445664241251,
+   "share_strong": 0.09037882188530512,
+   "low": 0.05032914281613825,
+   "high": 0.1485593375241545
+  },
+  {
+   "grp": "test and build",
+   "share": 0.049746283015861245,
+   "share_strong": 0.04328895595860081,
+   "low": 0.03196724734028824,
+   "high": 0.08727995259158755
+  },
+  {
+   "grp": "git",
+   "share": 0.02430356778515621,
+   "share_strong": 0.037960308199593465,
+   "low": 0.010857634840733665,
+   "high": 0.0444675342385033
+  },
+  {
+   "grp": "other",
+   "share": 0.010386766720838525,
+   "share_strong": 0.011437624059760673,
+   "low": 0.00399744946987855,
+   "high": 0.024771778114466174
+  }
+ ],
+ "harness_edits": [
+  {
+   "source": "commons",
+   "scaffold": "claude-code",
+   "sessions": 27,
+   "reread": 0.16841357559944814,
+   "edit_failed": 0.015441630636195183
+  },
+  {
+   "source": "leaderboard",
+   "scaffold": "claude-code",
+   "sessions": 1984,
+   "reread": 0.12056128767853319,
+   "edit_failed": 0.02671355881472613
+  },
+  {
+   "source": "leaderboard",
+   "scaffold": "swelike",
+   "sessions": 7215,
+   "reread": 0.28083092787731556,
+   "edit_failed": 0.1319863778152992
+  },
+  {
+   "source": "leaderboard",
+   "scaffold": "swelike-py",
+   "sessions": 15376,
+   "reread": 0.341187424435869,
+   "edit_failed": 0.18978441013650585
+  },
+  {
+   "source": "longtail",
+   "scaffold": "swelike",
+   "sessions": 6617,
+   "reread": 0.2943187310866617,
+   "edit_failed": 0.06439353388288192
+  },
+  {
+   "source": "pi",
+   "scaffold": "pi",
+   "sessions": 1167,
+   "reread": 0.19877364356097973,
+   "edit_failed": 0.03037583662261884
+  }
+ ],
+ "read_batches": [
+  {
+   "config": "swelike-py/gpt-54-2026-03-05-medium-tools-2026",
+   "many": 0.27800829875518673,
+   "median_config": 0.01243707759800804
+  },
+  {
+   "config": "swelike-py/gpt-55-2026-04-23-xhigh-tools-2026",
+   "many": 0.2777006708304418,
+   "median_config": 0.01243707759800804
+  },
+  {
+   "config": "swelike-py/gpt-55-2026-04-23-medium-tools-2026",
+   "many": 0.2649746192893401,
+   "median_config": 0.01243707759800804
+  },
+  {
+   "config": "swelike__gpt-5.6-luna-xhigh",
+   "many": 0.18992047433061973,
+   "median_config": 0.01243707759800804
+  },
+  {
+   "config": "swelike__claude-opus-5.5-high",
+   "many": 0.176696542893726,
+   "median_config": 0.01243707759800804
+  },
+  {
+   "config": "swelike__deepseek-v4.1-flash-max",
+   "many": 0.1369899865490958,
+   "median_config": 0.01243707759800804
+  }
+ ],
+ "histogram": [
+  {
+   "bucket": 0,
+   "tokens": "empty",
+   "part_share": 0.05046185694669085,
+   "cost_share": 0.0,
+   "read": 0.0,
+   "search": 0.0,
+   "test": 0.0,
+   "scratch": 0.0,
+   "git": 0.0,
+   "edit": 0.0,
+   "rest": 0.0
+  },
+  {
+   "bucket": 1,
+   "tokens": "1-63",
+   "part_share": 0.2297091823943108,
+   "cost_share": 0.008372833740493732,
+   "read": 0.0006679919500246672,
+   "search": 0.0027096668623669143,
+   "test": 0.0005045279254811221,
+   "scratch": 0.002143554031977816,
+   "git": 0.00026977726024279624,
+   "edit": 0.0004911382240228088,
+   "rest": 0.0015861774863775325
+  },
+  {
+   "bucket": 2,
+   "tokens": "64-127",
+   "part_share": 0.10030426857069004,
+   "cost_share": 0.013960406192636868,
+   "read": 0.0024235918884899037,
+   "search": 0.0040201001610002856,
+   "test": 0.0010102828366097614,
+   "scratch": 0.003622398700156887,
+   "git": 0.0006451955173921131,
+   "edit": 0.00018131508822063496,
+   "rest": 0.0020575220007672777
+  },
+  {
+   "bucket": 3,
+   "tokens": "128-255",
+   "part_share": 0.12696315784374065,
+   "cost_share": 0.03555187697887698,
+   "read": 0.010996995302631696,
+   "search": 0.008501672652559503,
+   "test": 0.0030760185835775663,
+   "scratch": 0.006840797437412666,
+   "git": 0.0018198120752356915,
+   "edit": 0.00033897281468373583,
+   "rest": 0.003977608112776192
+  },
+  {
+   "bucket": 4,
+   "tokens": "256-511",
+   "part_share": 0.13708933445438906,
+   "cost_share": 0.07856582034153765,
+   "read": 0.03177629611787997,
+   "search": 0.015567984347810126,
+   "test": 0.006860081058024988,
+   "scratch": 0.010541609378267655,
+   "git": 0.0048440431910168405,
+   "edit": 0.0005322375673957289,
+   "rest": 0.008443568681142035
+  },
+  {
+   "bucket": 5,
+   "tokens": "512-1023",
+   "part_share": 0.1433027545839992,
+   "cost_share": 0.17236336621068576,
+   "read": 0.0937575953041001,
+   "search": 0.022601623058634574,
+   "test": 0.011442352672103499,
+   "scratch": 0.009444348174610323,
+   "git": 0.008088810556061182,
+   "edit": 0.010782681698174217,
+   "rest": 0.016245954747002214
+  },
+  {
+   "bucket": 6,
+   "tokens": "1024-2047",
+   "part_share": 0.12379654016700702,
+   "cost_share": 0.23569174455480793,
+   "read": 0.1377066068389732,
+   "search": 0.019732975421359614,
+   "test": 0.012016637249206957,
+   "scratch": 0.008439640961872412,
+   "git": 0.009805975019879896,
+   "edit": 0.03451122609904906,
+   "rest": 0.013478682964467036
+  },
+  {
+   "bucket": 7,
+   "tokens": "2048-4095",
+   "part_share": 0.05169808589747358,
+   "cost_share": 0.15464644659035692,
+   "read": 0.09443706597117679,
+   "search": 0.017567915573745936,
+   "test": 0.009913829898288542,
+   "scratch": 0.007499170919722683,
+   "git": 0.008028240975514415,
+   "edit": 0.006500117460628264,
+   "rest": 0.010700105791280168
+  },
+  {
+   "bucket": 8,
+   "tokens": "4096-8191",
+   "part_share": 0.02467614073575802,
+   "cost_share": 0.13354879458752683,
+   "read": 0.0896444789280332,
+   "search": 0.017852278919557676,
+   "test": 0.006713564073949747,
+   "scratch": 0.005473626186365248,
+   "git": 0.004796518898850231,
+   "edit": 0.0005420662792000614,
+   "rest": 0.0085262613015706
+  },
+  {
+   "bucket": 9,
+   "tokens": "8192+",
+   "part_share": 0.011998678405940722,
+   "cost_share": 0.16729871080307737,
+   "read": 0.07654030436659076,
+   "search": 0.024557796278997044,
+   "test": 0.02139572338622806,
+   "scratch": 0.020656434579722684,
+   "git": 0.006929651813955199,
+   "edit": 0.0005863819142534833,
+   "rest": 0.016632418463330165
+  }
+ ],
+ "sizes": [
+  {
+   "kind": "read",
+   "calls": 537831,
+   "p50": 626.0,
+   "p90": 2070.0,
+   "p99": 8798.699999999953
+  },
+  {
+   "kind": "git",
+   "calls": 105767,
+   "p50": 283.0,
+   "p90": 1537.0,
+   "p99": 5095.679999999993
+  },
+  {
+   "kind": "test",
+   "calls": 151922,
+   "p50": 278.0,
+   "p90": 1328.0,
+   "p99": 8031.580000000016
+  },
+  {
+   "kind": "edit",
+   "calls": 130473,
+   "p50": 210.0,
+   "p90": 1302.0,
+   "p99": 2449.0
+  },
+  {
+   "kind": "list",
+   "calls": 100969,
+   "p50": 104.0,
+   "p90": 822.0,
+   "p99": 2916.2799999999697
+  },
+  {
+   "kind": "build",
+   "calls": 25349,
+   "p50": 101.0,
+   "p90": 780.0,
+   "p99": 5747.040000000001
+  },
+  {
+   "kind": "search",
+   "calls": 340745,
+   "p50": 93.0,
+   "p90": 647.0,
+   "p99": 3022.0
+  },
+  {
+   "kind": "setup",
+   "calls": 18215,
+   "p50": 82.0,
+   "p90": 585.6000000000022,
+   "p99": 9765.20000000004
+  },
+  {
+   "kind": "scratch",
+   "calls": 251492,
+   "p50": 84.0,
+   "p90": 494.0,
+   "p99": 3005.0
+  },
+  {
+   "kind": "other",
+   "calls": 63836,
+   "p50": 0.0,
+   "p90": 284.0,
+   "p99": 2105.2000000000116
+  }
+ ],
+ "friction": [
+  {
+   "kind": "edit",
+   "rate": 0.10498463506325362,
+   "low": 0.041858039158158965,
+   "high": 0.1942256301450943,
+   "hidden_by_exit_zero": 0.06380892259866303
+  },
+  {
+   "kind": "build",
+   "rate": 0.04697986577181208,
+   "low": 0.0,
+   "high": 0.46853146853146854,
+   "hidden_by_exit_zero": 0.009848578111535148
+  },
+  {
+   "kind": "other",
+   "rate": 0.038462067963681554,
+   "low": 0.01788914517968462,
+   "high": 0.08730602832753313,
+   "hidden_by_exit_zero": 0.00803825025086314
+  },
+  {
+   "kind": "scratch",
+   "rate": 0.03525698903507851,
+   "low": 0.017955703211517165,
+   "high": 0.09486182202618673,
+   "hidden_by_exit_zero": 0.004154204521998267
+  },
+  {
+   "kind": "setup",
+   "rate": 0.029153386665044592,
+   "low": 0.013870967741935485,
+   "high": 0.1057015555967193,
+   "hidden_by_exit_zero": 0.00720902435380248
+  },
+  {
+   "kind": "list",
+   "rate": 0.026853577355870434,
+   "low": 0.006255955252146268,
+   "high": 0.10198309141590632,
+   "hidden_by_exit_zero": 0.011658337521290554
+  },
+  {
+   "kind": "test",
+   "rate": 0.017405063514900485,
+   "low": 0.008856224518890737,
+   "high": 0.08244770170076372,
+   "hidden_by_exit_zero": 0.0044311487564931955
+  },
+  {
+   "kind": "search",
+   "rate": 0.01191606995261375,
+   "low": 0.0064399806511789,
+   "high": 0.07406739811912222,
+   "hidden_by_exit_zero": 0.007057931829398763
+  },
+  {
+   "kind": "read",
+   "rate": 0.006409921333853466,
+   "low": 0.0022570283718116252,
+   "high": 0.04133637786777272,
+   "hidden_by_exit_zero": 0.0022467798537443126
+  },
+  {
+   "kind": "git",
+   "rate": 0.0031440808258291235,
+   "low": 0.0006691723021976962,
+   "high": 0.05263546455712387,
+   "hidden_by_exit_zero": 0.002089998635557375
+  }
+ ],
+ "friction_kinds": [
+  {
+   "what": "path not found",
+   "calls": 16039,
+   "exit_zero": 7080
+  },
+  {
+   "what": "command not found",
+   "calls": 13344,
+   "exit_zero": 6483
+  },
+  {
+   "what": "edit refused: text outside the open window",
+   "calls": 7895,
+   "exit_zero": 7789
+  },
+  {
+   "what": "edit refused: linter",
+   "calls": 4431,
+   "exit_zero": 4406
+  },
+  {
+   "what": "timeout",
+   "calls": 3698,
+   "exit_zero": 0
+  },
+  {
+   "what": "shell quoting or heredoc",
+   "calls": 2962,
+   "exit_zero": 0
+  },
+  {
+   "what": "shell quoting or pattern",
+   "calls": 2554,
+   "exit_zero": 422
+  },
+  {
+   "what": "edit script failed",
+   "calls": 2278,
+   "exit_zero": 1797
+  },
+  {
+   "what": "edit: text not found",
+   "calls": 1474,
+   "exit_zero": 0
+  },
+  {
+   "what": "script syntax error",
+   "calls": 1002,
+   "exit_zero": 0
+  },
+  {
+   "what": "edit refused: wrong form",
+   "calls": 787,
+   "exit_zero": 733
+  },
+  {
+   "what": "edit refused: text not in file",
+   "calls": 466,
+   "exit_zero": 461
+  },
+  {
+   "what": "edit: no change",
+   "calls": 56,
+   "exit_zero": 0
+  },
+  {
+   "what": "edit refused: text not unique",
+   "calls": 31,
+   "exit_zero": 30
+  },
+  {
+   "what": "edit: text not unique",
+   "calls": 9,
+   "exit_zero": 0
+  },
+  {
+   "what": "too large",
+   "calls": 6,
+   "exit_zero": 0
+  }
+ ],
+ "edit_ways": [
+  {
+   "way": "script",
+   "edits": 115218,
+   "share": 0.41610718864551544,
+   "args_p50": 299.0,
+   "args_p90": 1038.0,
+   "retyped": 0.2271915577202296,
+   "edit_only_calls": 30123,
+   "failed": 0.07416260000663945,
+   "outside_window": 0.0,
+   "text_mismatch": 0.032367294094213725,
+   "command_missing": 0.018889220861136008
+  },
+  {
+   "way": "line range tool",
+   "edits": 61555,
+   "share": 0.22230448364903663,
+   "args_p50": 115.0,
+   "args_p90": 473.0,
+   "retyped": 0.496513504130525,
+   "edit_only_calls": 54480,
+   "failed": 0.12050293685756241,
+   "outside_window": 0.001156387665198238,
+   "text_mismatch": 0.00018355359765051394,
+   "command_missing": 0.009453010279001469
+  },
+  {
+   "way": "whole file",
+   "edits": 40020,
+   "share": 0.14453132053666554,
+   "args_p50": 342.40203722228296,
+   "args_p90": 1622.829794979881,
+   "retyped": 0.2825193940148533,
+   "edit_only_calls": 14035,
+   "failed": 0.03070894193088707,
+   "outside_window": 0.0,
+   "text_mismatch": 7.125044531528322e-05,
+   "command_missing": 0.00220876380477378
+  },
+  {
+   "way": "sed -i",
+   "edits": 33543,
+   "share": 0.12113978222792034,
+   "args_p50": 50.0,
+   "args_p90": 170.0,
+   "retyped": 0.048119386206904036,
+   "edit_only_calls": 11163,
+   "failed": 0.0166621875839828,
+   "outside_window": 0.0,
+   "text_mismatch": 0.00017916330735465378,
+   "command_missing": 0.0010749798441279225
+  },
+  {
+   "way": "replace tool",
+   "edits": 25991,
+   "share": 0.09386590584878744,
+   "args_p50": 191.0,
+   "args_p90": 619.0,
+   "retyped": 0.6009336066540366,
+   "edit_only_calls": 20547,
+   "failed": 0.4176278775490339,
+   "outside_window": 0.3315325838321896,
+   "text_mismatch": 0.01922421764734511,
+   "command_missing": 0.0015574049739621356
+  },
+  {
+   "way": "patch",
+   "edits": 568,
+   "share": 0.002051319092074613,
+   "args_p50": 74.41401766004415,
+   "args_p90": 1058.6653655854866,
+   "retyped": 0.21927844837897506,
+   "edit_only_calls": 125,
+   "failed": 0.48,
+   "outside_window": 0.0,
+   "text_mismatch": 0.04,
+   "command_missing": 0.256
+  }
+ ],
+ "repeats": [
+  {
+   "kind": "edit",
+   "seen_before": 0.8149843166569929,
+   "written_before": 0.06839684784585397
+  },
+  {
+   "kind": "git",
+   "seen_before": 0.36680240331908487,
+   "written_before": 0.008374252658627799
+  },
+  {
+   "kind": "read",
+   "seen_before": 0.30698823883345566,
+   "written_before": 0.015619828627859067
+  },
+  {
+   "kind": "search",
+   "seen_before": 0.2517414951220845,
+   "written_before": 0.007461547142879569
+  },
+  {
+   "kind": "build",
+   "seen_before": 0.24965298373326983,
+   "written_before": 0.006298952420360506
+  },
+  {
+   "kind": "scratch",
+   "seen_before": 0.23548889569839482,
+   "written_before": 0.01027184878023839
+  },
+  {
+   "kind": "test",
+   "seen_before": 0.2177513981698039,
+   "written_before": 0.0018962660238067192
+  },
+  {
+   "kind": "list",
+   "seen_before": 0.06654314792630683,
+   "written_before": 0.0017516467798485411
+  }
+ ],
+ "hotspots": [
+  {
+   "hotspot": "steps",
+   "share": 0.6782875413128325,
+   "share_strong": 0.6860215255458808,
+   "low": 0.5505701099545262,
+   "high": 0.7938744647929256
+  },
+  {
+   "hotspot": "over_1k",
+   "share": 0.20461335505822903,
+   "share_strong": 0.24836951754054082,
+   "low": 0.1240045624323785,
+   "high": 0.4431729645609685
+  },
+  {
+   "hotspot": "nav_chain",
+   "share": 0.16806933878672714,
+   "share_strong": 0.1525575732741902,
+   "low": 0.08509217323394849,
+   "high": 0.24308509883589974
+  },
+  {
+   "hotspot": "repeats",
+   "share": 0.15084774073695179,
+   "share_strong": 0.14814071682255073,
+   "low": 0.08830540917013212,
+   "high": 0.1906495774051845
+  },
+  {
+   "hotspot": "nav_over_1k",
+   "share": 0.14660493682901707,
+   "share_strong": 0.20778506205456768,
+   "low": 0.09475270310312912,
+   "high": 0.3430695118574665
+  },
+  {
+   "hotspot": "over_2k",
+   "share": 0.12187368602431381,
+   "share_strong": 0.1039631688365032,
+   "low": 0.06227433337389975,
+   "high": 0.3119994610036231
+  },
+  {
+   "hotspot": "repeat_reads",
+   "share": 0.07630774998556192,
+   "share_strong": 0.07776929748816748,
+   "low": 0.049175319709862005,
+   "high": 0.10443254234921086
+  },
+  {
+   "hotspot": "edit_args",
+   "share": 0.054586938812149155,
+   "share_strong": 0.06914772082008215,
+   "low": 0.034139713608850694,
+   "high": 0.0981268973924474
+  },
+  {
+   "hotspot": "scratch_args",
+   "share": 0.052484712249848804,
+   "share_strong": 0.03728842964694303,
+   "low": 0.02333341964231497,
+   "high": 0.1129898650453568
+  },
+  {
+   "hotspot": "look_then_read",
+   "share": 0.042986760050995054,
+   "share_strong": 0.02953363555747748,
+   "low": 0.006923782365394712,
+   "high": 0.06852959181759918
+  },
+  {
+   "hotspot": "friction_turns",
+   "share": 0.040057492131799946,
+   "share_strong": 0.050314151938849735,
+   "low": 0.01936504454080734,
+   "high": 0.0872072598358842
+  },
+  {
+   "hotspot": "run_over_1k",
+   "share": 0.032654817845386354,
+   "share_strong": 0.02678596856109864,
+   "low": 0.010969831642774852,
+   "high": 0.08211176343069056
+  },
+  {
+   "hotspot": "retyped",
+   "share": 0.01631841812987574,
+   "share_strong": 0.01762843516669717,
+   "low": 0.010904892331467787,
+   "high": 0.035175156161238695
+  },
+  {
+   "hotspot": "malformed_turns",
+   "share": 0.008081049997039132,
+   "share_strong": 0.0025257382126843853,
+   "low": 0.00019503781694336938,
+   "high": 0.0547718331260514
+  }
+ ],
+ "nav_runs": [
+  {
+   "navigation_turns": 0.47600836588468615,
+   "after_navigation": 0.3420219017509403,
+   "read_turns": 0.23555298576981143,
+   "reads_right_after_search": 0.3414999561001216
+  }
+ ],
+ "paired": [
+  {
+   "pairs": 2050,
+   "failed_over_solved_cost": 0.9672649714894098,
+   "turns_ratio": 0.9741360089186176,
+   "failed_costs_more": 0.4507317073170732,
+   "friction_diff": 0.0009474483987711092,
+   "edit_friction_diff": 0.0031272950519277403,
+   "reread_diff": -0.0042790639646778615,
+   "read_ratio": 0.9910642820031109,
+   "edits_diff": -0.5378861788617886,
+   "tests_diff": -1.1397560975609755
+  }
+ ],
+ "configs": [
+  {
+   "source": "leaderboard",
+   "config": "fable-5",
+   "sessions": 555,
+   "solved": 0.645045045045045,
+   "turns": 46.0,
+   "read": 0.3374306435932618,
+   "edit": 0.16432026661580543,
+   "run": 0.08909489750202623,
+   "friction": 0.04710643044279007,
+   "edit_friction": 0.23282188125416944,
+   "reread": 0.2896721640024565,
+   "retyped": 0.384984787349075,
+   "way": "replace tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "grok-4.5",
+   "sessions": 555,
+   "solved": 0.6378378378378379,
+   "turns": 43.0,
+   "read": 0.29121016217426526,
+   "edit": 0.15516039594927256,
+   "run": 0.0904402263599312,
+   "friction": 0.08718509386122031,
+   "edit_friction": 0.13848850798597584,
+   "reread": 0.3284612718659267,
+   "retyped": 0.48204313691968165,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "opus-5",
+   "sessions": 555,
+   "solved": 0.6342342342342342,
+   "turns": 61.0,
+   "read": 0.36407253514838656,
+   "edit": 0.1478124011553737,
+   "run": 0.10212703630907043,
+   "friction": 0.03877860192417416,
+   "edit_friction": 0.1425346177001806,
+   "reread": 0.24262701558747085,
+   "retyped": 0.2728635285891385,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "glm-5.2",
+   "sessions": 555,
+   "solved": 0.6288288288288288,
+   "turns": 86.0,
+   "read": 0.39016925259621005,
+   "edit": 0.09605754371937099,
+   "run": 0.08992234060885419,
+   "friction": 0.022049828897044023,
+   "edit_friction": 0.08362491252624213,
+   "reread": 0.26416816665682846,
+   "retyped": 0.31796835519898337,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/gpt-55-2026-04-23-xhigh-tools-2026",
+   "sessions": 550,
+   "solved": 0.6272727272727273,
+   "turns": 42.0,
+   "read": 0.3602636543078519,
+   "edit": 0.06950794033381476,
+   "run": 0.1435845582899416,
+   "friction": 0.03014264506551346,
+   "edit_friction": 0.054063604240282684,
+   "reread": 0.27656339647557165,
+   "retyped": 0.1717940397513203,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "gpt-5.6-sol",
+   "sessions": 555,
+   "solved": 0.6234234234234234,
+   "turns": 18.0,
+   "read": 0.2739713652292357,
+   "edit": 0.0658968689944801,
+   "run": 0.16864488290867263,
+   "friction": 0.11456697925064709,
+   "edit_friction": 0.19427498826841857,
+   "reread": 0.2329666294192785,
+   "retyped": 0.19500485274825302,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/claude-opus-5-high-tools-2026",
+   "sessions": 550,
+   "solved": 0.62,
+   "turns": 42.0,
+   "read": 0.2903674514950998,
+   "edit": 0.14859935026746893,
+   "run": 0.194941137614001,
+   "friction": 0.04598244054234274,
+   "edit_friction": 0.15085626322878584,
+   "reread": 0.26006952930081667,
+   "retyped": 0.3410406864096882,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/gpt-55-2026-04-23-medium-tools-2026",
+   "sessions": 550,
+   "solved": 0.5890909090909091,
+   "turns": 24.0,
+   "read": 0.30761224607426096,
+   "edit": 0.09937561605590826,
+   "run": 0.16811106258171127,
+   "friction": 0.03914154317833418,
+   "edit_friction": 0.08056440600819299,
+   "reread": 0.25627569955490354,
+   "retyped": 0.15408229117579167,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "sonnet-5",
+   "sessions": 555,
+   "solved": 0.5675675675675675,
+   "turns": 67.0,
+   "read": 0.34333530931120143,
+   "edit": 0.10697989474994944,
+   "run": 0.14492010674714406,
+   "friction": 0.022961091460333503,
+   "edit_friction": 0.09689737470167065,
+   "reread": 0.2539867798657656,
+   "retyped": 0.3531175430314628,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/claude-opus-4-8-xhigh-tools-2026",
+   "sessions": 549,
+   "solved": 0.5664845173041895,
+   "turns": 52.0,
+   "read": 0.2822849088625617,
+   "edit": 0.16384016006938676,
+   "run": 0.1684854933028988,
+   "friction": 0.024605502024856864,
+   "edit_friction": 0.13764553686934022,
+   "reread": 0.3201839171054651,
+   "retyped": 0.4296292810501402,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/gpt-54-2026-03-05-medium-tools-2026",
+   "sessions": 550,
+   "solved": 0.5490909090909091,
+   "turns": 24.0,
+   "read": 0.3154607857464076,
+   "edit": 0.11059164859669149,
+   "run": 0.1366916309025363,
+   "friction": 0.06289571450996809,
+   "edit_friction": 0.14052583862194015,
+   "reread": 0.29665298331476636,
+   "retyped": 0.3662970030741471,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/claude-opus-4-7-tools-2026",
+   "sessions": 550,
+   "solved": 0.5309090909090909,
+   "turns": 36.0,
+   "read": 0.26340621668668224,
+   "edit": 0.11077962894849358,
+   "run": 0.18301761693911872,
+   "friction": 0.02023167886734776,
+   "edit_friction": 0.12925851703406813,
+   "reread": 0.3329304504245766,
+   "retyped": 0.434958388151698,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/claude-opus-4-8-tools-2026",
+   "sessions": 550,
+   "solved": 0.5236363636363637,
+   "turns": 30.0,
+   "read": 0.2510280300987125,
+   "edit": 0.17513815984719483,
+   "run": 0.16825025939845167,
+   "friction": 0.03457483541273422,
+   "edit_friction": 0.16996336996336997,
+   "reread": 0.2989642934445286,
+   "retyped": 0.411669829689409,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/claude-sonnet-4-6-tools-2026",
+   "sessions": 550,
+   "solved": 0.5127272727272727,
+   "turns": 55.0,
+   "read": 0.33794515306289474,
+   "edit": 0.05777608372261458,
+   "run": 0.19577620985387895,
+   "friction": 0.008571511308024209,
+   "edit_friction": 0.0659536541889483,
+   "reread": 0.34902829924394274,
+   "retyped": 0.46858267083338445,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/gemini-31-pro-preview-tools",
+   "sessions": 550,
+   "solved": 0.5109090909090909,
+   "turns": 44.0,
+   "read": 0.2413082300539468,
+   "edit": 0.1442358340017559,
+   "run": 0.3469028721494917,
+   "friction": 0.04568708046248928,
+   "edit_friction": 0.0843803319373352,
+   "reread": 0.3415368615030574,
+   "retyped": 0.2829793702653858,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/glm-52-fix",
+   "sessions": 550,
+   "solved": 0.5109090909090909,
+   "turns": 61.0,
+   "read": 0.30541693114469315,
+   "edit": 0.08326721055777793,
+   "run": 0.16366668159350253,
+   "friction": 0.02783462955382726,
+   "edit_friction": 0.16681641209943096,
+   "reread": 0.2948438354381455,
+   "retyped": 0.3891385327952621,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/glm-51-tools-no-demo",
+   "sessions": 550,
+   "solved": 0.5072727272727273,
+   "turns": 56.5,
+   "read": 0.36237958868442605,
+   "edit": 0.10638333875933191,
+   "run": 0.20953598428566908,
+   "friction": 0.020971550657820758,
+   "edit_friction": 0.1516497461928934,
+   "reread": 0.3965654101631245,
+   "retyped": 0.5640409362407736,
+   "way": "replace tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/gpt-56-sol-medium-tools-2026",
+   "sessions": 550,
+   "solved": 0.49636363636363634,
+   "turns": 13.0,
+   "read": 0.2430703576687105,
+   "edit": 0.0703329250388777,
+   "run": 0.17444801746721614,
+   "friction": 0.10135696482968706,
+   "edit_friction": 0.11519434628975266,
+   "reread": 0.1830780356787673,
+   "retyped": 0.19628425495246657,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/gemini-3-5-flash-tools",
+   "sessions": 550,
+   "solved": 0.49454545454545457,
+   "turns": 45.0,
+   "read": 0.3155176178335877,
+   "edit": 0.12368096580895566,
+   "run": 0.21008346214858378,
+   "friction": 0.02709437544498062,
+   "edit_friction": 0.1130718954248366,
+   "reread": 0.3410554618428038,
+   "retyped": 0.5268561767122169,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/claude-opus-4-6-tools-2026",
+   "sessions": 550,
+   "solved": 0.4781818181818182,
+   "turns": 42.0,
+   "read": 0.4039062362217917,
+   "edit": 0.10957956034595173,
+   "run": 0.17295327813398437,
+   "friction": 0.011949987091063327,
+   "edit_friction": 0.07531212243254128,
+   "reread": 0.4122386627138478,
+   "retyped": 0.4935830008149217,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "minimax-m3",
+   "sessions": 555,
+   "solved": 0.4720720720720721,
+   "turns": 169.0,
+   "read": 0.3959290104511871,
+   "edit": 0.06661895481114818,
+   "run": 0.14859621011567403,
+   "friction": 0.01824747483558083,
+   "edit_friction": 0.07735077677841373,
+   "reread": 0.34047999879315255,
+   "retyped": 0.375491970821276,
+   "way": "whole file"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/kimi-k26-tools-no-demo",
+   "sessions": 550,
+   "solved": 0.46545454545454545,
+   "turns": 54.0,
+   "read": 0.2963594000521918,
+   "edit": 0.10517948253490961,
+   "run": 0.16783246759134215,
+   "friction": 0.03172641120725175,
+   "edit_friction": 0.1989247311827957,
+   "reread": 0.30789621783667753,
+   "retyped": 0.5361845734611238,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "mimo-v2.5-pro",
+   "sessions": 555,
+   "solved": 0.4648648648648649,
+   "turns": 77.0,
+   "read": 0.37842685126253484,
+   "edit": 0.07697641539048519,
+   "run": 0.08313918137420577,
+   "friction": 0.015185948219102435,
+   "edit_friction": 0.03731543624161074,
+   "reread": 0.33448541485303973,
+   "retyped": 0.47158612679094175,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/minimax-m3-tools-2026",
+   "sessions": 550,
+   "solved": 0.45636363636363636,
+   "turns": 124.5,
+   "read": 0.36185388095828863,
+   "edit": 0.05932247306313865,
+   "run": 0.2665693342910605,
+   "friction": 0.016814902724254264,
+   "edit_friction": 0.13730111962286387,
+   "reread": 0.3491815705117348,
+   "retyped": 0.41509798971071793,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "gpt-5.6-luna",
+   "sessions": 555,
+   "solved": 0.436036036036036,
+   "turns": 16.0,
+   "read": 0.2867174001168971,
+   "edit": 0.07298093268029619,
+   "run": 0.07093355091372369,
+   "friction": 0.11721404303510759,
+   "edit_friction": 0.24877149877149876,
+   "reread": 0.17580300454659975,
+   "retyped": 0.12292708942313635,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/ds-v4-pro-or",
+   "sessions": 550,
+   "solved": 0.4254545454545455,
+   "turns": 52.0,
+   "read": 0.3333018297334088,
+   "edit": 0.08478170272704709,
+   "run": 0.18712794933200144,
+   "friction": 0.028122848995378414,
+   "edit_friction": 0.1898132427843803,
+   "reread": 0.2844994010892433,
+   "retyped": 0.47008648149659416,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/mimo-v2.5-pro",
+   "sessions": 550,
+   "solved": 0.42363636363636364,
+   "turns": 57.0,
+   "read": 0.2893242937913675,
+   "edit": 0.07839139364763675,
+   "run": 0.19213983456973804,
+   "friction": 0.01843224630342313,
+   "edit_friction": 0.12153437143942271,
+   "reread": 0.365320242371815,
+   "retyped": 0.4414678883236059,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/glm-52",
+   "sessions": 549,
+   "solved": 0.4225865209471767,
+   "turns": 56.0,
+   "read": 0.29385825934293064,
+   "edit": 0.07707899133145606,
+   "run": 0.18970607826585792,
+   "friction": 0.01783194740476119,
+   "edit_friction": 0.12105047189167009,
+   "reread": 0.35077581534620994,
+   "retyped": 0.46225852252477406,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/deepseek-v4-pro-tools-no-demo",
+   "sessions": 550,
+   "solved": 0.4090909090909091,
+   "turns": 64.0,
+   "read": 0.32961003709152437,
+   "edit": 0.09459880346077026,
+   "run": 0.20340100854947546,
+   "friction": 0.02673897792887594,
+   "edit_friction": 0.19378140703517588,
+   "reread": 0.3497797034576358,
+   "retyped": 0.536619031390835,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "deepseek-v4-pro",
+   "sessions": 555,
+   "solved": 0.4018018018018018,
+   "turns": 65.0,
+   "read": 0.44970336859387583,
+   "edit": 0.07503804809637352,
+   "run": 0.07583253751095427,
+   "friction": 0.023924247872467937,
+   "edit_friction": 0.12046988252936766,
+   "reread": 0.26297761724302615,
+   "retyped": 0.46419862089535724,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/glm-47-tools-no-demo",
+   "sessions": 538,
+   "solved": 0.3903345724907063,
+   "turns": 69.0,
+   "read": 0.278410397496826,
+   "edit": 0.10908384742693461,
+   "run": 0.35791471218832765,
+   "friction": 0.017994158705014602,
+   "edit_friction": 0.06686478454680535,
+   "reread": 0.2683550118578915,
+   "retyped": 0.2644118045940761,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/deepseek-v4-flash",
+   "sessions": 550,
+   "solved": 0.3836363636363636,
+   "turns": 67.0,
+   "read": 0.30228106816687894,
+   "edit": 0.04644610290546681,
+   "run": 0.23434640880381982,
+   "friction": 0.012728001603527762,
+   "edit_friction": 0.05543618392780404,
+   "reread": 0.27888753762953067,
+   "retyped": 0.3162696389599568,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/qwen35-397b-a17b-tools-no-demo",
+   "sessions": 550,
+   "solved": 0.3709090909090909,
+   "turns": 68.5,
+   "read": 0.3297486480917931,
+   "edit": 0.10346362290561788,
+   "run": 0.24186583153949165,
+   "friction": 0.02618353603377224,
+   "edit_friction": 0.150853889943074,
+   "reread": 0.3200660258092232,
+   "retyped": 0.48668571895748247,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/laguna-m1-tools-no-demo",
+   "sessions": 546,
+   "solved": 0.36996336996337,
+   "turns": 116.0,
+   "read": 0.41104099649448617,
+   "edit": 0.08126079430293098,
+   "run": 0.2688826706624602,
+   "friction": 0.022554496821327485,
+   "edit_friction": 0.1854043392504931,
+   "reread": 0.5131867702174293,
+   "retyped": 0.4601359883472897,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/qwen-36-27b",
+   "sessions": 550,
+   "solved": 0.3654545454545455,
+   "turns": 53.0,
+   "read": 0.30822780682966383,
+   "edit": 0.05860448114007774,
+   "run": 0.26076726584892407,
+   "friction": 0.024007762614248154,
+   "edit_friction": 0.09049079754601227,
+   "reread": 0.27087083880972584,
+   "retyped": 0.3392763741204506,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/qwen-36-moe-35b",
+   "sessions": 550,
+   "solved": 0.3381818181818182,
+   "turns": 53.5,
+   "read": 0.21571625537368133,
+   "edit": 0.051684866654087974,
+   "run": 0.17828010697280808,
+   "friction": 0.02069410815173527,
+   "edit_friction": 0.05272981801213252,
+   "reread": 0.263484892375064,
+   "retyped": 0.305963580502129,
+   "way": "script"
+  },
+  {
+   "source": "leaderboard",
+   "config": "qwen3.6-27b",
+   "sessions": 555,
+   "solved": 0.3117117117117117,
+   "turns": 71.0,
+   "read": 0.4044315048997244,
+   "edit": 0.044921668631211574,
+   "run": 0.11410180040371233,
+   "friction": 0.021257791422457904,
+   "edit_friction": 0.06453737240698057,
+   "reread": 0.24917878798203494,
+   "retyped": 0.34009420657201944,
+   "way": "sed -i"
+  },
+  {
+   "source": "leaderboard",
+   "config": "qwen3.6-35b-a3b",
+   "sessions": 555,
+   "solved": 0.24684684684684685,
+   "turns": 70.0,
+   "read": 0.3110973117340568,
+   "edit": 0.042067563525922384,
+   "run": 0.07358797251308724,
+   "friction": 0.01801041566206963,
+   "edit_friction": 0.047221329906842274,
+   "reread": 0.2575587704228135,
+   "retyped": 0.3218904429215708,
+   "way": "sed -i"
+  },
+  {
+   "source": "leaderboard",
+   "config": "qwen3.5-35b-a3b",
+   "sessions": 555,
+   "solved": 0.17117117117117117,
+   "turns": 118.0,
+   "read": 0.394391910479608,
+   "edit": 0.04925409193757058,
+   "run": 0.0922074690937188,
+   "friction": 0.023136792908321907,
+   "edit_friction": 0.04336224149432955,
+   "reread": 0.3148912732334072,
+   "retyped": 0.3896224552487251,
+   "way": "sed -i"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/gemma-4-31B",
+   "sessions": 547,
+   "solved": 0.1663619744058501,
+   "turns": 39.0,
+   "read": 0.37173764655560854,
+   "edit": 0.14819922283432457,
+   "run": 0.22707231917080414,
+   "friction": 0.055614436325096224,
+   "edit_friction": 0.2022635998539613,
+   "reread": 0.5759473436769125,
+   "retyped": 0.33540923549354584,
+   "way": "line range tool"
+  },
+  {
+   "source": "leaderboard",
+   "config": "swelike-py/deepseek-v32-tools-no-demo",
+   "sessions": 546,
+   "solved": 0.007326007326007326,
+   "turns": 30.0,
+   "read": 0.11113841170273679,
+   "edit": 0.017082253105476657,
+   "run": 0.03736402288554867,
+   "friction": 0.1519244853120677,
+   "edit_friction": 0.3309734513274336,
+   "reread": 0.2797647187389811,
+   "retyped": 0.14308343056525516,
+   "way": "whole file"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__claude-opus-5.5-high",
+   "sessions": 606,
+   "solved": 0.8151815181518152,
+   "turns": 45.0,
+   "read": 0.33010018367703275,
+   "edit": 0.15786478037974547,
+   "run": 0.11503922632012469,
+   "friction": 0.030166700890440365,
+   "edit_friction": 0.028921023359288096,
+   "reread": 0.14044519725489021,
+   "retyped": 0.1316622253157062,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__gpt-6.1-sol-high",
+   "sessions": 606,
+   "solved": 0.7890365448504983,
+   "turns": 25.0,
+   "read": 0.39492967547970315,
+   "edit": 0.06813446764961631,
+   "run": 0.13040145877614873,
+   "friction": 0.09016933828099984,
+   "edit_friction": 0.06188696870621205,
+   "reread": 0.24122881367565305,
+   "retyped": 0.05577478350343197,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__gpt-5.6-sol-high",
+   "sessions": 606,
+   "solved": 0.7574257425742574,
+   "turns": 32.0,
+   "read": 0.31427550537673177,
+   "edit": 0.071639110602247,
+   "run": 0.18179628182861102,
+   "friction": 0.049599936308267985,
+   "edit_friction": 0.05518097941802697,
+   "reread": 0.33592032378039555,
+   "retyped": 0.1660766928770049,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__kimi-k3.1-pro-max",
+   "sessions": 606,
+   "solved": 0.7326732673267327,
+   "turns": 46.0,
+   "read": 0.33484079293572006,
+   "edit": 0.06177087903343436,
+   "run": 0.18740220768433413,
+   "friction": 0.06362852083364864,
+   "edit_friction": 0.11977533960292581,
+   "reread": 0.3248903447820244,
+   "retyped": 0.21405703271923207,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__deepseek-v4.1-flash-max",
+   "sessions": 606,
+   "solved": 0.7227722772277227,
+   "turns": 153.0,
+   "read": 0.2646239449770864,
+   "edit": 0.0861689610119238,
+   "run": 0.10809492550604939,
+   "friction": 0.019882615836092937,
+   "edit_friction": 0.025120772946859903,
+   "reread": 0.23184270312531519,
+   "retyped": 0.21456266130684284,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__gpt-5.6-luna-xhigh",
+   "sessions": 606,
+   "solved": 0.7145214521452146,
+   "turns": 69.0,
+   "read": 0.3995076629131002,
+   "edit": 0.05017850683414383,
+   "run": 0.13315278906205133,
+   "friction": 0.03332834832396864,
+   "edit_friction": 0.04169090556525112,
+   "reread": 0.3931876681476546,
+   "retyped": 0.18068557305702443,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__kimi-k3-max",
+   "sessions": 606,
+   "solved": 0.636963696369637,
+   "turns": 147.0,
+   "read": 0.3526419364840031,
+   "edit": 0.11848985240844725,
+   "run": 0.10501932926568731,
+   "friction": 0.028652491364179175,
+   "edit_friction": 0.07167059516794343,
+   "reread": 0.2710148391468157,
+   "retyped": 0.3059592840840913,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__deepseek-v4-flash-max",
+   "sessions": 555,
+   "solved": 0.6126126126126126,
+   "turns": 206.0,
+   "read": 0.3133878288637747,
+   "edit": 0.09037882188530512,
+   "run": 0.11423744335020493,
+   "friction": 0.01720444154147616,
+   "edit_friction": 0.025890346766635427,
+   "reread": 0.2651163218609146,
+   "retyped": 0.31737470022128034,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__glm-5.3-flash-max",
+   "sessions": 606,
+   "solved": 0.48184818481848185,
+   "turns": 312.0,
+   "read": 0.3156408624690037,
+   "edit": 0.07451800834982485,
+   "run": 0.1573224645538715,
+   "friction": 0.028723054256247407,
+   "edit_friction": 0.05806928326161603,
+   "reread": 0.29264857903202685,
+   "retyped": 0.21517899085839073,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__qwen3.8-27b-xhigh",
+   "sessions": 606,
+   "solved": 0.4273927392739274,
+   "turns": 215.0,
+   "read": 0.22956730652651466,
+   "edit": 0.06538530576240033,
+   "run": 0.08779603846942449,
+   "friction": 0.028002575194070668,
+   "edit_friction": 0.0524353085633726,
+   "reread": 0.29804133625380635,
+   "retyped": 0.225863489436073,
+   "way": "script"
+  },
+  {
+   "source": "longtail",
+   "config": "swelike__qwen3.6-27b-thinking",
+   "sessions": 606,
+   "solved": 0.16666666666666666,
+   "turns": 105.0,
+   "read": 0.4306516881899809,
+   "edit": 0.11568882729617196,
+   "run": 0.1916721570145398,
+   "friction": 0.013326241338661914,
+   "edit_friction": 0.02274520115698133,
+   "reread": 0.2537573164890886,
+   "retyped": 0.42488745169537495,
+   "way": "sed -i"
+  }
+ ],
+ "cost_split": [
+  {
+   "context_read_again": 0.5831630194219946,
+   "first_send": 0.1820171787771278,
+   "output": 0.2234795947570588
+  }
+ ],
+ "model_against_bill": [
+  {
+   "config": "swelike-py/claude-opus-4-6-tools-2026",
+   "sessions": 550,
+   "correlation": 0.9905287127463487,
+   "modelled_over_billed": 1.0176468022544394
+  },
+  {
+   "config": "swelike-py/claude-opus-4-8-xhigh-tools-2026",
+   "sessions": 549,
+   "correlation": 0.9926708899213096,
+   "modelled_over_billed": 1.039870916213846
+  },
+  {
+   "config": "swelike-py/claude-opus-4-8-tools-2026",
+   "sessions": 550,
+   "correlation": 0.9939582296132099,
+   "modelled_over_billed": 1.0711870344020709
+  },
+  {
+   "config": "swelike-py/claude-opus-4-7-tools-2026",
+   "sessions": 550,
+   "correlation": 0.9949619918331013,
+   "modelled_over_billed": 1.0652736552980049
+  }
+ ],
+ "model_against_tokens": [
+  {
+   "config": "gpt-5.6-luna",
+   "modelled_over_reported": 0.9531072873154572
+  },
+  {
+   "config": "gpt-5.6-sol",
+   "modelled_over_reported": 1.0034896852682116
+  },
+  {
+   "config": "swelike-py/gpt-54-2026-03-05-medium-tools-2026",
+   "modelled_over_reported": 0.9194528202918937
+  },
+  {
+   "config": "swelike-py/gpt-55-2026-04-23-medium-tools-2026",
+   "modelled_over_reported": 0.91277808698416
+  },
+  {
+   "config": "swelike-py/gpt-55-2026-04-23-xhigh-tools-2026",
+   "modelled_over_reported": 0.8724096928019257
+  },
+  {
+   "config": "swelike-py/gpt-56-sol-medium-tools-2026",
+   "modelled_over_reported": 0.939946432050451
+  },
+  {
+   "config": "swelike__gpt-5.6-luna-xhigh",
+   "modelled_over_reported": 1.0336062410317528
+  },
+  {
+   "config": "swelike__gpt-5.6-sol-high",
+   "modelled_over_reported": 1.0980319988966065
+  },
+  {
+   "config": "swelike__gpt-6.1-sol-high",
+   "modelled_over_reported": 1.1094003041890026
+  }
+ ],
+ "price_sensitivity": [
+  {
+   "name": "cache read x0.25",
+   "read_share": 0.3709214777968963,
+   "edit_share": 0.07989606186701916,
+   "read_share_of_tools": 0.47613047855552015
+  },
+  {
+   "name": "no cache",
+   "read_share": 0.41724406959354443,
+   "edit_share": 0.07916610818484313,
+   "read_share_of_tools": 0.5041379678990336
+  },
+  {
+   "name": "no write fee, output x6",
+   "read_share": 0.3114895881614142,
+   "edit_share": 0.08341854691147879,
+   "read_share_of_tools": 0.42574728269023565
+  },
+  {
+   "name": "used here",
+   "read_share": 0.31659771465949754,
+   "edit_share": 0.08449343831835199,
+   "read_share_of_tools": 0.43454623020573896
+  }
+ ],
+ "repeat_read_timing": [
+  {
+   "before_first_edit": 0.6095356545713203,
+   "right_after_edit": 0.12867573043159614,
+   "later": 0.2617886149970799
+  }
+ ],
+ "same_model_two_harnesses": [
+  {
+   "model": "claude-fable-5",
+   "scaffold": "claude-code",
+   "sessions": 555,
+   "solved": 0.6036036036036037,
+   "turns": 48.0,
+   "reread": 0.09462446682538997,
+   "edit_friction": 0.03037817730936144
+  },
+  {
+   "model": "claude-fable-5",
+   "scaffold": "swelike",
+   "sessions": 555,
+   "solved": 0.645045045045045,
+   "turns": 46.0,
+   "reread": 0.28967216400245643,
+   "edit_friction": 0.3558067030397506
+  },
+  {
+   "model": "claude-opus-4.7",
+   "scaffold": "claude-code",
+   "sessions": 549,
+   "solved": 0.5974499089253188,
+   "turns": 38.0,
+   "reread": 0.176605381065509,
+   "edit_friction": 0.02631578947368421
+  },
+  {
+   "model": "claude-opus-4.7",
+   "scaffold": "swelike-py",
+   "sessions": 550,
+   "solved": 0.5309090909090909,
+   "turns": 36.0,
+   "reread": 0.33293045042457636,
+   "edit_friction": 0.17443324937027707
+  },
+  {
+   "model": "claude-opus-4.8",
+   "scaffold": "claude-code",
+   "sessions": 880,
+   "solved": 0.5784090909090909,
+   "turns": 37.0,
+   "reread": 0.10639791891398036,
+   "edit_friction": 0.02377150966826326
+  },
+  {
+   "model": "claude-opus-4.8",
+   "scaffold": "swelike-py",
+   "sessions": 1100,
+   "solved": 0.5445454545454546,
+   "turns": 39.0,
+   "reread": 0.31257209058545843,
+   "edit_friction": 0.19646670549407882
+  }
+ ],
+ "cross_check": [
+  {
+   "grp": "claude-code",
+   "kind": "read",
+   "tool_cost_share": 0.5268754122883901,
+   "friction": 0.006934521307892746,
+   "seen": 0.12056128767853319
+  },
+  {
+   "grp": "claude-code",
+   "kind": "edit",
+   "tool_cost_share": 0.16057993663476278,
+   "friction": 0.02562089637453611,
+   "seen": 0.46208388817211377
+  },
+  {
+   "grp": "claude-code",
+   "kind": "search",
+   "tool_cost_share": 0.12070199304141836,
+   "friction": 0.008710513258724295,
+   "seen": 0.1357550480011736
+  },
+  {
+   "grp": "claude-code",
+   "kind": "test",
+   "tool_cost_share": 0.05395724106730527,
+   "friction": 0.01426059777300254,
+   "seen": 0.1893359094041368
+  },
+  {
+   "grp": "claude-code",
+   "kind": "scratch",
+   "tool_cost_share": 0.05120107081699627,
+   "friction": 0.13590126135901262,
+   "seen": 0.1936106584908536
+  },
+  {
+   "grp": "claude-code",
+   "kind": "other",
+   "tool_cost_share": 0.02660859344028186,
+   "friction": 0.049699846433058775,
+   "seen": 0.1977424052527326
+  },
+  {
+   "grp": "claude-code",
+   "kind": "list",
+   "tool_cost_share": 0.023565573883028414,
+   "friction": 0.03178272175671771,
+   "seen": 0.042750542116046744
+  },
+  {
+   "grp": "claude-code",
+   "kind": "git",
+   "tool_cost_share": 0.021536442040771448,
+   "friction": 0.012735473600424516,
+   "seen": 0.20112749807301997
+  },
+  {
+   "grp": "claude-code",
+   "kind": "setup",
+   "tool_cost_share": 0.008947624927544145,
+   "friction": 0.0653698258312599,
+   "seen": 0.19776934801057527
+  },
+  {
+   "grp": "claude-code",
+   "kind": "build",
+   "tool_cost_share": 0.006026111859501298,
+   "friction": 0.039102932719954,
+   "seen": 0.12867798938812902
+  },
+  {
+   "grp": "commons",
+   "kind": "edit",
+   "tool_cost_share": 0.46078409564743483,
+   "friction": 0.0162748643761302,
+   "seen": 0.4741559727580967
+  },
+  {
+   "grp": "commons",
+   "kind": "read",
+   "tool_cost_share": 0.30669349718133726,
+   "friction": 0.00946372239747634,
+   "seen": 0.16841357559944814
+  },
+  {
+   "grp": "commons",
+   "kind": "other",
+   "tool_cost_share": 0.10346354570753706,
+   "friction": 0.029352226720647773,
+   "seen": 0.1852968781483281
+  },
+  {
+   "grp": "commons",
+   "kind": "search",
+   "tool_cost_share": 0.028818561879485054,
+   "friction": 0.007547169811320755,
+   "seen": 0.19327093204664952
+  },
+  {
+   "grp": "commons",
+   "kind": "scratch",
+   "tool_cost_share": 0.02812983718479321,
+   "friction": 0.04782608695652174,
+   "seen": 0.11276858403417434
+  },
+  {
+   "grp": "commons",
+   "kind": "list",
+   "tool_cost_share": 0.026674938797686527,
+   "friction": 0.05416666666666667,
+   "seen": 0.12531812323167427
+  },
+  {
+   "grp": "commons",
+   "kind": "build",
+   "tool_cost_share": 0.021979091029489098,
+   "friction": 0.059782608695652176,
+   "seen": 0.28520090018319355
+  },
+  {
+   "grp": "commons",
+   "kind": "git",
+   "tool_cost_share": 0.010387425661574566,
+   "friction": 0.0,
+   "seen": 0.2839149627693707
+  },
+  {
+   "grp": "commons",
+   "kind": "test",
+   "tool_cost_share": 0.008206095351276864,
+   "friction": 0.047619047619047616,
+   "seen": 0.42003622068438695
+  },
+  {
+   "grp": "commons",
+   "kind": "setup",
+   "tool_cost_share": 0.0048629115593856005,
+   "friction": 0.012658227848101266,
+   "seen": 0.017145084681087244
+  },
+  {
+   "grp": "pi",
+   "kind": "read",
+   "tool_cost_share": 0.5016649150086512,
+   "friction": 0.00974075197089145,
+   "seen": 0.19877364356097973
+  },
+  {
+   "grp": "pi",
+   "kind": "edit",
+   "tool_cost_share": 0.1499684550616384,
+   "friction": 0.026526696015351618,
+   "seen": 0.4847678835441861
+  },
+  {
+   "grp": "pi",
+   "kind": "search",
+   "tool_cost_share": 0.12096447646103507,
+   "friction": 0.025,
+   "seen": 0.16953580018289
+  },
+  {
+   "grp": "pi",
+   "kind": "other",
+   "tool_cost_share": 0.06107899855865522,
+   "friction": 0.01482761757482034,
+   "seen": 0.0765630652890031
+  },
+  {
+   "grp": "pi",
+   "kind": "build",
+   "tool_cost_share": 0.04883883761103096,
+   "friction": 0.04153522607781283,
+   "seen": 0.44595442735597257
+  },
+  {
+   "grp": "pi",
+   "kind": "git",
+   "tool_cost_share": 0.03931223239712918,
+   "friction": 0.010413020651032551,
+   "seen": 0.2986594632631723
+  },
+  {
+   "grp": "pi",
+   "kind": "test",
+   "tool_cost_share": 0.03596315386753709,
+   "friction": 0.04133180252583238,
+   "seen": 0.13128716778820873
+  },
+  {
+   "grp": "pi",
+   "kind": "scratch",
+   "tool_cost_share": 0.024458704547075726,
+   "friction": 0.05841503267973856,
+   "seen": 0.14830447571913769
+  },
+  {
+   "grp": "pi",
+   "kind": "list",
+   "tool_cost_share": 0.012934956097432806,
+   "friction": 0.030139935414424113,
+   "seen": 0.04177467845815567
+  },
+  {
+   "grp": "pi",
+   "kind": "setup",
+   "tool_cost_share": 0.004815270389814455,
+   "friction": 0.02752924982794219,
+   "seen": 0.12677146182303012
+  },
+  {
+   "grp": "swelike",
+   "kind": "read",
+   "tool_cost_share": 0.4567625958088988,
+   "friction": 0.016629082584328617,
+   "seen": 0.28986478643648816
+  },
+  {
+   "grp": "swelike",
+   "kind": "search",
+   "tool_cost_share": 0.13889698096625733,
+   "friction": 0.02456478796770132,
+   "seen": 0.2664872029457124
+  },
+  {
+   "grp": "swelike",
+   "kind": "edit",
+   "tool_cost_share": 0.11294220042759556,
+   "friction": 0.06621869527031592,
+   "seen": 0.7995705899674211
+  },
+  {
+   "grp": "swelike",
+   "kind": "scratch",
+   "tool_cost_share": 0.1095378885281383,
+   "friction": 0.04191807597518484,
+   "seen": 0.20207123556891565
+  },
+  {
+   "grp": "swelike",
+   "kind": "list",
+   "tool_cost_share": 0.056571699367271244,
+   "friction": 0.04539529929503441,
+   "seen": 0.07698234352706848
+  },
+  {
+   "grp": "swelike",
+   "kind": "test",
+   "tool_cost_share": 0.0428028649045344,
+   "friction": 0.025417155868644823,
+   "seen": 0.20577301576331847
+  },
+  {
+   "grp": "swelike",
+   "kind": "git",
+   "tool_cost_share": 0.03760563147790234,
+   "friction": 0.02143308894146307,
+   "seen": 0.36826547880566457
+  },
+  {
+   "grp": "swelike",
+   "kind": "build",
+   "tool_cost_share": 0.020740025279163674,
+   "friction": 0.03560555000348618,
+   "seen": 0.25834531198481037
+  },
+  {
+   "grp": "swelike",
+   "kind": "other",
+   "tool_cost_share": 0.01448854571391029,
+   "friction": 0.04292589651763867,
+   "seen": 0.2596478247650769
+  },
+  {
+   "grp": "swelike",
+   "kind": "setup",
+   "tool_cost_share": 0.009651567526328078,
+   "friction": 0.034656291628782275,
+   "seen": 0.1749140289622125
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "read",
+   "tool_cost_share": 0.4279569977515919,
+   "friction": 0.006705757594660346,
+   "seen": 0.34118742443586875
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "scratch",
+   "tool_cost_share": 0.2129188516299661,
+   "friction": 0.027846168997439434,
+   "seen": 0.2767713932432197
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "edit",
+   "tool_cost_share": 0.11954353664024982,
+   "friction": 0.13404441708495124,
+   "seen": 0.8280693000684757
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "search",
+   "tool_cost_share": 0.088009577370409,
+   "friction": 0.013852313645402268,
+   "seen": 0.20611215253316137
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "test",
+   "tool_cost_share": 0.07039661238993818,
+   "friction": 0.02142978570214298,
+   "seen": 0.2314405816591747
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "list",
+   "tool_cost_share": 0.03694436956899011,
+   "friction": 0.022060223076630248,
+   "seen": 0.032935197723480567
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "git",
+   "tool_cost_share": 0.03147234930022803,
+   "friction": 0.00997519213087452,
+   "seen": 0.36258516964334353
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "other",
+   "tool_cost_share": 0.007407308617397752,
+   "friction": 0.05685045126100036,
+   "seen": 0.3481318261706832
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "build",
+   "tool_cost_share": 0.003031129244878061,
+   "friction": 0.259744513593187,
+   "seen": 0.2042865234879382
+  },
+  {
+   "grp": "swelike-py",
+   "kind": "setup",
+   "tool_cost_share": 0.0023192674863510843,
+   "friction": 0.04859499871100799,
+   "seen": 0.13733412892903327
+  }
+ ]
+}
