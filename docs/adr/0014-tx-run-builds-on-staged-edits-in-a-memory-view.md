@@ -30,7 +30,8 @@ repository. The exit code, stdout and stderr are the result.
 - D2. Nothing comes back from the view. There is no write-back and no
   manifest.
 - D3. `tx run` reads the staged edits once, in a read transaction, before
-  the command starts. Edits staged later do not change a running view.
+  the command starts. Edits staged later do not change a running view. The
+  disk below the view is live, so a commit of another agent does.
 - D4. `target/` and `.tx/` at the root are not in the view. `tx run` sets
   `CARGO_TARGET_DIR=<root>/.tx/cache/<agent>/target` unless the caller set
   it to a value that is not empty. This cache is on disk and survives

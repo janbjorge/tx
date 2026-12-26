@@ -13,7 +13,8 @@ tx run -- cargo test
 The command sees one view: the workspace on disk plus your staged files.
 Its writes live in memory and vanish at exit. Nothing returns to disk.
 `tx run` reads your staged edits once, before the command starts.
-Later edits do not change a running view.
+Later edits do not change a running view. The disk is live: a commit of
+another agent shows in a running view.
 
 The view holds the staged files of one actor. The actor is `--agent`, then
 `TX_AGENT`, then the name of your Claude Code session. Agents that share a
@@ -67,7 +68,8 @@ tx run -- env PYTHONPATH=src pytest        # reads src/ of the view first
 
 ## Limits
 
-- `tx run` keeps no output. `target/` and `.tx/` are not in the view.
+- `tx run` keeps no output. `target/` and `.tx/` are not in the view, and
+  the count leaves out a staged file there.
   Run a normal build after `tx commit` when you need the build result.
 - A build compiles a file again after `tx undo`. The view gives a file
   that had staged edits the time of its last content change.
@@ -80,6 +82,10 @@ tx run -- env PYTHONPATH=src pytest        # reads src/ of the view first
   cannot write there, and it cannot read a file that you staged or deleted.
 - On macOS, a command that starts `sandbox-exec` itself fails. For Swift, use
   `swift build --disable-sandbox`.
+- The macOS view has no hard links, sockets, or FIFOs. They fail with
+  `Input/output error`.
+- On macOS, a `tx` that hangs for about 8 s loses the view. The command then
+  gets I/O errors until it ends.
 - On Linux, `/tmp` starts empty. Writes to it and to your home directory
   vanish at exit. Other paths outside the workspace are read-only.
 - When the output of `tx run` goes into a pipe, the command cannot read the
