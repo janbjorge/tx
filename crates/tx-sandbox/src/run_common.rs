@@ -83,7 +83,8 @@ pub(crate) fn chosen_target(
 /// Build tools skip a source whose mtime is not newer than their output. A view
 /// shows staged content that can go away again, so the disk mtime alone is too
 /// old then. The record keeps, for each path ever staged, its last content in a
-/// view and when that content changed. A removed file has no content. Returns
+/// view and when that content changed. A removed file has no content. A folder
+/// that lost an undone file looks changed too, as it does on a disk. Returns
 /// the mtimes that the view must show instead of the disk mtimes.
 pub(crate) fn view_stamps(
     root: &Path,
@@ -104,6 +105,7 @@ pub(crate) fn view_stamps(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let mut stamps = Vec::new();
+    let mut folders = BTreeMap::new();
     let mut lines = String::new();
     for (path, (hash, changed)) in seen {
         let disk = root.join(&path);
@@ -118,19 +120,33 @@ pub(crate) fn view_stamps(
         let found = hasher.finish();
         let changed = if found == hash { changed } else { now };
         let shown = UNIX_EPOCH + changed;
-        let disk_is_older = fs::metadata(&disk)
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|modified| modified < shown);
-        if content.is_some() && (staged.contains_key(path.as_path()) || disk_is_older) {
+        let is_staged = staged.contains_key(path.as_path());
+        if content.is_some() && (is_staged || is_older(&disk, shown)) {
             stamps.push((path.clone(), shown));
+        }
+        if !is_staged
+            && !disk.exists()
+            && let Some(left) = path.ancestors().skip(1).find(|dir| root.join(dir).is_dir())
+        {
+            let time = folders.entry(left.to_path_buf()).or_insert(shown);
+            *time = shown.max(*time);
         }
         if let Some(path) = path.to_str() {
             let _ = writeln!(lines, "{found} {} {path}", changed.as_nanos());
         }
     }
+    folders.retain(|dir, shown| is_older(&root.join(dir), *shown));
+    // Last, because a file that a backend adds to a folder changes its time.
+    stamps.extend(folders);
     save_record(record, &lines)
         .map_err(|error| format!("cannot write {}: {error}", record.display()))?;
     Ok(stamps)
+}
+
+fn is_older(disk: &Path, shown: SystemTime) -> bool {
+    fs::metadata(disk)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified < shown)
 }
 
 /// Path to (content hash, time of the last change). A bad line is dropped.
@@ -260,6 +276,23 @@ mod tests {
         );
         let back = view_stamps(&dir, &record, &spec(&[], &[])).unwrap();
         assert!(back[0].1 > first[0].1, "{back:?} {first:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_looks_changed_since_its_last_undone_file() {
+        let dir = scratch("stamp-folder");
+        let record = dir.join("view-mtimes");
+        fs::create_dir(dir.join("sql")).unwrap();
+        let both = spec(&["sql/a.sql", "sql/new/b.sql"], &[]);
+        view_stamps(&dir, &record, &both).unwrap();
+        let first = view_stamps(&dir, &record, &spec(&["sql/a.sql"], &[])).unwrap();
+        let last = view_stamps(&dir, &record, &spec(&[], &[])).unwrap();
+        assert_eq!((first.len(), last.len()), (2, 1));
+        assert_eq!((&first[1].0, &last[0].0), (&"sql".into(), &"sql".into()));
+        // The file that was undone last sorts first.
+        assert!(last[0].1 > first[1].1, "{last:?} {first:?}");
+        assert_eq!(view_stamps(&dir, &record, &spec(&[], &[])).unwrap(), last);
         fs::remove_dir_all(dir).unwrap();
     }
 

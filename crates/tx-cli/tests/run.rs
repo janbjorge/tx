@@ -187,6 +187,38 @@ fn each_agent_sees_only_its_own_staged_edit() {
 }
 
 #[test]
+#[ignore = "needs a sandbox backend: run through just run-e2e or just run-e2e-linux"]
+fn a_build_script_that_watches_a_folder_sees_an_undone_create() {
+    let repo = Repo::new("undone");
+    fs::create_dir_all(repo.dir.join("src")).expect("create src");
+    fs::create_dir_all(repo.dir.join("sql")).expect("create sql");
+    repo.write("sql/1.sql", "select 1;\n");
+    repo.write(
+        "Cargo.toml",
+        "[package]\nname = \"tiny\"\nedition = \"2021\"\n",
+    );
+    repo.write(
+        "build.rs",
+        "fn main() {\n    println!(\"cargo:rerun-if-changed=sql\");\n    \
+         let count = std::fs::read_dir(\"sql\").unwrap().count();\n    \
+         println!(\"cargo:rustc-env=COUNT={count}\");\n}\n",
+    );
+    repo.write(
+        "src/main.rs",
+        "fn main() {\n    println!(\"{}\", env!(\"COUNT\"));\n}\n",
+    );
+    let build = ["cargo", "run", "--offline", "--quiet"];
+    assert_eq!(repo.run_stdout("a", &build), "1\n");
+    let program = "create(\n    file=\"sql/2.sql\",\n    new=r\"\"\"\nselect 2;\n\"\"\",\n)\n";
+    let created = repo.tx("a", &["exec"], Some(program));
+    assert_eq!(created.status.code(), Some(0), "{}", both(&created));
+    assert_eq!(repo.run_stdout("a", &build), "2\n");
+    let undone = repo.tx("a", &["undo"], None);
+    assert_eq!(undone.status.code(), Some(0), "{}", both(&undone));
+    assert_eq!(repo.run_stdout("a", &build), "1\n");
+}
+
+#[test]
 fn run_refuses_a_file_that_changed_on_disk_after_the_edit() {
     let repo = Repo::new("stale");
     repo.write("a.txt", "one\ntwo\n");

@@ -272,8 +272,9 @@ pub fn check_bwrap_version(text: &str) -> Result<(), String> {
     ))
 }
 
-/// Gives each stamped file its mtime in the view. A file that is not staged
-/// gets a copy of the disk file in the stage, so the disk stays as it is.
+/// Gives each stamped path its mtime in the view. A file that is not staged
+/// gets a copy of the disk file in the stage, so the disk stays as it is. A
+/// folder needs no copy, because the overlay merges it with the one on disk.
 fn stamp_stage(root: &Path, stage: &Path, stamps: &[(PathBuf, SystemTime)]) -> Result<(), String> {
     for (path, mtime) in stamps {
         let dest = stage.join(path);
@@ -282,8 +283,13 @@ fn stamp_stage(root: &Path, stage: &Path, stamps: &[(PathBuf, SystemTime)]) -> R
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).map_err(failed)?;
             }
-            // fs::copy also keeps the mode.
-            fs::copy(root.join(path), &dest).map_err(failed)?;
+            let disk = root.join(path);
+            if disk.is_dir() {
+                fs::create_dir(&dest).map_err(failed)?;
+            } else {
+                // fs::copy also keeps the mode.
+                fs::copy(disk, &dest).map_err(failed)?;
+            }
         }
         // A read handle sets the time of a file that its mode keeps read-only.
         fs::File::open(&dest)
@@ -524,6 +530,20 @@ mod tests {
             .unwrap();
         assert_eq!(staged, shown);
         assert_eq!(fs::metadata(&disk).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    fn a_stamped_folder_shows_its_time_and_holds_no_copies() {
+        let dir = TempDir::new("stamp-folder");
+        write_stage(&dir.0, &dir.0.join("stage"), &[]).expect("stage");
+        fs::create_dir(dir.0.join("sql")).unwrap();
+        fs::write(dir.0.join("sql/a.sql"), "disk").unwrap();
+        let shown = SystemTime::now() + std::time::Duration::from_secs(60);
+        let stage = dir.0.join("stage");
+        stamp_stage(&dir.0, &stage, &[(PathBuf::from("sql"), shown)]).expect("stamp");
+        let folder = stage.join("sql");
+        assert_eq!(fs::metadata(&folder).unwrap().modified().unwrap(), shown);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     }
 
     #[test]
