@@ -17,9 +17,9 @@ pub const HIDDEN_NAMES: [&str; 2] = ["target", ".tx"];
 /// code. An implementation shows `spec.files()` over the repository, hides
 /// `spec.removed()` and `spec.hidden()`, and discards at exit every write
 /// that the command makes through the view. The command can create a removed
-/// file again. A write to a path outside the view is not blocked: the
-/// Linux view keeps the cargo home writable, and the macOS command is not
-/// confined.
+/// file again. Not every write outside the view is blocked: the Linux view
+/// keeps the crate downloads of cargo writable, and the macOS fence covers
+/// only the repository on disk.
 pub trait Sandbox {
     fn run(&self, spec: &ViewSpec, cmd: &[String], env: &[(String, String)])
     -> Result<i32, String>;
