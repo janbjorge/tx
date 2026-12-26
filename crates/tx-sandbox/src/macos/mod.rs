@@ -1,6 +1,7 @@
 //! macOS backend: an NFS server inside `tx` shows the overlay, and `mount_nfs`
 //! mounts it at a stable path below the repository (ADR-0014).
 
+mod fence;
 mod mount;
 mod nfs;
 
@@ -12,7 +13,9 @@ use tx_app::Sandbox;
 use tx_domain::view::ViewSpec;
 
 use crate::overlay::Overlay;
-use crate::run_common::{acquire_lock, check_agent, refuse_symlinks, target_env, view_stamps};
+use crate::run_common::{
+    acquire_lock, check_agent, chosen_target, refuse_symlinks, target_env, view_stamps,
+};
 use crate::supervisor;
 
 /// Runs commands on a view of one agent. The view is an NFS mount at
@@ -141,11 +144,17 @@ impl Sandbox for MacosSandbox {
         overlay.stamp(&view_stamps(&root, &record, spec)?)?;
         let session = Session::start(Arc::new(overlay), &view)?;
         let inherited = std::env::var_os("CARGO_TARGET_DIR");
+        let target = chosen_target(env, inherited.clone())
+            .map_or_else(|| cache.clone(), |dir| view_cwd.join(dir));
+        let fenced = fence::command(&root, [&view, &target], spec, cmd);
         let mut env = target_env(env, &cache, inherited);
         // The inherited PWD names the repository, so a command would read and write
         // the disk through it.
         env.push(("PWD".into(), view_cwd.display().to_string()));
-        let code = supervisor::run(cmd, &view_cwd, &env);
+        // Cargo makes a missing dir through a new dir beside it, which the fence
+        // refuses. A dir that cannot be made is an error of the command.
+        let _ = fs::create_dir_all(&target);
+        let code = supervisor::run(&fenced, &view_cwd, &env);
         drop(session);
         Ok(code)
     }

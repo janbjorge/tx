@@ -254,6 +254,24 @@ fn writes_in_the_view_never_reach_the_disk() {
 
 #[test]
 #[ignore = "mounts an NFS view: run through just run-e2e"]
+fn an_absolute_path_reads_no_stale_text_and_writes_nothing_on_disk() {
+    let repo = repo("absolute");
+    let before = snapshot(&repo.root);
+    let files = vec![(PathBuf::from("README.md"), b"staged\n".to_vec())];
+    let view = ViewSpec::new(files, vec!["docs/guide.md".into()], Vec::new()).unwrap();
+    let root = repo.root.display();
+    let script = format!(
+        "cat {root}/Cargo.toml && ! cat {root}/README.md && ! cat {root}/docs/guide.md && \
+         ! touch {root}/leak && ! rm -f {root}/Cargo.toml && \
+         test \"$(cat \"$PWD/README.md\")\" = staged && touch \"$PWD/made\" && \
+         mkdir -p \"$CARGO_TARGET_DIR\""
+    );
+    assert_eq!(run_view(&repo, "absolute", &view, &script), Ok(0));
+    assert_eq!(snapshot(&repo.root), before);
+}
+
+#[test]
+#[ignore = "mounts an NFS view: run through just run-e2e"]
 fn a_file_keeps_its_extended_attributes_when_it_is_copied_into_the_view() {
     let repo = repo("xattr");
     let tagged = repo.out.join("tagged.txt");
@@ -308,6 +326,9 @@ fn the_exit_code_passes_through() {
     let repo = repo("exit");
     assert_eq!(run_view(&repo, "exit", &spec(&[]), "exit 7").unwrap(), 7);
     assert_eq!(run_view(&repo, "exit", &spec(&[]), "exit 0").unwrap(), 0);
+    let missing = ["tx-no-such-program".to_string()];
+    let sandbox = MacosSandbox::new(&repo.root, "exit", &repo.root);
+    assert_eq!(sandbox.run(&spec(&[]), &missing, &[]), Ok(127));
     assert_eq!(mounts_under(&repo.root), Vec::<String>::new());
 }
 

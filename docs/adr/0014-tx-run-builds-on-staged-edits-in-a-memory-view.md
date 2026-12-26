@@ -62,6 +62,11 @@ repository. The exit code, stdout and stderr are the result.
   group, because macOS does not end a process with its parent.
 - D10. The spike code in `~/src/tx-spikes/overlay` is a reference only.
   The module is written again in this repository.
+- D11. The macOS view has another path than the repository, so an absolute
+  path goes around it. `tx` starts the command under `sandbox-exec`. The
+  repository on disk is then read-only, except the view and the build cache.
+  A staged file cannot be read there. A wrong path fails, and does not test
+  old text. `sandbox-exec` does not nest, so a command that uses it fails.
 
 ### Backends
 

@@ -29,7 +29,8 @@ you staged it, `tx run` stops with `STALE`, as `tx commit` does.
 - **Linux:** a bubblewrap sandbox (0.11 or later) puts a memory overlay
   over the workspace. Your staged files go on top.
 - **macOS:** `tx` mounts a small NFS server under `.tx/run/` and starts
-  the command there. macOS unmounts the view when `tx` ends.
+  the command there. macOS unmounts the view when `tx` ends. `sandbox-exec`
+  keeps the command off the workspace on disk.
 
 Each agent builds into its own cache, `.tx/cache/<agent>/target`, which
 `tx` sets as `CARGO_TARGET_DIR`. A rerun with the same inputs compiles
@@ -51,6 +52,18 @@ one set of staged buffers (ADR-0003).
 (a) Clone probe of 2026-12-18, `research/tx-run/README.md`.
 (b) Spike 9 of 2026-12-20. Its notes are not in the repository.
 
+## Python on macOS
+
+The macOS view has another path than the workspace. An editable install
+stores the path of the workspace, so Python looks for your code on disk.
+There, a file with staged edits cannot be read, and the import fails. Use one
+of these commands:
+
+```sh
+tx run -- uv run pytest                    # installs the project from the view
+tx run -- env PYTHONPATH=src pytest        # reads src/ of the view first
+```
+
 ## Limits
 
 - `tx run` keeps no output. `target/` and `.tx/` are not in the view.
@@ -62,6 +75,10 @@ one set of staged buffers (ADR-0003).
 - On macOS, the NFS server listens on loopback, so every local user can
   connect while a run is active. Do not use `tx run` on a Mac that you
   share with users you do not trust.
+- On macOS, an absolute path to the workspace goes to the disk. The command
+  cannot write there, and it cannot read a file that you staged or deleted.
+- On macOS, a command that starts `sandbox-exec` itself fails. For Swift, use
+  `swift build --disable-sandbox`.
 - When the output of `tx run` goes into a pipe, the command cannot read the
   terminal. A program after the pipe, such as a pager, can.
 - `tx` passes a hangup on to the command, so `nohup tx run` does not keep the
@@ -69,7 +86,7 @@ one set of staged buffers (ADR-0003).
 - `tx run` refuses a symlink on the paths that it writes under `.tx/`.
 - The macOS view is at `.tx/run/<agent>/view` inside the repository. A
   relative path that leaves the repository, such as `../dep`, does not reach
-  its target. A write to such a path stays in `.tx/run/` on the disk. A tool
+  its target, and a write to it fails. A tool
   that reads config files from parent directories, such as Cargo, reads the
   repository files a second time.
 
