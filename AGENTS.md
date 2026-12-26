@@ -11,8 +11,22 @@ decisions. If a record and this file disagree, the record is correct.
    not weaken `scripts/check_layers.py` to make a change pass.
 2. Keep `tx` file-agnostic with zero AST parsers (ADR-0002) and never
    mutate disk before `tx commit` (ADR-0005).
-3. Exercise senior-engineer judgment. Choose the simplest correct
-   solution that meets the request. Complexity needs a concrete reason.
+
+## Coding philosophy
+
+Simple code that fits the existing model wins over clever code.
+
+- Follow the existing model. Find how this code already solves the same
+  kind of problem, then solve yours the same way.
+- Put each rule in the layer that owns it (ADR-0006). An adapter holds no
+  business rule, and the CLI only connects the parts.
+- Choose the simplest correct solution. Fix the root cause, and remove
+  code before you add code. Complexity needs a concrete reason.
+- Do not add an option, a wrapper, or an abstraction for a later need.
+- Test where a defect costs something: a changed behaviour, a refusal, lost
+  text, or a wrong result. The test must fail without your change.
+- Do not test trivial code, and do not test one fact two times.
+- Add concurrency or property tests for conflict checks and undo.
 
 ## Architecture
 
@@ -31,6 +45,8 @@ Under `crates/`:
   schema. It depends on `tx-app` and `tx-domain`.
 - `tx-local`: the in-process path that each `tx` command runs: workspace
   root resolution, `tx init`, and requests against `.tx/state.db`.
+- `tx-sandbox`: the macOS and Linux backends of the `Sandbox` port for
+  `tx run` (ADR-0014), and the process supervisor that they share.
 - `tx-tui`: `ratatui` live human TUI (`tx watch`).
 - `tx-cli`: thin `tx` binary composition root.
 
@@ -45,9 +61,8 @@ not use em dashes.
 
 - Edit existing files with `tx` (`tx peek`, `tx exec`, `tx commit`).
   Create new files directly or with a `tx exec` `create` call.
-- Read affected code and tests first. Reuse existing patterns and keep
-  changes within scope. Avoid speculative abstractions and unrelated
-  cleanup.
+- Read affected code and tests first. Keep changes within scope, without
+  unrelated cleanup.
 - Keep functions under 70 lines, forbid `unsafe`, use whole-word
   identifiers (`min_ident_chars`), and prefer plain `for` loops and
   `let ... else` early returns over closure chains (ADR-0007).
@@ -59,8 +74,6 @@ not use em dashes.
   a capability `std` lacks or a measured gain.
 - Non-TTY CLI output must stay compact, deterministic, and free of ANSI
   escape codes (ADR-0004).
-- Add positive and negative tests for every behaviour change, plus
-  concurrency or property tests for conflict checks and undo.
 - Always run `git --no-pager` for git commands that produce output.
 
 ## Documents
