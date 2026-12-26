@@ -43,15 +43,15 @@
 
   <text x="24" y="88" class="lbl muted">AGENT A READS: app.rs@v1</text>
   <rect class="box" x="24" y="96" width="280" height="168" rx="8"/>
-  <text x="36" y="122" class="mono muted num">1..9</text>
+  <text x="36" y="122" class="mono muted num">1-9</text>
   <text x="86" y="122" class="s ink2">imports &amp; helpers</text>
 
   <rect class="accbox" x="32" y="138" width="264" height="58" rx="5"/>
-  <text x="40" y="161" class="mono acc b num">10..12</text>
+  <text x="40" y="161" class="mono acc b num">10-12</text>
   <text x="104" y="161" class="s acc b">Agent A quotes</text>
   <text x="40" y="182" class="mono ink2">fn connect(timeout) { ... }</text>
 
-  <text x="36" y="222" class="mono muted num">13..20</text>
+  <text x="36" y="222" class="mono muted num">13-20</text>
   <text x="98" y="222" class="s ink2">rest of file</text>
   <text x="36" y="248" class="s muted">read at @v1</text>
 
@@ -62,16 +62,16 @@
   <text x="416" y="88" class="lbl acc">CURRENT BUFFER: app.rs@v2</text>
   <rect class="box" x="416" y="96" width="280" height="168" rx="8"/>
   <rect class="box2" x="424" y="106" width="264" height="32" rx="5"/>
-  <text x="432" y="127" class="mono num">3..4</text>
+  <text x="432" y="127" class="mono num">3-4</text>
   <text x="480" y="127" class="s ink2">Agent B's inserted lines</text>
 
-  <text x="428" y="158" class="mono muted num">5..11</text>
+  <text x="428" y="158" class="mono muted num">5-11</text>
   <text x="480" y="158" class="s ink2">imports &amp; helpers</text>
 
   <rect class="accbox" x="424" y="170" width="264" height="58" rx="5"/>
-  <text x="432" y="193" class="mono acc b num">12..14</text>
+  <text x="432" y="193" class="mono acc b num">12-14</text>
   <text x="496" y="193" class="s acc b">same lines, moved</text>
   <text x="432" y="214" class="mono ink2">fn connect(timeout) { ... }</text>
 
-  <text x="428" y="248" class="s acc">quoted text matches at 12..14</text>
+  <text x="428" y="248" class="s acc">quoted text matches at 12-14</text>
 </svg>

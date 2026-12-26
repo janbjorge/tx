@@ -35,7 +35,7 @@ The arrows show the main direction, not every dependency.
 An agent reads part of a file and gets text, line numbers, and a version:
 
 ```sh
-tx peek src/main.rs 1..40
+tx peek src/main.rs:1-40
 ```
 
 The agent quotes lines from that read in a `tx exec` program. Then `tx` does

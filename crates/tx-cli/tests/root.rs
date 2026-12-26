@@ -150,8 +150,8 @@ fn a_subdirectory_finds_the_parent_root() {
 
     assert_eq!(sandbox.status_root(&deep), text(&root));
     assert_eq!(
-        sandbox.ok(&deep, &["peek", "a.txt", "1..1"]),
-        "a.txt@v1  1..1 (1/2 lines)\n1|one\n"
+        sandbox.ok(&deep, &["peek", "a.txt:1-1"]),
+        "a.txt@v1  1-1 (1/2 lines)\n1|one\n"
     );
 }
 
@@ -255,7 +255,7 @@ fn a_tx_workspace_writes_nothing_under_the_cache() {
         serde_json::json!({ "hook_event_name": event, "cwd": text(&root), "session_id": "s1" })
             .to_string()
     };
-    sandbox.ok(&root, &["peek", "a.txt", "1..2"]);
+    sandbox.ok(&root, &["peek", "a.txt:1-2"]);
     let staged = sandbox.tx(&root, &["exec"], Some(&replace_two("a.txt")), &[]);
     assert_eq!(staged.status.code(), Some(0), "{}", both(&staged));
     for args in [&["status"][..], &["log"], &["diff"], &["commit"]] {

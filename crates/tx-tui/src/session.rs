@@ -381,7 +381,7 @@ LINE2
 
         load_read_text(&root, &mut state).await;
         let shown = state.shown_read().expect("text").lines.clone();
-        assert_eq!(shown, ["app.rs@v1  2..2 (1/2 lines)", "2|line2"]);
+        assert_eq!(shown, ["app.rs@v1  2-2 (1/2 lines)", "2|line2"]);
 
         let resp = request(&root, uppercase_line2_exec()).await.expect("exec");
         assert_eq!(resp.exit_code, 0, "{}", resp.output);

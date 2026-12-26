@@ -147,7 +147,7 @@ fn exec_stages_without_touching_disk_and_commit_writes_disk() {
     assert_eq!(staged.status.code(), Some(0), "{}", text(&staged));
     assert_eq!(
         text(&staged),
-        "OK tx#1 line 1: replace notes.txt@v2 2..2 (+1 -1)\n1|one\n2|TWO\n3|three\n"
+        "OK tx#1 line 1: replace notes.txt@v2 2-2 (+1 -1)\n1|one\n2|TWO\n3|three\n"
     );
     assert_eq!(repo.read("notes.txt"), "one\ntwo\nthree\n");
 
@@ -172,8 +172,8 @@ fn staged_edits_survive_across_processes() {
     );
     assert_eq!(repo.ok("bob", &["status"]), expected_status);
     assert_eq!(
-        repo.ok("bob", &["peek", "notes.txt", "1..3"]),
-        "notes.txt@v2  1..3 (3/3 lines)\n1|one\n2|TWO\n3|three\n"
+        repo.ok("bob", &["peek", "notes.txt:1-3"]),
+        "notes.txt@v2  1-3 (3/3 lines)\n1|one\n2|TWO\n3|three\n"
     );
 
     assert_eq!(repo.read("notes.txt"), "one\ntwo\nthree\n");
@@ -202,7 +202,7 @@ fn two_actors_on_separate_spans_both_apply_and_line_numbers_rebase() {
     assert_eq!(second.status.code(), Some(0), "{}", text(&second));
     assert_eq!(
         text(&second),
-        "OK tx#2 line 1: replace notes.txt@v3 6..6 (+1 -1)\n5|line4\n6|LINE5\n"
+        "OK tx#2 line 1: replace notes.txt@v3 6-6 (+1 -1)\n5|line4\n6|LINE5\n"
     );
 
     assert_eq!(
@@ -232,7 +232,7 @@ fn overlapping_edit_without_a_new_read_conflicts_with_exit_4_and_stages_nothing(
     let clash_text = text(&clash);
     assert!(
         clash_text.starts_with(
-            "error: CONFLICT notes.txt@v2 (tx#1 alice): overlapping edit at 2..2 conflicts with 1..3"
+            "error: CONFLICT notes.txt@v2 (tx#1 alice): overlapping edit at 2-2 conflicts with 1-3"
         ),
         "{clash_text}"
     );
@@ -243,8 +243,8 @@ fn overlapping_edit_without_a_new_read_conflicts_with_exit_4_and_stages_nothing(
         "#1 [staged] <time> alice (+1 -1) notes.txt - \n"
     );
     assert_eq!(
-        repo.ok("bob", &["peek", "notes.txt", "2..2"]),
-        "notes.txt@v2  2..2 (1/3 lines)\n2|TWO\n"
+        repo.ok("bob", &["peek", "notes.txt:2-2"]),
+        "notes.txt@v2  2-2 (1/3 lines)\n2|TWO\n"
     );
 }
 
@@ -307,8 +307,8 @@ replace(
     assert_eq!(repo.ok("alice", &["diff"]), "");
     assert_eq!(repo.ok("alice", &["log"]), "no transactions\n");
     assert_eq!(
-        repo.ok("alice", &["peek", "a.txt", "1..2"]),
-        "a.txt@v1  1..2 (2/2 lines)\n1|alpha\n2|beta\n"
+        repo.ok("alice", &["peek", "a.txt:1-2"]),
+        "a.txt@v1  1-2 (2/2 lines)\n1|alpha\n2|beta\n"
     );
 }
 
@@ -370,8 +370,8 @@ fn a_bare_undo_takes_the_latest_of_its_actor() {
     assert_eq!(repo.ok("bob", &["undo"]), "UNDONE tx#2\n");
     assert_eq!(repo.ok("alice", &["diff"]), "");
     assert_eq!(
-        repo.ok("alice", &["peek", "a.txt", "1..1"]),
-        "a.txt@v3  1..1 (1/1 lines)\n1|alpha\n"
+        repo.ok("alice", &["peek", "a.txt:1-1"]),
+        "a.txt@v3  1-1 (1/1 lines)\n1|alpha\n"
     );
 }
 
@@ -411,8 +411,8 @@ fn assert_reloaded_buffer_kept(repo: &Repo) {
         )
     );
     assert_eq!(
-        repo.ok("bot-a", &["peek", "demo.txt", "1..2"]),
-        "demo.txt@v4  1..2 (2/2 lines)\n1|external-one\n2|external-two\n"
+        repo.ok("bot-a", &["peek", "demo.txt:1-2"]),
+        "demo.txt@v4  1-2 (2/2 lines)\n1|external-one\n2|external-two\n"
     );
 }
 
@@ -435,8 +435,8 @@ fn committed_clean_buffer_stays_open_in_the_next_process() {
         )
     );
     assert_eq!(
-        repo.ok("bot-a", &["peek", "demo.txt", "1..2"]),
-        "demo.txt@v2  1..2 (2/2 lines)\n1|alpha\n2|BETA\n"
+        repo.ok("bot-a", &["peek", "demo.txt:1-2"]),
+        "demo.txt@v2  1-2 (2/2 lines)\n1|alpha\n2|BETA\n"
     );
 }
 
@@ -444,8 +444,8 @@ fn committed_clean_buffer_stays_open_in_the_next_process() {
 fn peek_after_external_write_keeps_the_reloaded_version() {
     let repo = stale_buffer_repo("stale-peek");
     assert_eq!(
-        repo.ok("bot-a", &["peek", "demo.txt", "1..2"]),
-        "demo.txt@v4  1..2 (2/2 lines)\n1|external-one\n2|external-two\n"
+        repo.ok("bot-a", &["peek", "demo.txt:1-2"]),
+        "demo.txt@v4  1-2 (2/2 lines)\n1|external-one\n2|external-two\n"
     );
     assert_reloaded_buffer_kept(&repo);
 }
@@ -478,7 +478,7 @@ fn failed_exec_after_external_write_keeps_the_reloaded_version() {
 fn reload_by_another_actor_keeps_a_stale_read_of_a_clean_buffer() {
     let repo = Repo::new("reload-keeps-reads");
     repo.write("f.txt", "x\nx\nx\nx\nx\n");
-    repo.ok("bot-a", &["peek", "f.txt", "1..5"]);
+    repo.ok("bot-a", &["peek", "f.txt:1-5"]);
     repo.write("f.txt", "y\ny\ny\nx\nx\ny\ny\n");
     repo.ok("bot-b", &["reload", "f.txt"]);
 
@@ -495,7 +495,7 @@ fn a_row_that_reload_drops_does_not_hand_out_its_versions_again() {
     let first = repo.exec("bot-a", &replace_line("f.txt", "one", &["ONE"]));
     assert_eq!(first.status.code(), Some(0), "{}", text(&first));
     repo.ok("bot-a", &["commit"]);
-    repo.ok("alice", &["peek", "f.txt", "1..2"]);
+    repo.ok("alice", &["peek", "f.txt:1-2"]);
 
     fs::remove_file(repo.dir.join("f.txt")).expect("remove");
     repo.ok("bot-a", &["reload"]);
@@ -806,4 +806,75 @@ fn reload_drops_edits_of_a_path_that_became_a_symlink() {
     let status = repo.ok("bot-a", &["status"]);
     assert!(status.contains("dirty: 0"), "{status}");
     assert_eq!(repo.read("b.txt"), "bee\n");
+}
+
+#[test]
+fn one_peek_reads_many_spans_of_many_files() {
+    let repo = Repo::new("peek-batch");
+    repo.write("a.txt", "one\ntwo\nthree\nfour\n");
+    repo.write("b.rs", "fn b() {\n    1\n}\n");
+    repo.write("7", "seven\n");
+    repo.write("c:d.txt", "colon\n");
+    assert_eq!(
+        repo.ok(
+            "bot",
+            &["peek", "a.txt:1-2,4", "b.rs:brace:1,2", "./7", "c:d.txt"]
+        ),
+        "a.txt@v1  1-2 (2/4 lines)\n1|one\n2|two\n\
+         a.txt@v1  4-4 (1/4 lines)\n4|four\n\
+         b.rs@v1  1-3 (3/3 lines)\n1|fn b() {\n2|    1\n3|}\n\
+         b.rs@v1  2-2 (1/3 lines)\n2|    1\n\
+         7@v1  1-1 (1/1 lines)\n1|seven\n\
+         c:d.txt@v1  1-1 (1/1 lines)\n1|colon\n"
+    );
+
+    // One bad target does not cost the others a second call.
+    let partial = repo.run("bot", &["peek", "a.txt:1", "gone.txt:4", "b.rs:2"], None);
+    assert_eq!(partial.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8_lossy(&partial.stdout),
+        "a.txt@v1  1-1 (1/4 lines)\n1|one\nb.rs@v1  2-2 (1/3 lines)\n2|    1\n"
+    );
+    assert!(text(&partial).starts_with("cannot read gone.txt"));
+}
+
+#[test]
+fn one_outline_opens_many_folds_of_many_files() {
+    let repo = Repo::new("outline-batch");
+    repo.write("a.py", "def a():\n    pass\ndef b():\n    pass\n");
+    repo.write("b.txt", "other\n");
+    assert_eq!(
+        repo.ok("bot", &["outline", "a.py:1,3", "b.txt"]),
+        "a.py@v1  outline 1-2 (2/2 lines)\n1|def a():\n2|    pass\n\
+         a.py@v1  outline 3-4 (2/2 lines)\n3|def b():\n4|    pass\n\
+         b.txt@v1  outline (1/1 lines)\n1|other\n"
+    );
+}
+
+#[test]
+fn bad_lines_in_a_batch_are_a_usage_error_and_read_nothing() {
+    let repo = Repo::new("batch-usage");
+    repo.write("a.txt", "one\ntwo\n");
+    for args in [
+        ["peek", "a.txt:1", "a.txt:1..2"],
+        ["peek", "a.txt:1", "a.txt:2-"],
+        ["peek", "a.txt:1", "a.txt:1:2"],
+        ["peek", "a.txt:1", "a.txt:1,"],
+        ["peek", "a.txt:1", "a.txt:L1-L2"],
+        // Lines on their own: the old form, and a list with a space in it.
+        ["peek", "a.txt", "1..2"],
+        ["peek", "a.txt", "1-2"],
+        ["peek", "a.txt", "2"],
+        ["peek", "a.txt", "brace:1"],
+        ["peek", "a.txt:1", "-"],
+        ["peek", "-", "a.txt:1"],
+        ["outline", "a.txt:1", "a.txt:1-2"],
+        ["outline", "a.txt", "1"],
+        ["outline", "a.txt:1", "-"],
+        ["outline", "-", "a.txt:1"],
+    ] {
+        let out = repo.run("bot", &args, Some("a.txt@v1\n1:one\n"));
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
 }

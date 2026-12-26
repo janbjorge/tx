@@ -1491,7 +1491,7 @@ fn outline_view(buf: &Buffer, line: Option<usize>) -> Result<OutlineView, String
         }
     }
     let range = if line.is_some() {
-        format!("{start}..{end} ")
+        format!("{start}-{end} ")
     } else {
         String::new()
     };
@@ -1540,7 +1540,7 @@ fn validate_peek_range(
     if let Some(req_end) = end
         && req_end < req_start
     {
-        return Err(format!("invalid line range {req_start}..{req_end}\n"));
+        return Err(format!("invalid line range {req_start}-{req_end}\n"));
     }
     let clamped_end = end
         .unwrap_or_else(|| req_start.saturating_add(50))

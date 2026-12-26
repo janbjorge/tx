@@ -379,7 +379,7 @@ impl Buffer {
                 } else if delta_start <= cur_end {
                     return Err(self.conflict(
                         format!(
-                            "concurrent deletion at line {delta_start} overlaps {cur_start}..{cur_end}"
+                            "concurrent deletion at line {delta_start} overlaps {cur_start}-{cur_end}"
                         ),
                         owner,
                         start,
@@ -395,7 +395,7 @@ impl Buffer {
                 } else if delta_start <= cur_end {
                     return Err(self.conflict(
                         format!(
-                            "overlapping edit at {delta_start}..{delta_new_end} conflicts with {cur_start}..{cur_end}"
+                            "overlapping edit at {delta_start}-{delta_new_end} conflicts with {cur_start}-{cur_end}"
                         ),
                         owner,
                         start,
@@ -439,7 +439,7 @@ impl Buffer {
         let tail_start = span_end - CONFLICT_INNER_CONTEXT;
         let elided = tail_start - head_end - 1;
         let mut out = format!(
-            "{}@v{}  {view_start}..{view_end} ({}/{line_count} lines)\n",
+            "{}@v{}  {view_start}-{view_end} ({}/{line_count} lines)\n",
             self.rel_path.display(),
             self.version,
             view_end - view_start + 1 - elided,
@@ -466,7 +466,7 @@ impl Buffer {
         let view_start = start.saturating_sub(pad).clamp(1, self.lines.len());
         let view_end = end.saturating_add(pad).clamp(view_start, self.lines.len());
         let mut out = format!(
-            "{}@v{}  {view_start}..{view_end} ({}/{} lines)\n",
+            "{}@v{}  {view_start}-{view_end} ({}/{} lines)\n",
             self.rel_path.display(),
             self.version,
             view_end - view_start + 1,
@@ -759,7 +759,7 @@ mod tests {
     fn conflict_viewport_caps_large_span_to_head_and_tail() {
         let buf = distinct_buffer(300);
         let err = buf.check_others_since(9, 51, 250, "observer").unwrap_err();
-        let mut expected = String::from("a.txt@v1  47..254 (14/300 lines)\n");
+        let mut expected = String::from("a.txt@v1  47-254 (14/300 lines)\n");
         for line_num in 47..=53 {
             let _ = writeln!(expected, "{line_num}|  item-{line_num:03};");
         }
@@ -777,7 +777,7 @@ mod tests {
         let err = buf.check_others_since(9, 1, 30, "observer").unwrap_err();
         assert_eq!(
             err.viewport,
-            "a.txt@v1  1..30 (6/30 lines)\n1|  item-001;\n2|  item-002;\n3|  item-003;\n  \
+            "a.txt@v1  1-30 (6/30 lines)\n1|  item-001;\n2|  item-002;\n3|  item-003;\n  \
              ... (24 lines)\n28|  item-028;\n29|  item-029;\n30|  item-030;\n"
         );
         let past_end = buf.check_others_since(9, 10, 500, "observer").unwrap_err();
@@ -892,15 +892,15 @@ mod tests {
         let buf = Buffer::from_bytes(PathBuf::from("a.txt"), content.as_bytes()).unwrap();
 
         let past_end = buf.viewport(50, 60, 2);
-        assert!(past_end.starts_with("a.txt@v1  5..5 (1/5 lines)\n"));
+        assert!(past_end.starts_with("a.txt@v1  5-5 (1/5 lines)\n"));
         assert!(past_end.contains("line 5"));
 
         let inverted = buf.viewport(4, 2, 0);
-        assert!(inverted.starts_with("a.txt@v1  4..4 (1/5 lines)\n"));
+        assert!(inverted.starts_with("a.txt@v1  4-4 (1/5 lines)\n"));
         assert!(inverted.contains("line 4"));
 
         let saturating = buf.viewport(10, usize::MAX, 4);
-        assert!(saturating.starts_with("a.txt@v1  5..5 (1/5 lines)\n"));
+        assert!(saturating.starts_with("a.txt@v1  5-5 (1/5 lines)\n"));
     }
 
     #[test]
@@ -913,11 +913,11 @@ mod tests {
 
         assert_eq!(
             buf.viewport(9, 10, 0),
-            "a.txt@v1  9..10 (2/120 lines)\n9|    item 9\n10|    item 10\n"
+            "a.txt@v1  9-10 (2/120 lines)\n9|    item 9\n10|    item 10\n"
         );
         assert_eq!(
             buf.viewport(99, 100, 0),
-            "a.txt@v1  99..100 (2/120 lines)\n99|    item 99\n100|    item 100\n"
+            "a.txt@v1  99-100 (2/120 lines)\n99|    item 99\n100|    item 100\n"
         );
     }
 
@@ -927,7 +927,7 @@ mod tests {
         let view = buf.viewport(1, 2, 0);
         assert!(!view.contains("| "));
         assert!(!view.contains(" 1|"));
-        assert_eq!(view, "a.txt@v1  1..2 (2/2 lines)\n1|one\n2|\ttwo\n");
+        assert_eq!(view, "a.txt@v1  1-2 (2/2 lines)\n1|one\n2|\ttwo\n");
     }
     #[test]
     fn numbered_line_rejects_lines_outside_the_buffer() {

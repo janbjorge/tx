@@ -130,7 +130,7 @@ fn end_to_end_find_peek_replace_diff_agents_undo_commit() {
     assert_eq!(find_out.status.code(), Some(0));
     assert_eq!(reply_str(&find_out), "src/lib.rs@v1\n5:fn beta() {\n");
 
-    let peek_out = repo.run(&["--agent", "alice", "peek", "src/lib.rs", "brace:5"], None);
+    let peek_out = repo.run(&["--agent", "alice", "peek", "src/lib.rs:brace:5"], None);
     assert_eq!(peek_out.status.code(), Some(0));
     assert!(reply_str(&peek_out).contains("fn beta()"));
 
@@ -179,7 +179,8 @@ fn a_refused_read_flag_names_the_tx_way() {
     for (args, hint) in [
         (vec!["find", "-C", "2", "x"], "tx find PATTERN | tx peek -"),
         (vec!["find", "-n", "x"], "already has its line number"),
-        (vec!["peek", "a.py", "brce:1"], "a block such as brace:40"),
+        (vec!["peek", "a.py:brce:1"], "a block such as brace:40"),
+        (vec!["peek", "a.py", "1-2"], "as in a.rs:40-80"),
     ] {
         let out = repo.run(&args, None);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -210,7 +211,7 @@ fn concurrent_stale_rebase_and_conflict_exit_code_4() {
     assert_eq!(second.status.code(), Some(0));
     assert_eq!(
         reply_str(&second),
-        "OK tx#2 line 1: replace notes.txt@v3 6..6 (+1 -1)\n5|line4\n6|LINE5\n"
+        "OK tx#2 line 1: replace notes.txt@v3 6-6 (+1 -1)\n5|line4\n6|LINE5\n"
     );
 
     // A span does not quote its middle, so it meets the edit of bot-a.
@@ -388,7 +389,7 @@ D
     assert_eq!(replaced.status.code(), Some(0));
     assert_eq!(
         reply_str(&replaced),
-        "OK tx#1 line 1: replace a.txt@v2 2..5 (+4 -2)\n1|one\n2|A\n  ... (2 lines)\n5|D\n6|four\n"
+        "OK tx#1 line 1: replace a.txt@v2 2-5 (+4 -2)\n1|one\n2|A\n  ... (2 lines)\n5|D\n6|four\n"
     );
 
     let deleted = repo.run(
@@ -450,7 +451,7 @@ row-250;
     let text = reply_str(&conflict);
     assert!(text.starts_with("error: CONFLICT big.txt@v2"), "{text}");
     assert!(
-        text.contains("big.txt@v2  47..254 (14/300 lines)\n"),
+        text.contains("big.txt@v2  47-254 (14/300 lines)\n"),
         "{text}"
     );
     assert!(
@@ -512,7 +513,7 @@ fn diff_flag_prints_full_diff_for_every_edit_command() {
     assert_eq!(replaced.status.code(), Some(0));
     assert_eq!(
         reply_str(&replaced),
-        "OK tx#1 line 1: replace a.txt@v2 2..2 (+1 -1)\n\
+        "OK tx#1 line 1: replace a.txt@v2 2-2 (+1 -1)\n\
          --- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n"
     );
 
@@ -643,10 +644,10 @@ fn find_groups_hits_by_file_and_peek_uses_bare_gutter() {
     let none = repo.run(&["find", "absent_token"], None);
     assert_eq!(reply_str(&none), "0 matches\n");
 
-    let peek_out = repo.run(&["peek", "a.py", "2..3"], None);
+    let peek_out = repo.run(&["peek", "a.py:2-3"], None);
     assert_eq!(
         reply_str(&peek_out),
-        "a.py@v1  2..3 (2/3 lines)\n2|    value = 1\n3|    return value\n"
+        "a.py@v1  2-3 (2/3 lines)\n2|    value = 1\n3|    return value\n"
     );
 }
 
@@ -664,14 +665,14 @@ fn outline_folds_deeper_lines_and_opens_a_fold_at_a_line() {
         "a.py@v1  outline (3/9 lines)\n1|import os\n3|class A:\n  ... (3 lines)\n8|def main():\n  ... (1 lines)\n"
     );
 
-    let open = repo.run(&["outline", "a.py", "3"], None);
+    let open = repo.run(&["outline", "a.py:3"], None);
     assert_eq!(open.status.code(), Some(0));
     assert_eq!(
         reply_str(&open),
-        "a.py@v1  outline 3..6 (3/4 lines)\n3|class A:\n4|    x = 1\n5|    def run(self):\n  ... (1 lines)\n"
+        "a.py@v1  outline 3-6 (3/4 lines)\n3|class A:\n4|    x = 1\n5|    def run(self):\n  ... (1 lines)\n"
     );
 
-    let blank = repo.run(&["outline", "a.py", "2"], None);
+    let blank = repo.run(&["outline", "a.py:2"], None);
     assert_eq!(blank.status.code(), Some(3));
 }
 
@@ -771,8 +772,8 @@ fn a_dash_path_reads_the_addresses_that_find_and_ls_print() {
     let peeked = repo.run(&["peek", "-"], Some(&reply_str(&found)));
     assert_eq!(peeked.status.code(), Some(0), "{}", reply_str(&peeked));
     let text = reply_str(&peeked);
-    assert!(text.starts_with("a.txt@v1  2..10 "), "{text}");
-    assert!(text.contains("a.txt@v1  15..20 "), "{text}");
+    assert!(text.starts_with("a.txt@v1  2-10 "), "{text}");
+    assert!(text.contains("a.txt@v1  15-20 "), "{text}");
     assert_eq!(text.matches("a.txt@v1").count(), 2, "{text}");
 
     let listed = repo.run(&["ls", "--match", "[ab]"], None);
@@ -792,7 +793,7 @@ fn a_dash_path_reads_the_addresses_that_find_and_ls_print() {
     assert_eq!(String::from_utf8_lossy(&empty.stdout), "0 addresses\n");
     let wrong = repo.run(&["peek", "-"], Some(&reply_str(&listed)));
     assert_eq!(wrong.status.code(), Some(2));
-    let spanned = repo.run(&["peek", "-", "1..2"], Some(""));
+    let spanned = repo.run(&["peek", "-:1-2"], Some(""));
     assert_eq!(spanned.status.code(), Some(2));
 }
 
@@ -811,9 +812,9 @@ fn a_peek_chain_prints_one_window_for_each_span_in_order() {
     assert_eq!(peeked.status.code(), Some(0));
     assert_eq!(
         reply_str(&peeked),
-        "a.txt@v1  1..6 (6/20 lines)\n1|line 1\n2|line 2\n3|line 3\n4|line 4\n5|line 5\n6|line 6\n\
-         a.txt@v1  15..20 (6/20 lines)\n15|line 15\n16|line 16\n17|line 17\n18|line 18\n19|line 19\n20|line 20\n\
-         b.txt@v1  1..2 (2/2 lines)\n1|other\n2|line b\n"
+        "a.txt@v1  1-6 (6/20 lines)\n1|line 1\n2|line 2\n3|line 3\n4|line 4\n5|line 5\n6|line 6\n\
+         a.txt@v1  15-20 (6/20 lines)\n15|line 15\n16|line 16\n17|line 17\n18|line 18\n19|line 19\n20|line 20\n\
+         b.txt@v1  1-2 (2/2 lines)\n1|other\n2|line b\n"
     );
 }
 
@@ -843,7 +844,7 @@ fn a_failing_request_in_a_chain_keeps_the_earlier_replies_and_exits_non_zero() {
     assert_eq!(peeked.status.code(), Some(3));
     assert_eq!(
         String::from_utf8_lossy(&peeked.stdout),
-        "a.txt@v1  1..1 (1/1 lines)\n1|one\nb.txt@v1  1..1 (1/1 lines)\n1|two\n"
+        "a.txt@v1  1-1 (1/1 lines)\n1|one\nb.txt@v1  1-1 (1/1 lines)\n1|two\n"
     );
     let stderr = String::from_utf8_lossy(&peeked.stderr);
     assert!(stderr.starts_with("cannot read missing.txt"), "{stderr}");
@@ -987,7 +988,7 @@ fn sqlite_persistence_survives_between_processes() {
     let repo = TestRepo::new("sqlite-restart");
     repo.write("a.txt", "one\ntwo\nthree\n");
 
-    let peek = repo.run(&["--agent", "bot-a", "peek", "a.txt", "1..3"], None);
+    let peek = repo.run(&["--agent", "bot-a", "peek", "a.txt:1-3"], None);
     assert_eq!(peek.status.code(), Some(0));
 
     let edit = repo.run(
@@ -1079,7 +1080,7 @@ fn hook_stop_blocks_on_staged_edits_and_allows_a_clean_workspace() {
 
     // A read-only peek with no edits -> Allow.
     assert_eq!(
-        repo.run(&["peek", "notes.txt", "1..3"], None).status.code(),
+        repo.run(&["peek", "notes.txt:1-3"], None).status.code(),
         Some(0)
     );
     for payload in [&claude_payload, &cursor_payload] {
@@ -1125,7 +1126,7 @@ fn hook_stop_blocks_only_on_the_stopping_actors_staged_edits() {
     repo.write("a.txt", "one\ntwo\nthree\n");
     let payload = stop_hook_payload("Stop", &repo.dir);
     assert_eq!(
-        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
+        repo.run(&["peek", "a.txt:1-3"], None).status.code(),
         Some(0)
     );
     let edit = repo.run_with_env(
@@ -1182,7 +1183,7 @@ fn hook_from_subdirectory_finds_the_workspace() {
     repo.write("sub/inner.txt", "x\n");
     let sub = repo.dir.join("sub");
     assert_eq!(
-        repo.run(&["peek", "top.txt", "1..3"], None).status.code(),
+        repo.run(&["peek", "top.txt:1-3"], None).status.code(),
         Some(0)
     );
 
@@ -1218,7 +1219,7 @@ fn the_commit_that_the_stop_hook_names_writes_only_the_files_of_the_actor() {
     let repo = TestRepo::new("hook-stop-commit");
     for name in ["a.txt", "b.txt", "c.txt"] {
         repo.write(name, "one\ntwo\nthree\n");
-        let peek = repo.run(&["peek", name, "1..3"], None);
+        let peek = repo.run(&["peek", &format!("{name}:1-3")], None);
         assert_eq!(peek.status.code(), Some(0));
     }
     for (actor, name) in [("bob", "a.txt"), ("bob", "b.txt"), ("carol", "c.txt")] {
@@ -1816,7 +1817,7 @@ fn hook_stop_prefers_explicit_root_over_payload_cwd() {
     repo.write("notes.txt", "one\ntwo\nthree\n");
     repo.write("sub/keep.txt", "x\n");
     assert_eq!(
-        repo.run(&["peek", "notes.txt", "1..3"], None).status.code(),
+        repo.run(&["peek", "notes.txt:1-3"], None).status.code(),
         Some(0)
     );
     let edit = repo.run(
@@ -1931,7 +1932,7 @@ fn commit_refuses_another_actors_staged_edits_unless_all() {
     let repo = TestRepo::new("commit-all");
     repo.write("a.txt", "one\ntwo\nthree\n");
     assert_eq!(
-        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
+        repo.run(&["peek", "a.txt:1-3"], None).status.code(),
         Some(0)
     );
     for (actor, anchor, text) in [("bob", "two", "TWO"), ("alice", "three", "THREE")] {
@@ -1963,7 +1964,7 @@ fn a_host_session_without_tx_agent_gets_its_own_actor() {
     let repo = TestRepo::new("session-actor");
     repo.write("a.txt", "one\ntwo\nthree\n");
     assert_eq!(
-        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
+        repo.run(&["peek", "a.txt:1-3"], None).status.code(),
         Some(0)
     );
     let session = [(
@@ -2047,7 +2048,7 @@ fn cli_commands_run_in_process() {
     repo.write("a.txt", "one\ntwo\nthree\n");
     let program = replace_line_program("a.txt", "two", &["TWO"]);
     assert_eq!(
-        repo.run(&["peek", "a.txt", "1..3"], None).status.code(),
+        repo.run(&["peek", "a.txt:1-3"], None).status.code(),
         Some(0)
     );
     let edit = repo.run(&["exec"], Some(&program));
@@ -2109,7 +2110,7 @@ fn a_closed_stdout_pipe_ends_quietly_without_a_panic() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_tx"))
         .arg("--root")
         .arg(&repo.dir)
-        .args(["peek", "big.txt", "1..30000"])
+        .args(["peek", "big.txt:1-30000"])
         .env_remove("TX_AGENT")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .stdin(Stdio::null())

@@ -48,7 +48,7 @@ Commands:
 
 Workflow:
   1. tx find 'pattern'                 # path@vN header, then LINE:TEXT hits
-  2. tx peek path 40..80               # narrow span as LINE|TEXT
+  2. tx peek a.rs:40-80,120 b.rs:5-9   # all the lines you need, in one call
   3. tx exec <<'TX'                    # stage a program in memory as one transaction
      replace(
          file=\"a.rs\",
@@ -63,18 +63,20 @@ Program calls: replace, delete, insert, move, create, delete_file, rename_file.
 See tx exec --help, and tx help replace for more about one call.
 A program quotes whole lines of a file, without the line numbers.
 Review on demand: tx diff, tx status.
-Overview of a file: tx outline path [line] (indent folds; a line opens its fold).
+Overview of a file: tx outline a.rs, or a.rs:40,90 (indent folds; a line opens its fold).
 List files: tx ls [path...] [--match REGEX]; one path@vN per line, exit 1 when none.
 Chain: tx find PATTERN | tx peek -   tx ls | tx find PATTERN -   tx ls | tx outline -
 A path of - reads the path@vN and LINE:TEXT lines that tx find and tx ls print.
-Blocks: indent:<line>, brace:<line>, bracket:<line>, paren:<line>, para:<line>
+Lines of a file: a.rs:40, a.rs:40-80, a.rs:1-9,40-80, or the block at a line: a.rs:brace:40
+Block kinds: indent, brace, bracket, paren, para
 Exit codes: 0 ok, 1 no match, 2 usage error, 3 program failed, 4 conflict or stale, 5 I/O failure";
 
 const PEEK_AFTER_HELP: &str = "\
 Examples:
-  tx peek src/lib.rs 1..40
-  tx peek src/lib.rs brace:42
-  tx peek app.py indent:15";
+  tx peek src/lib.rs:40-80
+  tx peek src/lib.rs:1-40,90-120 app.py:indent:15 README.md
+
+Read everything you need in one call. A missing file does not stop the others.";
 
 #[derive(Parser)]
 #[command(
@@ -131,20 +133,18 @@ enum Cmd {
         #[arg(long, default_value_t = 200)]
         max: usize,
     },
-    /// Read a narrow line span (40..90) or block (indent:40, brace:40, para:40)
+    /// Read lines or blocks of files: a.rs:40-80, a.rs:1-9,40-80, a.rs:brace:40
     #[command(after_help = PEEK_AFTER_HELP)]
     Peek {
-        /// File path relative to workspace root
-        path: String,
-        /// Lines (start..end), one line (N), or the block at line N: indent:N, brace:N, bracket:N, paren:N, para:N
-        span: Option<String>,
+        /// File path, then its lines after a colon, with commas between: N, N-M, or the block at line N as indent:N, brace:N, bracket:N, paren:N, para:N
+        #[arg(required = true, value_name = "PATH[:LINES]")]
+        targets: Vec<String>,
     },
-    /// Show a file as closed indent folds: top-level lines, deeper runs as "... (N lines)"
+    /// Show files as closed indent folds: top-level lines, deeper runs as "... (N lines)"
     Outline {
-        /// File path relative to workspace root
-        path: String,
-        /// Open the fold at this line, like vim zo: show its block one level deeper
-        line: Option<usize>,
+        /// File path; a.rs:40,90 opens the folds at these lines, like vim zo: it shows each block one level deeper
+        #[arg(required = true, value_name = "PATH[:LINE,...]")]
+        targets: Vec<String>,
     },
     /// Stage a program of calls from stdin as one transaction
     #[command(after_help = tx_app::exec_reference())]
@@ -231,22 +231,13 @@ enum Cmd {
 }
 
 fn parse_span(raw: &str) -> Result<(usize, usize)> {
-    if let Some((left, right)) = raw.split_once("..") {
-        let start: usize = left
-            .parse()
-            .map_err(|_| anyhow!("invalid start line '{left}'"))?;
-        let end: usize = right
-            .parse()
-            .map_err(|_| anyhow!("invalid end line '{right}'"))?;
-        Ok((start, end))
-    } else {
-        let line: usize = raw.parse().map_err(|_| {
-            anyhow!(
-                "invalid span '{raw}', expected start..end, a line, or a block such as brace:40"
-            )
-        })?;
-        Ok((line, line))
-    }
+    let (start, end) = raw.split_once('-').unwrap_or((raw, raw));
+    let (Ok(start), Ok(end)) = (start.parse(), end.parse()) else {
+        return Err(anyhow!(
+            "invalid lines '{raw}', expected 40, 40-80, or a block such as brace:40"
+        ));
+    };
+    Ok((start, end))
 }
 
 fn parse_opt_span(span: Option<String>) -> Result<(Option<usize>, Option<usize>)> {
@@ -445,11 +436,7 @@ fn run() -> Result<()> {
             }
         }
     }
-    let built = match chained_requests(&cli.cmd, &actor) {
-        Some(chained) => chained,
-        None => build_request(cli.cmd, actor).map(|req| vec![req]),
-    };
-    let requests = match built {
+    let requests = match build_requests(cli.cmd, actor) {
         Ok(requests) => requests,
         Err(err) => {
             eprintln!("tx error: {err}");
@@ -473,15 +460,65 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-/// A command whose path is `-` reads addresses from stdin: the lines that
+/// One request for each target of a read, and one for any other command. A
+/// command whose path is `-` reads addresses from stdin: the lines that
 /// `tx find` and `tx ls` print. No requests means no addresses.
-fn chained_requests(cmd: &Cmd, actor: &str) -> Option<Result<Vec<Request>>> {
+fn build_requests(cmd: Cmd, actor: String) -> Result<Vec<Request>> {
     match cmd {
-        Cmd::Find { paths, .. } if *paths == ["-"] => Some(chain_find(cmd, actor)),
-        Cmd::Peek { path, span } if path == "-" => Some(chain_peek(span.is_some(), actor)),
-        Cmd::Outline { path, line } if path == "-" => Some(chain_outline(line.is_some(), actor)),
-        _ => None,
+        Cmd::Find { ref paths, .. } if *paths == ["-"] => chain_find(&cmd, &actor),
+        Cmd::Peek { targets } if targets.iter().any(|target| target == "-") => {
+            chain_peek(targets.len() > 1, &actor)
+        }
+        Cmd::Peek { targets } => {
+            let mut requests = Vec::new();
+            for (path, span) in split_targets(targets)? {
+                requests.push(build_peek(path, span, actor.clone())?);
+            }
+            Ok(requests)
+        }
+        Cmd::Outline { targets } if targets.iter().any(|target| target == "-") => {
+            chain_outline(targets.len() > 1, &actor)
+        }
+        Cmd::Outline { targets } => {
+            let mut requests = Vec::new();
+            for (path, line) in split_targets(targets)? {
+                requests.push(build_outline(path, line, actor.clone())?);
+            }
+            Ok(requests)
+        }
+        cmd => Ok(vec![build_request(cmd, actor)?]),
     }
+}
+
+/// Pair each path with each item of its line list: `a.rs:1-9,40 b.rs` is two
+/// items of `a.rs`, then the whole of `b.rs`.
+fn split_targets(targets: Vec<String>) -> Result<Vec<(String, Option<String>)>> {
+    let mut pairs = Vec::new();
+    for target in targets {
+        // Lines on their own must not read as a file that does not exist.
+        let nameless = !target.contains('/') && !target.contains(char::is_alphabetic);
+        if nameless || BlockKind::parse_spec(&target).is_ok() {
+            return Err(anyhow!(
+                "'{target}' names no file; write lines after the path, as in a.rs:40-80"
+            ));
+        }
+        match target.split_once(':') {
+            Some((path, lines)) if is_line_list(lines) => {
+                for item in lines.split(',') {
+                    pairs.push((path.to_string(), Some(item.to_string())));
+                }
+            }
+            _ => pairs.push((target, None)),
+        }
+    }
+    Ok(pairs)
+}
+
+/// Whether the text after the colon of a target is meant as lines. A mistyped
+/// list such as `40..80` counts, but not the rest of a file name with a colon.
+fn is_line_list(text: &str) -> bool {
+    text.starts_with(|first: char| first.is_ascii_digit())
+        || text.ends_with(|last: char| last.is_ascii_digit())
 }
 
 /// A hit limit of 0 would hide matches that exist, so refuse it.
@@ -521,7 +558,9 @@ fn chain_find(cmd: &Cmd, actor: &str) -> Result<Vec<Request>> {
 
 fn chain_peek(narrowed: bool, actor: &str) -> Result<Vec<Request>> {
     if narrowed {
-        return Err(anyhow!("peek - takes its lines from stdin: pass no span"));
+        return Err(anyhow!(
+            "peek - takes its lines from stdin: pass no other target"
+        ));
     }
     let addresses = read_addresses()?;
     let mut requests = Vec::new();
@@ -547,7 +586,7 @@ fn chain_peek(narrowed: bool, actor: &str) -> Result<Vec<Request>> {
 fn chain_outline(narrowed: bool, actor: &str) -> Result<Vec<Request>> {
     if narrowed {
         return Err(anyhow!(
-            "outline - takes its files from stdin: pass no line"
+            "outline - takes its files from stdin: pass no other target"
         ));
     }
     let mut requests = Vec::new();
@@ -578,6 +617,17 @@ fn build_peek(path: String, span: Option<String>, actor: String) -> Result<Reque
     })
 }
 
+fn build_outline(path: String, line: Option<String>, actor: String) -> Result<Request> {
+    let line = match line {
+        Some(raw) => match raw.parse() {
+            Ok(number) => Some(number),
+            Err(_) => return Err(anyhow!("invalid line '{raw}', expected a line number")),
+        },
+        None => None,
+    };
+    Ok(Request::Outline { path, line, actor })
+}
+
 fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
     match cmd {
         Cmd::Find {
@@ -599,7 +649,6 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             after,
             actor,
         }),
-        Cmd::Peek { path, span } => build_peek(path, span, actor),
         Cmd::Ls {
             paths,
             pattern,
@@ -609,7 +658,6 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             pattern,
             max,
         }),
-        Cmd::Outline { path, line } => Ok(Request::Outline { path, line, actor }),
         Cmd::Exec { intent, diff } => build_exec_request(actor, intent, diff),
         Cmd::Status { json, .. } => Ok(Request::Status { json }),
         Cmd::Log {
@@ -637,9 +685,12 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             all,
         }),
         Cmd::Reload { paths } => Ok(Request::Reload { paths }),
-        Cmd::Init | Cmd::Watch { .. } | Cmd::Hook { .. } | Cmd::Run { .. } => {
-            unreachable!("handled before build_request")
-        }
+        Cmd::Init
+        | Cmd::Peek { .. }
+        | Cmd::Outline { .. }
+        | Cmd::Watch { .. }
+        | Cmd::Hook { .. }
+        | Cmd::Run { .. } => unreachable!("handled before build_request"),
     }
 }
 

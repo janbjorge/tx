@@ -272,7 +272,7 @@ fn row_body(state: &WatchState, row: &Row, matcher: Option<&Regex>) -> Vec<Span<
             start,
             end,
             ..
-        } => spans.push(Span::styled(format!("{action} {path}:{start}..{end}"), dim)),
+        } => spans.push(Span::styled(format!("{action} {path}:{start}-{end}"), dim)),
         RowKind::Find { pattern, hits, .. } => {
             spans.push(Span::styled(format!("find '{pattern}' ({hits} hits)"), dim));
         }
@@ -504,7 +504,7 @@ fn render_detail_pane(frame: &mut ratatui::Frame, area: Rect, state: &WatchState
                 let page = read.lines.iter().skip(read.scroll).take(state.diff_height);
                 lines.extend(page.map(|line| Line::from(line.as_str())));
             } else {
-                lines.push(Line::from(format!("{action} {path} lines {start}..{end}")));
+                lines.push(Line::from(format!("{action} {path} lines {start}-{end}")));
             }
             action.as_str()
         }

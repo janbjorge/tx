@@ -258,7 +258,7 @@ Success prints one `OK` line per call, with the transaction ID, program
 line, and new buffer version, plus boundary context:
 
 ```text
-OK tx#1 line 1: replace pricing.py@v2 2..4 (+3 -2)
+OK tx#1 line 1: replace pricing.py@v2 2-4 (+3 -2)
 1|def total(subtotal, rate):
 2|  clamped = max(rate, 0.0)
   ... (1 line)

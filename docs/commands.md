@@ -35,6 +35,29 @@ It sets `.tx/` to mode `0700` so other users cannot read staged text.
 It records the inode of `.tx/`. `tx` refuses a `.tx/` that came with a clone
 or a copy. Delete it and run `tx init`.
 
+## Name many targets in one call
+
+Each call costs an agent a full turn, so name everything you need at once:
+
+```sh
+tx peek src/lib.rs:1-40,90-120 src/main.rs:brace:30 Cargo.toml
+tx outline src/lib.rs:40,90 src/main.rs
+```
+
+The lines of a file follow its path and a colon, with commas between:
+
+| Write | To read |
+| --- | --- |
+| `a.rs` | the file |
+| `a.rs:40` | line 40 |
+| `a.rs:40-80` | lines 40 to 80, both included |
+| `a.rs:1-9,40-80` | both ranges |
+| `a.rs:brace:40` | the brace block at line 40 |
+
+Bad lines stop the call before it reads anything. A missing file does
+not stop the others, and the exit code is the highest one.
+A file whose name has no letter needs `./`, as in `tx peek ./40`.
+
 ## Find and read
 
 Use `find` to locate text and `peek` to read it.
@@ -42,8 +65,8 @@ Copy the lines to change from the read into your edit.
 
 ```text
 tx find <regex> [path...] [-i] [-g GLOB] [-A N] [--max N]
-tx peek <path> [N | start..end | <kind>:<line>]
-tx outline <path> [line]
+tx peek <path>[:<lines>]...
+tx outline <path>[:<line>,...]...
 tx ls [path...] [--match REGEX] [--max N]
 ```
 
@@ -52,13 +75,12 @@ tx ls [path...] [--match REGEX] [--max N]
 `-g '*.rs'` keeps the files that match the glob, and `-g '!*.rs'` drops them.
 `-A 3` also shows the 3 lines after each match, as `LINE|TEXT`.
 `find` trims its output, so do not copy it as file content.
-Ranges are one-based and include both ends.
-`tx peek src/lib.rs brace:42` reads the brace block at line 42.
+Lines count from 1.
 The [buffer model](concepts.md#how-blocks-select-a-larger-piece-of-text) lists
 the block kinds.
 
 `outline` shows a file as closed indent folds.
-`tx outline <path> <line>` opens the fold at that line.
+`tx outline a.rs:40,90` opens the folds at those lines.
 
 `ls` prints one `path@vN` line per file and exits `1` on none.
 The suffix `dirty` marks staged edits, and `new` marks a staged new file.
@@ -170,7 +192,7 @@ The [agent guide](agents.md) explains hooks and shared workspaces.
 
 Codes `0` and `1` print to stdout, like grep.
 Other codes print to stderr.
-With several failures, the code is the first error's.
+With several failures in one program, the code is the first error's.
 
 | Code | Meaning |
 | --- | --- |

@@ -35,7 +35,7 @@ An edit program (ADR-0011) expresses these primitives. `tx exec` is the
 only edit interface.
 
 Structural blocks (`indent`, `brace`, `bracket`, `paren`, and `para`) select
-lines in reads only. `tx peek <path> <kind>:<line>` reads a block. No
+lines in reads only. `tx peek <path>:<kind>:<line>` reads a block. No
 language parser is necessary.
 
 The owner removed `tx batch` and its JSON ops on 2026-12-10. Their anchor

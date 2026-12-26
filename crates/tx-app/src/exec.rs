@@ -347,7 +347,7 @@ fn gap_inside(gap: &GapEdit, range: &RangeEdit) -> Failure {
         let diagnostic = Diagnostic::new(
             gap.origin.line,
             format!(
-                "{} destination in {path} before line {at} is inside its own source lines {start}..{end}",
+                "{} destination in {path} before line {at} is inside its own source lines {start}-{end}",
                 gap.origin.verb
             ),
         )
@@ -357,7 +357,7 @@ fn gap_inside(gap: &GapEdit, range: &RangeEdit) -> Failure {
     }
     let (later, earlier) = order(&gap.origin, &range.origin);
     let headline = format!(
-        "the place of {} before line {at} of {path} is inside lines {start}..{end} of {}",
+        "the place of {} before line {at} of {path} is inside lines {start}-{end} of {}",
         gap.origin.verb, range.origin.verb
     );
     let help = "write one call for these lines, or change the place or the target";
@@ -779,7 +779,7 @@ fn final_start(plan: &Plan, rel: &Path, line: usize, is_gap: bool) -> usize {
 }
 
 fn span_label(start: usize, length: usize) -> String {
-    format!("{start}..{}", start + length - 1)
+    format!("{start}-{}", start + length - 1)
 }
 
 impl<S: FileStore> Workspace<S> {

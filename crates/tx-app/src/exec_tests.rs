@@ -171,7 +171,7 @@ fn replace_stages_exactly_and_leaves_disk_alone() {
     );
     assert_eq!(
         response.output,
-        "OK tx#1 line 1: replace f.txt@v2 3..3 (+1 -1)\n2|bravo\n3|one\\two\n4|delta\n"
+        "OK tx#1 line 1: replace f.txt@v2 3-3 (+1 -1)\n2|bravo\n3|one\\two\n4|delta\n"
     );
     assert_eq!(
         text(&workspace, "f.txt"),
@@ -318,7 +318,7 @@ fn end_above_start_is_refused() {
             "  |",
             "6 |     end=r\"\"\"",
             "  |     ^^^^^^^^",
-            "note: `start` is lines 5..5",
+            "note: `start` is lines 5-5",
             "help: write as `end` lines that are below `start`",
             "",
             SUMMARY_ONE,
@@ -421,7 +421,7 @@ fn the_closest_place_names_the_first_line_that_differs() {
         &output,
         &[
             "error: `old` is not in f.txt\n",
-            "note: it is close to lines 2..4, but line 3 is different\n  file: charlie\n  old: zulu\n",
+            "note: it is close to lines 2-4, but line 3 is different\n  file: charlie\n  old: zulu\n",
         ],
     );
     let output = refusal(FOUR, &one(delete("f.txt", "delta\nzulu")));
@@ -498,10 +498,7 @@ fn move_with_no_to_goes_up_and_down_in_the_file() {
     );
     let up = one(move_in("f.txt", "golf", block("before", "alpha")));
     let response = run_ok(&mut workspace, &up);
-    assert_has(
-        &response.output,
-        &["move 1 lines f.txt@v5 -> f.txt@v5 1..1"],
-    );
+    assert_has(&response.output, &["move 1 lines f.txt@v5 -> f.txt@v5 1-1"]);
     assert_eq!(
         text(&workspace, "f.txt"),
         "golf\nalpha\ncharlie\ndelta\necho\nbravo\nfoxtrot\nhotel\n"
@@ -519,7 +516,7 @@ fn a_move_into_its_own_source_is_refused() {
     assert_eq!(
         output,
         reply(&[
-            "error: move destination in f.txt before line 3 is inside its own source lines 2..4",
+            "error: move destination in f.txt before line 3 is inside its own source lines 2-4",
             " --> program:1",
             "  |",
             "1 | move(",
@@ -632,7 +629,7 @@ fn an_insert_inside_a_deleted_span_is_refused() {
     let output = refusal(WORDS, &source);
     assert_has(
         &output,
-        &["error: the place of insert before line 4 of f.txt is inside lines 2..4 of delete\n"],
+        &["error: the place of insert before line 4 of f.txt is inside lines 2-4 of delete\n"],
     );
 }
 
@@ -1295,7 +1292,7 @@ fn create_stages_a_new_file_that_commit_writes() {
     assert!(
         response
             .output
-            .starts_with("OK tx#1 line 1: create src/new.txt@v2 1..2 (+2)\n"),
+            .starts_with("OK tx#1 line 1: create src/new.txt@v2 1-2 (+2)\n"),
         "{}",
         response.output
     );
@@ -1815,7 +1812,7 @@ fn report_for_move_and_pattern_on_two_files() {
     let response = run_ok(&mut workspace, &source);
     assert_eq!(
         response.output,
-        "OK tx#1 line 1: move 1 lines a.txt@v2 -> b.txt@v3 3..3\n2|y2\n3|two\n\
+        "OK tx#1 line 1: move 1 lines a.txt@v2 -> b.txt@v3 3-3\n2|y2\n3|two\n\
          OK tx#1 line 9: replace b.txt@v3: 2 matches\n"
     );
     assert_eq!(text(&workspace, "a.txt"), "one\nthree\n");
@@ -1837,8 +1834,8 @@ fn report_ranges_follow_the_edits_above_them() {
     );
     assert_eq!(
         response.output,
-        "OK tx#1 line 1: insert f.txt@v4 2..3 (+2)\n1|alpha\n2|n1\n3|n2\n4|bravo\n\
-         OK tx#1 line 11: replace f.txt@v4 6..6 (+1 -1)\n5|charlie\n6|D\n7|echo\n\
+        "OK tx#1 line 1: insert f.txt@v4 2-3 (+2)\n1|alpha\n2|n1\n3|n2\n4|bravo\n\
+         OK tx#1 line 11: replace f.txt@v4 6-6 (+1 -1)\n5|charlie\n6|D\n7|echo\n\
          OK tx#1 line 20: delete f.txt@v4 at 8 (-1)\n7|echo\n8|golf\n"
     );
 }
@@ -1859,7 +1856,7 @@ fn report_with_full_diff_has_no_views_then_the_diff() {
     let source = program(&[replace("f.txt", "bravo", "B"), delete("f.txt", "golf")]);
     let (response, _) = workspace.exec(&source, "agent", "diff", true);
     assert_eq!(response.exit_code, 0, "{}", response.output);
-    let heads = "OK tx#1 line 1: replace f.txt@v3 2..2 (+1 -1)\n\
+    let heads = "OK tx#1 line 1: replace f.txt@v3 2-2 (+1 -1)\n\
                  OK tx#1 line 10: delete f.txt@v3 at 7 (-1)\n";
     assert_eq!(
         response.output,
@@ -2065,7 +2062,7 @@ fn a_span_conflict_gives_the_headline_the_viewport_and_the_help() {
             "since the file loaded at v1; read the lines again before you write them\n",
             " --> program:2\n",
             "2 |     file=\"f.txt\",\n",
-            "note: the lines of the file now\nf.txt@v2  1..4 (4/4 lines)\n1|alpha\n2|BRAVO\n3|charlie\n4|delta\n",
+            "note: the lines of the file now\nf.txt@v2  1-4 (4/4 lines)\n1|alpha\n2|BRAVO\n3|charlie\n4|delta\n",
             "help: read the file with `tx peek f.txt`, then write the call again\n",
         ],
     );
@@ -2316,7 +2313,7 @@ fn an_insert_inside_a_deleted_span_has_this_reply() {
     ]);
     let output = refusal(WORDS, &source);
     let want = one_error(
-        "the place of insert before line 4 of f.txt is inside lines 2..4 of delete",
+        "the place of insert before line 4 of f.txt is inside lines 2-4 of delete",
         10,
         "insert(",
         " this call",
@@ -2819,7 +2816,7 @@ fn two_calls_on_one_program_line_collide_as_two_calls() {
     let second = insert("f.txt", "after", "alpha", "y");
     let source = program(&[format!("{} {second}", first.trim_end())]);
     let output = refusal(FOUR, &source);
-    assert_has(&output, &["is inside lines 1..2 of delete"]);
+    assert_has(&output, &["is inside lines 1-2 of delete"]);
 }
 
 #[test]
@@ -2844,7 +2841,7 @@ fn only_the_first_quoted_lines_are_compared_for_a_near_match() {
     let output = refusal(&content, &one(delete("f.txt", &old)));
     assert_has(
         &output,
-        &["close to lines 1..121, but line 121 is different\n"],
+        &["close to lines 1-121, but line 121 is different\n"],
     );
     assert!(!output.contains("other spaces"), "{output}");
     // The first 100 lines alone would give a reason that is not true.

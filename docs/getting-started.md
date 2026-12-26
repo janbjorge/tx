@@ -75,7 +75,7 @@ name that the log records for your edits. See
 
 ```sh
 tx find 'Hello' greeting.txt
-tx peek greeting.txt 1..2
+tx peek greeting.txt:1-2
 ```
 
 `tx` reports `greeting.txt@v1` and the numbered lines. Copy the lines that

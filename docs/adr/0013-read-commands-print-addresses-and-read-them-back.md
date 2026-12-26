@@ -1,6 +1,6 @@
 # ADR-0013: Read commands print addresses and read them back
 
-Status: Accepted 2026-12-20; revised 2026-12-23
+Status: Accepted 2026-12-20; revised 2026-12-26
 
 ## Context
 
@@ -11,6 +11,11 @@ command. Each copy costs tokens and can introduce a typo.
 `tx find` already prints a `path@vN` header and then `LINE:TEXT` hits.
 `tx ls` prints the same `path@vN` header for each file.
 No command read that text back.
+
+Each call also costs a full turn, which sends the whole context again. In
+[public agent sessions][study], most agents read one range in each call.
+`tx peek` took one range too, in a form of its own:
+`tx peek a.rs 40..80`.
 
 ## Decision
 
@@ -27,7 +32,23 @@ A path of `-` makes a read command read addresses from stdin:
 A line that is not an address is ignored, so the whole reply of `tx find`
 or `tx ls` is valid input. With no address, the command prints
 `0 addresses` and exits 1. `tx peek -` with files but no hit lines exits 2.
-A span, a block, or a line next to `-` exits 2.
+Another target next to `-` exits 2.
+
+A read takes many targets in one call. A target is a path, or a path with
+its lines: `tx peek a.rs:1-40,90-120 b.rs:brace:30 c.rs`. The lines are
+`N`, `N-M`, or the block `KIND:N`, with commas between. `tx outline` takes
+only `N`. Each target stands alone, so no argument changes the meaning of
+the next one. The replies of `tx` print a range as `N-M` too.
+
+Models know this form. Compilers, `grep -n` and editors name a line as
+`PATH:LINE`, and `N-M` with commas is the list of [POSIX `cut`][cut]. In
+[public sessions][notation], models wrote `a.rs:40-80` 1,640 times in their
+prose, and `a.rs 40..80` once. The `40,80p` of `sed` is not a model here:
+after a path and a colon, models use the comma for separate lines.
+
+Bad lines such as `a.rs:40..80`, and lines with no path such as `40-80`,
+exit 2 before any read and name the right form. They are not taken for a
+missing file. A file whose name has no letter needs `./` before it.
 
 `tx find` takes `-i`, `-g GLOB` and `-A N`, because agents typed these flags
 of other tools and lost a call to each refusal. The lines that `-A` adds print
@@ -47,9 +68,15 @@ repository.
 
 - A chain such as `tx find 'fn main' | tx peek -` needs no copied text.
 - There is no JSON mode. Callers read the plain text.
-- `peek -` and `outline -` send one request for each span or file.
-  All requests of a chain use one open state database. Each request
+- The old form `tx peek a.rs 40..80` fails. The error shows the new one.
+- `peek` and `outline` send one request for each range, block or file.
+  All requests of a call use one open state database. Each request
   still runs in its own transaction, because a read saves a read mark
-  and an event.
+  and an event. A target that fails does not stop the others, and the
+  exit code is the highest one.
 - A change to the address grammar changes this interface. Change this
   record with it.
+
+[cut]: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/cut.html
+[notation]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-26-range-notation/README.md
+[study]: https://github.com/janbjorge/tx/blob/main/research/bench/2026-12-26-tool-tokens/README.md

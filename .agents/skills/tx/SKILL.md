@@ -47,9 +47,10 @@ and `tx <command> --help` lists the flags of one.
 
 ## Workflow
 
-1. **Read once.** Run `tx find '<regex>' [path...]` and
-   `tx peek <path> <start..end>` in one shell call. `tx find` takes `-i`,
-   `-g GLOB` and `-A N`. `tx peek <path> brace:<line>` reads a block.
+1. **Read once.** Run `tx find '<regex>' [path...]`. Then read all the
+   lines that you need in one call:
+   `tx peek a.rs:1-40,90-120 b.rs:5-30`. `b.rs:brace:90` reads the block
+   at line 90. `tx find` takes `-i`, `-g GLOB` and `-A N`.
 2. **Plan all edits.** Every call in one `tx exec` sees the files as they
    were before the program. Two calls cannot edit the same line; merge them
    into one.

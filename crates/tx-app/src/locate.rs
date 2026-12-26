@@ -67,7 +67,7 @@ pub(crate) fn span(
             }
             let headline = format!("`end` is not below `start` in {path}");
             Err(Diagnostic::new(end.line, headline)
-                .note(format!("`start` is lines {}..{below}", at + 1))
+                .note(format!("`start` is lines {}-{below}", at + 1))
                 .help("write as `end` lines that are below `start`"))
         }
     }
@@ -183,7 +183,7 @@ fn near_miss(have: &[String], lines: &[String], name: &str, absent: Diagnostic) 
     let (got, quoted) = printed_pair(got, &lines[differs]);
     absent
         .note(format!(
-            "it is close to lines {}..{}, but line {} is different",
+            "it is close to lines {}-{}, but line {} is different",
             best + 1,
             best + lines.len(),
             best + differs + 1
