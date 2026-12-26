@@ -878,3 +878,106 @@ fn bad_lines_in_a_batch_are_a_usage_error_and_read_nothing() {
         assert!(out.stdout.is_empty(), "{args:?}");
     }
 }
+
+/// tx#1 edits src/a.txt, tx#2 edits src/a.txt and lib/b.txt, tx#3 edits
+/// lib/c.txt for bob. The others are for alice.
+fn batch_repo(name: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.write("src/a.txt", "a\n");
+    repo.write("lib/b.txt", "b\n");
+    repo.write("lib/c.txt", "c\n");
+    let both = replace_line("src/a.txt", "a1", &["a2"]) + &replace_line("lib/b.txt", "b", &["b2"]);
+    for (actor, program) in [
+        ("alice", replace_line("src/a.txt", "a", &["a1"])),
+        ("alice", both),
+        ("bob", replace_line("lib/c.txt", "c", &["c3"])),
+    ] {
+        let out = repo.exec(actor, &program);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    }
+    repo
+}
+
+/// The ids in the reply of `tx log`, in order.
+fn logged(reply: &str) -> Vec<&str> {
+    let mut ids = Vec::new();
+    for line in reply.lines() {
+        ids.extend(line.split(' ').next());
+    }
+    ids
+}
+
+#[test]
+fn log_and_diff_take_many_paths_and_directories() {
+    let repo = batch_repo("log-batch");
+    let log = repo.ok("alice", &["log", "src/a.txt", "lib/b.txt"]);
+    assert_eq!(logged(&log), ["#2", "#1"]);
+    assert_eq!(logged(&repo.ok("alice", &["log", "lib"])), ["#3", "#2"]);
+    assert_eq!(logged(&repo.ok("alice", &["log", "."])), ["#3", "#2", "#1"]);
+    let json = repo.ok("alice", &["log", "--json", "src", "lib/c.txt"]);
+    let rows: serde_json::Value = serde_json::from_str(&json).expect("one JSON document");
+    assert_eq!(rows.as_array().map(Vec::len), Some(3));
+
+    let src_a = "--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1 +1 @@\n-a\n+a2\n";
+    let lib_b = "--- a/lib/b.txt\n+++ b/lib/b.txt\n@@ -1 +1 @@\n-b\n+b2\n";
+    let lib_c = "--- a/lib/c.txt\n+++ b/lib/c.txt\n@@ -1 +1 @@\n-c\n+c3\n";
+    // A file that two paths name prints once.
+    let named = repo.ok("alice", &["diff", "src/a.txt", "lib/b.txt", "src"]);
+    assert_eq!(named, format!("{lib_b}{src_a}"));
+    assert_eq!(
+        repo.ok("alice", &["diff", "lib"]),
+        format!("{lib_b}{lib_c}")
+    );
+    let own = repo.ok("alice", &["diff", "--by", "alice", "lib"]);
+    assert_eq!(own, format!("# tx#2 alice - \n{lib_b}"));
+    // The ids print in the order of the call, each narrowed to the paths.
+    let picked = repo.ok("alice", &["diff", "--tx", "3", "--tx", "2", "lib"]);
+    assert_eq!(picked, format!("{lib_c}{lib_b}"));
+    // A directory is no prefix of another name.
+    assert_eq!(repo.ok("alice", &["diff", "li"]), "");
+}
+
+#[test]
+fn undo_takes_many_ids_or_none_of_them() {
+    let repo = batch_repo("undo-batch");
+    let before = repo.ok("alice", &["diff"]);
+    // tx#2 edits a file of tx#1, and no staged transaction has the id 9.
+    for args in [["undo", "3", "1"], ["undo", "3", "9"]] {
+        let refused = repo.run("alice", &args, None);
+        assert_eq!(refused.status.code(), Some(3), "{}", text(&refused));
+        assert_eq!(String::from_utf8_lossy(&refused.stdout), "");
+        assert_eq!(repo.ok("alice", &["diff"]), before);
+    }
+    assert!(repo.ok("alice", &["status"]).contains("staged_tx: 3\n"));
+
+    let undone = repo.ok("alice", &["undo", "1", "2", "1"]);
+    assert_eq!(undone, "UNDONE tx#2\nUNDONE tx#1\n");
+    assert_eq!(repo.ok("alice", &["diff", "src", "lib/b.txt"]), "");
+    assert!(repo.ok("alice", &["status"]).contains("staged_tx: 1\n"));
+}
+
+#[test]
+fn commit_and_reload_take_a_directory() {
+    let repo = Repo::new("dir-batch");
+    for path in ["src/a.txt", "src/deep/b.txt", "src/bob.txt", "srcs.txt"] {
+        repo.write(path, "old\n");
+        let actor = if path == "src/bob.txt" {
+            "bob"
+        } else {
+            "alice"
+        };
+        let out = repo.exec(actor, &replace_line(path, "old", &["new"]));
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    }
+    // As a bare commit, a directory takes only the files of the actor.
+    let written = repo.ok("alice", &["commit", "src"]);
+    assert!(written.starts_with("COMMITTED 2 files: "), "{written}");
+    assert_eq!(repo.read("src/a.txt"), "new\n");
+    assert_eq!(repo.read("src/deep/b.txt"), "new\n");
+    assert_eq!(repo.read("src/bob.txt"), "old\n");
+    assert_eq!(repo.read("srcs.txt"), "old\n");
+
+    repo.ok("alice", &["reload", "src/"]);
+    assert_eq!(repo.ok("alice", &["diff", "src"]), "");
+    assert!(repo.ok("alice", &["diff"]).contains("srcs.txt"));
+}

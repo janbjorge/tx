@@ -1,12 +1,14 @@
 //! Undo by several actors over several files, against a model: an undo takes a
 //! staged tx unless a later staged tx has one of its files. It then restores the
-//! text that those files had before the tx, and no other file changes. A staged
+//! text that those files had before the tx, and no other file changes. An undo
+//! of several txs does the same for each, newest first, or for none. A staged
 //! `delete_file` or `rename_file` is a tx like the others, and the old path is
 //! gone until its undo.
 
 use super::{arg, printed};
 use crate::test_support::{setup, text};
 use proptest::prelude::*;
+use std::collections::BTreeSet;
 use std::path::Path;
 use tx_lang::{Place, Target, Verb};
 
@@ -36,6 +38,8 @@ enum Step {
     UndoOwn(usize),
     /// Undo the staged tx at this index, modulo the number of them.
     UndoAny(usize),
+    /// Undo the staged txs at these indexes, each modulo the number of them.
+    UndoMany(Vec<usize>),
 }
 
 struct Staged {
@@ -59,6 +63,7 @@ fn step() -> impl Strategy<Value = Step> {
             .prop_map(|(actor, file, to)| Step::RenameFile { actor, file, to }),
         2 => (0..ACTORS.len()).prop_map(Step::UndoOwn),
         1 => any::<usize>().prop_map(Step::UndoAny),
+        2 => prop::collection::vec(any::<usize>(), 2..5).prop_map(Step::UndoMany),
     ]
 }
 
@@ -79,14 +84,25 @@ fn edit(path: &str, first_line: &str, new: Vec<String>, insert: bool) -> Verb {
     }
 }
 
-fn blocked(staged: &[Staged], at: usize) -> bool {
+/// Whether a later tx that stays has a file of the tx at `at`.
+fn blocked(staged: &[Staged], at: usize, undone: &BTreeSet<usize>) -> bool {
     let holds = |tx: &Staged, file: usize| tx.before.iter().any(|(held, _)| *held == file);
-    staged[at + 1..].iter().any(|later| {
-        staged[at]
-            .before
-            .iter()
-            .any(|(file, _)| holds(later, *file))
+    let mut later = staged.iter().enumerate().skip(at + 1);
+    later.any(|(index, tx)| {
+        !undone.contains(&index) && staged[at].before.iter().any(|(file, _)| holds(tx, *file))
     })
+}
+
+/// The indexes of the txs that `picks` name, and the ids to undo.
+fn picked(staged: &[Staged], picks: &[usize]) -> (BTreeSet<usize>, Vec<u64>, usize) {
+    let mut undone = BTreeSet::new();
+    let mut ids = Vec::new();
+    for pick in picks {
+        let at = pick.checked_rem(staged.len());
+        undone.extend(at);
+        ids.push(at.map_or(u64::MAX, |at| staged[at].id));
+    }
+    (undone, ids, 0)
 }
 
 /// A deletion needs a file that is there and has no staged edit of another
@@ -108,7 +124,7 @@ proptest! {
         model.resize(FILES.len(), None);
         let mut staged: Vec<Staged> = Vec::new();
         for (number, step) in steps.into_iter().enumerate() {
-            let (at, id, actor) = match step {
+            let (undone, ids, actor) = match step {
                 Step::Exec { actor, files, count, insert } => {
                     let mut verbs = Vec::new();
                     let mut before = Vec::new();
@@ -160,17 +176,16 @@ proptest! {
                     continue;
                 }
                 Step::UndoOwn(actor) => {
-                    (staged.iter().rposition(|tx| tx.actor == actor), None, actor)
+                    let own = staged.iter().rposition(|tx| tx.actor == actor);
+                    (own.into_iter().collect(), vec![], actor)
                 }
-                Step::UndoAny(pick) => {
-                    let at = pick.checked_rem(staged.len());
-                    (at, Some(at.map_or(u64::MAX, |at| staged[at].id)), 0)
-                }
+                Step::UndoAny(pick) => picked(&staged, &[pick]),
+                Step::UndoMany(picks) => picked(&staged, &picks),
             };
-            let (response, _) = workspace.undo(id, ACTORS[actor]);
-            let done = at.filter(|at| !blocked(&staged, *at));
-            prop_assert_eq!(response.exit_code == 0, done.is_some(), "{}", response.output);
-            if let Some(at) = done {
+            let (response, _) = workspace.undo(ids, ACTORS[actor]);
+            let done = !undone.is_empty() && !undone.iter().any(|at| blocked(&staged, *at, &undone));
+            prop_assert_eq!(response.exit_code == 0, done, "{}", response.output);
+            for at in undone.into_iter().rev().filter(|_| done) {
                 for (file, lines) in staged.remove(at).before {
                     model[file] = lines;
                 }

@@ -1,6 +1,6 @@
 use crate::store::FileStore;
 use crate::workspace::{TxRecord, Workspace};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What a staged tx still holds that is not on disk. A file whose buffer
 /// has no delta of the tx past `base_version` was committed already.
@@ -13,13 +13,19 @@ impl<S: FileStore> Workspace<S> {
         })
     }
 
-    pub(crate) fn pending_diff(&self, tx: &TxRecord) -> String {
+    pub(crate) fn pending_diff(&self, tx: &TxRecord, targets: &[PathBuf]) -> String {
         tx.files
             .iter()
-            .filter(|file| self.has_pending_delta(tx, file))
+            .filter(|file| selected(targets, file) && self.has_pending_delta(tx, file))
             .map(|file| filter_diff_for_path(&tx.diff, file))
             .collect()
     }
+}
+
+/// Whether `targets` name `file` or a directory above it. No targets
+/// select every file.
+pub(crate) fn selected(targets: &[PathBuf], file: &Path) -> bool {
+    targets.is_empty() || targets.iter().any(|target| file.starts_with(target))
 }
 
 pub(crate) fn filter_diff_for_path(diff: &str, rel: &Path) -> String {

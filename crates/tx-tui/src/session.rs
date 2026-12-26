@@ -507,7 +507,7 @@ LINE2
             replace_of("b.txt", "b1", "B1", "bob"),
             replace_of("app.rs", "line2", "L2", "alice"),
             Request::Undo {
-                tx_id: Some(3),
+                tx_ids: vec![3],
                 actor: "alice".into(),
             },
             Request::Reload {

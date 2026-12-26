@@ -50,6 +50,12 @@ Bad lines such as `a.rs:40..80`, and lines with no path such as `40-80`,
 exit 2 before any read and name the right form. They are not taken for a
 missing file. A file whose name has no letter needs `./` before it.
 
+The other commands take many targets too. `tx log`, `tx diff`, `tx commit`
+and `tx reload` take many paths, and a directory means the files below it.
+`tx diff --tx` repeats, and `tx undo` takes many IDs. `tx find` keeps one
+regex, because `a|b` finds both. `tx run` keeps one command, because
+`sh -c` runs several.
+
 `tx find` takes `-i`, `-g GLOB` and `-A N`, because agents typed these flags
 of other tools and lost a call to each refusal. The lines that `-A` adds print
 as `LINE|TEXT`, the gutter of `tx peek`. They are not addresses, so a chain
@@ -74,6 +80,9 @@ repository.
   still runs in its own transaction, because a read saves a read mark
   and an event. A target that fails does not stop the others, and the
   exit code is the highest one.
+- `log`, `diff` and `undo` send all their paths or IDs in one request. So
+  a transaction or a file prints once, and an undo takes all IDs or none.
+  A repeated `diff --tx` sends one request for each ID.
 - A change to the address grammar changes this interface. Change this
   record with it.
 

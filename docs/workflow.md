@@ -16,7 +16,7 @@ Narrow a large review with a file, an actor, or a transaction ID.
 Filters change what you see, not what a later commit writes.
 
 ```sh
-tx diff src/main.rs
+tx diff src/main.rs docs/
 tx diff --by worker-a
 tx diff --tx 12
 ```
@@ -29,11 +29,12 @@ If a staged transaction is wrong, undo it. Disk stays unchanged.
 
 ```sh
 tx undo
-tx undo 12
+tx undo 14 12
 ```
 
-A bare undo takes your latest staged transaction. Pass an ID to undo another
-one. Undo refuses if a newer transaction edits the same file. The rules are in
+A bare undo takes your latest staged transaction. Pass IDs to undo others:
+all of them, or none. Undo refuses if a newer transaction edits the same file,
+unless you pass that ID too. The rules are in
 [finish or recover](commands.md#finish-or-recover). Undo gives the file a
 new version. Run `tx peek` before your next edit.
 

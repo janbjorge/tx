@@ -1,4 +1,4 @@
-use crate::pending::filter_diff_for_path;
+use crate::pending::{filter_diff_for_path, selected};
 use crate::store::{FileStore, WriteAllError, resolve_user_path, write_refusal};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -415,11 +415,50 @@ impl<S: FileStore> Workspace<S> {
         Ok(fresh)
     }
 
-    fn check_undo_safe(&self, idx: usize) -> Result<(), Response> {
+    /// The places in the log of the staged `tx_ids`, or of the latest staged
+    /// transaction of `actor` when there is no id.
+    fn undo_targets(
+        &self,
+        tx_ids: impl IntoIterator<Item = u64>,
+        actor: &str,
+    ) -> Result<BTreeSet<usize>, Response> {
+        let mut targets = BTreeSet::new();
+        for id in tx_ids {
+            let staged = |tx: &TxRecord| tx.id == id && tx.status == TxStatus::Staged;
+            let Some(idx) = self.tx_log.iter().position(staged) else {
+                let reason = format!("no staged transaction tx#{id} to undo\n");
+                return Err(Response::err(3, reason));
+            };
+            targets.insert(idx);
+        }
+        if !targets.is_empty() {
+            return Ok(targets);
+        }
+        let own = |tx: &TxRecord| tx.status == TxStatus::Staged && tx.actor == actor;
+        if let Some(idx) = self.tx_log.iter().rposition(own) {
+            return Ok(BTreeSet::from([idx]));
+        }
+        let any_staged = self.tx_log.iter().any(|tx| tx.status == TxStatus::Staged);
+        let reason = if any_staged {
+            format!(
+                "no staged transaction by {actor} to undo; pass an id to undo one of another actor\n"
+            )
+        } else {
+            "no staged transaction to undo\n".to_string()
+        };
+        Err(Response::err(3, reason))
+    }
+
+    /// Whether the transaction at `idx` can be undone after every newer one
+    /// of `targets`.
+    fn check_undo_safe(&self, idx: usize, targets: &BTreeSet<usize>) -> Result<(), Response> {
         let target = &self.tx_log[idx];
         // The inverse splices hold line numbers from right after the edit, so a
         // later edit of the same file makes them wrong.
-        for newer in &self.tx_log[idx + 1..] {
+        for (at, newer) in self.tx_log.iter().enumerate().skip(idx + 1) {
+            if targets.contains(&at) {
+                continue;
+            }
             let status = match newer.status {
                 TxStatus::Committed => "committed",
                 TxStatus::Staged => "staged",
@@ -474,33 +513,39 @@ impl<S: FileStore> Workspace<S> {
         Ok(())
     }
 
-    pub(crate) fn undo(&mut self, tx_id: Option<u64>, actor: &str) -> (Response, Vec<Event>) {
-        let idx = match tx_id {
-            Some(id) => self
-                .tx_log
-                .iter()
-                .position(|tx| tx.id == id && tx.status == TxStatus::Staged),
-            None => self
-                .tx_log
-                .iter()
-                .rposition(|tx| tx.status == TxStatus::Staged && tx.actor == actor),
+    /// Undo every transaction of `tx_ids`, newest first, or none of them.
+    pub(crate) fn undo(
+        &mut self,
+        tx_ids: impl IntoIterator<Item = u64>,
+        actor: &str,
+    ) -> (Response, Vec<Event>) {
+        let targets = match self.undo_targets(tx_ids, actor) {
+            Ok(targets) => targets,
+            Err(resp) => return (resp, vec![]),
         };
-        let Some(idx) = idx else {
-            let any_staged = self.tx_log.iter().any(|tx| tx.status == TxStatus::Staged);
-            let reason = if tx_id.is_none() && any_staged {
-                format!(
-                    "no staged transaction by {actor} to undo; pass an id to undo one of another actor\n"
-                )
-            } else {
-                "no staged transaction to undo\n".to_string()
-            };
-            return (Response::err(3, reason), vec![]);
-        };
-
-        if let Err(resp) = self.check_undo_safe(idx) {
-            return (resp, vec![]);
+        for &idx in &targets {
+            if let Err(resp) = self.check_undo_safe(idx, &targets) {
+                return (resp, vec![]);
+            }
         }
 
+        let mut out = String::new();
+        let mut events = Vec::new();
+        for idx in targets.into_iter().rev() {
+            let tx_id = self.revert_tx(idx, actor);
+            let _ = writeln!(out, "UNDONE tx#{tx_id}");
+            events.push(Event::TxReverted {
+                tx_id,
+                actor: actor.to_string(),
+            });
+        }
+        self.drop_old_finished_txs();
+        self.record_events(&events);
+        (Response::ok(out), events)
+    }
+
+    /// Put back the lines from before the transaction at `idx`. Return its id.
+    fn revert_tx(&mut self, idx: usize, actor: &str) -> u64 {
         let target_id = self.tx_log[idx].id;
         let inverses = self.tx_log[idx].inverse_ops.clone();
         for inv in inverses.into_iter().rev() {
@@ -518,14 +563,7 @@ impl<S: FileStore> Workspace<S> {
             }
         }
         self.tx_log[idx].status = TxStatus::Reverted;
-        self.drop_old_finished_txs();
-
-        let events = vec![Event::TxReverted {
-            tx_id: target_id,
-            actor: actor.to_string(),
-        }];
-        self.record_events(&events);
-        (Response::ok(format!("UNDONE tx#{target_id}\n")), events)
+        target_id
     }
 
     pub(crate) fn status(&self, json: bool) -> Response {
@@ -571,23 +609,38 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(out, payload)
     }
 
-    pub(crate) fn log(
+    /// Resolve the paths that narrow a `log` or a `diff`.
+    fn resolve_targets<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<PathBuf>, Response> {
+        let mut targets = Vec::new();
+        for path in paths {
+            match self.store.resolve_rel_path(path) {
+                Ok(rel) => targets.push(rel),
+                Err(err) => return Err(Response::err(3, format!("{err}\n"))),
+            }
+        }
+        Ok(targets)
+    }
+
+    pub(crate) fn log<'a>(
         &self,
         limit: usize,
         json: bool,
         by: Option<&str>,
-        path: Option<&str>,
+        paths: impl IntoIterator<Item = &'a str>,
     ) -> Response {
-        let rel = match path.map(|raw| self.store.resolve_rel_path(raw)).transpose() {
-            Ok(rel) => rel,
-            Err(err) => return Response::err(3, format!("{err}\n")),
+        let targets = match self.resolve_targets(paths) {
+            Ok(targets) => targets,
+            Err(resp) => return resp,
         };
         let items: Vec<TxSummary> = self
             .tx_log
             .iter()
             .rev()
             .filter(|tx| by.is_none_or(|actor| tx.actor == actor))
-            .filter(|tx| rel.as_ref().is_none_or(|rel| tx.files.contains(rel)))
+            .filter(|tx| targets.is_empty() || tx.files.iter().any(|file| selected(&targets, file)))
             .take(limit)
             .map(TxRecord::summary)
             .collect();
@@ -667,28 +720,29 @@ impl<S: FileStore> Workspace<S> {
         Response::ok_with_data(out, payload)
     }
 
-    pub(crate) fn diff(
+    pub(crate) fn diff<'a>(
         &self,
-        path: Option<&str>,
+        paths: impl IntoIterator<Item = &'a str>,
         tx_id: Option<u64>,
         by: Option<&str>,
     ) -> Response {
         let deadline = diff_deadline();
-        let target_rel = match path {
-            Some(raw_path) => match self.store.resolve_rel_path(raw_path) {
-                Ok(rel) => Some(rel),
-                Err(err) => return Response::err(3, format!("{err}\n")),
-            },
-            None => None,
+        let targets = match self.resolve_targets(paths) {
+            Ok(targets) => targets,
+            Err(resp) => return resp,
         };
         if let Some(id) = tx_id {
             let Some(tx) = self.tx_record(id) else {
                 return Response::err(3, format!("tx#{id} not found\n"));
             };
-            return Response::ok(match &target_rel {
-                Some(rel) => filter_diff_for_path(&tx.diff, rel),
-                None => tx.diff.clone(),
-            });
+            if targets.is_empty() {
+                return Response::ok(tx.diff.clone());
+            }
+            let mut out = String::new();
+            for file in tx.files.iter().filter(|file| selected(&targets, file)) {
+                out.push_str(&filter_diff_for_path(&tx.diff, file));
+            }
+            return Response::ok(out);
         }
         if let Some(actor) = by {
             let mut out = String::new();
@@ -696,10 +750,7 @@ impl<S: FileStore> Workspace<S> {
                 if tx.status != TxStatus::Staged || tx.actor != actor {
                     continue;
                 }
-                let mut pending = self.pending_diff(tx);
-                if let Some(ref rel) = target_rel {
-                    pending = filter_diff_for_path(&pending, rel);
-                }
+                let pending = self.pending_diff(tx, &targets);
                 if !pending.is_empty() {
                     let _ = writeln!(out, "# tx#{} {} - {}", tx.id, tx.actor, tx.intent);
                     out.push_str(&pending);
@@ -707,17 +758,11 @@ impl<S: FileStore> Workspace<S> {
             }
             return Response::ok(out);
         }
-        if let Some(rel) = target_rel {
-            return match self.buffers.get(&rel) {
-                Some(buf) => Response::ok(buf.full_unified_diff(deadline)),
-                None => Response::ok(""),
-            };
-        }
-
-        let mut paths: Vec<&PathBuf> = self.buffers.keys().collect();
-        paths.sort();
+        let mut named: Vec<&PathBuf> = self.buffers.keys().collect();
+        named.retain(|rel| selected(&targets, rel));
+        named.sort();
         let mut out = String::new();
-        for buf_path in paths {
+        for buf_path in named {
             out.push_str(&self.buffers[buf_path].full_unified_diff(deadline));
         }
         Response::ok(out)
@@ -930,19 +975,18 @@ impl<S: FileStore> Workspace<S> {
         paths: &[String],
         own: Option<&str>,
     ) -> Result<Vec<PathBuf>, Response> {
-        let targets = if paths.is_empty() {
-            self.dirty_targets(own)
-        } else {
-            let mut out = Vec::new();
+        let mut targets = self.dirty_targets(own);
+        if !paths.is_empty() {
+            // Two spellings of one path must not write the file twice.
+            let mut named = BTreeSet::new();
             for path in paths {
-                let target = resolve_user_path(&self.store, path)?;
-                // Two spellings of one path must not write the file twice.
-                if !out.contains(&target) {
-                    out.push(target);
-                }
+                named.insert(resolve_user_path(&self.store, path)?);
             }
-            out
-        };
+            // A directory takes the files that a bare commit takes below it.
+            targets.retain(|rel| rel.ancestors().any(|above| named.contains(above)));
+            named.extend(targets);
+            targets = named.into_iter().collect();
+        }
         if let Some(actor) = own {
             self.check_no_foreign_edits(&targets, actor)?;
         }
@@ -1234,7 +1278,12 @@ impl<S: FileStore> Workspace<S> {
             }
             match self.store.resolve_rel_path(path) {
                 Ok(rel) => {
-                    target_set.insert(rel);
+                    let below = self.buffers.keys().filter(|held| held.starts_with(&rel));
+                    let below: Vec<PathBuf> = below.cloned().collect();
+                    if below.is_empty() {
+                        target_set.insert(rel);
+                    }
+                    target_set.extend(below);
                 }
                 Err(err) => return Err(Response::err(3, format!("{err}\n"))),
             }

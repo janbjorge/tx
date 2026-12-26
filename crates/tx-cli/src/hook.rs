@@ -34,7 +34,7 @@ This workspace uses tx for reading, searching, and editing existing files.
 Workflow: tx find '<regex>' [path...] -> tx peek <path>:<start>-<end>... -> tx exec --intent \"<why>\" <<'TX' -> tx run -- <cmd> -> tx commit [path...] once the checks pass.
 Rules:
 - Read and search workspace files with tx find and tx peek so the lines you quote match staged state in memory. Do not use cat, sed -n, head, rg, Read, or REPL file().text() to read workspace text files.
-- Read all the lines you need in one call: tx peek a.rs:1-40,90-120 b.rs:5-30. Each extra call costs a full turn.
+- Read all the lines you need in one call: tx peek a.rs:1-40,90-120 b.rs:5-30. Each extra call costs a full turn. tx diff, tx log, tx undo and tx commit take many targets too.
 - Edit existing files only with tx exec. Never bypass tx with Edit, Write, MultiEdit, REPL file writes (fs.writeFileSync, file().write), sed -i, python, or shell redirects.
 - New files may be created directly or with a create call; existing files must go through tx.
 - Never use EnterWorktree, git worktree, or Agent with isolation: \"worktree\". Parallel agents share one workspace root, the directory with .tx/ (or TX_ROOT), and set TX_AGENT=<name>.

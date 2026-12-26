@@ -42,6 +42,10 @@ Each call costs an agent a full turn, so name everything you need at once:
 ```sh
 tx peek src/lib.rs:1-40,90-120 src/main.rs:brace:30 Cargo.toml
 tx outline src/lib.rs:40,90 src/main.rs
+tx log src/ Cargo.toml
+tx diff --tx 14 --tx 12
+tx undo 14 12
+tx commit src/ Cargo.toml
 ```
 
 The lines of a file follow its path and a colon, with commas between:
@@ -57,6 +61,11 @@ The lines of a file follow its path and a colon, with commas between:
 Bad lines stop the call before it reads anything. A missing file does
 not stop the others, and the exit code is the highest one.
 A file whose name has no letter needs `./`, as in `tx peek ./40`.
+
+In `log`, `diff`, `commit`, and `reload`, a directory means the files
+below it.
+`find` takes one regex, and `a|b` finds both.
+`run` takes one command, and `sh -c 'a && b'` runs both.
 
 ## Find and read
 
@@ -114,13 +123,13 @@ and errors.
 
 ```text
 tx status [--json]
-tx log [path] [--limit N] [--by <agent>] [--json]
+tx log [path...] [--limit N] [--by <agent>] [--json]
 tx agents [--json]
-tx diff [path] [--tx <id>] [--by <agent>]
+tx diff [path...] [--tx <id>]... [--by <agent>]
 ```
 
-`log` returns 20 transactions by default, for all files unless you give a
-path. A path that no transaction touched prints `no transactions`.
+`log` returns 20 transactions by default, for all files unless you give
+paths. Paths that no transaction touched print `no transactions`.
 Check it before you edit a shared file.
 
 A commit keeps only the newest 1000 finished transactions, and at most
@@ -133,15 +142,16 @@ apply it as a patch.
 ## Finish or recover
 
 ```text
-tx undo [tx_id]
+tx undo [tx_id...]
 tx commit [path...] [--all] [--json]
 tx reload [path...]
 ```
 
-**Undo** takes your latest staged transaction, or the one with the given ID.
+**Undo** takes your latest staged transaction, or the ones with the given IDs.
 Pass an ID to undo a transaction of another actor.
 It refuses when a newer transaction edits one of the same files. The error
-names that transaction. Undo that one first.
+names that transaction. Pass both IDs to undo both.
+With many IDs, it undoes all of them or none.
 It also refuses when a commit already wrote one of its files.
 The file gets a new version; see
 [versions](exec.md#versions-and-conflicts).
@@ -154,11 +164,12 @@ The error names those transactions.
 `--all` writes such a file with every actor's edits.
 
 Without paths, commit selects the dirty files where you staged edits.
+A directory selects those files below it.
 Each file is atomic, but several files are not: see
 [limits](limits.md#what-a-transaction-does-not-guarantee).
 
 **Reload** discards staged text for the selected files, or all loaded
-buffers.
+buffers. That includes the edits of other actors.
 Preserve needed work first: see
 [recovery](recovery.md#a-file-changed-on-disk).
 

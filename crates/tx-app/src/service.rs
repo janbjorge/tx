@@ -226,11 +226,10 @@ fn describe(req: &Request) -> Option<(String, &'static str, String)> {
         Request::Peek { actor, path, .. } => (actor.as_str(), "peek", path.clone()),
         Request::Outline { actor, path, .. } => (actor.as_str(), "outline", path.clone()),
         Request::Exec { actor, intent, .. } => (actor.as_str(), "exec", intent.clone()),
-        Request::Undo { actor, tx_id } => (
-            actor.as_str(),
-            "undo",
-            tx_id.map_or_else(String::new, |id| format!("tx#{id}")),
-        ),
+        Request::Undo { actor, tx_ids } => {
+            let ids: Vec<String> = tx_ids.iter().map(|id| format!("tx#{id}")).collect();
+            (actor.as_str(), "undo", ids.join(" "))
+        }
         Request::Commit { actor, paths, .. } => (actor.as_str(), "commit", paths.join(" ")),
         Request::Reload { paths } => ("reload", "reload", paths.join(" ")),
         _ => return None,
@@ -318,8 +317,7 @@ fn touched_paths<F: FileStore>(files: &F, req: &Request) -> Option<Vec<PathBuf>>
         Request::Peek { path, .. } | Request::Outline { path, .. } | Request::Show { path, .. } => {
             vec![path.clone()]
         }
-        Request::Diff { path, .. } => path.iter().cloned().collect(),
-        Request::Commit { paths, .. } => paths.clone(),
+        Request::Diff { paths, .. } | Request::Commit { paths, .. } => paths.clone(),
         // A program that does not parse fails before it reads a buffer.
         Request::Exec { program, .. } => program_paths(program).unwrap_or_default(),
         _ => return None,
@@ -544,8 +542,8 @@ fn apply_request<F: FileStore>(
             record_cleared_buffers(ws, persisted_before, &mut delta);
             (resp, events, delta)
         }
-        Request::Undo { tx_id, actor } => {
-            let (resp, events) = ws.undo(tx_id, &actor);
+        Request::Undo { tx_ids, actor } => {
+            let (resp, events) = ws.undo(tx_ids, &actor);
             let delta = undo_delta(ws, &events, resp.exit_code);
             (resp, events, delta)
         }
@@ -593,10 +591,12 @@ fn apply_read_only_request<F: FileStore>(ws: &Workspace<F>, req: Request) -> Res
             limit,
             json,
             by,
-            path,
-        } => ws.log(limit, json, by.as_deref(), path.as_deref()),
+            paths,
+        } => ws.log(limit, json, by.as_deref(), paths.iter().map(String::as_str)),
         Request::Agents { json } => ws.agents(json),
-        Request::Diff { path, tx_id, by } => ws.diff(path.as_deref(), tx_id, by.as_deref()),
+        Request::Diff { paths, tx_id, by } => {
+            ws.diff(paths.iter().map(String::as_str), tx_id, by.as_deref())
+        }
         Request::StagedFiles { actor } => ws.staged_files(&actor),
         Request::Show {
             path,

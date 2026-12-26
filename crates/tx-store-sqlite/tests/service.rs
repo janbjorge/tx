@@ -114,7 +114,7 @@ fn log_returns_the_diff_of_each_transaction() {
         limit: 5,
         json: true,
         by: None,
-        path: None,
+        paths: vec![],
     });
     let data = resp.data.expect("log payload");
     assert_real_diff(data[0]["diff"].as_str().expect("diff text"));
@@ -124,7 +124,7 @@ fn log_returns_the_diff_of_each_transaction() {
 fn diff_of_one_transaction_returns_its_diff() {
     let root = staged_root("full-diff");
     let resp = root.run(Request::Diff {
-        path: None,
+        paths: vec![],
         tx_id: Some(1),
         by: None,
     });
@@ -136,7 +136,7 @@ fn diff_of_one_transaction_returns_its_diff() {
 fn undo_restores_the_staged_text() {
     let root = staged_root("full-undo");
     let resp = root.run(Request::Undo {
-        tx_id: None,
+        tx_ids: vec![],
         actor: ACTOR.into(),
     });
     assert_eq!(resp.exit_code, 0, "{}", resp.output);
@@ -228,7 +228,7 @@ fn a_failed_request_leaves_an_action_event() {
         actor: ACTOR.into(),
     };
     let bad_undo = Request::Undo {
-        tx_id: Some(99),
+        tx_ids: vec![99],
         actor: ACTOR.into(),
     };
     // Another actor's staged edit in the file refuses this commit.
@@ -610,11 +610,11 @@ fn read_only_requests() -> Vec<Request> {
             limit: 5,
             json: false,
             by: None,
-            path: None,
+            paths: vec![],
         },
         Request::Agents { json: false },
         Request::Diff {
-            path: None,
+            paths: vec![],
             tx_id: None,
             by: None,
         },
@@ -700,7 +700,7 @@ fn writing_requests() -> Vec<Request> {
         },
         exec_upper_beta(),
         Request::Undo {
-            tx_id: None,
+            tx_ids: vec![],
             actor: ACTOR.into(),
         },
         commit_all(),
@@ -769,7 +769,7 @@ fn status_commit_and_diff_load_only_the_staged_buffers() {
         status.output
     );
     let clean_diff = root.run(Request::Diff {
-        path: Some("src/b.txt".into()),
+        paths: vec!["src/b.txt".into()],
         tx_id: None,
         by: None,
     });
@@ -782,7 +782,7 @@ fn status_commit_and_diff_load_only_the_staged_buffers() {
     });
     assert_eq!(clean_commit.output, "nothing to commit\n");
     let diff = Request::Diff {
-        path: None,
+        paths: vec![],
         tx_id: None,
         by: None,
     };

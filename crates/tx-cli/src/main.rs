@@ -63,6 +63,7 @@ Program calls: replace, delete, insert, move, create, delete_file, rename_file.
 See tx exec --help, and tx help replace for more about one call.
 A program quotes whole lines of a file, without the line numbers.
 Review on demand: tx diff, tx status.
+One call takes many targets: tx diff a.rs src/, tx undo 7 6, tx commit a.rs src/.
 Overview of a file: tx outline a.rs, or a.rs:40,90 (indent folds; a line opens its fold).
 List files: tx ls [path...] [--match REGEX]; one path@vN per line, exit 1 when none.
 Chain: tx find PATTERN | tx peek -   tx ls | tx find PATTERN -   tx ls | tx outline -
@@ -161,7 +162,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show transaction log (optionally by file or actor)
+    /// Show transaction log (optionally by files, directories, or actor)
     Log {
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -169,30 +170,33 @@ enum Cmd {
         json: bool,
         #[arg(long)]
         by: Option<String>,
-        path: Option<String>,
+        paths: Vec<String>,
     },
     /// List actors and their staged/committed change summaries
     Agents {
         #[arg(long)]
         json: bool,
     },
-    /// Show unified diff of staged edits (optionally by file, tx, or actor)
+    /// Show unified diff of staged edits (optionally by files, directories, tx, or actor)
     Diff {
-        path: Option<String>,
+        paths: Vec<String>,
+        /// Show the diff of this transaction (repeatable)
         #[arg(long)]
-        tx: Option<u64>,
+        tx: Vec<u64>,
         #[arg(long)]
         by: Option<String>,
     },
-    /// Undo your latest (or the specified) staged transaction in memory
+    /// Undo your latest (or the specified) staged transactions in memory
     ///
-    /// Refused when a newer transaction edits one of the same files. Pass an
-    /// id to undo an older transaction, or one of another actor.
-    Undo { tx_id: Option<u64> },
+    /// Refused when a newer transaction edits one of the same files, unless
+    /// you name that one too. Pass ids to undo older transactions, or those
+    /// of another actor. All of them are undone, or none.
+    Undo { tx_ids: Vec<u64> },
     /// Write staged buffers to disk, each file atomically
     ///
-    /// A bare commit takes the files you staged. A file that also holds
-    /// another agent's staged edits is refused; --all writes it anyway.
+    /// A bare commit takes the files you staged, and a directory takes those
+    /// below it. A file that also holds another agent's staged edits is
+    /// refused; --all writes it anyway.
     Commit {
         paths: Vec<String>,
         /// Also write other actors' staged edits in these files
@@ -486,6 +490,17 @@ fn build_requests(cmd: Cmd, actor: String) -> Result<Vec<Request>> {
             }
             Ok(requests)
         }
+        Cmd::Diff { paths, tx, by } if tx.len() > 1 => {
+            let mut requests = Vec::new();
+            for id in tx {
+                requests.push(Request::Diff {
+                    paths: paths.clone(),
+                    tx_id: Some(id),
+                    by: by.clone(),
+                });
+            }
+            Ok(requests)
+        }
         cmd => Ok(vec![build_request(cmd, actor)?]),
     }
 }
@@ -664,20 +679,20 @@ fn build_request(cmd: Cmd, actor: String) -> Result<Request> {
             limit,
             json,
             by,
-            path,
+            paths,
         } => Ok(Request::Log {
             limit,
             json,
             by,
-            path,
+            paths,
         }),
         Cmd::Agents { json } => Ok(Request::Agents { json }),
-        Cmd::Diff { path, tx, by, .. } => Ok(Request::Diff {
-            path,
-            tx_id: tx,
+        Cmd::Diff { paths, tx, by } => Ok(Request::Diff {
+            paths,
+            tx_id: tx.first().copied(),
             by,
         }),
-        Cmd::Undo { tx_id } => Ok(Request::Undo { tx_id, actor }),
+        Cmd::Undo { tx_ids } => Ok(Request::Undo { tx_ids, actor }),
         Cmd::Commit { paths, all, json } => Ok(Request::Commit {
             paths,
             actor,

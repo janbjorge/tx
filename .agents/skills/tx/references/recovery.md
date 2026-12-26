@@ -45,12 +45,12 @@ Follow these steps to recover without losing staged work:
 `tx reload` discards staged content for the selected files.
 A multi-file staged transaction requires all its files in the reload command.
 
-## Undo (`tx undo [tx_id]`)
+## Undo (`tx undo [tx_id...]`)
 
 A bare `tx undo` undoes your latest staged transaction.
-`tx undo <tx_id>` undoes any staged transaction.
+`tx undo <tx_id>...` undoes any staged transactions: all of them, or none.
 It refuses when a newer transaction edits one of the same files, and names it.
-Undo that one first.
+Pass both IDs to undo both.
 
 Undo a transaction of another actor only when you mean to drop that work.
 

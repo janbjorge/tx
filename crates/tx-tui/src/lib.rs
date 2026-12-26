@@ -392,7 +392,7 @@ impl WatchState {
         };
         self.status_msg = format!("undo tx#{} by {}? y to confirm", tx.id, tx.actor);
         self.pending = Some(Request::Undo {
-            tx_id: Some(tx.id),
+            tx_ids: vec![tx.id],
             actor: "human".into(),
         });
     }
@@ -1669,7 +1669,7 @@ mod tests {
         state.ask_undo();
         assert!(matches!(
             state.pending,
-            Some(Request::Undo { tx_id: Some(7), .. })
+            Some(Request::Undo { ref tx_ids, .. }) if *tx_ids == [7]
         ));
     }
 
@@ -1685,7 +1685,7 @@ mod tests {
         state.ask_undo();
         assert!(matches!(
             state.pending,
-            Some(Request::Undo { tx_id: Some(4), .. })
+            Some(Request::Undo { ref tx_ids, .. }) if *tx_ids == [4]
         ));
     }
 

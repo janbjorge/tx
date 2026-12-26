@@ -76,6 +76,8 @@ and `tx <command> --help` lists the flags of one.
 - Delete or rename a whole file with `delete_file(file)` or
   `rename_file(file, to)`, not with `rm` or `mv`. Edit a renamed file in a
   second program. Run `tx reload <path>` if `tx commit` says `STALE`.
+- Name many targets in one call, not one in each: `tx diff a.rs src/`,
+  `tx commit a.rs src/`, `tx undo 7 6`. A directory means the files below it.
 - Before you edit a file that others touch, run `tx log <path>` to see
   who changed it and why.
 

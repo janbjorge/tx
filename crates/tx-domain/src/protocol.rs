@@ -54,18 +54,19 @@ pub enum Request {
         limit: usize,
         json: bool,
         by: Option<String>,
-        path: Option<String>,
+        paths: Vec<String>,
     },
     Agents {
         json: bool,
     },
     Diff {
-        path: Option<String>,
+        paths: Vec<String>,
         tx_id: Option<u64>,
         by: Option<String>,
     },
+    /// Undo all of `tx_ids` or none. No id means the latest one of `actor`.
     Undo {
-        tx_id: Option<u64>,
+        tx_ids: Vec<u64>,
         actor: String,
     },
     Commit {
