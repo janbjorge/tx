@@ -67,6 +67,10 @@ repository. The exit code, stdout and stderr are the result.
   repository on disk is then read-only, except the view and the build cache.
   A staged file cannot be read there. A wrong path fails, and does not test
   old text. `sandbox-exec` does not nest, so a command that uses it fails.
+- D12. On Linux, the home of the user gets a memory overlay of its own.
+  Without it, each tool with a cache in the home fails, because all paths
+  outside the repository are read-only. Only the crate downloads and the
+  package lock of cargo stay on disk.
 
 ### Backends
 

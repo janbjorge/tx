@@ -366,6 +366,20 @@ fn tmp_is_writable_in_the_view_and_gone_afterwards() {
     assert!(!Path::new("/tmp").join(name).exists());
 }
 
+#[test]
+#[ignore = "run through just run-e2e-linux"]
+fn the_home_dir_is_writable_in_the_view_and_unchanged_afterwards() {
+    let dir = repo("home");
+    let name = format!(".tx-e2e-home-probe-{}", std::process::id());
+    let script = format!("mkdir ~/{name} && echo hi > ~/{name}/cache && cat ~/{name}/cache");
+    assert_eq!(
+        sandbox(&dir.0, "a").run(&spec(&[]), &sh(&script), &[]),
+        Ok(0)
+    );
+    let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+    assert!(!home.join(name).exists());
+}
+
 /// I10 on Linux: a second cargo build with unchanged inputs compiles 0 crates.
 #[test]
 #[ignore = "run through just run-e2e-linux"]

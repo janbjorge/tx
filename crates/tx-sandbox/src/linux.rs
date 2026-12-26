@@ -126,13 +126,21 @@ impl Sandbox for LinuxSandbox {
             &self.cwd,
             spec.hidden(),
             with_proc,
-            cargo_home().as_deref(),
+            &home_args(user_home(&self.root).as_deref(), cargo_home().as_deref()),
         ));
         command.extend(remove_first(&self.root, spec.removed()));
         command.extend(cmd.iter().cloned());
         let env = target_env(env, &cache, inherited);
         Ok(supervisor::run(&command, &self.root, &env))
     }
+}
+
+/// The home of the user, unless it is the whole disk or the repository already
+/// covers it.
+fn user_home(root: &Path) -> Option<PathBuf> {
+    let home = fs::canonicalize(std::env::var_os("HOME")?).ok()?;
+    let usable = home.is_dir() && home.parent().is_some() && !home.starts_with(root);
+    usable.then_some(home)
 }
 
 /// The cargo home whose `registry`, `git` and lock file the view binds writable: `CARGO_HOME`,
@@ -166,9 +174,9 @@ fn check_target(root: &Path, cwd: &Path, target: &Path) -> Result<(), String> {
 }
 
 /// The only paths in the cargo home that the view binds writable: the dirs below and
-/// the lock file. The rest (`bin`, `env`, `config.toml`, ...) stays read-only: a
-/// command must not plant a binary or change the config of the user, even in a file
-/// that does not exist yet.
+/// the lock file. A write to the rest (`bin`, `env`, `config.toml`, ...) never
+/// reaches the disk: a command must not plant a binary or change the config of the
+/// user, even in a file that does not exist yet.
 const CARGO_HOME_DIRS: [&str; 2] = ["registry", "git"];
 
 /// Cargo takes an exclusive lock on this file when it downloads crates. It is bound
@@ -188,9 +196,29 @@ fn prepare_cargo_home(home: &Path) -> Option<()> {
     Some(())
 }
 
+/// The mounts for the home dirs. Tools keep caches in the home of the user, so
+/// it gets a memory overlay of its own. The downloads of cargo stay on disk.
+fn home_args(user: Option<&Path>, cargo: Option<&Path>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(home) = user {
+        let home = home.display().to_string();
+        args.extend(["--overlay-src".to_string(), home.clone()]);
+        args.extend(["--tmp-overlay".to_string(), home]);
+    }
+    if let Some(home) = cargo {
+        let home = home.display().to_string();
+        for name in CARGO_HOME_DIRS.into_iter().chain([CARGO_HOME_LOCK]) {
+            let path = format!("{home}/{name}");
+            args.extend(["--bind".to_string(), path.clone(), path]);
+        }
+    }
+    args
+}
+
 /// The bubblewrap arguments for one run, up to the `--` before the command.
 /// The later --overlay-src is on top of the earlier one, so staged files
-/// shadow the repository. Each hidden name gets an empty tmpfs.
+/// shadow the repository. Each hidden name gets an empty tmpfs. The mounts of
+/// `homes` come first, because the repository is often below a home.
 #[must_use]
 pub fn bwrap_argv(
     root: &Path,
@@ -199,7 +227,7 @@ pub fn bwrap_argv(
     cwd: &Path,
     hidden: &[String],
     with_proc: bool,
-    cargo_home: Option<&Path>,
+    homes: &[String],
 ) -> Vec<String> {
     let mut argv = vec![
         "--die-with-parent",
@@ -218,6 +246,7 @@ pub fn bwrap_argv(
     }
     // rustc and cc write temp files under /tmp, which --ro-bind / / leaves read-only.
     argv.extend(["--tmpfs".to_string(), "/tmp".to_string()]);
+    argv.extend_from_slice(homes);
     let root_text = root.display().to_string();
     let cache_text = cache.display().to_string();
     for (flag, value) in [
@@ -231,13 +260,6 @@ pub fn bwrap_argv(
         argv.extend(["--tmpfs".to_string(), root.join(name).display().to_string()]);
     }
     argv.extend(["--bind".to_string(), cache_text.clone(), cache_text]);
-    if let Some(home) = cargo_home {
-        let home = home.display().to_string();
-        for name in CARGO_HOME_DIRS.into_iter().chain([CARGO_HOME_LOCK]) {
-            let path = format!("{home}/{name}");
-            argv.extend(["--bind".to_string(), path.clone(), path]);
-        }
-    }
     argv.extend([
         "--chdir".to_string(),
         cwd.display().to_string(),
@@ -381,7 +403,7 @@ mod tests {
         items.iter().map(|item| (*item).to_string()).collect()
     }
 
-    fn argv(with_proc: bool, cargo_home: Option<&Path>) -> Vec<String> {
+    fn argv(with_proc: bool, user_home: Option<&Path>, cargo_home: Option<&Path>) -> Vec<String> {
         let mut argv = bwrap_argv(
             Path::new("/r"),
             Path::new("/r/.tx/run/a/stage"),
@@ -389,7 +411,7 @@ mod tests {
             Path::new("/r/sub"),
             &strings(&["target", ".tx"]),
             with_proc,
-            cargo_home,
+            &home_args(user_home, cargo_home),
         );
         argv.extend(strings(&["cargo", "test"]));
         argv
@@ -410,6 +432,19 @@ mod tests {
             "--tmpfs",
             "/tmp",
             "--overlay-src",
+            "/home/u",
+            "--tmp-overlay",
+            "/home/u",
+            "--bind",
+            "/home/u/.cargo/registry",
+            "/home/u/.cargo/registry",
+            "--bind",
+            "/home/u/.cargo/git",
+            "/home/u/.cargo/git",
+            "--bind",
+            "/home/u/.cargo/.package-cache",
+            "/home/u/.cargo/.package-cache",
+            "--overlay-src",
             "/r",
             "--overlay-src",
             "/r/.tx/run/a/stage",
@@ -422,22 +457,14 @@ mod tests {
             "--bind",
             "/r/.tx/cache/a/target",
             "/r/.tx/cache/a/target",
-            "--bind",
-            "/home/u/.cargo/registry",
-            "/home/u/.cargo/registry",
-            "--bind",
-            "/home/u/.cargo/git",
-            "/home/u/.cargo/git",
-            "--bind",
-            "/home/u/.cargo/.package-cache",
-            "/home/u/.cargo/.package-cache",
             "--chdir",
             "/r/sub",
             "--",
             "cargo",
             "test",
         ]);
-        assert_eq!(argv(true, Some(Path::new("/home/u/.cargo"))), expected);
+        let (home, cargo) = (Path::new("/home/u"), Path::new("/home/u/.cargo"));
+        assert_eq!(argv(true, Some(home), Some(cargo)), expected);
     }
 
     #[test]
@@ -456,8 +483,8 @@ mod tests {
 
     #[test]
     fn argv_without_proc_drops_only_the_proc_mount() {
-        let with = argv(true, None);
-        let without = argv(false, None);
+        let with = argv(true, None, None);
+        let without = argv(false, None, None);
         assert_eq!(without.len() + 2, with.len());
         assert!(!without.iter().any(|arg| arg == "--proc" || arg == "/proc"));
         assert!(without.iter().any(|arg| arg == "--dev"));

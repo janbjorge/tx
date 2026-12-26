@@ -27,7 +27,8 @@ and `tx run` names those agents on stderr. If a file changed on disk after
 you staged it, `tx run` stops with `STALE`, as `tx commit` does.
 
 - **Linux:** a bubblewrap sandbox (0.11 or later) puts a memory overlay
-  over the workspace. Your staged files go on top.
+  over the workspace. Your staged files go on top. Your home directory gets
+  a memory overlay too, so tool caches work.
 - **macOS:** `tx` mounts a small NFS server under `.tx/run/` and starts
   the command there. macOS unmounts the view when `tx` ends. `sandbox-exec`
   keeps the command off the workspace on disk.
@@ -79,6 +80,8 @@ tx run -- env PYTHONPATH=src pytest        # reads src/ of the view first
   cannot write there, and it cannot read a file that you staged or deleted.
 - On macOS, a command that starts `sandbox-exec` itself fails. For Swift, use
   `swift build --disable-sandbox`.
+- On Linux, `/tmp` starts empty. Writes to it and to your home directory
+  vanish at exit. Other paths outside the workspace are read-only.
 - When the output of `tx run` goes into a pipe, the command cannot read the
   terminal. A program after the pipe, such as a pager, can.
 - `tx` passes a hangup on to the command, so `nohup tx run` does not keep the

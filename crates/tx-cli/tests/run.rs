@@ -186,6 +186,30 @@ fn each_agent_sees_only_its_own_staged_edit() {
     assert_eq!(repo.run_stdout("a", &["cat", "f.txt"]), "from-a\n");
 }
 
+/// The install stores the path of the repository on disk, and uv writes to the
+/// cache in the home of the user.
+#[test]
+#[ignore = "needs a sandbox backend: run through just run-e2e or just run-e2e-linux"]
+fn uv_tests_the_staged_code_of_an_editable_install() {
+    let repo = Repo::new("uv");
+    fs::create_dir_all(repo.dir.join("src/demo")).expect("create src");
+    repo.write("src/demo/__init__.py", "VALUE = 'disk'\n");
+    repo.write(
+        "pyproject.toml",
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n\
+         [build-system]\nrequires = [\"uv_build>=0.8,<1\"]\nbuild-backend = \"uv_build\"\n",
+    );
+    let sync = Command::new("uv")
+        .args(["sync", "--offline", "--quiet"])
+        .current_dir(&repo.dir)
+        .status();
+    assert!(sync.expect("run uv").success());
+    repo.stage("a", "src/demo/__init__.py", "disk", "staged");
+    let script = "import demo; print(demo.VALUE)";
+    let cmd = ["uv", "run", "--offline", "python", "-c", script];
+    assert_eq!(repo.run_stdout("a", &cmd), "staged\n");
+}
+
 #[test]
 #[ignore = "needs a sandbox backend: run through just run-e2e or just run-e2e-linux"]
 fn a_build_script_that_watches_a_folder_sees_an_undone_create() {
