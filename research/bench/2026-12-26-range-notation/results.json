@@ -1,0 +1,669 @@
+{
+ "sessions": 32546,
+ "configs": 59,
+ "table": [
+  {
+   "where": "prose",
+   "notation": "a.rs:40",
+   "uses": 12482,
+   "sessions": 2129,
+   "configs": 51,
+   "median_share": 0.0255,
+   "top_share": 0.4917,
+   "top": "swelike__deepseek-v4.1-flash-max"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs:40:7",
+   "uses": 249,
+   "sessions": 115,
+   "configs": 14,
+   "median_share": 0.0,
+   "top_share": 0.038,
+   "top": "swelike__deepseek-v4.1-flash-max"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs:40-80",
+   "uses": 1640,
+   "sessions": 411,
+   "configs": 43,
+   "median_share": 0.0036,
+   "top_share": 0.1106,
+   "top": "swelike__deepseek-v4.1-flash-max"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs:40-80,90-99",
+   "uses": 59,
+   "sessions": 29,
+   "configs": 12,
+   "median_share": 0.0,
+   "top_share": 0.0132,
+   "top": "swelike__deepseek-v4-flash-max"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs:40,80",
+   "uses": 403,
+   "sessions": 181,
+   "configs": 15,
+   "median_share": 0.0,
+   "top_share": 0.0759,
+   "top": "swelike__deepseek-v4.1-flash-max"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs:40..80",
+   "uses": 0,
+   "sessions": 0,
+   "configs": 0,
+   "median_share": 0.0,
+   "top_share": 0.0,
+   "top": "swelike-py/gemini-31-pro-preview-tools"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs:L40-L80",
+   "uses": 0,
+   "sessions": 0,
+   "configs": 0,
+   "median_share": 0.0,
+   "top_share": 0.0,
+   "top": "swelike-py/gemini-31-pro-preview-tools"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs#L40-L80",
+   "uses": 17,
+   "sessions": 13,
+   "configs": 8,
+   "median_share": 0.0,
+   "top_share": 0.0055,
+   "top": "swelike-py/claude-opus-4-7-tools-2026"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs 40..80",
+   "uses": 1,
+   "sessions": 1,
+   "configs": 1,
+   "median_share": 0.0,
+   "top_share": 0.0017,
+   "top": "swelike__deepseek-v4.1-flash-max"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs 40-80",
+   "uses": 164,
+   "sessions": 78,
+   "configs": 11,
+   "median_share": 0.0,
+   "top_share": 0.0627,
+   "top": "swelike__deepseek-v4.1-flash-max"
+  },
+  {
+   "where": "prose",
+   "notation": "a.rs lines 40-80",
+   "uses": 9274,
+   "sessions": 3336,
+   "configs": 50,
+   "median_share": 0.0594,
+   "top_share": 0.8327,
+   "top": "swelike-py/gemini-3-5-flash-tools"
+  },
+  {
+   "where": "prose",
+   "notation": "lines 40-80",
+   "uses": 33435,
+   "sessions": 8132,
+   "configs": 57,
+   "median_share": 0.2291,
+   "top_share": 0.83,
+   "top": "swelike__deepseek-v4.1-flash-max"
+  },
+  {
+   "where": "prose",
+   "notation": "lines 40..80",
+   "uses": 166,
+   "sessions": 54,
+   "configs": 7,
+   "median_share": 0.0,
+   "top_share": 0.0429,
+   "top": "swelike__deepseek-v4.1-flash-max"
+  },
+  {
+   "where": "prose",
+   "notation": "a.py::name",
+   "uses": 898,
+   "sessions": 549,
+   "configs": 45,
+   "median_share": 0.0091,
+   "top_share": 0.1018,
+   "top": "swelike-py/claude-opus-5-high-tools-2026"
+  },
+  {
+   "where": "call",
+   "notation": "sed -n 40,80p",
+   "uses": 540792,
+   "sessions": 24860,
+   "configs": 59,
+   "median_share": 0.8855,
+   "top_share": 1.0,
+   "top": "swelike-py/gpt-55-2026-04-23-medium-tools-2026"
+  },
+  {
+   "where": "call",
+   "notation": "sed -n 1,9p;40,80p",
+   "uses": 1982,
+   "sessions": 812,
+   "configs": 37,
+   "median_share": 0.0054,
+   "top_share": 0.2409,
+   "top": "swelike__gpt-5.6-luna-xhigh"
+  },
+  {
+   "where": "call",
+   "notation": "head | tail",
+   "uses": 2856,
+   "sessions": 1470,
+   "configs": 51,
+   "median_share": 0.0116,
+   "top_share": 0.2955,
+   "top": "qwen3.5-35b-a3b"
+  },
+  {
+   "where": "call",
+   "notation": "awk NR>=40",
+   "uses": 5417,
+   "sessions": 1039,
+   "configs": 46,
+   "median_share": 0.0072,
+   "top_share": 0.335,
+   "top": "swelike__qwen3.8-27b-xhigh"
+  },
+  {
+   "where": "call",
+   "notation": "bat -r 40:80",
+   "uses": 0,
+   "sessions": 0,
+   "configs": 0,
+   "median_share": 0.0,
+   "top_share": 0.0,
+   "top": "swelike-py/gemini-31-pro-preview-tools"
+  },
+  {
+   "where": "call",
+   "notation": "git -L 40,80",
+   "uses": 812,
+   "sessions": 610,
+   "configs": 49,
+   "median_share": 0.0073,
+   "top_share": 0.1749,
+   "top": "swelike__gpt-5.6-luna-xhigh"
+  },
+  {
+   "where": "call",
+   "notation": "offset and limit",
+   "uses": 26064,
+   "sessions": 2511,
+   "configs": 18,
+   "median_share": 0.0,
+   "top_share": 0.9773,
+   "top": "claude-code-cli/claude-opus-4-8/effort-xhigh"
+  },
+  {
+   "where": "call",
+   "notation": "a.rs:40-80 in a call",
+   "uses": 748,
+   "sessions": 77,
+   "configs": 24,
+   "median_share": 0.0,
+   "top_share": 0.038,
+   "top": "swelike__qwen3.8-27b-xhigh"
+  },
+  {
+   "where": "call",
+   "notation": "a.py::name in a call",
+   "uses": 19143,
+   "sessions": 5316,
+   "configs": 53,
+   "median_share": 0.1063,
+   "top_share": 0.5745,
+   "top": "swelike-py/glm-47-tools-no-demo"
+  }
+ ],
+ "by_config": {
+  "swelike-py/gemini-31-pro-preview-tools": {},
+  "swelike-py/gemma-4-31B": {
+   "a.rs lines 40-80": 0.005,
+   "lines 40-80": 0.009
+  },
+  "swelike-py/glm-47-tools-no-demo": {
+   "a.rs:40": 0.007,
+   "a.rs lines 40-80": 0.035,
+   "lines 40-80": 0.229,
+   "a.py::name": 0.022
+  },
+  "swelike-py/glm-51-tools-no-demo": {
+   "a.rs:40": 0.016,
+   "a.rs:40-80": 0.002,
+   "a.rs lines 40-80": 0.069,
+   "lines 40-80": 0.236,
+   "a.py::name": 0.02
+  },
+  "swelike-py/glm-52": {
+   "a.rs:40": 0.016,
+   "a.rs:40-80": 0.002,
+   "a.rs lines 40-80": 0.087,
+   "lines 40-80": 0.306,
+   "a.py::name": 0.035
+  },
+  "swelike-py/glm-52-fix": {
+   "a.rs:40": 0.038,
+   "a.rs:40-80": 0.002,
+   "a.rs#L40-L80": 0.002,
+   "a.rs 40-80": 0.002,
+   "a.rs lines 40-80": 0.089,
+   "lines 40-80": 0.269,
+   "a.py::name": 0.022
+  },
+  "swelike-py/gpt-54-2026-03-05-medium-tools-2026": {
+   "lines 40-80": 0.002,
+   "a.py::name": 0.027
+  },
+  "swelike-py/gpt-55-2026-04-23-medium-tools-2026": {
+   "a.rs:40": 0.002,
+   "lines 40-80": 0.025,
+   "a.py::name": 0.075
+  },
+  "swelike-py/gpt-55-2026-04-23-xhigh-tools-2026": {
+   "a.rs lines 40-80": 0.002,
+   "lines 40-80": 0.031,
+   "a.py::name": 0.073
+  },
+  "swelike-py/gpt-56-sol-medium-tools-2026": {
+   "a.rs:40": 0.005,
+   "a.rs lines 40-80": 0.005,
+   "lines 40-80": 0.007
+  },
+  "swelike-py/kimi-k26-tools-no-demo": {
+   "a.rs:40": 0.047,
+   "a.rs:40-80": 0.002,
+   "a.rs lines 40-80": 0.255,
+   "lines 40-80": 0.356,
+   "a.py::name": 0.049
+  },
+  "swelike-py/laguna-m1-tools-no-demo": {
+   "a.rs lines 40-80": 0.027,
+   "lines 40-80": 0.117,
+   "a.py::name": 0.004
+  },
+  "swelike-py/mimo-v2.5-pro": {
+   "a.rs:40": 0.025,
+   "a.rs:40-80": 0.004,
+   "a.rs lines 40-80": 0.107,
+   "lines 40-80": 0.315,
+   "a.py::name": 0.018
+  },
+  "swelike-py/minimax-m3-tools-2026": {
+   "a.rs:40": 0.013,
+   "a.rs:40-80": 0.002,
+   "a.rs lines 40-80": 0.015,
+   "lines 40-80": 0.031,
+   "a.py::name": 0.033
+  },
+  "swelike-py/qwen-36-27b": {
+   "a.rs:40": 0.031,
+   "a.rs:40-80": 0.005,
+   "a.rs lines 40-80": 0.091,
+   "lines 40-80": 0.416,
+   "a.py::name": 0.033
+  },
+  "swelike-py/qwen-36-moe-35b": {
+   "a.rs:40": 0.042,
+   "a.rs:40-80": 0.002,
+   "a.rs lines 40-80": 0.113,
+   "lines 40-80": 0.364,
+   "a.py::name": 0.044
+  },
+  "swelike-py/qwen35-397b-a17b-tools-no-demo": {
+   "a.rs:40": 0.035,
+   "a.rs:40-80": 0.011,
+   "a.rs lines 40-80": 0.098,
+   "lines 40-80": 0.385,
+   "a.py::name": 0.009
+  },
+  "claude-code-cli/claude-opus-4-7": {
+   "a.rs:40": 0.015,
+   "a.rs:40-80": 0.007,
+   "a.rs:40-80,90-99": 0.002,
+   "a.rs lines 40-80": 0.016,
+   "lines 40-80": 0.038,
+   "a.py::name": 0.035
+  },
+  "claude-code-cli/claude-opus-4-8/effort-high": {
+   "a.rs:40": 0.073,
+   "a.rs:40-80": 0.023,
+   "lines 40-80": 0.018,
+   "a.py::name": 0.005
+  },
+  "claude-code-cli/claude-opus-4-8/effort-low": {
+   "a.rs:40": 0.045,
+   "a.rs:40-80": 0.027,
+   "a.rs:40-80,90-99": 0.005,
+   "lines 40-80": 0.014,
+   "a.py::name": 0.009
+  },
+  "claude-code-cli/claude-opus-4-8/effort-medium": {
+   "a.rs:40": 0.082,
+   "a.rs:40-80": 0.005,
+   "lines 40-80": 0.027,
+   "a.py::name": 0.032
+  },
+  "claude-code-cli/claude-opus-4-8/effort-xhigh": {
+   "a.rs:40": 0.109,
+   "a.rs:40-80": 0.027,
+   "a.rs:40,80": 0.005,
+   "a.rs lines 40-80": 0.014,
+   "lines 40-80": 0.1,
+   "a.py::name": 0.027
+  },
+  "swelike-py/claude-opus-4-6-tools-2026": {
+   "a.rs:40": 0.018,
+   "a.rs:40-80": 0.002,
+   "a.rs lines 40-80": 0.071,
+   "lines 40-80": 0.504,
+   "a.py::name": 0.016
+  },
+  "swelike-py/claude-opus-4-7-tools-2026": {
+   "a.rs:40": 0.031,
+   "a.rs:40-80": 0.018,
+   "a.rs#L40-L80": 0.005,
+   "a.rs 40-80": 0.002,
+   "a.rs lines 40-80": 0.058,
+   "lines 40-80": 0.171,
+   "lines 40..80": 0.002,
+   "a.py::name": 0.016
+  },
+  "swelike-py/claude-opus-4-8-tools-2026": {
+   "a.rs:40": 0.02,
+   "a.rs:40-80": 0.004,
+   "a.rs:40,80": 0.002,
+   "a.rs lines 40-80": 0.064,
+   "lines 40-80": 0.255,
+   "a.py::name": 0.002
+  },
+  "swelike-py/claude-opus-4-8-xhigh-tools-2026": {
+   "a.rs:40": 0.045,
+   "a.rs:40-80": 0.004,
+   "a.rs:40,80": 0.002,
+   "a.rs#L40-L80": 0.002,
+   "a.rs lines 40-80": 0.087,
+   "lines 40-80": 0.433,
+   "a.py::name": 0.027
+  },
+  "swelike-py/claude-opus-5-high-tools-2026": {
+   "a.rs:40": 0.015,
+   "a.rs:40-80": 0.004,
+   "a.rs lines 40-80": 0.004,
+   "lines 40-80": 0.011,
+   "a.py::name": 0.102
+  },
+  "swelike-py/claude-sonnet-4-6-tools-2026": {
+   "a.rs:40": 0.027,
+   "a.rs:40-80": 0.007,
+   "a.rs lines 40-80": 0.082,
+   "lines 40-80": 0.327,
+   "a.py::name": 0.036
+  },
+  "swelike-py/deepseek-v32-tools-no-demo": {
+   "a.rs:40": 0.016,
+   "a.rs:40:7": 0.002,
+   "a.rs:40-80": 0.004,
+   "a.rs 40-80": 0.002,
+   "a.rs lines 40-80": 0.09,
+   "lines 40-80": 0.271,
+   "a.py::name": 0.002
+  },
+  "swelike-py/deepseek-v4-flash": {
+   "a.rs:40": 0.067,
+   "a.rs:40-80": 0.004,
+   "a.rs:40,80": 0.002,
+   "a.rs 40-80": 0.002,
+   "a.rs lines 40-80": 0.196,
+   "lines 40-80": 0.458,
+   "a.py::name": 0.036
+  },
+  "swelike-py/deepseek-v4-pro-tools-no-demo": {
+   "a.rs:40": 0.044,
+   "a.rs:40-80": 0.005,
+   "a.rs#L40-L80": 0.004,
+   "a.rs lines 40-80": 0.198,
+   "lines 40-80": 0.553,
+   "a.py::name": 0.045
+  },
+  "swelike-py/ds-v4-pro-or": {
+   "a.rs:40": 0.025,
+   "a.rs:40-80": 0.005,
+   "a.rs lines 40-80": 0.182,
+   "lines 40-80": 0.345,
+   "a.py::name": 0.004
+  },
+  "swelike-py/gemini-3-5-flash-tools": {
+   "a.rs lines 40-80": 0.833,
+   "lines 40-80": 0.156
+  },
+  "claude-code": {
+   "a.rs:40": 0.44,
+   "a.rs:40-80": 0.106,
+   "a.rs:40-80,90-99": 0.002,
+   "a.rs:40,80": 0.007,
+   "a.rs#L40-L80": 0.005,
+   "lines 40-80": 0.007,
+   "a.py::name": 0.016
+  },
+  "deepseek-v4-pro": {
+   "a.rs:40": 0.02,
+   "a.rs:40-80": 0.005,
+   "a.rs#L40-L80": 0.002,
+   "a.rs lines 40-80": 0.168,
+   "lines 40-80": 0.427,
+   "a.py::name": 0.002
+  },
+  "fable-5": {
+   "a.rs lines 40-80": 0.002,
+   "lines 40-80": 0.002
+  },
+  "glm-5.2": {
+   "a.rs:40": 0.076,
+   "a.rs:40:7": 0.004,
+   "a.rs:40-80": 0.011,
+   "a.rs:40-80,90-99": 0.002,
+   "a.rs:40,80": 0.005,
+   "a.rs#L40-L80": 0.002,
+   "a.rs 40-80": 0.004,
+   "a.rs lines 40-80": 0.137,
+   "lines 40-80": 0.409,
+   "a.py::name": 0.016
+  },
+  "gpt-5.6-luna": {
+   "lines 40-80": 0.002
+  },
+  "gpt-5.6-sol": {
+   "a.rs:40": 0.002,
+   "a.rs:40-80": 0.002,
+   "a.rs lines 40-80": 0.002,
+   "lines 40-80": 0.045,
+   "a.py::name": 0.004
+  },
+  "grok-4.5": {
+   "a.rs:40": 0.013,
+   "a.rs lines 40-80": 0.043,
+   "lines 40-80": 0.139
+  },
+  "mimo-v2.5-pro": {
+   "a.rs:40": 0.032,
+   "a.rs:40:7": 0.002,
+   "a.rs:40-80": 0.009,
+   "a.rs lines 40-80": 0.09,
+   "lines 40-80": 0.369,
+   "a.py::name": 0.002
+  },
+  "minimax-m3": {
+   "a.rs:40": 0.063,
+   "a.rs:40:7": 0.011,
+   "a.rs:40-80": 0.018,
+   "a.rs:40-80,90-99": 0.004,
+   "a.rs:40,80": 0.004,
+   "a.rs lines 40-80": 0.067,
+   "lines 40-80": 0.182,
+   "a.py::name": 0.018
+  },
+  "opus-5": {
+   "a.rs:40": 0.007,
+   "a.rs:40:7": 0.002,
+   "a.rs:40-80": 0.005,
+   "a.rs:40-80,90-99": 0.002,
+   "a.rs 40-80": 0.004,
+   "a.rs lines 40-80": 0.002,
+   "lines 40-80": 0.029,
+   "a.py::name": 0.031
+  },
+  "qwen3.5-35b-a3b": {
+   "a.rs:40": 0.041,
+   "a.rs:40:7": 0.025,
+   "a.rs:40-80": 0.005,
+   "a.rs:40,80": 0.004,
+   "a.rs#L40-L80": 0.002,
+   "a.rs lines 40-80": 0.16,
+   "lines 40-80": 0.724,
+   "a.py::name": 0.049
+  },
+  "qwen3.6-27b": {
+   "a.rs:40": 0.032,
+   "a.rs:40:7": 0.005,
+   "a.rs:40-80": 0.007,
+   "a.rs lines 40-80": 0.121,
+   "lines 40-80": 0.495,
+   "a.py::name": 0.002
+  },
+  "qwen3.6-35b-a3b": {
+   "a.rs:40": 0.056,
+   "a.rs:40:7": 0.018,
+   "a.rs:40-80": 0.014,
+   "a.rs lines 40-80": 0.148,
+   "lines 40-80": 0.517,
+   "a.py::name": 0.011
+  },
+  "sonnet-5": {
+   "a.rs:40": 0.018,
+   "a.rs:40-80": 0.005,
+   "a.rs lines 40-80": 0.036,
+   "lines 40-80": 0.222,
+   "a.py::name": 0.018
+  },
+  "swelike__qwen3.8-27b-xhigh": {
+   "a.rs:40": 0.287,
+   "a.rs:40:7": 0.018,
+   "a.rs:40-80": 0.043,
+   "a.rs:40-80,90-99": 0.002,
+   "a.rs:40,80": 0.017,
+   "a.rs 40-80": 0.002,
+   "a.rs lines 40-80": 0.246,
+   "lines 40-80": 0.728,
+   "lines 40..80": 0.003
+  },
+  "swelike__gpt-5.6-luna-xhigh": {
+   "a.rs:40": 0.015,
+   "lines 40-80": 0.005
+  },
+  "swelike__gpt-5.6-sol-high": {
+   "a.rs:40": 0.031,
+   "a.rs lines 40-80": 0.002,
+   "lines 40-80": 0.031
+  },
+  "swelike__claude-opus-5.5-high": {
+   "a.rs:40": 0.015,
+   "a.rs lines 40-80": 0.007,
+   "lines 40-80": 0.026
+  },
+  "swelike__qwen3.6-27b-thinking": {
+   "a.rs:40": 0.043,
+   "a.rs:40:7": 0.003,
+   "a.rs:40-80": 0.017,
+   "a.rs:40,80": 0.013,
+   "a.rs lines 40-80": 0.059,
+   "lines 40-80": 0.229
+  },
+  "swelike__deepseek-v4.1-flash-max": {
+   "a.rs:40": 0.492,
+   "a.rs:40:7": 0.038,
+   "a.rs:40-80": 0.111,
+   "a.rs:40-80,90-99": 0.01,
+   "a.rs:40,80": 0.076,
+   "a.rs 40..80": 0.002,
+   "a.rs 40-80": 0.063,
+   "a.rs lines 40-80": 0.551,
+   "lines 40-80": 0.83,
+   "lines 40..80": 0.043,
+   "a.py::name": 0.007
+  },
+  "swelike__deepseek-v4-flash-max": {
+   "a.rs:40": 0.325,
+   "a.rs:40:7": 0.033,
+   "a.rs:40-80": 0.046,
+   "a.rs:40-80,90-99": 0.013,
+   "a.rs:40,80": 0.071,
+   "a.rs 40-80": 0.01,
+   "a.rs lines 40-80": 0.36,
+   "lines 40-80": 0.559,
+   "a.py::name": 0.002
+  },
+  "swelike__kimi-k3.1-pro-max": {
+   "a.rs:40": 0.025,
+   "a.rs:40-80": 0.003,
+   "a.rs lines 40-80": 0.008,
+   "lines 40-80": 0.34,
+   "lines 40..80": 0.002
+  },
+  "swelike__kimi-k3-max": {
+   "a.rs:40": 0.244,
+   "a.rs:40:7": 0.013,
+   "a.rs:40-80": 0.048,
+   "a.rs:40-80,90-99": 0.003,
+   "a.rs:40,80": 0.026,
+   "a.rs 40-80": 0.017,
+   "a.rs lines 40-80": 0.274,
+   "lines 40-80": 0.569,
+   "lines 40..80": 0.017,
+   "a.py::name": 0.002
+  },
+  "swelike__glm-5.3-flash-max": {
+   "a.rs:40": 0.411,
+   "a.rs:40:7": 0.021,
+   "a.rs:40-80": 0.083,
+   "a.rs:40-80,90-99": 0.007,
+   "a.rs:40,80": 0.063,
+   "a.rs 40-80": 0.025,
+   "a.rs lines 40-80": 0.403,
+   "lines 40-80": 0.637,
+   "lines 40..80": 0.021,
+   "a.py::name": 0.002
+  },
+  "swelike__gpt-6.1-sol-high": {
+   "a.rs:40": 0.018,
+   "a.rs lines 40-80": 0.002
+  },
+  "pi": {
+   "a.rs:40": 0.101,
+   "a.rs:40-80": 0.019,
+   "a.rs:40-80,90-99": 0.001,
+   "a.rs:40,80": 0.004,
+   "a.rs lines 40-80": 0.039,
+   "lines 40-80": 0.061,
+   "lines 40..80": 0.001,
+   "a.py::name": 0.002
+  }
+ }
+}

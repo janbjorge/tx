@@ -52,6 +52,9 @@ explosion or CRDT complexity. `docs/adr/` holds the settled decisions.
 - [Token hot-spots](bench/2026-12-26-tool-tokens/README.md): where coding
   agents spend tokens and where their tools fail, from public sessions of
   52 agent configurations.
+- [Range notation](bench/2026-12-26-range-notation/README.md): how models
+  write the lines of a file on their own, from the same sessions. It is the
+  evidence for `a.rs:1-9,40-80`.
 - [Call notation trials](CALL_NOTATION_2026-12-22.md): Haiku and Sonnet runs
   that compare the pipe notation with a form that looks like Python.
 - [AGENT_NOTATIONS.md](AGENT_NOTATIONS.md): findings on how language
