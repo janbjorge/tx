@@ -1,11 +1,12 @@
 //! Runs a command in its own process group and forwards SIGHUP, SIGINT and SIGTERM.
 
 use std::fs::File;
+use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::thread;
 
 use nix::sys::signal::{SigSet, Signal, killpg};
@@ -43,6 +44,7 @@ pub fn run(cmd: &[String], cwd: &Path, env: &[(String, String)]) -> i32 {
         }
     };
     let group = i32::try_from(child.id()).ok().map(Pid::from_raw);
+    let _watcher = group.and_then(Watcher::start);
     let handle = signals.handle();
     let forwarder = thread::spawn(move || {
         for raw in signals.forever() {
@@ -83,6 +85,35 @@ pub fn run(cmd: &[String], cwd: &Path, env: &[(String, String)]) -> i32 {
             eprintln!("tx: wait failed: {error}");
             SPAWN_FAILED
         }
+    }
+}
+
+/// Kills the group of the command when `tx` dies: its pipe then ends without
+/// a line. macOS does not end a process when its parent dies.
+struct Watcher(Child);
+
+impl Watcher {
+    fn start(group: Pid) -> Option<Self> {
+        Command::new("/bin/sh")
+            .args(["-c", "read -r line || kill -KILL -- \"-$1\"", "sh"])
+            .arg(group.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // A signal to the group of `tx` must not end the watcher.
+            .process_group(0)
+            .spawn()
+            .ok()
+            .map(Self)
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        if let Some(mut pipe) = self.0.stdin.take() {
+            let _ = pipe.write_all(b"\n");
+        }
+        let _ = self.0.wait();
     }
 }
 

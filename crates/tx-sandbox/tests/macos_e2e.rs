@@ -459,7 +459,7 @@ fn sigint_stops_the_command_with_130_and_leaves_no_mount() {
 
 #[test]
 #[ignore = "mounts an NFS view: run through just run-e2e"]
-fn sigkill_of_the_runner_drops_the_mount() {
+fn sigkill_of_the_runner_ends_the_command_and_drops_the_mount() {
     let repo = repo("sigkill");
     let (mut runner, pid_file) = spawn_runner(&repo);
     assert_eq!(mounts_under(&repo.root).len(), 1);
@@ -474,21 +474,14 @@ fn sigkill_of_the_runner_drops_the_mount() {
         );
         thread::sleep(Duration::from_millis(200));
     }
-    let orphan = read(&pid_file);
-    run_ok(&repo.root, "kill", &[orphan.trim()]);
-    assert!(
-        !alive(&orphan) || {
-            thread::sleep(Duration::from_millis(300));
-            !alive(&orphan)
-        }
-    );
+    assert!(!alive(&read(&pid_file)));
 }
 
 #[test]
 #[ignore = "mounts an NFS view: run through just run-e2e"]
 fn the_next_run_sweeps_the_stale_mount_of_a_killed_runner() {
     let repo = repo("sweep");
-    let (mut runner, pid_file) = spawn_runner(&repo);
+    let (mut runner, _) = spawn_runner(&repo);
     runner.kill().unwrap();
     runner.wait().unwrap();
     // Before macOS drops the dead mount by itself: the sweep must do it.
@@ -502,5 +495,4 @@ fn the_next_run_sweeps_the_stale_mount_of_a_killed_runner() {
         "the run waited for macOS to drop the stale mount"
     );
     assert_eq!(mounts_under(&repo.root), Vec::<String>::new());
-    run_ok(&repo.root, "kill", &[read(&pid_file).trim()]);
 }

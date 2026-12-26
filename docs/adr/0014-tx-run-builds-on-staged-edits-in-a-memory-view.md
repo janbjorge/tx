@@ -58,7 +58,8 @@ repository. The exit code, stdout and stderr are the result.
   overlay mounted at the repository path inside the sandbox.
 - D9. The command runs in its own process group. SIGINT and SIGTERM to
   `tx` go to that group. `tx run` exits with the code of the command,
-  or 128 plus the signal number.
+  or 128 plus the signal number. If `tx` dies, a watcher process kills the
+  group, because macOS does not end a process with its parent.
 - D10. The spike code in `~/src/tx-spikes/overlay` is a reference only.
   The module is written again in this repository.
 

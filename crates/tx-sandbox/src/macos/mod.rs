@@ -128,10 +128,13 @@ impl Sandbox for MacosSandbox {
             .join(&self.agent)
             .join("target");
         let view_cwd = view_cwd(&root, &view, &cwd)?;
-        fs::create_dir_all(&view)
-            .map_err(|error| format!("cannot create {}: {error}", view.display()))?;
+        fs::create_dir_all(&run_dir)
+            .map_err(|error| format!("cannot create {}: {error}", run_dir.display()))?;
         let _lock = acquire_lock(&run_dir.join(format!("{}.lock", self.agent)), &self.agent)?;
         sweep(&run_dir, &self.agent);
+        // After the sweep, because the dir cannot be read below a dead mount.
+        fs::create_dir_all(&view)
+            .map_err(|error| format!("cannot create {}: {error}", view.display()))?;
         let overlay =
             Overlay::new(&root, spec).map_err(|error| format!("cannot build the view: {error}"))?;
         let record = cache.with_file_name("view-mtimes");
