@@ -151,7 +151,9 @@ tx run -- <cmd>...
 The view holds the files that your actor staged.
 `tx run` names the actor on stderr.
 The exit code is the command's, or 128 plus the signal number.
-If `tx` cannot set up the view, it exits `5`.
+If `tx` cannot set up the view, it prints `tx error:` and exits `5`.
+It does the same with `STALE` when a file changed on disk after you staged
+it.
 See the [run guide](run.md#how-it-works).
 
 ## Watch and integrate

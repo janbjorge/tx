@@ -187,6 +187,33 @@ fn each_agent_sees_only_its_own_staged_edit() {
 }
 
 #[test]
+fn run_refuses_a_file_that_changed_on_disk_after_the_edit() {
+    let repo = Repo::new("stale");
+    repo.write("a.txt", "one\ntwo\n");
+    repo.stage("alice", "a.txt", "one", "ONE");
+    repo.write("a.txt", "one\nother\n");
+    let out = repo.tx("alice", &["run", "--", "true"], None);
+    assert_eq!(out.status.code(), Some(5), "{}", both(&out));
+    assert!(both(&out).contains("STALE a.txt"), "{}", both(&out));
+}
+
+#[test]
+fn run_names_the_other_agents_whose_edits_it_shows() {
+    let repo = Repo::new("foreign");
+    repo.write("a.txt", "one\ntwo\n");
+    repo.write("b.txt", "three\n");
+    repo.stage("alice", "a.txt", "one", "ONE");
+    repo.stage("bob", "a.txt", "two", "TWO");
+    repo.stage("bob", "b.txt", "three", "THREE");
+    let out = both(&repo.tx("alice", &["run", "--", "true"], None));
+    assert!(
+        out.contains("a.txt has staged edits from tx#2 by bob\n"),
+        "{out}"
+    );
+    assert!(!out.contains("b.txt"), "{out}");
+}
+
+#[test]
 fn run_names_its_actor_and_staged_count_on_stderr() {
     let repo = Repo::new("actor-line");
     repo.write("a.txt", "one\n");

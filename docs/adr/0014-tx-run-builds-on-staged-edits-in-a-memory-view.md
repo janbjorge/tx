@@ -23,8 +23,10 @@ repository. The exit code, stdout and stderr are the result.
   of every dirty buffer that holds a staged transaction of A. This is the
   filter of a bare `tx commit` without its check for foreign edits. A
   file that also holds edits of another agent shows its full buffer
-  content. `tx run` does not refuse in that case. A file with a staged
-  deletion is absent, and a renamed file keeps its mode.
+  content. `tx run` does not refuse in that case. It names those agents on
+  stderr. A file with a staged deletion is absent, and a renamed file keeps
+  its mode. `tx run` refuses a file that changed on disk after its edit, as
+  `tx commit` does. A test of old text says nothing about the disk.
 - D2. Nothing comes back from the view. There is no write-back and no
   manifest.
 - D3. `tx run` reads the staged edits once, in a read transaction, before

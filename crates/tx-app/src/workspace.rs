@@ -883,9 +883,13 @@ impl<S: FileStore> Workspace<S> {
             })
     }
 
-    /// A commit writes whole files, so writing a file that holds another
-    /// actor's staged edits would write their unfinished work too.
-    fn check_no_foreign_edits(&self, targets: &[PathBuf], actor: &str) -> Result<(), Response> {
+    /// One line for each file of `targets` with staged edits of an actor
+    /// other than `actor`.
+    pub(crate) fn foreign_edits<'a>(
+        &self,
+        targets: impl IntoIterator<Item = &'a PathBuf>,
+        actor: &str,
+    ) -> String {
         let mut out = String::new();
         for rel in targets {
             if !self.buffers.get(rel).is_some_and(Buffer::is_dirty) {
@@ -905,6 +909,13 @@ impl<S: FileStore> Workspace<S> {
                 );
             }
         }
+        out
+    }
+
+    /// A commit writes whole files, so writing a file that holds another
+    /// actor's staged edits would write their unfinished work too.
+    fn check_no_foreign_edits(&self, targets: &[PathBuf], actor: &str) -> Result<(), Response> {
+        let mut out = self.foreign_edits(targets, actor);
         if out.is_empty() {
             return Ok(());
         }
@@ -1042,11 +1053,13 @@ impl<S: FileStore> Workspace<S> {
     /// The files that `tx run` shows to `actor` over the disk: the full
     /// content of each dirty buffer that holds a staged tx of the actor.
     /// It is the filter of a bare `commit` without the foreign-edit
-    /// refusal, so a shared buffer shows its whole content. Reads only.
-    pub(crate) fn view_changes(&self, actor: &str) -> Changes {
+    /// refusal, so a shared buffer shows its whole content. A stale file is
+    /// refused, because a test of it says nothing about the disk. Reads only.
+    pub(crate) fn view_changes(&self, actor: &str) -> Result<Changes, Response> {
         let mut targets = self.dirty_targets(Some(actor));
         targets.sort();
-        self.dirty_changes(targets)
+        self.check_targets_fresh(&targets)?;
+        Ok(self.dirty_changes(targets))
     }
 
     /// Without `all`, commit only the actor's own work: a bare commit takes

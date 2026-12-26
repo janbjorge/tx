@@ -22,6 +22,10 @@ line on stderr that names the actor and the staged file count, for
 example `tx run: actor=alice, staged=2`. A count of 0 means the build
 sees the disk only.
 
+A file can also hold staged edits of another agent. The view shows them too,
+and `tx run` names those agents on stderr. If a file changed on disk after
+you staged it, `tx run` stops with `STALE`, as `tx commit` does.
+
 - **Linux:** a bubblewrap sandbox (0.11 or later) puts a memory overlay
   over the workspace. Your staged files go on top.
 - **macOS:** `tx` mounts a small NFS server under `.tx/run/` and starts

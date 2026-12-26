@@ -49,11 +49,16 @@ pub fn run<F: FileStore, S: Store, B: Sandbox>(
     if let Some(snapshot) = loaded? {
         ws.restore_snapshot(snapshot);
     }
-    let mut staged = ws.view_changes(actor);
+    let mut staged = ws
+        .view_changes(actor)
+        .map_err(|refusal| refusal.output.trim_end().to_string())?;
     staged.files.retain(|(path, _)| !is_hidden(path));
     staged.removed.retain(|path| !is_hidden(path));
     let count = staged.files.len() + staged.removed.len();
     eprintln!("tx run: actor={actor}, staged={count}");
+    let shown = staged.files.iter().map(|(path, _)| path);
+    let foreign = ws.foreign_edits(shown.chain(&staged.removed), actor);
+    eprint!("{foreign}");
     let hidden = HIDDEN_NAMES
         .iter()
         .map(|name| (*name).to_string())
