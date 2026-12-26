@@ -1,6 +1,6 @@
 # ADR-0014: tx run builds on staged edits in a memory view
 
-Status: Accepted 2026-12-20; revised 2026-12-24
+Status: Accepted 2026-12-20; revised 2026-12-26
 
 ## Context
 
@@ -105,6 +105,7 @@ mount by itself in 8 to 30 s, and readers get EIO.
   its mount.
 - The overlay on this repository built cold in 14.96 s, against 16.01 s
   native. A new server at the same path recompiled 0 crates.
-- Linux CI cannot run the e2e tests: `ubuntu-latest` ships bubblewrap 0.9.
-  The e2e gate is local.
+- `ubuntu-latest` ships bubblewrap 0.9, so the Linux e2e tests run in a
+  container that `testcontainers` starts. They run on each host with Docker.
+  A container cannot run the macOS backend, so its e2e tests need a Mac.
 - Outputs of the command are not kept. `target/` is outside the view.

@@ -1,6 +1,6 @@
 //! `tx run`: the CLI surface, and the end to end test that needs a real
 //! backend (bubblewrap on Linux, an NFS mount on macOS). Run the ignored
-//! test through `just run-e2e` or `scripts/run_e2e_linux.sh`.
+//! test through `just run-e2e` or `just run-e2e-linux`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -41,6 +41,8 @@ impl Repo {
         cmd.arg("--root").arg(&self.dir).args(args);
         cmd.current_dir(&self.dir)
             .env("TX_AGENT", agent)
+            // Set when the tests run inside tx run.
+            .env_remove("CARGO_TARGET_DIR")
             .env_remove("CLAUDE_CODE_SESSION_ID");
         cmd
     }
@@ -143,7 +145,7 @@ fn interrupt(child: &mut Child) {
 }
 
 #[test]
-#[ignore = "needs a sandbox backend: run through just run-e2e or scripts/run_e2e_linux.sh"]
+#[ignore = "needs a sandbox backend: run through just run-e2e or just run-e2e-linux"]
 fn each_agent_sees_only_its_own_staged_edit() {
     let repo = Repo::new("e2e");
     repo.write("f.txt", "base-f\n");

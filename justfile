@@ -92,10 +92,14 @@ release-package tag="":
 release-smoke target directory="target/distrib":
     uv run --script scripts/test_release.py "$1" "$2"
 
-# Run the macOS end to end tests: real mounts and a real cargo build.
+# Run the end to end tests of tx run on this Mac: real mounts and real builds.
 run-e2e:
     cargo test -p tx-sandbox --test macos_e2e -- --ignored --test-threads=1
     cargo test -p tx-cli --test run -- --ignored --test-threads=1
+
+# Run the Linux tests of tx run in a container: real bubblewrap and real builds.
+run-e2e-linux:
+    uv run --script scripts/test_run_linux.py
 
 # Run all local gates before committing.
 check: (fmt "--check") lint layers docs py-test test

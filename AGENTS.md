@@ -106,8 +106,14 @@ just docs          # skill sync, doc sources, and checker tests
 just test          # cargo test --workspace
 just py-test       # Python unit tests for the benchmark and layer check
 just check         # runs all six gates above
+just run-e2e       # tx run on a Mac: real mounts and real builds
+just run-e2e-linux # tx run on Linux, in a container (needs Docker)
 just fuzz-deep     # property tests, 1000000 cases, release (CI runs 100000)
 ```
+
+Run both `run-e2e` recipes when you change `tx run`. Prove a claim about a
+real tool with a test in `crates/tx-cli/tests/run.rs`, which runs on both
+systems. `testcontainers` starts the Linux container on each host with Docker.
 
 For site changes, also run `just docs-build` with mdBook `0.5.4`.
 Use `just docs-serve` to preview the site at `http://localhost:3000`.

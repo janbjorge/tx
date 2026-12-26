@@ -90,7 +90,7 @@ jobs:
 
   test:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -109,3 +109,10 @@ jobs:
       - run: just test
       - run: just docs-examples
       - run: just py-test
+      - if: runner.os == 'macOS'
+        run: just run-e2e
+      # Ubuntu blocks the user namespaces that bubblewrap needs.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          just run-e2e-linux

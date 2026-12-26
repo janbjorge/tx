@@ -1,5 +1,5 @@
 //! Linux backend end to end: real bubblewrap. Run through
-//! `scripts/run_e2e_linux.sh` (Docker, ubuntu:26.04, uid 1000).
+//! `just run-e2e-linux` (Docker, ubuntu:26.04, uid 1000).
 #![cfg(target_os = "linux")]
 
 use std::collections::BTreeMap;
@@ -176,7 +176,7 @@ fn signal(child: &Child, name: &str) {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn runner_helper() {
     let (Ok(root), Ok(agent), Ok(script)) = (
         std::env::var("TX_E2E_ROOT"),
@@ -196,7 +196,7 @@ fn runner_helper() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn exit_code_passes_through() {
     let dir = repo("exit");
     assert_eq!(
@@ -206,7 +206,7 @@ fn exit_code_passes_through() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn a_removed_file_is_absent_in_the_view_only() {
     let dir = repo("removed");
     let before = snapshot(&dir.0);
@@ -228,7 +228,7 @@ fn a_removed_file_is_absent_in_the_view_only() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn a_renamed_script_stays_executable() {
     let dir = repo("renamed");
     let files = vec![(PathBuf::from("bin/new.sh"), b"#!/bin/sh\nexit 7\n".to_vec())];
@@ -239,7 +239,7 @@ fn a_renamed_script_stays_executable() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn view_is_disk_plus_staged_without_target_and_tx() {
     let dir = repo("view");
     let staged = spec(&[("a.txt", "A-staged\n"), ("new/c.txt", "C\n")]);
@@ -252,7 +252,7 @@ fn view_is_disk_plus_staged_without_target_and_tx() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn writes_never_reach_disk() {
     let dir = repo("writes");
     let before = snapshot(&dir.0);
@@ -270,7 +270,7 @@ fn writes_never_reach_disk() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn sigint_gives_130_and_leaves_nothing() {
     let dir = repo("sigint");
     let mut runner = spawn_runner(&dir.0, "a", "sleep 31337");
@@ -284,7 +284,7 @@ fn sigint_gives_130_and_leaves_nothing() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn second_run_of_the_same_agent_is_refused() {
     let dir = repo("lock");
     let mut runner = spawn_runner(&dir.0, "dup", "sleep 31339");
@@ -305,7 +305,7 @@ fn second_run_of_the_same_agent_is_refused() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn sigkill_of_the_runner_leaves_no_process_and_frees_memory() {
     let dir = repo("kill");
     let before = shmem_kb();
@@ -330,7 +330,7 @@ fn sigkill_of_the_runner_leaves_no_process_and_frees_memory() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn two_agents_at_once_are_isolated() {
     let dir = repo("two");
     let mut handles = Vec::new();
@@ -354,7 +354,7 @@ fn two_agents_at_once_are_isolated() {
 }
 
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn tmp_is_writable_in_the_view_and_gone_afterwards() {
     let dir = repo("tmp");
     let name = format!("tx-e2e-tmp-probe-{}", std::process::id());
@@ -368,7 +368,7 @@ fn tmp_is_writable_in_the_view_and_gone_afterwards() {
 
 /// I10 on Linux: a second cargo build with unchanged inputs compiles 0 crates.
 #[test]
-#[ignore = "run through scripts/run_e2e_linux.sh"]
+#[ignore = "run through just run-e2e-linux"]
 fn second_cargo_build_compiles_nothing() {
     let dir = repo("cargo");
     write_file(
