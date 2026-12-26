@@ -27,8 +27,17 @@ skill. Leave out `-g` to add the skill to the current project only.
 
 ### Upgrade
 
-Run the installer again, then `npx skills update`. Restart `tx watch`
-if it runs. If `tx` refuses the old state, read
+Run the installer again, then `npx skills update`. An old skill can teach
+commands that the new `tx` refuses. If you use the Claude Code plugin,
+update the plugin instead of the skill:
+
+```sh
+claude plugin marketplace update tx
+claude plugin update tx@tx
+```
+
+Then start a new agent session. Restart `tx watch` if it runs. If `tx`
+refuses the old state, read
 [recovery](recovery.md#replace-the-state-of-another-tx-version).
 
 ### Install by hand
